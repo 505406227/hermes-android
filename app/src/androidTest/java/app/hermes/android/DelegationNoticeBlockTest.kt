@@ -47,8 +47,8 @@ class DelegationNoticeBlockTest {
             HermesTheme {
                 SubagentThreadReader(
                     LocalPalette.current, "委派结果原文", raw, SubState.DONE, false, emptyList(),
-                    running = false, hasMore = false, loadingMore = false, onRefresh = null,
-                    onLoadEarlier = null, onDismiss = {},
+                    running = false, hasMore = false, onRefresh = null,
+                    onDismiss = {},
                 )
             }
         }

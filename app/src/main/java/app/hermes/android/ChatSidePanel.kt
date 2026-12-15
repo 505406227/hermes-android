@@ -11,11 +11,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -216,7 +214,7 @@ internal fun ChatSidePanel(
                         .width(panelWidth).fillMaxHeight()
                         .testTag("chat-side-panel")
                         .semantics {
-                            paneTitle = "会话活动与产出"
+                            paneTitle = "会话活动"
                             dismiss {
                                 close()
                                 true
@@ -227,18 +225,13 @@ internal fun ChatSidePanel(
                 ) {
                     Column {
                         Box(Modifier.weight(1f)) { key(owner, active) { secondary(active, close) } }
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp, top = 8.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
+                        if (pageOrder.size > 1) {
                             HermesSegmentedControl(
                                 options = pageOrder.map { if (it == SplitSecondaryPane.SUBAGENT) "子代理" else it.label },
                                 selectedIndex = pageOrder.indexOf(active),
                                 onSelect = { chosen = pageOrder[it] },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                             )
-                            HermesIconButton(AppIconName.Close, "收起右侧栏", onClick = close)
                         }
                     }
                 }

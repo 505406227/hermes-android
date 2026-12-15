@@ -42,7 +42,7 @@ internal suspend fun shareLibraryEntry(
     item: SafeLibraryArtifact,
     content: LibraryTransferContent,
     actions: LibraryActions,
-    show: (Intent) -> Unit = { context.startActivity(Intent.createChooser(it, "分享产出物")) },
+    show: (Intent) -> Unit = { context.startActivity(Intent.createChooser(it, "分享产物")) },
 ) {
     var staged: StagedShare? = null
     try {

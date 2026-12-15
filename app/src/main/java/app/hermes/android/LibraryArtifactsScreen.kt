@@ -149,17 +149,6 @@ internal fun sanitizeExportFileName(
     return "$clean.$extension"
 }
 
-internal fun artifactIcon(kind: LibraryArtifactKind): AppIconName =
-    when (kind) {
-        LibraryArtifactKind.DIAGRAM -> AppIconName.Sparkle
-        LibraryArtifactKind.TEXT,
-        LibraryArtifactKind.TABLE,
-        -> AppIconName.Doc
-        LibraryArtifactKind.LINK -> AppIconName.Cloud
-        LibraryArtifactKind.ATTACHMENT -> AppIconName.Attachment
-        LibraryArtifactKind.CALENDAR_OR_PROPOSAL -> AppIconName.Cron
-    }
-
 @Composable
 internal fun LibraryArtifactsScreen(
     artifacts: List<SafeLibraryArtifact>,
@@ -226,7 +215,7 @@ internal fun LibraryArtifactsScreen(
 
     Column(modifier = rootModifier.readingWallpaper(WallArea.Workbench)) {
         if (!isSplitPane) {
-            HermesPageTopBar(title = "产出物", onBack = onBack)
+            HermesPageTopBar(title = "产物", onBack = onBack)
         }
 
         // Compact search bar (>= 16dp horizontal safe edge)
@@ -251,7 +240,7 @@ internal fun LibraryArtifactsScreen(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (searchQuery.isEmpty()) {
                     Text(
-                        text = "搜索产出物或会话",
+                        text = "搜索产物或会话",
                         color = scheme.onSurfaceVariant,
                         fontSize = 13.5.sp,
                         maxLines = 1,
@@ -267,7 +256,7 @@ internal fun LibraryArtifactsScreen(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "搜索产出物" },
+                            .semantics { contentDescription = "搜索产物" },
                 )
             }
             if (searchQuery.isNotEmpty()) {
@@ -316,7 +305,7 @@ internal fun LibraryArtifactsScreen(
                 Modifier.fillMaxWidth().background(scheme.surfaceContainerLow).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("已从产出物移除", Modifier.weight(1f), fontSize = 13.sp)
+                Text("已从产物移除", Modifier.weight(1f), fontSize = 13.sp)
                 TextButton(onClick = {
                     if (!actions.undo(entry)) Toast.makeText(context, "来源已不可访问", Toast.LENGTH_SHORT).show()
                     removed = null
@@ -332,13 +321,13 @@ internal fun LibraryArtifactsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    EmptyStateArt(size = 128.dp, contentDescription = "暂无产出物插画")
+                    EmptyStateArt(size = 128.dp, contentDescription = "暂无产物插画")
                     Text(
                         text =
                             when {
-                                safeAll.isEmpty() -> "还没有收集到产出物"
+                                safeAll.isEmpty() -> "还没有收集到产物"
                                 searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly -> "参考网址可在「链接」中查看"
-                                else -> "没有找到匹配的产出物"
+                                else -> "没有找到匹配的产物"
                             },
                         color = scheme.onSurfaceVariant,
                         fontSize = 13.5.sp,
@@ -424,7 +413,7 @@ private fun LibraryArtifactPreviewSheet(
     val svgParsed =
         remember(artifact.id, artifact.payloadText, darkInk) {
             if (isSvgLibraryArtifact(artifact)) {
-                parseAssistantSvg(artifact.payloadText, darkInk)
+                parseAssistantSvg(sanitizeLibrarySvgPayload(artifact.payloadText), darkInk)
             } else {
                 null
             }

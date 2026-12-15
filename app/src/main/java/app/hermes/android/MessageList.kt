@@ -29,8 +29,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -45,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -187,9 +186,10 @@ internal fun MessageList(
                     @Composable
                     fun action(
                         label: String,
+                        icon: Int,
                         callback: () -> Unit,
                     ) {
-                        DropdownMenuItem(text = { Text(label) }, onClick = { choose(callback) })
+                        ContextActionItem(label, icon) { choose(callback) }
                     }
 
                     val turn = row.local?.live?.takeUnless { it.finished }
@@ -213,7 +213,12 @@ internal fun MessageList(
                             MessageStatus.Idle -> null
                         }
                     if (task != null) {
-                        action(task) {
+                        val icon = when (row.summary.status) {
+                            MessageStatus.Working -> R.drawable.ic_stop
+                            MessageStatus.Failed -> R.drawable.ic_info
+                            else -> R.drawable.ic_inbox
+                        }
+                        action(task, icon) {
                             if (task == "停止任务" && turn != null) {
                                 actions.stop(row.local, turn)
                             } else {
@@ -222,14 +227,14 @@ internal fun MessageList(
                         }
                         HorizontalDivider()
                     }
-                    if (pin != null) action(if (row.pinned) "取消置顶" else "置顶", pin)
+                    if (pin != null) action(if (row.pinned) "取消置顶" else "置顶", R.drawable.ic_pin, pin)
                     if (marked || row.summary.unread > 0) {
-                        action("标为已读") { actions.reads.mark(row.unreadSnapshot(marked)) }
+                        action("标为已读", R.drawable.ic_check) { actions.reads.mark(row.unreadSnapshot(marked)) }
                     } else {
-                        action("标为未读") { markers.mark(row.key, true) }
+                        action("标为未读", R.drawable.ic_comment) { markers.mark(row.key, true) }
                     }
-                    if (row.room != null && !row.archived) action("群聊设置") { actions.settings(row.room) }
-                    if (editable && physical != null && policy.canRename) action("重命名") { edit = physical to ChatEdit.Rename }
+                    if (row.room != null && !row.archived) action("群聊设置", R.drawable.ic_settings) { actions.settings(row.room) }
+                    if (editable && physical != null && policy.canRename) action("重命名", R.drawable.ic_edit) { edit = physical to ChatEdit.Rename }
                     if (editable &&
                         !isGroup &&
                         !row.archived &&
@@ -237,15 +242,12 @@ internal fun MessageList(
                         row.summary.status == MessageStatus.Idle &&
                         row.local?.directoryViewOnly != true
                     ) {
-                        action("创建分支") { actions.chooseBranch(row) }
+                        action("创建分支", R.drawable.ic_branch) { actions.chooseBranch(row) }
                     }
-                    if (archive != null) action(if (row.archived) "恢复" else "归档", archive)
+                    if (archive != null) action(if (row.archived) "恢复" else "归档", R.drawable.ic_archive, archive)
                     if (delete != null) {
                         HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("删除会话", color = colors.error) },
-                            onClick = { choose(delete) },
-                        )
+                        ContextActionItem("删除会话", R.drawable.ic_delete, destructive = true) { choose(delete) }
                     }
                 }
             }
@@ -287,7 +289,8 @@ private fun SwipeConversation(
     val reduced = rememberReducedMotion()
     val side = if (isGroup) -1f else 1f
     val count = listOfNotNull(pin, archive, delete).size
-    var openMenu by remember { mutableStateOf(false) }
+    val pressSide = remember(row.key) { MenuPressSide() }
+    var openMenu by remember(row.key) { mutableStateOf(false) }
     val revealLatest by rememberUpdatedState(reveal)
     BoxWithConstraints(Modifier.fillMaxWidth().height(height).clipToBounds()) {
         val width = minOf(76.dp, maxWidth * .76f / count.coerceAtLeast(1))
@@ -364,6 +367,7 @@ private fun SwipeConversation(
                 .offset { IntOffset(currentOffset.roundToInt(), 0) }
                 .background(background)
                 .testTag(row.tag)
+                .then(if (showMenu) pressSide.track() else Modifier)
                 .combinedClickable(
                     onClick = open,
                     onLongClick =
@@ -379,7 +383,7 @@ private fun SwipeConversation(
                 )
         MessageLine(row, profiles, showProfile, marked, clear, interactive)
         if (showMenu && openMenu) {
-            DropdownMenu(expanded = true, onDismissRequest = { openMenu = false }) {
+            PressedActionMenu(pressSide, { openMenu = false }) {
                 menu { openMenu = false }
             }
         }
@@ -397,7 +401,8 @@ private fun SwipeAction(
     action: () -> Unit,
 ) {
     Column(
-        Modifier.size(width, height).background(background).clickable(role = Role.Button, onClick = action),
+        Modifier.size(width, height).padding(horizontal = 3.dp, vertical = 4.dp)
+            .clip(MaterialTheme.shapes.medium).background(background).clickable(role = Role.Button, onClick = action),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {

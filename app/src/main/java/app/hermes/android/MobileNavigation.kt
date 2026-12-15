@@ -10,12 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.IconButton
-import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,11 +24,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.runtime.State
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 internal enum class UsageMode(
@@ -163,32 +156,25 @@ internal fun HomeTitle(
 @Composable
 internal fun WorkbenchHeader(
     artifacts: Boolean,
+    position: () -> Float,
     choose: (Boolean) -> Unit,
     refresh: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp).selectableGroup(),
+        Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for (library in listOf(true, false)) {
-            val selected = library == artifacts
-            Box(
-                Modifier.clip(CircleShape).selectable(selected, role = Role.Tab) { if (!selected) choose(library) }
-                    .heightIn(min = HandTarget).padding(horizontal = 8.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (library) "产出物" else "定时安排",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = if (selected) colors.onSurface else colors.onSurfaceVariant,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                )
-            }
-        }
-        Box(Modifier.weight(1f))
+        SlidingChoices(
+            options = listOf("产物", "定时任务"),
+            selectedIndex = if (artifacts) 0 else 1,
+            onSelect = { choose(it == 0) },
+            modifier = Modifier.weight(1f),
+            large = true,
+            position = position,
+        )
         IconButton(onClick = refresh) {
-            Icon(painterResource(R.drawable.ic_refresh), "刷新", Modifier.size(22.dp), tint = colors.primary)
+            Icon(painterResource(R.drawable.ic_refresh), "刷新", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -198,52 +184,21 @@ internal fun HomePageTabs(
     first: String,
     second: String,
     secondSelected: Boolean,
-    firstMenu: (@Composable () -> Unit)? = null,
+    firstMenu: (@Composable (Boolean) -> Unit)? = null,
     menuExpanded: Boolean = false,
+    position: (() -> Float)? = null,
     onSwitch: (Boolean) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth()
-            .background(colors.surfaceContainerHigh.copy(.82f), CircleShape).padding(3.dp).selectableGroup(),
-    ) {
-        for ((index, label) in listOf(first, second).withIndex()) {
-            val active = secondSelected == (index == 1)
-            Box(
-                Modifier.weight(1f)
-                    .then(if (active) Modifier.glassSurface(CircleShape, 3.dp) else Modifier)
-                    .clip(CircleShape)
-                    .selectable(active, role = Role.Tab, onClick = { onSwitch(index == 1) })
-                    .heightIn(min = HandTarget),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        label,
-                        Modifier.weight(1f, fill = false),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) colors.primary else colors.onSurfaceVariant,
-                    )
-                    if (firstMenu != null && index == 0) {
-                        Icon(
-                            painterResource(R.drawable.ic_chevron_down),
-                            "筛选私聊",
-                            Modifier.size(18.dp).rotate(if (menuExpanded) 180f else 0f),
-                            tint = if (active) colors.primary else colors.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (index == 0 && menuExpanded) firstMenu?.invoke()
-            }
-        }
-    }
+    SlidingChoices(
+        options = listOf(first, second),
+        selectedIndex = if (secondSelected) 1 else 0,
+        onSelect = { onSwitch(it == 1) },
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth(),
+        large = true,
+        position = position,
+        firstMenu = firstMenu,
+        menuExpanded = menuExpanded,
+    )
 }
 
 @Composable
@@ -251,13 +206,16 @@ internal fun HomeFrame(
     tab: HomeTab,
     select: (HomeTab) -> Unit,
     reads: ConversationReads? = null,
+    navigationPosition: State<Float>? = null,
+    position: () -> Float = { 0f },
+    visible: Boolean = true,
     header: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.fillMaxWidth().foldedHeader()) { header() }
+        Column(Modifier.fillMaxWidth().foldedHeader(position, visible)) { header() }
         val wallpaper = if (tab == HomeTab.Messages) Modifier.readingWallpaper(WallArea.Messages) else Modifier
         Box(Modifier.fillMaxWidth().weight(1f).then(wallpaper)) { content() }
-        HomeNavigationBar(tab, select, reads)
+        HomeNavigationBar(tab, select, reads, navigationPosition)
     }
 }

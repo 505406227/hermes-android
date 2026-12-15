@@ -76,6 +76,7 @@ internal fun MessagesHeader(
     bots: List<SidebarBotFilterOption>,
     canCreateBot: Boolean,
     verifying: Boolean,
+    position: () -> Float,
     onSelectTab: (Boolean) -> Unit,
     onSearch: () -> Unit,
     onChat: (String) -> Unit,
@@ -188,8 +189,10 @@ internal fun MessagesHeader(
         filter?.project?.name ?: "私聊",
         "群聊",
         groupTab,
-        firstMenu = {
+        position = position,
+        firstMenu = { show ->
             InboxProjectMenu(
+                show,
                 width,
                 height,
                 catalog,

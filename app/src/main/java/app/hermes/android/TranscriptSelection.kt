@@ -10,8 +10,6 @@ import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMe
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -64,15 +62,15 @@ internal fun TranscriptItemMenu(
     dismiss: () -> Unit,
 ) {
     DisableSelection {
-        DropdownMenu(expanded = open, onDismissRequest = dismiss) {
+        ContextActionMenu(expanded = open, onDismissRequest = dismiss) {
             if (share != null) {
-                DropdownMenuItem(text = { Text("分享这轮") }, onClick = {
+                ContextActionItem("分享这轮", R.drawable.ic_share, onClick = {
                     dismiss()
                     share()
                 })
             }
             if (keep != null) {
-                DropdownMenuItem(text = { Text("保留到产出物") }, onClick = {
+                ContextActionItem("保留到产物", R.drawable.ic_star, onClick = {
                     dismiss()
                     keep()
                 })

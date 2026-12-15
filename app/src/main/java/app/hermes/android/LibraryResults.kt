@@ -11,15 +11,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -97,12 +95,12 @@ internal fun LibraryResults(
         }
     val state = rememberLazyGridState()
     LazyVerticalGrid(
-        columns = GridCells.Fixed(if (grid) 2 else 1),
+        columns = if (grid) GridCells.Fixed(2) else GridCells.Adaptive(154.dp),
         modifier = modifier,
         state = state,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(if (grid) 10.dp else 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         sections.forEach { (day, batches) ->
             item(key = "day:$day", span = { GridItemSpan(maxLineSpan) }) {
@@ -113,9 +111,20 @@ internal fun LibraryResults(
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
-            items(batches, key = { it.first().id }) { batch ->
+            items(
+                batches,
+                key = { it.first().id },
+                span = { batch ->
+                    val head = batch.first()
+                    val wide = head.kind == LibraryArtifactKind.TABLE || head.category == LibraryCategory.Images && !grid
+                    GridItemSpan(if (wide) maxLineSpan else 1)
+                },
+            ) { batch ->
                 val head = batch.first()
-                Column {
+                if (!actions.canRead(head)) return@items
+                val card = if (head.category == LibraryCategory.Images) Modifier else
+                    Modifier.clip(MaterialTheme.shapes.large).background(scheme.surfaceContainerLow)
+                Column(card) {
                     if (head.category == LibraryCategory.Images) {
                         Row(
                             modifier = Modifier.fillMaxWidth(if (grid) 1f else batch.size.coerceAtMost(4) / 4f),
@@ -160,43 +169,20 @@ internal fun LibraryResults(
                         }
                     } else {
                         LibraryActionTarget(head, actions, onOpen, onDismiss, Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(scheme.secondaryContainer),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AppIcon(artifactIcon(head.kind), size = 22.dp, tint = scheme.onSecondaryContainer)
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Text(head.title, maxLines = 2, fontWeight = FontWeight.Medium, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        head.subtitle.ifBlank { head.kind.label },
-                                        maxLines = 1,
-                                        color = scheme.onSurfaceVariant,
-                                        fontSize = 12.sp,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (head.kept) AppIcon(AppIconName.Star, size = 16.dp, tint = scheme.primary)
-                            }
+                            LibraryCover(head)
                         }
                     }
-                    Text(
-                        "${head.profile} · ${head.sessionTitle}",
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { actions.jump(head) }
-                                .padding(start = if (head.category == LibraryCategory.Images) 0.dp else 56.dp, top = 3.dp, bottom = 12.dp),
-                        color = scheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontSize = 12.sp,
-                    )
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(min = HandTarget)
+                            .clickable(onClickLabel = head.originLabel()) { if (actions.canRead(head)) actions.jump(head) }
+                            .padding(horizontal = if (head.category == LibraryCategory.Images) 0.dp else 13.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            listOf(head.profile, head.sessionTitle).filter(String::isNotBlank).joinToString(" · "),
+                            color = scheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
+                        )
+                    }
                 }
             }
         }
@@ -212,28 +198,29 @@ private fun LibraryActionTarget(
     modifier: Modifier,
     content: @Composable () -> Unit,
 ) {
+    val pressSide = remember(item.id) { MenuPressSide() }
     var menu by remember(item.id) { mutableStateOf(false) }
     var sharing by remember(item.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     Box(
         modifier =
-            modifier.combinedClickable(
+            modifier.then(pressSide.track()).combinedClickable(
                 onClick = { if (actions.canRead(item)) onOpen(item) },
-                onLongClick = { menu = true },
+                onLongClick = { if (actions.canRead(item)) menu = true },
             ),
     ) {
         content()
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(
-                text = { Text(if (item.kept) "取消保留" else "保留") },
+        if (menu) PressedActionMenu(pressSide, { menu = false }) {
+            ContextActionItem(
+                if (item.kept) "取消保留" else "保留", if (item.kept) R.drawable.ic_unstar else R.drawable.ic_star,
                 onClick = {
                     menu = false
                     if (item.manual) onDismiss(item) else actions.setKept(item, !item.kept)
                 },
             )
-            DropdownMenuItem(
-                text = { Text(item.originLabel()) },
+            ContextActionItem(
+                item.originLabel(), R.drawable.ic_comment,
                 onClick = {
                     menu = false
                     actions.jump(item)
@@ -243,16 +230,16 @@ private fun LibraryActionTarget(
             if (content != null && (content.text != null || actions.downloadable(item))) {
                 val forward = actions.forward
                 if (forward != null) {
-                    DropdownMenuItem(
-                        text = { Text("发送到会话") },
+                    ContextActionItem(
+                        "发送到会话", R.drawable.ic_send,
                         onClick = {
                             menu = false
                             if (actions.canRead(item)) forward(item, content)
                         },
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(if (sharing) "正在准备分享" else "分享") },
+                ContextActionItem(
+                    if (sharing) "正在准备分享" else "分享", R.drawable.ic_share,
                     enabled = !sharing,
                     onClick = {
                         menu = false
@@ -268,8 +255,8 @@ private fun LibraryActionTarget(
                 )
             }
             if (!item.manual) {
-                DropdownMenuItem(
-                    text = { Text("从产出物移除", color = MaterialTheme.colorScheme.error) },
+                ContextActionItem(
+                    "从产物移除", R.drawable.ic_delete, destructive = true,
                     onClick = {
                         menu = false
                         onDismiss(item)

@@ -103,7 +103,7 @@ internal fun formatSplitPaneCollapsedSummary(
         SplitSecondaryPane.ROUTINES_INBOX ->
             if (routinesUnreadCount > 0) "收件箱 · $routinesUnreadCount 未读" else "收件箱"
         SplitSecondaryPane.LIBRARY ->
-            if (libraryCount > 0) "产出物 · $libraryCount 项" else "产出物"
+            if (libraryCount > 0) "产物 · $libraryCount 项" else "产物"
         SplitSecondaryPane.ANALYTICS -> "统计 · 近 $analyticsPeriodDays 天"
     }
 

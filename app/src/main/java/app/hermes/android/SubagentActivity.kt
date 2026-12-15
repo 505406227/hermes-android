@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -150,10 +149,15 @@ internal fun SubagentHistoryPane(
     roster: List<SubagentRosterItem>,
     worktrees: List<SafeWorktreeItem>,
     controller: SprintWorkspaceController,
-    load: (Part.Subagent, Boolean) -> Unit,
-    earlier: (() -> Unit)?,
+    load: (Part.Subagent) -> Unit,
+    page: suspend (String, Int) -> HistoryPage?,
 ) {
     val colors = MaterialTheme.colorScheme
+    val ready = !session.noMore && !session.awaitingHistory && !session.directoryOpening &&
+        !session.historyRetrying && session.historyError == null && session.forkPreview.isEmpty()
+    LaunchedEffect(session, session.historySessionId, profile, ready) {
+        if (ready) completeParentHistory(session, page)
+    }
     val live = session.live
     val parent = session.sessionId ?: session.key
     val owners = setOfNotNull(session.sessionId, session.historySessionId, session.storedSessionId)
@@ -186,7 +190,7 @@ internal fun SubagentHistoryPane(
             val thread = child?.let(threads::get)
             if (task != null && child != null) {
                 LaunchedEffect(child) {
-                    if (thread?.denied != true && shouldTriggerSubagentThreadLoad(thread)) load(task, false)
+                    if (thread?.denied != true && shouldTriggerSubagentThreadLoad(thread)) load(task)
                 }
             }
             val anchor = remember(child) { child?.let { controller.subagentScrollAnchor(profile, parent, it) } }
@@ -197,9 +201,7 @@ internal fun SubagentHistoryPane(
                 running = selection.active,
                 loading = thread?.loading == true,
                 hasMore = thread?.hasMore == true,
-                loadingMore = thread?.loadingMore == true,
-                onRefresh = if (task != null && child != null) ({ load(task, false) }) else null,
-                onLoadEarlier = if (task != null && child != null) ({ load(task, true) }) else null,
+                onRefresh = if (task != null && child != null) ({ load(task) }) else null,
                 onDismiss = { focus = null },
                 initialAnchorKey = anchor?.first,
                 initialAnchorOffset = anchor?.second ?: 0,
@@ -214,7 +216,7 @@ internal fun SubagentHistoryPane(
         }
         return
     }
-    if (activities.isEmpty() && worktrees.isEmpty() && earlier == null) {
+    if (activities.isEmpty() && worktrees.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("本会话还没有子代理记录", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
@@ -257,11 +259,6 @@ internal fun SubagentHistoryPane(
                             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
                 }
-            }
-        }
-        if (earlier != null) item {
-            TextButton(onClick = earlier, enabled = !session.loadingMore, modifier = Modifier.fillMaxWidth()) {
-                Text(if (session.loadingMore) "读取中…" else "加载更早的会话记录")
             }
         }
         items(worktrees) { wt ->

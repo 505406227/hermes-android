@@ -14,10 +14,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +39,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -64,6 +66,7 @@ private val eventDay = DateTimeFormatter.ofPattern("MM月dd日 E", Locale.CHINA)
 @Composable
 internal fun ScheduledTimeline(
     rows: List<ScheduledTaskRowItem>,
+    onlyProfile: String?,
     sources: Map<String, TimelineSource>,
     revision: Int,
     loaded: Boolean,
@@ -78,8 +81,7 @@ internal fun ScheduledTimeline(
     val zone = ZoneId.systemDefault()
     val currentInquiry by rememberUpdatedState(onInquiry)
     val currentUnauthorized by rememberUpdatedState(onUnauthorized)
-    var count by rememberSaveable { mutableIntStateOf(8) }
-    var limit by rememberSaveable { mutableIntStateOf(20) }
+    val limit = if (selected.isBefore(LocalDate.now(zone))) 100 else 20
     val plans =
         remember(rows, sources) {
             rows
@@ -91,80 +93,69 @@ internal fun ScheduledTimeline(
                 }.distinctBy { it.key }
                 .sortedByDescending { taskInstant(it.task.last) }
         }
-    val visible = remember(plans, count) { plans.take(count) }
-    val byKey = remember(visible) { visible.associateBy { it.key } }
-    val history =
-        remember(visible) {
-            mutableStateMapOf<String, ScheduledHistoryRead>().apply {
-                for (plan in visible) {
-                    val cache = plan.source.cache ?: continue
-                    if (!cache.cannotReadRuns(plan.task.id)) {
-                        (cache.cachedRuns(plan.task.id, limit) ?: cache.cachedRuns(plan.task.id, 20))?.let { put(plan.key, it) }
-                    }
-                }
-            }
-        }
-    val failures = remember(visible) { mutableStateMapOf<String, Boolean>() }
-    var loading by remember(visible) { mutableStateOf(visible.isNotEmpty()) }
+    // Keep per-job reads alive when the user switches between one Bot and all Bots.
+    val history = remember(sources) { mutableStateMapOf<String, ScheduledHistoryRead>() }
+    val pending = remember(sources) { mutableStateMapOf<String, Boolean>() }
+    val permits = remember { Semaphore(4) }
     var now by remember { mutableStateOf(Instant.now()) }
-    for ((name, source) in sources) {
-        key(name, source) {
-            LaunchedEffect(visible) {
-                val cache = source.cache ?: return@LaunchedEffect
-                cache.accessRevision.collect {
-                    for (plan in visible) {
-                        if (plan.source === source && cache.cannotReadRuns(plan.task.id)) {
-                            history.remove(plan.key)
-                            failures[plan.key] = true
-                        }
-                    }
-                }
+    for (plan in plans) key(plan.key, plan.source) {
+        val cache = plan.source.cache
+        val id = plan.task.id
+        DisposableEffect(plan.key, cache) {
+            if (cache != null && !cache.cannotReadRuns(id)) {
+                (cache.cachedRuns(id, limit) ?: cache.cachedRuns(id, 20))?.let { history[plan.key] = it }
+            }
+            onDispose {
+                history.remove(plan.key)
+                pending.remove(plan.key)
             }
         }
-    }
-    LaunchedEffect(visible, limit, revision, owner) {
-        suspend fun read() {
-            var force = revision > 0
-            do {
-                loading = true
-                for (plan in visible) {
-                    val client = plan.source.client
-                    val cache = plan.source.cache
+        LaunchedEffect(cache) {
+            cache?.accessRevision?.collect {
+                if (cache.cannotReadRuns(id)) history.remove(plan.key)
+            }
+        }
+        LaunchedEffect(limit, revision, owner, plan.task.last) {
+            suspend fun read() {
+                var force = revision > 0
+                do {
+                    pending[plan.key] = true
                     try {
-                        val result = client.jobRuns(plan.task.id, limit, cache, force, fromTimeline = true)
-                        currentCoroutineContext().ensureActive()
-                        if (cache?.cannotReadRuns(plan.task.id) != true) {
-                            history[plan.key] = result
-                            failures.remove(plan.key)
+                        val result = permits.withPermit {
+                            plan.source.client.jobRuns(id, limit, cache, force, fromTimeline = true)
                         }
+                        currentCoroutineContext().ensureActive()
+                        if (cache?.cannotReadRuns(id) != true) history[plan.key] = result
                     } catch (error: ApiException) {
                         currentCoroutineContext().ensureActive()
-                        failures[plan.key] = true
                         if (error.httpCode in setOf(401, 403, 404)) history.remove(plan.key)
                         if (error.httpCode == 401) {
                             currentUnauthorized()
                             return
                         }
+                    } finally {
+                        pending.remove(plan.key)
                     }
-                }
-                now = Instant.now()
-                loading = false
-                if (owner == null || visible.isEmpty()) break
-                delay(60_000L)
-                force = true
-            } while (true)
+                    now = Instant.now()
+                    if (owner == null) break
+                    delay(60_000L)
+                    force = true
+                } while (true)
+            }
+            if (owner == null) read() else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { read() }
         }
-        if (owner == null) read() else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { read() }
     }
+    val visible = remember(plans, onlyProfile) {
+        plans.filter { onlyProfile == null || it.source.client.profile == onlyProfile }
+    }
+    val byKey = remember(visible) { visible.associateBy { it.key } }
     val events =
-        visible
-            .flatMap { plan ->
-                val runs = history[plan.key]?.rows.orEmpty()
-                scheduledEvents(plan.task, plan.source.client.profile, runs, now, zone)
-            }.filter { it.time.atZone(zone).toLocalDate() == selected }
+        visible.flatMap { plan ->
+            val runs = history[plan.key]?.rows.orEmpty()
+            scheduledEvents(plan.task, plan.source.client.profile, runs, now, zone)
+        }.filter { it.time.atZone(zone).toLocalDate() == selected }
             .sortedBy { it.time }
-    val partial = failures.isNotEmpty() || history.values.any { it.withheld || it.rows == null }
-    val older = history.values.any { (it.rows?.size ?: 0) >= limit }
+    val loading = visible.any { pending[it.key] == true }
     val scheme = MaterialTheme.colorScheme
     var checking by remember(visible, day, revision, limit) { mutableStateOf<String?>(null) }
     var problem by remember(visible, day, revision) { mutableStateOf("") }
@@ -229,85 +220,68 @@ internal fun ScheduledTimeline(
             }
             TextButton(onClick = { day++ }) { Text("后一天") }
         }
-        val notice =
-            when {
-                problem.isNotEmpty() -> problem
-                checking != null -> "正在核对执行记录…"
-                partial -> "部分历史暂时无法核实，显示可用的记录"
-                plans.size > visible.size -> "已载入 ${visible.size} 项计划，可在下方继续读取"
-                older -> "每项计划最多显示最近 $limit 条记录"
-                else -> ""
-            }
-        if (notice.isNotEmpty()) {
+        if (problem.isNotEmpty()) {
             Text(
-                notice,
-                color = if (problem.isNotEmpty()) scheme.error else scheme.onSurfaceVariant,
+                problem,
+                color = scheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
         }
-        key(day) {
+        key(day, onlyProfile) {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
             ) {
-                if (events.isEmpty()) {
+                if (events.isEmpty() && loaded && !loading) {
                     item("empty") {
-                        val label =
-                            when {
-                                loading || !loaded -> "正在读取安排…"
-                                plans.isEmpty() && !partial -> "暂无可见计划"
-                                else -> "已载入的记录中没有这一天的安排"
-                            }
+                        val label = if (visible.isEmpty()) "暂无可见计划" else "这一天没有安排"
                         Text(label, modifier = Modifier.padding(20.dp), color = scheme.onSurfaceVariant)
                     }
                 }
-                itemsIndexed(events, key = { _, event -> event.key }) { index, event ->
-                    val plan = byKey.getValue("${event.profile}:${event.job}")
-                    val action = if (event.inquiry != null) "到会话问询" else "管理计划"
-                    val time = eventTime.withZone(zone).format(event.time)
-                    val converted =
-                        event.planZone?.takeIf { raw ->
-                            runCatching { ZoneId.of(raw).rules.getOffset(event.time) != zone.rules.getOffset(event.time) }
-                                .getOrDefault(false)
-                        }
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .hermesSegmentedCard(index, events.size)
-                                .combinedClickable(
-                                    enabled = checking == null,
-                                    onClickLabel = action,
-                                    onLongClickLabel = "管理计划",
-                                    onLongClick = { onOpen(plan.task, event.profile) },
-                                    onClick = { open(event) },
-                                ).padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(time, style = MaterialTheme.typography.bodyMedium.tabular(), color = scheme.onSurfaceVariant)
-                        Column(Modifier.weight(1f)) {
-                            Text(event.name, style = MaterialTheme.typography.titleSmall)
-                            plan.bot?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
-                            if (converted != null) {
-                                Text("已从 $converted 换算", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                            }
-                        }
-                        Text(
-                            text = event.status,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (event.inquiry != null) scheme.primary else scheme.onSurfaceVariant,
-                        )
+                for ((profile, group) in events.groupBy { it.profile }) {
+                    if (onlyProfile == null) item(key = "bot:$profile") {
+                        val first = group.first()
+                        ScheduledBotHeading(byKey.getValue("$profile:${first.job}").bot ?: profile)
                     }
-                }
-                if (plans.size > visible.size || older && limit < 100) {
-                    item("more") {
-                        TextButton(
-                            onClick = { if (plans.size > visible.size) count += 8 else limit += 20 },
-                            enabled = !loading && checking == null,
-                        ) { Text(if (plans.size > visible.size) "载入更多计划" else "查看更早记录") }
+                    itemsIndexed(group, key = { _, event -> event.key }) { index, event ->
+                        val plan = byKey.getValue("${event.profile}:${event.job}")
+                        val action = if (event.inquiry != null) "到会话问询" else "管理计划"
+                        val time = eventTime.withZone(zone).format(event.time)
+                        val converted =
+                            event.planZone?.takeIf { raw ->
+                                runCatching { ZoneId.of(raw).rules.getOffset(event.time) != zone.rules.getOffset(event.time) }
+                                    .getOrDefault(false)
+                            }
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .hermesSegmentedCard(index, group.size)
+                                    .combinedClickable(
+                                        enabled = checking == null,
+                                        onClickLabel = action,
+                                        onLongClickLabel = "管理计划",
+                                        onLongClick = { onOpen(plan.task, event.profile) },
+                                        onClick = { open(event) },
+                                    ).padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(time, style = MaterialTheme.typography.bodyMedium.tabular(), color = scheme.onSurfaceVariant)
+                            Column(Modifier.weight(1f)) {
+                                Text(event.name, style = MaterialTheme.typography.titleSmall)
+                                if (converted != null) {
+                                    Text("已从 $converted 换算", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                }
+                            }
+                            Text(
+                                text = event.status,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (event.inquiry != null) scheme.primary else scheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

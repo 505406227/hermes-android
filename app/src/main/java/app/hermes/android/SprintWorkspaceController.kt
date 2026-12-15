@@ -90,7 +90,6 @@ internal class SprintWorkspaceController(
 
     private val sessionProfiles = mutableMapOf<String, String>()
     private val sessionCanonicalIds = mutableMapOf<String, String>()
-    private val subagentPagination = mutableMapOf<String, SubagentPaginationState>()
     private val subagentScrollAnchors = mutableMapOf<String, Pair<String?, Int>>()
     private val subagentThreadEpochs = mutableMapOf<String, Long>()
     private val sessionEpochs = mutableMapOf<String, Long>()
@@ -107,11 +106,6 @@ internal class SprintWorkspaceController(
             if (key.isNotBlank()) deniedPhysicalSessions[key] = true
         }
     }
-
-    private data class SubagentPaginationState(
-        val rawLoadedCount: Int = 0,
-        val oldestServerId: Long? = null,
-    )
 
     private fun isCurrentAuth(authGen: Int): Boolean = isLogged() && currentAuthGeneration() == authGen
 
@@ -435,7 +429,7 @@ internal class SprintWorkspaceController(
             serverQueueError.keys.removeAll(localKeysToBump)
         }
         val doomedThreads =
-            (subagentThreads.keys + subagentPagination.keys + subagentScrollAnchors.keys + subagentThreadEpochs.keys)
+            (subagentThreads.keys + subagentScrollAnchors.keys + subagentThreadEpochs.keys)
                 .filter { key ->
                     val parts = key.split('\u0000')
                     parts.size >= 4 &&
@@ -445,7 +439,6 @@ internal class SprintWorkspaceController(
         if (doomedThreads.isNotEmpty()) {
             bumpSubagentThreadEpochs(doomedThreads)
             subagentThreads.keys.removeAll(doomedThreads)
-            subagentPagination.keys.removeAll(doomedThreads)
             subagentScrollAnchors.keys.removeAll(doomedThreads)
         }
         val doomedAnchorPrefKeys =
@@ -588,7 +581,6 @@ internal class SprintWorkspaceController(
         contextSummaries.clear()
         btwExchanges.clear()
         subagentThreads.clear()
-        subagentPagination.clear()
         subagentScrollAnchors.clear()
         bumpSubagentThreadEpochs(subagentThreadEpochs.keys.toList())
         toolExpanded.clear()
@@ -731,7 +723,7 @@ internal class SprintWorkspaceController(
             deniedPhysicalPrefs.edit { revokedPhysicalDenied.forEach(::remove) }
         }
         val revokedThreads =
-            (subagentThreads.keys + subagentPagination.keys + subagentScrollAnchors.keys + subagentThreadEpochs.keys).filter { key ->
+            (subagentThreads.keys + subagentScrollAnchors.keys + subagentThreadEpochs.keys).filter { key ->
                 val profileSegment = key.split('\u0000').getOrNull(1)
                 profileSegment == null || profileSegment !in allowed
             }
@@ -739,7 +731,6 @@ internal class SprintWorkspaceController(
             val revokedSet = revokedThreads.toSet()
             bumpSubagentThreadEpochs(revokedSet)
             subagentThreads.keys.removeAll(revokedSet)
-            subagentPagination.keys.removeAll(revokedSet)
             subagentScrollAnchors.keys.removeAll(revokedSet)
         }
         val revokedAnchorKeys =
@@ -881,7 +872,7 @@ internal class SprintWorkspaceController(
             deletedIds.forEach { sid -> remove(profileSessionKey(profile, sid)) }
         }
         val doomedThreads =
-            (subagentThreads.keys + subagentPagination.keys + subagentScrollAnchors.keys + subagentThreadEpochs.keys)
+            (subagentThreads.keys + subagentScrollAnchors.keys + subagentThreadEpochs.keys)
                 .filter { key ->
                     val parts = key.split('\u0000')
                     parts.size >= 4 && parts[1] == profile && (parts[2] in deletedIds || parts[3] in deletedIds)
@@ -889,7 +880,6 @@ internal class SprintWorkspaceController(
         if (doomedThreads.isNotEmpty()) {
             bumpSubagentThreadEpochs(doomedThreads)
             subagentThreads.keys.removeAll(doomedThreads)
-            subagentPagination.keys.removeAll(doomedThreads)
             subagentScrollAnchors.keys.removeAll(doomedThreads)
         }
         val doomedAnchorPrefKeys =
@@ -2422,7 +2412,6 @@ internal class SprintWorkspaceController(
                 profile = profile,
                 parentSessionKey = parentSessionKey,
                 subagent = subagent,
-                loadEarlier = false,
                 authGen = authGen,
                 onUnauthorized = onUnauthorized,
             )
@@ -2433,7 +2422,6 @@ internal class SprintWorkspaceController(
         profile: String,
         parentSessionKey: String,
         subagent: Part.Subagent,
-        loadEarlier: Boolean,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
     ) {
@@ -2441,119 +2429,53 @@ internal class SprintWorkspaceController(
         val childId = subagent.childSessionId?.takeIf { it.isNotBlank() } ?: return
         val cacheKey = subagentThreadCacheKey(accountKey, profile, parentSessionKey, childId)
         val prev = subagentThreads[cacheKey] ?: SubagentThreadUiState(open = true)
-        if (loadEarlier && (prev.loadingMore || !prev.hasMore || prev.denied)) return
-        if (!loadEarlier && (prev.loading || prev.denied)) return
+        if (prev.loading || prev.denied || isPhysicalSessionDenied(profile, childId)) return
         val epoch = captureProfileEpoch(profile)
         val threadEpoch = subagentThreadEpochs[cacheKey] ?: 0L
-        val initialPageState = subagentPagination[cacheKey] ?: SubagentPaginationState()
-        subagentThreads[cacheKey] =
-            if (loadEarlier) {
-                prev.copy(loadingMore = true, error = null)
+        fun current() = isAllowedFor(authGen, profile, epoch) &&
+            (subagentThreadEpochs[cacheKey] ?: 0L) == threadEpoch &&
+            subagentThreads[cacheKey]?.denied == false && !isPhysicalSessionDenied(profile, childId)
+
+        fun failure(outcome: SessionMessagesOutcome.Failure) {
+            if (!current()) return
+            val latest = subagentThreads[cacheKey] ?: return
+            if (outcome.httpCode == 403 || outcome.httpCode == 404) {
+                bumpSubagentThreadEpoch(cacheKey)
+                clearSubagentScrollAnchor(profile, parentSessionKey, childId)
+                val reason = outcome.message.ifBlank {
+                    if (outcome.httpCode == 403) "当前账号无权读取该子任务记录" else "该子任务记录已不可用"
+                }
+                subagentThreads[cacheKey] = latest.copy(
+                    messages = emptyList(), hasMore = false, loading = false, error = reason, denied = true,
+                )
             } else {
-                prev.copy(open = true, loading = true, error = null)
+                val error = if (latest.messages.isNullOrEmpty()) outcome.message.ifBlank { "暂时无法读取子任务记录" } else null
+                subagentThreads[cacheKey] = latest.copy(loading = false, hasMore = true, error = error)
             }
+        }
+        subagentThreads[cacheKey] = prev.copy(open = true, loading = true, error = null)
         scope.launch {
             try {
-                var offset = if (loadEarlier) initialPageState.rawLoadedCount else 0
-                val anchorId = initialPageState.oldestServerId
-                var attempts = 0
-                while (true) {
-                    when (val outcome = api.getSessionMessagesOutcome(childId, profile, limit = PAGE_SIZE, offset = offset)) {
-                        is SessionMessagesOutcome.Unauthorized -> {
-                            onUnauthorized(authGen)
-                            return@launch
+                readSubagentHistory(
+                    cached = prev.messages,
+                    current = ::current,
+                    fetch = { offset -> api.getSessionMessagesOutcome(childId, profile, limit = PAGE_SIZE, offset = offset) },
+                    publish = { rows, more ->
+                        subagentThreads[cacheKey]?.let { latest ->
+                            subagentThreads[cacheKey] = latest.copy(messages = rows, loading = more, hasMore = more)
                         }
-                        is SessionMessagesOutcome.Failure -> {
-                            if (!isAllowedFor(authGen, profile, epoch)) return@launch
-                            if ((subagentThreadEpochs[cacheKey] ?: 0L) != threadEpoch) return@launch
-                            val latest = subagentThreads[cacheKey] ?: return@launch
-                            if (outcome.httpCode in setOf(403, 404)) {
-                                bumpSubagentThreadEpoch(cacheKey)
-                                subagentPagination.remove(cacheKey)
-                                clearSubagentScrollAnchor(profile, parentSessionKey, childId)
-                                val deniedMsg =
-                                    outcome.message.ifBlank {
-                                        if (outcome.httpCode == 403) "当前账号无权读取该子任务记录" else "该子任务记录已不可用"
-                                    }
-                                subagentThreads[cacheKey] =
-                                    latest.copy(
-                                        messages = emptyList(),
-                                        hasMore = false,
-                                        loading = false,
-                                        loadingMore = false,
-                                        error = deniedMsg,
-                                        denied = true,
-                                    )
-                            } else {
-                                if (latest.denied) return@launch
-                                subagentThreads[cacheKey] =
-                                    latest.copy(
-                                        loading = false,
-                                        loadingMore = false,
-                                        error = outcome.message.ifBlank { "暂时无法读取子任务完整记录" },
-                                    )
-                            }
-                            return@launch
-                        }
-                        is SessionMessagesOutcome.Success -> {
-                            if (!isAllowedFor(authGen, profile, epoch)) return@launch
-                            if ((subagentThreadEpochs[cacheKey] ?: 0L) != threadEpoch) return@launch
-                            val latest = subagentThreads[cacheKey] ?: return@launch
-                            if (latest.denied) return@launch
-                            val rawSize = outcome.messages.size
-                            val visible = outcome.messages.filterNot { it.role == "hidden" }
-                            val pageOldestId = outcome.messages.mapNotNull { it.serverId }.minOrNull()
-                            val drifted = loadEarlier && rawSize > 0 && pageDriftedPastAnchor(pageOldestId, anchorId)
-                            val allHiddenWithMore = loadEarlier && visible.isEmpty() && rawSize > 0 && outcome.hasMore
-                            if ((drifted || allHiddenWithMore) && outcome.hasMore && attempts < 3) {
-                                offset += rawSize
-                                attempts++
-                                continue
-                            }
-                            val merged =
-                                if (drifted) {
-                                    latest.messages.orEmpty()
-                                } else {
-                                    mergeSubagentThreadMessages(latest.messages, outcome.messages, prepend = loadEarlier)
-                                }
-                            val nextRawCount =
-                                if (loadEarlier) {
-                                    offset + rawSize
-                                } else {
-                                    maxOf(initialPageState.rawLoadedCount, rawSize)
-                                }
-                            val nextOldest =
-                                listOfNotNull(
-                                    initialPageState.oldestServerId,
-                                    if (drifted) null else pageOldestId,
-                                    merged.mapNotNull { it.serverId }.minOrNull(),
-                                ).minOrNull()
-                            subagentPagination[cacheKey] = SubagentPaginationState(nextRawCount, nextOldest)
-                            subagentThreads[cacheKey] =
-                                latest.copy(
-                                    messages = merged,
-                                    loading = false,
-                                    loadingMore = false,
-                                    hasMore = if (drifted) true else outcome.hasMore,
-                                    error = null,
-                                    denied = false,
-                                )
-                            return@launch
-                        }
-                    }
-                }
+                    },
+                    failure = ::failure,
+                    unauthorized = { onUnauthorized(authGen) },
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch) && (subagentThreadEpochs[cacheKey] ?: 0L) == threadEpoch) {
-                    val latest = subagentThreads[cacheKey] ?: return@launch
-                    if (latest.denied) return@launch
-                    subagentThreads[cacheKey] =
-                        latest.copy(
-                            loading = false,
-                            loadingMore = false,
-                            error = error.message.orEmpty().ifBlank { "读取子任务完整记录失败" },
-                        )
+                failure(SessionMessagesOutcome.Failure(error.message.orEmpty(), retryable = true))
+            } finally {
+                if (current()) {
+                    val latest = subagentThreads[cacheKey]
+                    if (latest?.loading == true) subagentThreads[cacheKey] = latest.copy(loading = false, hasMore = true)
                 }
             }
         }

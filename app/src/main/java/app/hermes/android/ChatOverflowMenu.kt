@@ -2,14 +2,8 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -20,9 +14,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 internal enum class ChatEdit { Rename, Delete }
@@ -63,13 +54,7 @@ internal fun ChatOverflowMenu(
             contentDescription = "更多会话操作",
             onClick = { expanded = !expanded },
         )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.widthIn(min = 196.dp, max = 272.dp),
-        ) {
+        ContextActionMenu(expanded, { expanded = false }) {
             for (action in focused) {
                 val label =
                     when (action.id) {
@@ -79,37 +64,37 @@ internal fun ChatOverflowMenu(
                         ConversationActionId.Branches -> "相关分支"
                         else -> action.label
                     }
-                ChatMenuItem(label, action.iconRes) {
+                ContextActionItem(label, action.iconRes) {
                     expanded = false
                     action.onClick()
                 }
             }
             if (policy.canRename) {
-                ChatMenuItem("重命名", R.drawable.ic_edit) {
+                ContextActionItem("重命名", R.drawable.ic_edit) {
                     expanded = false
                     request(ChatEdit.Rename)
                 }
             }
             if (focused.isNotEmpty() || policy.canRename) HorizontalDivider()
             if (item != null && policy.canPin && !archived) {
-                ChatMenuItem(if (pinned) "取消置顶" else "置顶会话", R.drawable.ic_pin) {
+                ContextActionItem(if (pinned) "取消置顶" else "置顶会话", R.drawable.ic_pin) {
                     expanded = false
                     mutations.onCloudPin?.invoke(item, !pinned)
                 }
             }
             if (item != null && policy.canArchive) {
-                ChatMenuItem(if (archived) "恢复会话" else "归档会话", R.drawable.ic_archive) {
+                ContextActionItem(if (archived) "恢复会话" else "归档会话", R.drawable.ic_archive) {
                     expanded = false
                     mutations.onCloudArchive?.invoke(item, !archived)
                 }
             }
-            ChatMenuItem("会话工具", R.drawable.ic_settings) {
+            ContextActionItem("会话工具", R.drawable.ic_settings) {
                 expanded = false
                 showTools = true
             }
             if (policy.canDelete) {
                 HorizontalDivider()
-                ChatMenuItem("删除会话", R.drawable.ic_delete, destructive = true) {
+                ContextActionItem("删除会话", R.drawable.ic_delete, destructive = true) {
                     expanded = false
                     request(ChatEdit.Delete)
                 }
@@ -191,20 +176,5 @@ internal fun SessionEditDialog(
                 if (deleting) Text("删除", color = MaterialTheme.colorScheme.error) else Text("保存")
             }
         },
-    )
-}
-
-@Composable
-internal fun ChatMenuItem(
-    label: String,
-    icon: Int,
-    destructive: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-    DropdownMenuItem(
-        text = { Text(label, color = color) },
-        leadingIcon = { Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(19.dp), tint = color) },
-        onClick = onClick,
     )
 }

@@ -217,12 +217,12 @@ internal fun MessageSearchScreen(
         for (item in artifacts.mapNotNull(::sanitizeLibraryArtifactForDisplay)) {
             if (item.profile !in roster || actions.denied(item.profile, item.sessionId)) continue
             if (item.title.contains(term, true) || item.subtitle.contains(term, true)) {
-                add("产出物", item.id, item.title, "${item.profile} · ${item.sessionTitle}") { actions.attachment(item) }
+                add("产物", item.id, item.title, "${item.profile} · ${item.sessionTitle}") { actions.attachment(item) }
             }
         }
         for ((profile, job) in jobs) {
             if (job.name.contains(term, true)) {
-                add("定时安排", "$profile:${job.id}", job.name, profile) { actions.scheduled(profile, job.id) }
+                add("定时任务", "$profile:${job.id}", job.name, profile) { actions.scheduled(profile, job.id) }
             }
         }
     }
@@ -269,7 +269,7 @@ internal fun MessageSearchScreen(
                     }
                 }
             }
-            for (label in listOf("会话", "消息", "Bot", "群聊", "产出物", "定时安排")) {
+            for (label in listOf("会话", "消息", "Bot", "群聊", "产物", "定时任务")) {
                 val hits = sections[label].orEmpty()
                 if (hits.isEmpty() || category != null && label != category) continue
                 if (category == null) {

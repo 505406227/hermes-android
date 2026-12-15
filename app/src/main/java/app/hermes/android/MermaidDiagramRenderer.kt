@@ -1618,14 +1618,19 @@ internal fun MermaidDiagramCanvas(
     }
 }
 
-private fun DrawScope.drawMermaidFlowchart(
+internal fun DrawScope.drawMermaidFlowchart(
     diagram: MermaidDiagram.Flowchart,
     layout: MermaidFlowLayout,
     palette: MermaidPalette,
     textMeasurer: TextMeasurer,
+    compact: Boolean = false,
 ) {
     val dpScale = density
-    val labelStyle = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+    val labelStyle = if (compact) {
+        TextStyle(fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+    } else {
+        TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+    }
     val edgeLabelStyle = TextStyle(fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium)
     val subgraphTitleStyle = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
 
@@ -1803,7 +1808,7 @@ private fun DrawScope.drawMermaidFlowchart(
             textMeasurer.measure(
                 text = node.label,
                 style = labelStyle.copy(color = textColor, textAlign = TextAlign.Center),
-                maxLines = 3,
+                maxLines = if (compact) 1 else 3,
                 overflow = TextOverflow.Ellipsis,
                 constraints = Constraints(maxWidth = maxTextW.roundToInt()),
             )
@@ -1814,7 +1819,7 @@ private fun DrawScope.drawMermaidFlowchart(
     }
 }
 
-private fun DrawScope.drawMermaidSequence(
+internal fun DrawScope.drawMermaidSequence(
     diagram: MermaidDiagram.Sequence,
     layout: MermaidSequenceLayout,
     palette: MermaidPalette,

@@ -1449,7 +1449,7 @@ private fun SessionSidebar(
                                 SidebarWorkspaceNavItem(
                                     key = "sidebar:nav:library",
                                     icon = AppIconName.Library,
-                                    label = "产出物总库",
+                                    label = "产物总库",
                                     count = 0,
                                     showDot = false,
                                     onClick = onOpenLibrary,

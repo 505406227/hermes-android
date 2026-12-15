@@ -91,7 +91,7 @@ internal const val KEY_CURRENT = "mo_current_sid"
 /** 尚未取得原生会话号的发送按独立槽位落盘，进程重开可恢复原文和附件。 */
 internal const val KEY_DRAFT = "mo_draft_v1"
 
-/** 插话气泡的小字标记（Part.Note 只作 UI 标记，不进 plainText） */
+/** 插话气泡的无障碍与样式标记（Part.Note 只作 UI 标记，不进 plainText） */
 internal const val INTERJECT_LABEL = "插话"
 private const val STOPPED_LABEL = "已停止"
 private const val INTERRUPTED_LABEL = "已中断"
@@ -5977,6 +5977,15 @@ internal fun Root(
         state.current.takeIf { it.hostedRoomKey == null && groups.roomForDraft(it.composerSlot) == null }
             ?.botProfile?.takeIf { it in verifiedRoutes } ?: nextRoute()
 
+    val homeMotion = rememberTabPosition(
+        when (workspace) {
+            is HermesWorkspace.Library, is HermesWorkspace.Schedule -> HomeTab.Workbench
+            is HermesWorkspace.Settings -> HomeTab.Settings
+            else -> HomeTab.Messages
+        }.ordinal,
+    )
+    val workbenchMotion = rememberTabPosition(if (workspace is HermesWorkspace.Schedule) 1 else 0)
+
     fun navigateTab(tab: HomeTab) {
         workspace =
             when (tab) {
@@ -6065,7 +6074,7 @@ internal fun Root(
     }
 
     if (hiddenResult != null) {
-        val label = if (hiddenResult.kind == ResultKind.Group) "群聊" else "定时安排"
+        val label = if (hiddenResult.kind == ResultKind.Group) "群聊" else "定时任务"
         StandardModeRequest(
             "这条通知来自$label，当前私聊草稿会保留。",
             onCancel = { requestedResult = null },
@@ -6527,6 +6536,7 @@ internal fun Root(
                         sidebarMutations,
                         conversations,
                         home,
+                        navigationPosition = homeMotion,
                         covered = workspace != null,
                         catalog = catalog,
                         gateway = api.nativeGateway,
@@ -7189,30 +7199,18 @@ internal fun Root(
                                             roster = splitSubagentRoster,
                                             worktrees = splitWorktrees,
                                             controller = sprint,
-                                            load = { part, more ->
+                                            load = { part ->
                                                 if (stillCurrent() && part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true) {
-                                                    sprint.loadSubagentThread(profile, parent, part, more, uiAuth, ::handle401)
+                                                    sprint.loadSubagentThread(profile, parent, part, uiAuth, ::handle401)
                                                 }
                                             },
-                                            earlier = if (!session.noMore && session.historySessionId != null &&
-                                                !session.showingPreview && session.forkPreview.isEmpty()
-                                            ) {
-                                                {
-                                                    if (stillCurrent()) {
-                                                        scope.launch {
-                                                            loadEarlierMessages(session) { sid, offset ->
-                                                                if (stillCurrent()) {
-                                                                    historyLoader.loadHistoryPage(profileSessionKey(profile, sid), offset)
-                                                                        .takeIf { stillCurrent() }
-                                                                } else {
-                                                                    null
-                                                                }
-                                                            }
-                                                        }
-                                                    }
+                                            page = { sid, offset ->
+                                                if (stillCurrent()) {
+                                                    historyLoader.loadHistoryPage(profileSessionKey(profile, sid), offset)
+                                                        .takeIf { stillCurrent() }
+                                                } else {
+                                                    null
                                                 }
-                                            } else {
-                                                null
                                             },
                                         )
                                     }
@@ -7240,19 +7238,21 @@ internal fun Root(
                                             authorizedBots = authorizedBotPairs,
                                             onLoadMultiBotJobs =
                                                 if (authorizedBotPairs.size >= 2) {
-                                                    {
+                                                    { force, publish ->
                                                         try {
                                                             val res =
                                                                 loadMultiBotCronOverview(
                                                                     origin = api.origin,
                                                                     client = api.authenticatedHttpClient,
-                                                                    authorizedBots = authorizedBotPairs,
+                                                                    authorizedBots = authorizedBotPairs.filterNot { it.first == splitCronProfile },
+                                                                    cacheForProfile = workspaces::forProfile,
+                                                                    force = force,
+                                                                    onAvailable = publish,
                                                                 )
                                                             Result.success(res)
                                                         } catch (cancelled: CancellationException) {
                                                             throw cancelled
                                                         } catch (error: ApiException) {
-                                                            if (error.httpCode == 401) handle401(uiAuth)
                                                             Result.failure(error)
                                                         } catch (error: Exception) {
                                                             Result.failure(error)
@@ -7733,7 +7733,7 @@ internal fun Root(
                                                                             if (state.current === session &&
                                                                                 accountLibrary.keepGroup(room, event, file)
                                                                             ) {
-                                                                                state.hint = "已保留到产出物"
+                                                                                state.hint = "已保留到产物"
                                                                             } else {
                                                                                 state.hint = "暂时无法保留，请回到原消息重试"
                                                                             }
@@ -8533,9 +8533,12 @@ internal fun Root(
                             HomeTab.Workbench,
                             ::navigateTab,
                             reads = reads,
+                            navigationPosition = homeMotion,
+                            position = { workbenchMotion.value },
                             header = {
                                 WorkbenchHeader(
                                     artifacts = library,
+                                    position = { workbenchMotion.value },
                                     choose = { artifacts ->
                                         val owner = when (screen) {
                                             is HermesWorkspace.Schedule -> screen.sourceProfile
@@ -8620,7 +8623,7 @@ internal fun Root(
                             onUsageMode = { changeMode(it) },
                             bottom =
                                 if (!minimal && navigation.page == HomePage.Messages) {
-                                    { HomeNavigationBar(HomeTab.Settings, ::navigateTab, reads) }
+                                    { HomeNavigationBar(HomeTab.Settings, ::navigateTab, reads, homeMotion) }
                                 } else {
                                     null
                                 },
@@ -8830,7 +8833,7 @@ internal fun Root(
                         key(page.sourceProfile) {
                             val profile = page.sourceProfile ?: workbenchOwner().takeIf { rootTab }
                             if (profile == null) {
-                                ProfileSettingsLayout("定时安排", onBack = { workspace = null }) {
+                                ProfileSettingsLayout("定时任务", onBack = { workspace = null }) {
                                     SettingsNoticeCard(text = "请先选择可访问的 Bot，再打开定时任务。", tone = HermesBadgeTone.Neutral)
                                 }
                             } else {
@@ -8879,19 +8882,21 @@ internal fun Root(
                                     authorizedBots = authorizedBots,
                                     onLoadMultiBotJobs =
                                         if (authorizedBots.size >= 2) {
-                                            {
+                                            { force, publish ->
                                                 try {
                                                     val overview =
                                                         loadMultiBotCronOverview(
                                                             origin = api.origin,
                                                             client = api.authenticatedHttpClient,
-                                                            authorizedBots = authorizedBots,
+                                                            authorizedBots = authorizedBots.filterNot { it.first == profile },
+                                                            cacheForProfile = workspaces::forProfile,
+                                                            force = force,
+                                                            onAvailable = publish,
                                                         )
                                                     Result.success(overview)
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (error: ApiException) {
-                                                    if (error.httpCode == 401) handle401(pageAuth)
                                                     Result.failure(error)
                                                 } catch (error: Exception) {
                                                     Result.failure(error)

@@ -29,6 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +84,15 @@ private fun ScheduledTask.badgeTone(): HermesBadgeTone =
         else -> HermesBadgeTone.Success
     }
 
+@Composable
+internal fun ScheduledBotHeading(label: String) {
+    Text(
+        label, Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 5.dp).semantics { heading() },
+        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ScheduledTaskList(
@@ -89,7 +100,6 @@ internal fun ScheduledTaskList(
     loaded: Boolean,
     onOpen: (ScheduledTask, String?) -> Unit,
     modifier: Modifier = Modifier,
-    avatars: Map<String, Bitmap> = emptyMap(),
 ) {
     val scheme = MaterialTheme.colorScheme
     LazyColumn(
@@ -117,63 +127,50 @@ internal fun ScheduledTaskList(
                 }
             }
         }
-        itemsIndexed(rows, key = { _, row -> row.compositeKey }) { index, row ->
-            val job = row.task
-            val ownerProfile = row.ownerProfile?.takeIf(String::isNotBlank)
-            val ownerLabel = row.ownerLabel?.takeIf(String::isNotBlank) ?: ownerProfile
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .hermesSegmentedCard(index = index, count = rows.size)
-                    .clickable { onOpen(job, ownerProfile) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (ownerProfile != null) {
+        for ((ownerProfile, group) in rows.groupBy { it.ownerProfile }) {
+            if (ownerProfile != null) item(key = "bot:$ownerProfile") {
+                ScheduledBotHeading(group.first().ownerLabel?.takeIf(String::isNotBlank) ?: ownerProfile)
+            }
+            itemsIndexed(group, key = { _, row -> row.compositeKey }) { index, row ->
+                val job = row.task
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesSegmentedCard(index = index, count = group.size)
+                        .clickable { onOpen(job, ownerProfile) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        BotAvatar(botKey = ownerProfile, bitmap = avatars[ownerProfile], size = 18.dp)
                         Text(
-                            text = ownerLabel.orEmpty(),
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
+                            text = job.name,
+                            modifier = Modifier.weight(1f),
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        HermesTonalBadge(
+                            text = job.stateLabel,
+                            tone = job.badgeTone(),
+                            tabular = false,
+                        )
                     }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
                     Text(
-                        text = job.name,
-                        modifier = Modifier.weight(1f),
-                        color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMediumEmphasized,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    HermesTonalBadge(
-                        text = job.stateLabel,
-                        tone = job.badgeTone(),
-                        tabular = false,
-                    )
-                }
-                Text(
-                    text = job.schedule.label(),
-                    color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (job.scheduleEnabled && job.next.isNotBlank()) {
-                    Text(
-                        text = "下次 ${taskTimestamp(job.next)}",
+                        text = job.schedule.label(),
                         color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
+                    if (job.scheduleEnabled && job.next.isNotBlank()) {
+                        Text(
+                            text = "下次 ${taskTimestamp(job.next)}",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                        )
+                    }
                 }
             }
         }

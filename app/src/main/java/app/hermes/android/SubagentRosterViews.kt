@@ -78,7 +78,6 @@ internal data class SubagentThreadUiState(
     val open: Boolean = false,
     val messages: List<SessionMessage>? = null,
     val loading: Boolean = false,
-    val loadingMore: Boolean = false,
     val hasMore: Boolean = false,
     val error: String? = null,
     val denied: Boolean = false,
@@ -236,7 +235,7 @@ internal fun resolveSubagentThreadTargetPart(
 }
 
 internal fun shouldTriggerSubagentThreadLoad(existing: SubagentThreadUiState?): Boolean =
-    existing == null || (existing.messages == null && !existing.loading)
+    existing == null || (!existing.denied && !existing.loading && (existing.messages == null || existing.hasMore))
 
 /**
  * Strictly read-only v1.0.0 teammate wait status card (`bot_delivery.list`).
@@ -456,8 +455,6 @@ private fun stableFnv1a64(text: String): Long {
     return hash
 }
 
-internal const val SUBAGENT_LOAD_EARLIER_ITEM_KEY = "load-earlier"
-
 internal data class SubagentScrollAnchor(
     val key: String,
     val offset: Int,
@@ -466,25 +463,23 @@ internal data class SubagentScrollAnchor(
 internal fun resolveSubagentListIndex(
     messageKeys: List<String>,
     anchorKey: String?,
-    hasLoadEarlierHeader: Boolean,
 ): Int? {
     if (anchorKey.isNullOrBlank()) return null
     val messageIndex = messageKeys.indexOf(anchorKey)
     if (messageIndex < 0) return null
-    return messageIndex + if (hasLoadEarlierHeader) 1 else 0
+    return messageIndex
 }
 
 internal fun resolveVisibleSubagentAnchor(
     messageKeys: List<String>,
     firstVisibleItemIndex: Int,
     firstVisibleItemScrollOffset: Int,
-    hasLoadEarlierHeader: Boolean,
     visibleItemKeysAndOffsets: List<Pair<Any, Int>> = emptyList(),
 ): SubagentScrollAnchor? {
     if (visibleItemKeysAndOffsets.isNotEmpty()) {
         val firstMessage =
             visibleItemKeysAndOffsets.firstOrNull { (key, _) ->
-                key is String && key != SUBAGENT_LOAD_EARLIER_ITEM_KEY
+                key is String && key in messageKeys
             }
         if (firstMessage != null) {
             val key = firstMessage.first as String
@@ -492,25 +487,21 @@ internal fun resolveVisibleSubagentAnchor(
             return SubagentScrollAnchor(key = key, offset = scrollOffset)
         }
     }
-    val headerCount = if (hasLoadEarlierHeader) 1 else 0
-    val messageIndex = (firstVisibleItemIndex - headerCount).coerceAtLeast(0)
-    val key = messageKeys.getOrNull(messageIndex) ?: return null
-    val offset = if (firstVisibleItemIndex < headerCount) 0 else firstVisibleItemScrollOffset.coerceAtLeast(0)
-    return SubagentScrollAnchor(key = key, offset = offset)
+    val key = messageKeys.getOrNull(firstVisibleItemIndex) ?: return null
+    return SubagentScrollAnchor(key, firstVisibleItemScrollOffset.coerceAtLeast(0))
 }
 
 internal fun computePrependedAnchorIndex(
     previousKeys: List<String>,
     newKeys: List<String>,
     anchorKey: String?,
-    hasLoadEarlierHeader: Boolean,
 ): Int? {
     if (previousKeys.isEmpty() || newKeys.size <= previousKeys.size) return null
     val previousHead = previousKeys.first()
     val shiftedHead = newKeys.indexOf(previousHead)
     if (shiftedHead <= 0) return null
     val targetKey = anchorKey?.takeIf { it in newKeys } ?: previousHead
-    return resolveSubagentListIndex(newKeys, targetKey, hasLoadEarlierHeader)
+    return resolveSubagentListIndex(newKeys, targetKey)
 }
 
 internal enum class SubagentInitialAnchorOutcome {
@@ -532,7 +523,6 @@ internal data class SubagentInitialAnchorDecision(
 internal fun resolveSubagentInitialAnchorDecision(
     initialAnchorKey: String?,
     messageKeys: List<String>,
-    hasLoadEarlierHeader: Boolean,
     hasMore: Boolean,
     alreadyRestored: Boolean,
     userInitiatedScroll: Boolean,
@@ -553,7 +543,7 @@ internal fun resolveSubagentInitialAnchorDecision(
             allowAnchorWriteBack = false,
         )
     }
-    val targetIndex = resolveSubagentListIndex(messageKeys, initialAnchorKey, hasLoadEarlierHeader)
+    val targetIndex = resolveSubagentListIndex(messageKeys, initialAnchorKey)
     if (targetIndex != null) {
         return SubagentInitialAnchorDecision(
             outcome = SubagentInitialAnchorOutcome.RestoredToTarget,
@@ -598,7 +588,6 @@ internal data class SubagentFullscreenDisplayState(
     val statusDetail: String,
     val showMessages: Boolean,
     val showRefreshAction: Boolean,
-    val showLoadEarlier: Boolean,
 )
 
 internal fun resolveSubagentFullscreenDisplayState(
@@ -606,9 +595,7 @@ internal fun resolveSubagentFullscreenDisplayState(
     error: String?,
     denied: Boolean,
     running: Boolean,
-    hasMore: Boolean,
     hasRefreshHandler: Boolean,
-    hasLoadEarlierHandler: Boolean,
 ): SubagentFullscreenDisplayState {
     val cleanError = error?.trim()?.takeIf { it.isNotEmpty() }
     if (denied) {
@@ -618,7 +605,6 @@ internal fun resolveSubagentFullscreenDisplayState(
             statusDetail = cleanError ?: "该子任务记录已失效或当前账号无访问权限，原有内容已清除。",
             showMessages = false,
             showRefreshAction = false,
-            showLoadEarlier = false,
         )
     }
     if (messageCount <= 0 && cleanError != null) {
@@ -628,7 +614,6 @@ internal fun resolveSubagentFullscreenDisplayState(
             statusDetail = cleanError,
             showMessages = false,
             showRefreshAction = hasRefreshHandler,
-            showLoadEarlier = false,
         )
     }
     return SubagentFullscreenDisplayState(
@@ -637,7 +622,6 @@ internal fun resolveSubagentFullscreenDisplayState(
         statusDetail = cleanError.orEmpty(),
         showMessages = true,
         showRefreshAction = running && hasRefreshHandler,
-        showLoadEarlier = hasMore && hasLoadEarlierHandler,
     )
 }
 
@@ -652,9 +636,7 @@ internal fun SubagentThreadReader(
     messages: List<SessionMessage>,
     running: Boolean,
     hasMore: Boolean,
-    loadingMore: Boolean,
     onRefresh: (() -> Unit)?,
-    onLoadEarlier: (() -> Unit)?,
     onDismiss: () -> Unit,
     initialAnchorKey: String? = null,
     initialAnchorOffset: Int = 0,
@@ -670,12 +652,9 @@ internal fun SubagentThreadReader(
             error = error,
             denied = denied,
             running = running,
-            hasMore = hasMore,
             hasRefreshHandler = onRefresh != null,
-            hasLoadEarlierHandler = onLoadEarlier != null,
         )
     val visibleMessages = if (displayState.showMessages) messages else emptyList()
-    val showLoadEarlier = displayState.showLoadEarlier
     val listState = rememberLazyListState()
     val keyedMessages =
         remember(visibleMessages) {
@@ -684,7 +663,6 @@ internal fun SubagentThreadReader(
         }
     val messageKeys = remember(keyedMessages) { keyedMessages.map { it.first } }
     val currentKeys by rememberUpdatedState(messageKeys)
-    val currentHasHeader by rememberUpdatedState(showLoadEarlier)
     val currentOnAnchorChanged by rememberUpdatedState(onAnchorChanged)
     var restoredInitialAnchor by remember { mutableStateOf(false) }
     var userInitiatedScroll by remember { mutableStateOf(false) }
@@ -707,13 +685,12 @@ internal fun SubagentThreadReader(
             }
     }
 
-    LaunchedEffect(messageKeys, showLoadEarlier, hasMore) {
+    LaunchedEffect(messageKeys, hasMore) {
         if (!restoredInitialAnchor) {
             val decision =
                 resolveSubagentInitialAnchorDecision(
                     initialAnchorKey = initialAnchorKey,
                     messageKeys = messageKeys,
-                    hasLoadEarlierHeader = showLoadEarlier,
                     hasMore = hasMore,
                     alreadyRestored = restoredInitialAnchor,
                     userInitiatedScroll = userInitiatedScroll,
@@ -746,7 +723,6 @@ internal fun SubagentThreadReader(
                 previousKeys = previous,
                 newKeys = messageKeys,
                 anchorKey = lastObservedAnchor?.key,
-                hasLoadEarlierHeader = showLoadEarlier,
             )
         if (prependedIndex != null) {
             val safeOffset = (lastObservedAnchor?.offset ?: 0).coerceAtLeast(0)
@@ -776,7 +752,6 @@ internal fun SubagentThreadReader(
                     messageKeys = currentKeys,
                     firstVisibleItemIndex = listState.firstVisibleItemIndex,
                     firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-                    hasLoadEarlierHeader = currentHasHeader,
                     visibleItemKeysAndOffsets = visible,
                 )
             }
@@ -803,7 +778,6 @@ internal fun SubagentThreadReader(
                         messageKeys = currentKeys,
                         firstVisibleItemIndex = listState.firstVisibleItemIndex,
                         firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-                        hasLoadEarlierHeader = currentHasHeader,
                         visibleItemKeysAndOffsets = visible,
                     ) ?: lastObservedAnchor
                 if (latest != null) {
@@ -837,7 +811,7 @@ internal fun SubagentThreadReader(
                         SubagentFullscreenBodyMode.Denied -> "访问受限或已失效"
                         SubagentFullscreenBodyMode.UnavailableError -> "当前不可用"
                         SubagentFullscreenBodyMode.Messages -> when {
-                        loading -> "读取中…"
+                        loading && visibleMessages.isEmpty() -> "读取中…"
                         visibleMessages.isEmpty() -> status.label
                         else -> "${status.label} · ${visibleMessages.size} 条记录"
                     }
@@ -919,17 +893,6 @@ internal fun SubagentThreadReader(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (showLoadEarlier && onLoadEarlier != null) {
-                    item(key = SUBAGENT_LOAD_EARLIER_ITEM_KEY) {
-                        HermesButton(
-                            text = if (loadingMore) "加载中" else "加载更早",
-                            style = HermesButtonStyle.Text,
-                            enabled = !loadingMore,
-                            onClick = onLoadEarlier,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
                 items(keyedMessages, key = { it.first }) { (_, message) ->
                     Box(
                         modifier =

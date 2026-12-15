@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -229,6 +230,7 @@ internal fun ChatScreen(
     val liveNotice = live?.native?.delegationNoticeMessage(live.startedAt)
     val watchStatus = session.subagentWatchStatus
     val confirmedTargets = session.confirmedSubagentTargets
+    var pullingHistory by remember(session) { mutableStateOf(false) }
     var earlierReplyUnavailable by remember(session) { mutableStateOf(false) }
     val showUnanchored = session.noMore || session.historyError != null || earlierReplyUnavailable
     val waitingForSubagentHistory =
@@ -972,12 +974,19 @@ internal fun ChatScreen(
                 onJumpToBottom = if (showJump) ::jumpToBottom else null,
             ) {
                 PullToRefreshBox(
-                    isRefreshing = session.loadingMore || session.historyRetrying,
+                    isRefreshing = pullingHistory || session.historyRetrying,
                     onRefresh = {
                         if (historyError != null || forkPreview.isNotEmpty() || (session.showingPreview && !session.awaitingEarlierReply)) {
                             onRetryHistory()
                         } else if (!session.loadingMore && !session.noMore) {
-                            loadScope.launch { loadMore() }
+                            loadScope.launch {
+                                pullingHistory = true
+                                try {
+                                    loadMore()
+                                } finally {
+                                    pullingHistory = false
+                                }
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -999,13 +1008,6 @@ internal fun ChatScreen(
                         ) {
                             if (historyError != null) {
                                 HistoryErrorBlock(historyError, session.historyRetrying, onRetryHistory)
-                                Spacer(Modifier.height(16.dp))
-                            } else if (earlierReplyUnavailable) {
-                                HistoryErrorBlock("较早的回答暂时无法加载", session.loadingMore) {
-                                    loadScope.launch {
-                                        if (loadMore() && following.value) openingReply = true
-                                    }
-                                }
                                 Spacer(Modifier.height(16.dp))
                             }
                             // When a reply is followed by background notices, measure its subagent row inside the same reading anchor.
@@ -1638,7 +1640,11 @@ private fun MinimalMessageContainer(
             return
         }
         val interject = m.interjectionLabel
-        val bubbleShape = RoundedCornerShape(16.dp)
+        val bubbleShape = if (interject == INTERJECT_LABEL) {
+            RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
+        } else {
+            RoundedCornerShape(16.dp)
+        }
         val hasVisualAttachments = attachments.isNotEmpty()
         val copyText = (m.structuredSearchText ?: body).trim()
         val editCallback = onEditResendRequest?.takeIf { sent == null && copyText.isNotBlank() }
@@ -1646,6 +1652,7 @@ private fun MinimalMessageContainer(
             Column(
                 Modifier
                     .widthIn(max = 300.dp)
+                    .then(if (interject == INTERJECT_LABEL) Modifier.semantics { stateDescription = INTERJECT_LABEL } else Modifier)
                     .clip(bubbleShape)
                     .background(scheme.primaryContainer)
                     .padding(
@@ -1667,16 +1674,11 @@ private fun MinimalMessageContainer(
                         Text(body, color = scheme.onPrimaryContainer, style = typography.bodyLarge)
                     }
                 }
+                if (interject != null && interject != INTERJECT_LABEL) {
+                    Text(interject, style = typography.labelMedium, color = scheme.error)
+                }
             }
             OwnMessageActions(copyText, editCallback)
-            if (interject != null) {
-                Spacer(Modifier.height(4.dp))
-                HermesTonalBadge(
-                    text = interject,
-                    tone = if (interject == INTERJECT_LABEL) HermesBadgeTone.Primary else HermesBadgeTone.Warning,
-                    tabular = false,
-                )
-            }
         }
         return
     }

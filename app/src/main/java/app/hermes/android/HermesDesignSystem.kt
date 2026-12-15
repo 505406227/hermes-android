@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -370,34 +369,7 @@ internal fun HermesSegmentedControl(
     enabled: Boolean = true,
     large: Boolean = false,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier.background(scheme.surfaceContainerHigh.copy(.82f), CircleShape).padding(3.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        options.forEachIndexed { index, label ->
-            val checked = index == selectedIndex
-            Box(
-                Modifier.weight(1f)
-                    .then(if (checked) Modifier.glassSurface(CircleShape, 3.dp) else Modifier)
-                    .clip(CircleShape)
-                    .selectable(selected = checked, enabled = enabled, role = Role.Tab,
-                        onClick = { if (!checked) onSelect(index) })
-                    .heightIn(min = if (large) 52.dp else HandTarget).padding(horizontal = 6.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    color = (if (checked) scheme.primary else scheme.onSurfaceVariant).copy(alpha = if (enabled) 1f else .5f),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
+    SlidingChoices(options, selectedIndex, onSelect, modifier, enabled, large)
 }
 
 @Composable

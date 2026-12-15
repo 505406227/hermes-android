@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -132,8 +130,8 @@ internal fun ThemeTransferMenu(
         IconButton(onClick = { expanded = true }, enabled = !busy && importing == null && exporting == null) {
             AppIcon(AppIconName.More, contentDescription = "管理主题包")
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text("导入主题包") }, onClick = {
+        ContextActionMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            ContextActionItem("导入主题包", R.drawable.ic_download, onClick = {
                 expanded = false
                 importing = current
                 try {
@@ -143,7 +141,7 @@ internal fun ThemeTransferMenu(
                     notice = "无法打开文件选择器"
                 }
             })
-            DropdownMenuItem(text = { Text("导出主题包") }, onClick = {
+            ContextActionItem("导出主题包", R.drawable.ic_share, onClick = {
                 expanded = false
                 askExport = true
             })

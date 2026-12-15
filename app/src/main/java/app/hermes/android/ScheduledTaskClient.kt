@@ -1005,6 +1005,9 @@ internal suspend fun loadMultiBotCronOverview(
     origin: HttpUrl,
     client: OkHttpClient,
     authorizedBots: List<Pair<String, String>>,
+    cacheForProfile: ((String) -> WorkspaceReadCache)? = null,
+    force: Boolean = false,
+    onAvailable: (String, List<MultiBotCronJobItem>) -> Unit = { _, _ -> },
 ): MultiBotCronOverviewResult {
     val validBots =
         authorizedBots
@@ -1023,7 +1026,7 @@ internal suspend fun loadMultiBotCronOverview(
                     async {
                         val scoped = ScheduledTaskClient(origin, client, profile)
                         try {
-                            val tasks = scoped.list()
+                            val tasks = scoped.jobs(cacheForProfile?.invoke(profile), force)
                             val owned =
                                 tasks.map { task ->
                                     if (task.profile != profile) {
@@ -1035,6 +1038,7 @@ internal suspend fun loadMultiBotCronOverview(
                                         task = task,
                                     )
                                 }
+                            onAvailable(profile, owned)
                             Triple(profile, owned, null as String?)
                         } catch (cancelled: CancellationException) {
                             throw cancelled

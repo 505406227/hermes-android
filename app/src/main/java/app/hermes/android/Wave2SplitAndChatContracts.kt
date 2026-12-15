@@ -13,9 +13,9 @@ internal enum class SplitSecondaryPane(
 ) {
     KANBAN("看板"),
     SUBAGENT("子代理"),
-    CRON("定时"),
+    CRON("定时任务"),
     ROUTINES_INBOX("收件箱"),
-    LIBRARY("产出物"),
+    LIBRARY("产物"),
     ANALYTICS("统计"),
 }
 

@@ -76,6 +76,10 @@ private fun sanitizeLibraryTextPayload(raw: String): String {
     return sanitizeFreeTextHostPaths(publicText).take(MAX_LIBRARY_PAYLOAD_CHARS)
 }
 
+// A namespace is an identifier. Sanitizing it as an external link makes AndroidSVG ignore the drawing.
+private val librarySvgRoot = Regex("""<svg\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val hiddenNamespace = Regex("""(\sxmlns(?::xlink)?\s*=\s*)(["'])\[链接已隐藏]\2""")
+
 internal fun sanitizeLibrarySvgPayload(raw: String): String {
     var cleaned = raw.trim()
     if (cleaned.isEmpty()) return ""
@@ -85,7 +89,12 @@ internal fun sanitizeLibrarySvgPayload(raw: String): String {
     cleaned = svgCssImportPattern.replace(cleaned, "")
     cleaned = forbiddenApiFileUrlPattern.replace(cleaned, "[路径已隐藏]")
     cleaned = sanitizeLibraryTextPayload(cleaned)
-    return cleaned.take(MAX_LIBRARY_PAYLOAD_CHARS)
+    return librarySvgRoot.replace(cleaned) { root ->
+        hiddenNamespace.replace(root.value) { match ->
+            val uri = if (":xlink" in match.groupValues[1]) "http://www.w3.org/1999/xlink" else "http://www.w3.org/2000/svg"
+            match.groupValues[1] + "\"" + uri + "\""
+        }
+    }.take(MAX_LIBRARY_PAYLOAD_CHARS)
 }
 
 internal fun assistantTableToCsv(table: AssistantTable): String {

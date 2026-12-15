@@ -1,0 +1,48 @@
+# Hermes Android
+
+## 安装和更新
+
+从[发布页](https://github.com/505406227/hermes-android/releases/latest)下载 APK。Android 8.0 及以上可安装。
+
+更新时保留原应用。卸载会清除草稿、头像和设置。
+
+## 核对安装包
+
+每个版本都附带 `SHA256SUMS.txt`。下载 APK 后，对照文件中的摘要。
+
+- Windows PowerShell 用 `Get-FileHash .\Hermes-Android-1.0.4-31.apk`。
+- Linux 用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
+
+公开版应用 ID 为 `app.hermes.android`。签名证书的 SHA-256 指纹如下，可用 Android SDK 的 `apksigner verify --print-certs` 检查。证书指纹用于识别签名，APK 文件摘要随版本变化。
+
+```text
+7c84b412aabafe29b9adc2e5f26ffbd8365b68ae062ae66a98a8cde019c57d80
+```
+
+## 数据与权限
+
+- 基础文字聊天无需照片、录音、日历、定位或无障碍权限。使用相应功能时再决定是否授权。手动读屏与跨应用填入分别由用户控制，请只处理获准共享的内容。
+- 登录信息交给所选站点或登录服务。发送的文字、附件、引用和启用的提示词会提交给当前站点。设备信息、语音、位置和屏幕文字的共享以实际操作和设置为准。
+- 设备上可能保留登录凭据、草稿、消息预览、待发内容、附件及偏好。自行设置的 Bot 头像只保存在应用私有目录，按站点、账号和 Bot 分开，不随主题和个人配置导出。
+- 「关于 Hermes」中的项目主页、Nous Research 官网、更新与反馈入口由浏览器打开。应用不会自动提交诊断摘要。在公开 Issue 中请删去站点地址、令牌、账号、会话内容和私人图片。
+
+## 从源码构建
+
+本地验证环境使用 JDK 25、Android SDK Platform 37.2 和 Build Tools 37.0.0。工程使用 Gradle Wrapper 9.9.2，最低 Android API 26。通过 `ANDROID_HOME` 指定 SDK，或在本机的 `local.properties` 填写 `sdk.dir`。首次运行需要下载 Gradle 和 Maven 依赖。依赖已缓存时可加 `--offline`。
+
+```shell
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:ktlintCheck
+./gradlew -PenablePreview=true :app:assemblePreview
+```
+
+Windows PowerShell 将 `./gradlew` 换成 `.\gradlew.bat`。Unix 解压后若未保留执行位，可用 `sh gradlew`。在专用测试模拟器上可运行 `./gradlew :app:connectedDebugAndroidTest`，设备测试会临时生成测试图片。构建无需额外美术资源、私人仓库或作者的发布签名。
+
+| 类型 | 应用 ID | 在 `app/build/outputs/apk/` 下的文件 |
+|---|---|---|
+| 调试 | `app.hermes.android.debug` | `debug/app-debug.apk` |
+| 本地预览 | `app.hermes.android.preview` | `preview/app-preview.apk` |
+| 发布 | `app.hermes.android` | `release/app-release.apk` |
+
+调试与预览使用本机调试证书，预览关闭可调试标志。上述安装的本地数据和权限彼此独立。登录同一账号后，服务器上的会话仍然共享。
+
+自行构建发布包时，在本地构建环境中提供 `KEYSTORE_FILE`、`KEYSTORE_PASS` 和 `KEYSTORE_ALIAS`，运行 `./gradlew :app:assembleRelease`。密钥与密钥库使用同一口令。请勿将密钥和口令写入源码、命令行参数或公开构建日志。不同签名的同包名应用无法直接覆盖安装。日常自编译建议使用调试或预览变体。

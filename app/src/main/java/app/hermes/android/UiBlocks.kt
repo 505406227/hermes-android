@@ -205,9 +205,6 @@ fun SubagentBlock(
     threadDenied: Boolean = false,
     elapsedSeconds: Long = 0L,
     worktreeBranch: String? = null,
-    threadHasMore: Boolean = false,
-    threadLoadingMore: Boolean = false,
-    onLoadEarlierThread: (() -> Unit)? = null,
     onRefreshThread: (() -> Unit)? = null,
     onOpenFullThread: (() -> Unit)? = null,
     threadOpenOverride: Boolean? = null,
@@ -542,18 +539,6 @@ fun SubagentBlock(
                                         .verticalScroll(rememberScrollState()),
                                 ) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (threadHasMore && onLoadEarlierThread != null) {
-                                            HermesButton(
-                                                text = if (threadLoadingMore) "加载中" else "加载更早",
-                                                style = HermesButtonStyle.Text,
-                                                enabled = !threadLoadingMore,
-                                                onClick = {
-                                                    holdReading()
-                                                    onLoadEarlierThread()
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        }
                                         msgs.forEach { m -> SubagentThreadMessageRow(p, m) }
                                     }
                                 }

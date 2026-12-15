@@ -285,7 +285,7 @@ private fun PhotoTarget(
             onLongClickLabel =
                 if (hasActions) {
                     if (onShare == null) {
-                        "保留到产出物"
+                        "保留到产物"
                     } else {
                         "图片操作"
                     }

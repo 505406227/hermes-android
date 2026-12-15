@@ -56,7 +56,7 @@ class AquaInteractionDeviceTest {
                     drawerState = left,
                     drawerContent = { ModalDrawerSheet(Modifier.width(250.dp)) { Text("会话") } },
                 ) {
-                    ChatSidePanel("sample", true, setOf(SplitSecondaryPane.LIBRARY), { _, _ -> Text("产出物") }) { panel, _ ->
+                    ChatSidePanel("sample", true, setOf(SplitSecondaryPane.LIBRARY), { _, _ -> Text("产物") }) { panel, _ ->
                         motion = checkNotNull(panel)
                         Box(Modifier.fillMaxSize().openChatSidePanel(panel).testTag("chat-body"))
                     }

@@ -44,6 +44,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -227,7 +228,7 @@ internal fun ScheduledTasksScreen(
     onCancelRun: (suspend (ScheduledTask) -> CronCancelOutcome)? = null,
     authorizedBots: List<Pair<String, String>> = emptyList(),
     multiBotJobs: List<MultiBotCronJobItem> = emptyList(),
-    onLoadMultiBotJobs: (suspend () -> Result<MultiBotCronOverviewResult>)? = null,
+    onLoadMultiBotJobs: (suspend (Boolean, (String, List<MultiBotCronJobItem>) -> Unit) -> Result<MultiBotCronOverviewResult>)? = null,
     clientForProfile: ((String) -> ScheduledTaskClient)? = null,
     hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
     onLoadCatalog: (String) -> Unit = {},
@@ -271,7 +272,15 @@ internal fun ScheduledTasksScreen(
     }
     val saved = remember(client, cache) { cache?.cachedJobs() }
     var jobs by remember(client, cache) { mutableStateOf(saved.orEmpty()) }
-    var fetchedMultiBotJobs by remember(client, authorizedBots) { mutableStateOf(multiBotJobs) }
+    var fetchedMultiBotJobs by remember(client, cache, authorizedBots) {
+        val snapshots = authorizedBots.flatMap { (profile, name) ->
+            val source = if (profile == client.profile) cache else cacheForProfile?.invoke(profile)
+            if (source == null || source.cannotReadJob(null)) return@flatMap emptyList()
+            source.cachedJobs().orEmpty().filter { it.profile == profile && !source.cannotReadJob(it.id) }
+                .map { MultiBotCronJobItem(profile, name, it) }
+        }
+        mutableStateOf((multiBotJobs + snapshots).distinctBy { it.ownerProfile to it.task.id })
+    }
     var failedProfiles by remember(client, authorizedBots) { mutableStateOf(emptySet<String>()) }
     var loaded by remember(client, cache) { mutableStateOf(saved != null) }
     var detail by remember(client, cache, selected, selectedOwnerProfile) {
@@ -283,7 +292,7 @@ internal fun ScheduledTasksScreen(
             },
         )
     }
-    var verified by remember(client, selected, selectedOwnerProfile, allBotsOverview, authorizedBots) { mutableStateOf(false) }
+    var verified by remember(client, selected, selectedOwnerProfile, authorizedBots) { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
     var uncertain by rememberSaveable { mutableStateOf(false) }
@@ -292,7 +301,7 @@ internal fun ScheduledTasksScreen(
     var recheckList by remember { mutableStateOf(false) }
     var writeCheck by remember(client, cache) { mutableStateOf<ScheduledWriteCheck?>(null) }
     var notice by rememberSaveable { mutableStateOf("") }
-    var readError by remember(client, cache, selected, allBotsOverview) { mutableStateOf("") }
+    var readError by remember(client, cache, selected) { mutableStateOf("") }
     val waitingForRun = remember { mutableStateMapOf<String, String>() }
     var cancelUnsupported by remember(client, selectedOwnerProfile) { mutableStateOf(false) }
 
@@ -330,8 +339,16 @@ internal fun ScheduledTasksScreen(
         if (!itemWritesAllowed && selected != null) editing = false
     }
 
-    val sortedMultiBot = remember(fetchedMultiBotJobs) { sortMultiBotCronJobs(fetchedMultiBotJobs) }
     val botLabels = remember(authorizedBots) { authorizedBots.toMap() }
+    val sortedMultiBot = remember(fetchedMultiBotJobs, jobs, botLabels, owners) {
+        val other = fetchedMultiBotJobs.filter {
+            it.ownerProfile != client.profile && it.ownerProfile in owners && it.task.profile == it.ownerProfile
+        }
+        val own = jobs.filter { it.profile == client.profile && client.profile in owners }.map {
+            MultiBotCronJobItem(client.profile, botLabels[client.profile] ?: client.profile, it)
+        }
+        sortMultiBotCronJobs(other + own)
+    }
     val listRow =
         if (selectedOwnerProfile != null && selectedOwnerProfile != client.profile) {
             sortedMultiBot.firstOrNull { it.task.id == selected && it.ownerProfile == selectedOwnerProfile }?.task
@@ -425,17 +442,21 @@ internal fun ScheduledTasksScreen(
             }
         }
     }
+    // The scope button is a local projection. Changing scope must not restart in-flight reads.
+    for (profile in owners) {
+        if (profile == client.profile) continue
+        val storage = cacheForProfile?.invoke(profile) ?: continue
+        LaunchedEffect(storage, profile) {
+            storage.accessRevision.collect {
+                fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot {
+                    it.ownerProfile == profile && storage.cannotReadJob(it.task.id)
+                }
+            }
+        }
+    }
     LaunchedEffect(
-        activeClient,
-        activeCache,
-        selected,
-        ownerAvailable,
-        allBotsOverview,
-        authorizedBots,
-        revision,
-        owner,
-        refreshVersion,
-        slot,
+        activeClient, activeCache, selected, ownerAvailable, authorizedBots, revision, owner,
+        refreshVersion, slot.takeIf { it.submitted },
     ) {
         if (!ownerAvailable) return@LaunchedEffect
         missing = false
@@ -444,21 +465,36 @@ internal fun ScheduledTasksScreen(
         suspend fun check(force: Boolean) {
             try {
                 if (id == null) {
-                    if (allBotsOverview && onLoadMultiBotJobs != null) {
-                        val res = onLoadMultiBotJobs()
-                        currentCoroutineContext().ensureActive()
-                        val report =
-                            res.getOrElse { error ->
-                                if (error is CancellationException || error is ApiException) throw error
-                                throw ApiException("读取全部 Bot 定时任务失败")
+                    coroutineScope {
+                        if (showMultiBotToggle && onLoadMultiBotJobs != null) launch {
+                            val readContext = currentCoroutineContext()
+                            fun publish(profile: String, items: List<MultiBotCronJobItem>) {
+                                readContext.ensureActive()
+                                if (profile !in owners || profile == client.profile) return
+                                val storage = cacheForProfile?.invoke(profile)
+                                val owned = items.filter {
+                                    it.ownerProfile == profile && it.task.profile == profile &&
+                                        storage?.cannotReadJob(it.task.id) != true
+                                }
+                                fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == profile } + owned
                             }
-                        fetchedMultiBotJobs = report.items
-                        failedProfiles = report.failedProfiles.keys
-                        loaded = true
-                    } else {
+                            val result = onLoadMultiBotJobs(force, ::publish)
+                            readContext.ensureActive()
+                            val report = result.getOrElse { error ->
+                                if (error is CancellationException || error is ApiException && error.httpCode == 401) throw error
+                                failedProfiles = owners - client.profile
+                                if (error is ApiException && error.httpCode == 403) fetchedMultiBotJobs = emptyList()
+                                return@launch
+                            }
+                            failedProfiles = report.failedProfiles.keys
+                            val byProfile = report.items.groupBy { it.ownerProfile }
+                            for (profile in owners - client.profile - failedProfiles) publish(profile, byProfile[profile].orEmpty())
+                        }
                         val fresh = client.jobs(cache, force)
                         currentCoroutineContext().ensureActive()
                         jobs = fresh
+                        val own = fresh.map { MultiBotCronJobItem(client.profile, botLabels[client.profile] ?: client.profile, it) }
+                        fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == client.profile } + own
                         loaded = true
                     }
                 } else {
@@ -766,13 +802,8 @@ internal fun ScheduledTasksScreen(
                 }
             }
         }
-        val incomplete =
-            if (allBotsOverview && selected == null && failedProfiles.isNotEmpty()) {
-                "暂时无法读取 " + failedProfiles.joinToString("、") { botLabels[it] ?: it }
-            } else {
-                ""
-            }
-        val feedback = listOf(notice, readError, incomplete).filter(String::isNotBlank).joinToString("\n")
+        val feedback = listOf(notice, readError.takeUnless { selected == null && loaded && !uncertain }.orEmpty())
+            .filter(String::isNotBlank).joinToString("\n")
         if (feedback.isNotBlank()) {
             SettingsNoticeCard(
                 text = feedback,
@@ -885,14 +916,12 @@ internal fun ScheduledTasksScreen(
                 }
             }
             selected == null -> {
-                val visibleRows =
-                    remember(allBotsOverview, jobs, sortedMultiBot) {
-                        buildScheduledTaskRowItems(
-                            allBotsOverview = allBotsOverview,
-                            singleBotJobs = jobs,
-                            multiBotJobs = sortedMultiBot,
-                        )
-                    }
+                val allRows = remember(sortedMultiBot) {
+                    buildScheduledTaskRowItems(true, emptyList(), sortedMultiBot)
+                }
+                val visibleRows = if (allBotsOverview) allRows else remember(jobs) {
+                    buildScheduledTaskRowItems(false, jobs, emptyList())
+                }
                 val create: () -> Unit = {
                     editorPrompt = null
                     selectedOwnerProfile = null
@@ -911,19 +940,18 @@ internal fun ScheduledTasksScreen(
                         if (showMultiBotToggle) {
                             val other = if (allBotsOverview) botLabels[client.profile] ?: client.profile else "全部 Bot"
                             TextButton(
-                                onClick = {
-                                    allBotsOverview = !allBotsOverview
-                                    revision++
-                                },
-                                enabled = !reading && !writing,
+                                onClick = { allBotsOverview = !allBotsOverview },
                                 modifier = Modifier.testTag("schedule-scope").semantics { stateDescription = "切换到$other" },
                             ) {
-                                Text(current, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("  ⇄")
+                                AppIcon(AppIconName.Robot, size = 18.dp)
+                                Text(current, Modifier.weight(1f, fill = false).padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         } else {
-                            Text(current, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AppIcon(AppIconName.Robot, size = 18.dp)
+                                Text(current, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                     TextButton(onClick = { managing = !managing }) {
@@ -939,19 +967,19 @@ internal fun ScheduledTasksScreen(
                 }
                 if (!managing) {
                     val sources =
-                        remember(client, cache, owners, allBotsOverview) {
+                        remember(client, cache, owners) {
                             buildMap {
                                 for (profile in owners) {
-                                    if (!allBotsOverview && profile != client.profile) continue
                                     val bot = resolveOwnerClientForCronTask(profile, client, clientForProfile) ?: continue
                                     val storage = if (profile == client.profile) cache else cacheForProfile?.invoke(profile)
                                     put(profile, TimelineSource(bot, storage))
                                 }
                             }
                         }
-                    savedPanels.SaveableStateProvider("timeline:$allBotsOverview") {
+                    savedPanels.SaveableStateProvider("timeline") {
                         ScheduledTimeline(
-                            rows = visibleRows,
+                            rows = allRows,
+                            onlyProfile = client.profile.takeUnless { allBotsOverview },
                             sources = sources,
                             revision = revision + refreshVersion,
                             loaded = loaded,
@@ -965,7 +993,6 @@ internal fun ScheduledTasksScreen(
                     savedPanels.SaveableStateProvider("plans:$allBotsOverview") {
                         ScheduledTaskList(
                             rows = visibleRows.filter { (it.ownerProfile ?: client.profile) in owners },
-                            avatars = avatars,
                             loaded = loaded,
                             onOpen = open,
                             modifier = Modifier.weight(1f).fillMaxWidth(),

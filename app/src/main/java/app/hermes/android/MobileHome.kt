@@ -74,6 +74,7 @@ internal fun MobileHome(
     mutations: SidebarMutationCallbacks,
     actions: HomeConversationActions,
     home: MessageHomeActions,
+    navigationPosition: androidx.compose.runtime.State<Float>,
     covered: Boolean,
     catalog: InboxProjects,
     gateway: NativeGateway,
@@ -158,6 +159,7 @@ internal fun MobileHome(
                         }
                 val filter = catalog.availableProjects().singleOrNull { it.project.key == navigation.projectFilter }
                 val pager = rememberPagerState(initialPage = if (navigation.groups) 1 else 0) { 2 }
+                val position = { pager.currentPage + pager.currentPageOffsetFraction }
                 val reducedMotion = rememberReducedMotion()
                 fun selectTab(group: Boolean) {
                     if (group == navigation.groups) return
@@ -185,6 +187,7 @@ internal fun MobileHome(
                             bots,
                             !creator.denied && profiles.directoryVerified,
                             verifying = !profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank(),
+                            position = position,
                             onSelectTab = ::selectTab,
                             catalog = catalog,
                             filter = filter,

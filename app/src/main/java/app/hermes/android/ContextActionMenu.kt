@@ -1,0 +1,103 @@
+package app.hermes.android
+
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+
+/** Capture the side only. Never consume a press, compete with scrolling, or open a menu ourselves. */
+internal class MenuPressSide {
+    var onRight = false
+        private set
+
+    fun track(): Modifier = Modifier.pointerInput(this) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            onRight = down.position.x > size.width / 2f
+        }
+    }
+}
+
+/** Use a narrow anchor on the pressed side without affecting the row measurement. */
+@Composable
+internal fun BoxScope.PressedActionMenu(
+    side: MenuPressSide,
+    close: () -> Unit,
+    actions: @Composable ColumnScope.() -> Unit,
+) {
+    Box(
+        Modifier.matchParentSize().padding(horizontal = 10.dp),
+        contentAlignment = if (side.onRight == (LocalLayoutDirection.current == LayoutDirection.Ltr)) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxHeight().width(1.dp)) {
+            ContextActionMenu(true, close, actions)
+        }
+    }
+}
+
+@Composable
+internal fun ContextActionMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    actions: @Composable ColumnScope.() -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.widthIn(min = 196.dp, max = 272.dp).testTag("context-actions"),
+        content = actions,
+    )
+}
+
+@Composable
+internal fun ContextActionItem(
+    label: String,
+    @DrawableRes icon: Int,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val ink = when {
+        !enabled -> scheme.onSurface.copy(alpha = .38f)
+        destructive -> scheme.error
+        else -> scheme.onSurface
+    }
+    DropdownMenuItem(
+        modifier = Modifier.heightIn(min = HandTarget),
+        text = { Text(label, style = MaterialTheme.typography.bodyLarge, color = ink) },
+        leadingIcon = {
+            Icon(
+                painterResource(icon), contentDescription = null,
+                modifier = Modifier.size(20.dp), tint = if (enabled && !destructive) scheme.primary else ink,
+            )
+        },
+        enabled = enabled,
+        onClick = onClick,
+    )
+}

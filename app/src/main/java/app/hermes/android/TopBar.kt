@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -115,129 +116,109 @@ internal fun TopBar(
                     barWidthDp = maxWidth.value,
                 )
             val symmetricSideWidth = if (showSplitButton || overflow != null) HandTarget * 2 else HandTarget
+            val wideDetails = hasDetails && !showLegacyTools &&
+                maxWidth - symmetricSideWidth * 2 < 108.dp * LocalDensity.current.fontScale
 
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = barHeight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 左区：与右区严格等宽，保证中间标题对齐屏幕中线
-                Box(
-                    modifier = Modifier.width(symmetricSideWidth),
-                    contentAlignment = Alignment.CenterStart,
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = barHeight),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (onBackToMessages != null) {
-                        HermesIconButton(
-                            icon = AppIconName.Back,
-                            contentDescription = "返回消息",
-                            onClick = onBackToMessages,
-                        )
-                    } else if (onOpenSidebar != null) {
-                        HermesIconButton(
-                            icon = AppIconName.Menu,
-                            contentDescription = "展开会话栏",
-                            onClick = onOpenSidebar,
-                            badgeDot = hasUnreadRoutinesInbox,
-                            modifier =
-                                Modifier.semantics {
-                                    if (hasUnreadRoutinesInbox) {
-                                        stateDescription = "有未读定时收件箱消息"
-                                    }
-                                },
-                        )
-                    }
-                }
-
-                // 中部保持居中，Bot 名称可以省略，状态保留完整。
-                Box(
-                    modifier = Modifier.weight(1f).padding(4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (showLegacyTools && displaySettings != null) {
-                        TranscriptDisplayTitle(
-                            palette = p,
-                            title = title.ifBlank { "新会话" },
-                            settings = displaySettings,
-                            modifier = Modifier.fillMaxWidth(),
-                            structuredActions = structuredActions,
-                            parameterState = parameterState,
-                            onOpenModelParameters = onOpenModelParameters,
-                            contextSummary = contextSummary,
-                            onOpenContextUsage = onOpenContextUsage,
-                        )
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = title.ifBlank { "新会话" },
-                                color = scheme.onSurface,
-                                fontSize = 15.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
+                    // 左区：与右区严格等宽，保证中间标题对齐屏幕中线
+                    Box(
+                        modifier = Modifier.width(symmetricSideWidth),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (onBackToMessages != null) {
+                            HermesIconButton(
+                                icon = AppIconName.Back,
+                                contentDescription = "返回消息",
+                                onClick = onBackToMessages,
                             )
-                            if (hasDetails) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (!botLabel.isNullOrBlank()) {
-                                        botIdentity?.invoke()
-                                        Text(
-                                            botLabel,
-                                            modifier = Modifier.weight(1f, fill = false).testTag("chat-bot-label"),
-                                            maxLines = 1,
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.sp,
-                                            color = scheme.onSurfaceVariant,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (!execution.isNullOrBlank()) {
-                                        val waiting = execution == "待输入" || execution == "等待审批"
-                                        val ink = if (waiting) LocalHermesSemanticColors.current.warning else scheme.primary
-                                        if (waiting) Spacer(Modifier.size(6.dp).background(ink, CircleShape))
-                                        Text(
-                                            text = if (waiting) "等你处理" else execution,
-                                            modifier = Modifier.testTag("chat-execution-state"),
-                                            maxLines = 1,
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.sp,
-                                            color = ink,
-                                        )
-                                    }
+                        } else if (onOpenSidebar != null) {
+                            HermesIconButton(
+                                icon = AppIconName.Menu,
+                                contentDescription = "展开会话栏",
+                                onClick = onOpenSidebar,
+                                badgeDot = hasUnreadRoutinesInbox,
+                                modifier =
+                                    Modifier.semantics {
+                                        if (hasUnreadRoutinesInbox) {
+                                            stateDescription = "有未读定时收件箱消息"
+                                        }
+                                    },
+                            )
+                        }
+                    }
+
+                    // 中部保持居中，Bot 名称可以省略，状态保留完整。
+                    Box(
+                        modifier = Modifier.weight(1f).padding(4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (showLegacyTools && displaySettings != null) {
+                            TranscriptDisplayTitle(
+                                palette = p,
+                                title = title.ifBlank { "新会话" },
+                                settings = displaySettings,
+                                modifier = Modifier.fillMaxWidth(),
+                                structuredActions = structuredActions,
+                                parameterState = parameterState,
+                                onOpenModelParameters = onOpenModelParameters,
+                                contextSummary = contextSummary,
+                                onOpenContextUsage = onOpenContextUsage,
+                            )
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = title.ifBlank { "新会话" },
+                                    color = scheme.onSurface,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (hasDetails && !wideDetails) {
+                                    ChatIdentity(botLabel, botIdentity, execution)
                                 }
                             }
                         }
                     }
-                }
 
-                // 右区与左区等宽，菜单以最右侧按钮为锚点。
-                Row(
-                    modifier = Modifier.width(symmetricSideWidth),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (showSplitButton && onToggleSplit != null) {
-                        HermesIconButton(
-                            icon = if (splitVertical) AppIconName.SplitV else AppIconName.SplitH,
-                            contentDescription = if (splitOpen) "关闭分屏" else "打开分屏",
-                            selected = splitOpen,
-                            onClick = onToggleSplit,
-                        )
+                    // 右区与左区等宽，菜单以最右侧按钮为锚点。
+                    Row(
+                        modifier = Modifier.width(symmetricSideWidth),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showSplitButton && onToggleSplit != null) {
+                            HermesIconButton(
+                                icon = if (splitVertical) AppIconName.SplitV else AppIconName.SplitH,
+                                contentDescription = if (splitOpen) "关闭分屏" else "打开分屏",
+                                selected = splitOpen,
+                                onClick = onToggleSplit,
+                            )
+                        }
+                        if (!showSplitButton || overflow == null) {
+                            HermesIconButton(
+                                icon = AppIconName.NewChat,
+                                contentDescription = "新建会话",
+                                onClick = onNewChat,
+                            )
+                        }
+                        overflow?.invoke()
                     }
-                    if (!showSplitButton || overflow == null) {
-                        HermesIconButton(
-                            icon = AppIconName.NewChat,
-                            contentDescription = "新建会话",
-                            onClick = onNewChat,
-                        )
+                }
+                if (wideDetails) {
+                    Box(Modifier.padding(bottom = 5.dp)) {
+                        ChatIdentity(botLabel, botIdentity, execution)
                     }
-                    overflow?.invoke()
                 }
             }
         }
@@ -257,6 +238,41 @@ internal fun TopBar(
 
         if (scrolled) {
             HermesEdgeShadow(p)
+        }
+    }
+}
+
+@Composable
+private fun ChatIdentity(botLabel: String?, botIdentity: (@Composable () -> Unit)?, execution: String?) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!botLabel.isNullOrBlank()) {
+            botIdentity?.invoke()
+            Text(
+                botLabel,
+                modifier = Modifier.weight(1f, fill = false).testTag("chat-bot-label"),
+                maxLines = 1,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = scheme.onSurfaceVariant,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!execution.isNullOrBlank()) {
+            val waiting = execution == "待输入" || execution == "等待审批"
+            val ink = if (waiting) LocalHermesSemanticColors.current.warning else scheme.primary
+            if (waiting) Spacer(Modifier.size(6.dp).background(ink, CircleShape))
+            Text(
+                text = if (waiting) "等你处理" else execution,
+                modifier = Modifier.testTag("chat-execution-state"),
+                maxLines = 1,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = ink,
+            )
         }
     }
 }

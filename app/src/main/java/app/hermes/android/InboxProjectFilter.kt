@@ -38,6 +38,7 @@ internal fun InboxProjects.availableProjects(): List<ProjectListing> =
 
 @Composable
 internal fun InboxProjectMenu(
+    expanded: Boolean,
     width: Dp,
     height: Dp,
     catalog: InboxProjects,
@@ -50,7 +51,7 @@ internal fun InboxProjectMenu(
     val options = catalog.availableProjects()
     val labels = options.groupingBy { it.project.name }.eachCount()
     DropdownMenu(
-        expanded = true,
+        expanded = expanded,
         onDismissRequest = dismiss,
         modifier =
             Modifier
@@ -94,7 +95,7 @@ private fun ProjectChoice(
             .clip(CircleShape)
             .background(if (active) colors.primary else colors.surfaceContainerHigh)
             .selectable(active, role = Role.RadioButton, onClick = choose)
-            .heightIn(min = 44.dp)
+            .heightIn(min = HandTarget)
             .padding(horizontal = 15.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

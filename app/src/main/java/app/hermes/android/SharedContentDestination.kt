@@ -149,7 +149,7 @@ internal fun SharedContentDestination(
     val title =
         when {
             page != null -> "将页面摘录加入私聊"
-            library != null -> "将产出物加入草稿"
+            library != null -> "将产物加入草稿"
             batch.attachments.isEmpty() -> "将文字加入草稿"
             batch.attachments.all { it.isImage } -> "将图片加入草稿"
             else -> "将 PDF 加入草稿"

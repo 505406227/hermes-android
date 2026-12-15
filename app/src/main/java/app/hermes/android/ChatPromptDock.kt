@@ -1,12 +1,15 @@
 package app.hermes.android
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -15,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,9 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /** Keep the active card outside transcript selection, scrolling and reading-position accounting. */
 @Composable
@@ -45,14 +45,10 @@ internal fun ChatWithPrompts(
     content: @Composable BoxScope.() -> Unit,
 ) {
     Column(modifier) {
-        // Keep the scroll viewport honest for hit testing, read receipts and text selection.
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val jump = onJumpToBottom?.takeIf { maxHeight >= 96.dp }
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxWidth().weight(1f), content = content)
-                if (jump != null) {
-                    JumpToLatest(jump, Modifier.align(Alignment.End))
-                }
+            Box(Modifier.fillMaxSize(), content = content)
+            if (onJumpToBottom != null && maxHeight >= 96.dp) {
+                JumpToLatest(onJumpToBottom, Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp))
             }
         }
         if (live == null || live.finished) return@Column
@@ -137,24 +133,17 @@ private fun JumpToLatest(
     modifier: Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Box(modifier.heightIn(min = 48.dp).padding(end = 4.dp), contentAlignment = Alignment.Center) {
-        Surface(
-            onClick = onClick,
-            modifier = Modifier.heightIn(min = 40.dp).semantics { contentDescription = "回到底部" },
-            shape = CircleShape,
-            color = scheme.surfaceContainerHigh,
-            contentColor = scheme.onSurface,
-            shadowElevation = 3.dp,
-            border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+    Box(
+        modifier.hermesEnter(true, rise = 5.dp).size(HandTarget).clip(CircleShape)
+            .semantics { contentDescription = "回到底部" }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(38.dp).glassSurface(CircleShape, 3.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AppIcon(name = AppIconName.ChevronDown, size = 16.dp, tint = scheme.primary)
-                Text("回到底部", color = scheme.onSurface, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
-            }
+            Icon(painterResource(R.drawable.ic_arrow_down), null, Modifier.size(21.dp), tint = scheme.primary)
         }
     }
 }

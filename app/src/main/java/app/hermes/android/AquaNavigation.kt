@@ -1,8 +1,10 @@
 package app.hermes.android
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
+import androidx.compose.runtime.State
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.abs
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -55,34 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** Draw the folds once at the size of the header. No full-window blur or bitmap. */
-@Composable
-internal fun Modifier.foldedHeader(): Modifier {
-    val palette = MaterialTheme.colorScheme
-    return drawWithCache {
-        val w = size.width
-        val h = size.height
-        fun face(x: Float, y: Float, b: Float, c: Float, e: Float, f: Float) = Path().apply {
-            moveTo(w * x, h * y)
-            lineTo(w * b, h * c)
-            lineTo(w * e, h * f)
-            close()
-        }
-        val facet = face(.22f, .0f, .82f, .0f, .63f, .78f)
-        val ridge = face(.63f, .78f, .82f, .0f, 1.15f, .0f)
-        val light = face(.0f, .0f, .59f, .0f, .43f, .57f)
-        val tint = Brush.verticalGradient(listOf(palette.primary.copy(.10f), Color.Transparent))
-        val sky = Brush.linearGradient(listOf(palette.primary.copy(.02f), palette.primary.copy(.15f)))
-        val aqua = Brush.linearGradient(listOf(palette.tertiary.copy(.23f), palette.tertiary.copy(.03f)))
-        onDrawBehind {
-            drawRect(tint)
-            drawPath(facet, sky)
-            drawPath(ridge, aqua)
-            drawPath(light, palette.surface.copy(.46f))
-        }
-    }
-}
-
 @Composable
 internal fun Modifier.glassSurface(shape: Shape, elevation: Dp = 8.dp): Modifier {
     val colors = MaterialTheme.colorScheme
@@ -131,9 +105,11 @@ internal fun HomeNavigationBar(
     tab: HomeTab,
     select: (HomeTab) -> Unit,
     reads: ConversationReads? = null,
+    motion: State<Float>? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val reduced = rememberReducedMotion()
+    val position = motion ?: rememberTabPosition(tab.ordinal)
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
     val scale = LocalDensity.current.fontScale
     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         BoxWithConstraints(
@@ -142,16 +118,19 @@ internal fun HomeNavigationBar(
         ) {
             val cell = maxWidth / HomeTab.entries.size
             val compact = cell < 88.dp * scale.coerceAtLeast(1f)
-            val left by animateDpAsState(
-                cell * tab.ordinal,
-                animationSpec = if (reduced) snap() else tween(220),
-                label = "navigation",
+            Box(
+                Modifier.width(cell).height(48.dp).graphicsLayer {
+                    translationX = direction * size.width * position.value
+                    val spread = abs(position.value - kotlin.math.round(position.value))
+                    scaleX = 1f + spread * .14f
+                    scaleY = 1f - spread * .07f
+                }.foldedAccent(CircleShape),
             )
-            Box(Modifier.offset(x = left).width(cell).height(48.dp).foldedAccent(CircleShape))
             Row {
                 for (entry in HomeTab.entries) {
                     val active = entry == tab
-                    val tint = if (active) colors.onPrimary else colors.onSurfaceVariant
+                    val proximity = (1f - abs(position.value - entry.ordinal)).coerceIn(0f, 1f)
+                    val tint = lerp(colors.onSurfaceVariant, colors.onPrimary, proximity)
                     val interactions = remember { MutableInteractionSource() }
                     val pressed by interactions.collectIsPressedAsState()
                     Box(
