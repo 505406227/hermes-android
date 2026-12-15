@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="selected" path="composer-attachments/blobs/" />
+    <cache-path name="camera" path="composer-camera/" />
+    <cache-path name="transcript" path="transcript-shares/" />
+</paths>

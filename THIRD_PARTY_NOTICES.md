@@ -1,0 +1,42 @@
+# 第三方声明与素材来源
+
+Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。这里记录使用的资源、用途、改动与组件许可。各项许可适用于对应的第三方内容。
+
+## 上游
+
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。本项目通过用户选择的 Dashboard 接入，未打包 Hermes Agent 服务器、上游桌面应用、上游图标或登录凭据。接口对照参见 [Hermes Agent v1.0.0](https://github.com/NousResearch/hermes-agent/tree/2e0157dd930767521e3f9ed1a7f61a7b59a0576d) 和[该版本的许可与凭据说明](https://github.com/NousResearch/hermes-agent/blob/2e0157dd930767521e3f9ed1a7f61a7b59a0576d/LICENSE)。
+
+## 图标与图像
+
+- 桌面和「关于」页使用本项目的[纸飞机图层](./app/src/main/res/drawable/ic_plane_fold.xml)、[单色图层](./app/src/main/res/drawable/ic_plane_mono.xml)与[背景](./app/src/main/res/drawable/ic_plane_sky.xml)。通用头像由[客户端](./app/src/main/java/app/hermes/android)绘制。用户图库图片不随工程分发。Android 8 的动图读取参考 [WebP 容器规范](https://developers.google.com/speed/webp/docs/riff_container)。
+- [Google Material Design Icons](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE) 采用 Apache License 2.0。下列 24 dp 图标保留原轮廓，按 Android VectorDrawable 调整路径写法，省略透明占位路径，并按界面需要设置着色或方向。见[许可全文](./app/src/main/assets/licenses/apache-2.0.txt)。
+- [Tabler Icons 的 steering-wheel](https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9231c/icons/outline/steering-wheel.svg) 由 Paweł Kuna 等贡献者提供。客户端合并 SVG 线段并转换为 [Android 矢量图](./app/src/main/res/drawable/ic_steering_wheel.xml)。见[上游许可](https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9231c/LICENSE)及[随包的版权和 MIT 许可](./app/src/main/assets/licenses/tabler-icons.txt)。
+
+| Google 原始图标 | 本地文件 |
+|---|---|
+| [add](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/content/add/materialicons/24px.svg) | [ic_add.xml](./app/src/main/res/drawable/ic_add.xml) |
+| [arrow_upward](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/navigation/arrow_upward/materialicons/24px.svg) | [ic_send.xml](./app/src/main/res/drawable/ic_send.xml) |
+| [chevron_right](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/navigation/chevron_right/materialicons/24px.svg) | [ic_chevron_right.xml](./app/src/main/res/drawable/ic_chevron_right.xml) |
+| [settings](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/settings/materialicons/24px.svg) | [ic_settings.xml](./app/src/main/res/drawable/ic_settings.xml) |
+
+## 运行时
+
+依赖声明见 [Android 模块](./app/build.gradle.kts)和[版本目录](./gradle/libs.versions.toml)。应用内可从「关于 Hermes → 开源许可与素材来源」查看[随包声明](./app/src/main/assets/licenses)。运行时依赖通过 Gradle 引用，未自行修改其库代码。下表的 Apache 2.0 许可全文[随包提供](./app/src/main/assets/licenses/apache-2.0.txt)。
+
+| 项目及版本 | 用途 | 声明 |
+|---|---|---|
+| [CommonMark Java 0.33.0](https://github.com/commonmark/commonmark-java/tree/commonmark-parent-0.33.0) 及表格、删除线、任务列表扩展 | Markdown 消息 | BSD-2-Clause，分别保留 [JAR 内 Atlassian 署名](./app/src/main/assets/licenses/commonmark.txt)和[源码 Robin Stocker 署名](./app/src/main/assets/licenses/commonmark-source.txt) |
+| [Reorderable 3.1.0](https://github.com/Calvin-LL/Reorderable/tree/v3.1.0) | Compose 拖放排序 | Calvin-LL 及贡献者，Apache 2.0 |
+| [AndroidSVG 1.4](https://github.com/BigBadaboom/androidsvg/tree/Release_1.4) | SVG 渲染 | Paul LeBeau，Apache 2.0 |
+| [OkHttp 5.5.1](https://github.com/lysine-dev/okhttp/tree/parent-5.5.1) 和 [Okio 3.18.1](https://github.com/lysine-dev/okio/tree/parent-3.18.1) | HTTP、WebSocket 和数据流 | Square 及项目贡献者，Apache 2.0 |
+| [Public Suffix List](https://publicsuffix.org/list/) | OkHttp 的域名后缀表 | MPL 2.0，详见下文 |
+| [AndroidX](https://developer.android.com/jetpack/androidx) 和 [Jetpack Compose](https://developer.android.com/develop/ui/compose/bom/bom-mapping) | Core 1.19.1、Activity Compose 1.13.0、Compose BOM 2026.11.01、UI 1.13.0、Material 3 1.5.0 等 | Android Open Source Project 及贡献者，Apache 2.0 |
+| [Kotlin 2.4.21](https://github.com/JetBrains/kotlin/tree/v2.4.21) 和[协程 1.11.0](https://github.com/Kotlin/kotlinx.coroutines/tree/1.11.0) | Kotlin 运行环境、异步任务 | JetBrains 及贡献者，Apache 2.0 |
+
+OkHttp 的 [Android 域名后缀数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/androidMain/assets/PublicSuffixDatabase.list)随包原样提供。对应的[可读数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat)及[来源声明](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE)可在同一版本查阅。见[随包 MPL 2.0 全文](./app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt)。
+
+使用 `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` 可核对完整的运行时依赖树，包括传递引入的 AndroidX、JetBrains 组件、Guava ListenableFuture 和 JSpecify 等。
+
+## 构建与测试
+
+工程包含 [Gradle Wrapper 9.9.2](https://github.com/gradle/gradle/tree/v9.9.2) 的启动脚本和 JAR。脚本保留原始声明，发行包地址与 SHA-256 见 [Wrapper 配置](./gradle/wrapper/gradle-wrapper.properties)。Gradle 使用 [Apache 2.0](./app/src/main/assets/licenses/apache-2.0.txt)。构建插件、JUnit、AndroidX Test 和测试辅助库的声明见[版本目录](./gradle/libs.versions.toml)，测试使用合成数据。

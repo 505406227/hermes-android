@@ -1,0 +1,145 @@
+package app.hermes.android
+
+internal sealed interface InboxTarget {
+    data class Prompt(
+        val sessionKey: String,
+        val startedAt: Long? = null,
+        val section: String? = null,
+    ) : InboxTarget
+
+    data class Directory(
+        val entry: DirectorySession,
+    ) : InboxTarget
+
+    data class Group(
+        val room: HostedGroupRoom,
+        val action: HostedGroupAction? = null,
+        val pendingSend: Boolean = false,
+    ) : InboxTarget
+}
+
+internal data class InboxItem(
+    val source: String,
+    val label: String,
+    val detail: String,
+    val target: InboxTarget,
+)
+
+internal fun InboxTarget.matches(selected: InboxTarget): Boolean =
+    when (this) {
+        is InboxTarget.Prompt -> this == selected
+        is InboxTarget.Directory -> selected is InboxTarget.Directory && entry.sessionId == selected.entry.sessionId
+        is InboxTarget.Group ->
+            selected is InboxTarget.Group &&
+                room.key == selected.room.key &&
+                pendingSend == selected.pendingSend &&
+                (selected.action == null || action?.sameCard(selected.action) == true)
+    }
+
+internal fun Part.promptSection(): String? =
+    when (this) {
+        is Part.Approval -> "approval:$requestId"
+        is Part.Clarify -> "clarify:$requestId"
+        else -> null
+    }
+
+internal fun privateInboxItems(
+    sessions: Collection<SessionState>,
+    directory: SessionDirectory,
+    allowed: (String?) -> Boolean,
+): List<InboxItem> = privateInboxItems(sessions, directory, isSessionDenied = { _, _ -> false }, allowed = allowed)
+
+internal fun privateInboxItems(
+    sessions: Collection<SessionState>,
+    directory: SessionDirectory,
+    isSessionDenied: (profile: String?, sessionId: String?) -> Boolean,
+    allowed: (String?) -> Boolean,
+): List<InboxItem> =
+    buildList {
+        for (session in sessions) {
+            if (session.hostedRoomKey != null ||
+                !allowed(session.botProfile) ||
+                session.previewUnavailable ||
+                isSessionDenied(session.botProfile, session.sessionId) ||
+                isSessionDenied(session.botProfile, session.storedSessionId) ||
+                isSessionDenied(session.botProfile, session.confirmedRealSid)
+            ) {
+                continue
+            }
+            val turn = session.live?.takeUnless { it.finished } ?: continue
+            val source = listOfNotNull(session.botProfile, session.displayTitle).joinToString(" · ")
+            for (part in turn.parts.filter(Part::pendingQuestionOrApproval)) {
+                val target = InboxTarget.Prompt(session.key, turn.startedAt, part.promptSection())
+                when (part) {
+                    is Part.Approval -> add(InboxItem(source, "私聊待审批", part.safeSummary(), target))
+                    is Part.Clarify -> {
+                        val question = part.questions.firstOrNull { it.qid !in part.lockedAnswers } ?: part.questions.firstOrNull()
+                        add(InboxItem(source, "Bot 追问", question?.question.orEmpty(), target))
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        for (entry in directory.sessions()) {
+            val profile = entry.sessionId.sessionProfile()
+            val local = entry.findLocal(sessions)
+            if (!allowed(profile) ||
+                entry.activityIn(directory.activities) != NativeSessionActivity.Waiting ||
+                local?.previewUnavailable == true ||
+                isSessionDenied(profile, entry.sessionId) ||
+                isSessionDenied(profile, entry.storedSessionId) ||
+                (
+                    local != null &&
+                        (
+                            isSessionDenied(local.botProfile, local.sessionId) ||
+                                isSessionDenied(local.botProfile, local.storedSessionId) ||
+                                isSessionDenied(local.botProfile, local.confirmedRealSid)
+                        )
+                )
+            ) {
+                continue
+            }
+            val turn = local?.live
+            // The live card carries the settlement before the next directory activity update arrives.
+            if (turn != null && (turn.finished || turn.parts.any { it.promptSection() != null })) continue
+            val source = listOfNotNull(profile, entry.title).joinToString(" · ")
+            add(InboxItem(source, "私聊待输入", "", InboxTarget.Directory(entry)))
+        }
+    }
+
+internal fun groupInboxItems(
+    room: HostedGroupRoom,
+    actions: List<HostedGroupAction>,
+    awaitingSend: Boolean,
+): List<InboxItem> =
+    buildList {
+        if (awaitingSend) add(InboxItem(room.name, "群消息待确认", "", InboxTarget.Group(room, pendingSend = true)))
+        if (!room.needsAction) return@buildList
+        if (actions.isEmpty()) add(InboxItem(room.name, "群聊待处理", "", InboxTarget.Group(room)))
+        for (action in actions) {
+            val label =
+                when (action.kind) {
+                    "approval" -> "群聊待审批"
+                    "retry" -> "成员任务待重试"
+                    "discard" -> "成员任务待确认"
+                    else -> continue
+                }
+            val member = room.members.find { it.id == action.memberId }?.label ?: action.memberId
+            val detail = action.approval?.safeSummary().orEmpty()
+            add(
+                InboxItem(
+                    room.name,
+                    label,
+                    listOf(member, detail).filter(String::isNotBlank).joinToString(" · "),
+                    InboxTarget.Group(room, action),
+                ),
+            )
+        }
+    }
+
+internal fun HostedGroupAction.sameCard(other: HostedGroupAction): Boolean =
+    kind == other.kind &&
+        memberId == other.memberId &&
+        taskId == other.taskId &&
+        generation == other.generation &&
+        requestId == other.requestId

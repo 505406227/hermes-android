@@ -1,0 +1,185 @@
+package app.hermes.android
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal data class WorkgroupOrigin(
+    val key: String,
+    val host: String?,
+    val room: HostedGroupRoom? = null,
+    val event: HostedGroupEvent? = null,
+    val excerpt: String = "",
+    val fileNames: List<String> = emptyList(),
+    val localFiles: List<ComposerAttachment> = emptyList(),
+    val editing: HostedGroupRoom? = null,
+)
+
+internal data class WorkgroupMaterialActions(
+    val selected: List<ComposerAttachment>,
+    val busy: Boolean,
+    val error: String,
+    val pick: () -> Unit,
+    val add: (suspend () -> List<ComposerAttachment>) -> Unit,
+    val remove: (ComposerAttachment) -> Unit,
+    val addHandoff: (suspend () -> ImportedProjectHandoff, (ImportedProjectHandoff, List<ComposerAttachment>) -> Unit) -> Unit,
+)
+
+@Composable
+internal fun rememberWorkgroupMaterialActions(
+    origin: WorkgroupOrigin,
+    store: WorkgroupDraftStore,
+    blobs: ComposerAttachmentStore,
+): WorkgroupMaterialActions {
+    val scope = rememberCoroutineScope()
+    var selected by remember(origin.key) { mutableStateOf(store.materials(origin.key)) }
+    var error by remember(origin.key) { mutableStateOf("") }
+    var busy by remember(origin.key) { mutableStateOf(false) }
+
+    fun importMaterials(
+        load: suspend () -> ImportedProjectHandoff,
+        save: (ImportedProjectHandoff, List<ComposerAttachment>) -> Unit,
+    ) {
+        if (busy) return
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                val extra = load()
+                val next = (selected + extra.files).distinctBy { it.sourceUri ?: it.id }
+                require(next.size <= 8 && next.sumOf { it.size } <= 25_000_000L && next.all { it.size > 0 }) { "最多可带 8 个非空附件，合计 25 MB" }
+                save(extra, next)
+                selected = next
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "材料未能加入"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun add(load: suspend () -> List<ComposerAttachment>) {
+        importMaterials({ ImportedProjectHandoff("", load()) }) { _, next -> store.saveMaterials(origin.key, next) }
+    }
+    val picker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) {
+                add {
+                    require(uris.size + selected.size <= 8) { "每次交接最多 8 个附件" }
+                    withContext(Dispatchers.IO) { uris.map { blobs.importUri(it, photoOnly = false) } }
+                }
+            }
+        }
+    return WorkgroupMaterialActions(selected, busy, error, { picker.launch(arrayOf("*/*")) }, ::add, { file ->
+        try {
+            val next = selected - file
+            store.saveMaterials(origin.key, next)
+            selected = next
+        } catch (e: Exception) {
+            error = e.message ?: "未能移除"
+        }
+    }, ::importMaterials)
+}
+
+@Composable
+internal fun WorkgroupMaterials(
+    origin: WorkgroupOrigin,
+    groups: HostedGroups,
+    blobs: ComposerAttachmentStore,
+    plan: WorkgroupProposal,
+    onEdit: (WorkgroupProposal) -> Unit,
+    actions: WorkgroupMaterialActions,
+    store: WorkgroupDraftStore,
+) {
+    val (selected, busy, error, pick, add, remove) = actions
+    var excerptError by remember(origin.key) { mutableStateOf("") }
+    var displayCount by remember(origin.key) { mutableIntStateOf(6) }
+    val room = origin.room
+    val thread = origin.event?.threadId?.takeIf(String::isNotEmpty)
+    val events =
+        room
+            ?.let(groups::history)
+            ?.events
+            .orEmpty()
+            .filter { thread == null || it.threadId == thread }
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("交接材料", Modifier.weight(1f), color = LocalPalette.current.ink)
+            TextButton(enabled = !busy && selected.size < 8, onClick = pick) { Text("从手机选择") }
+        }
+        ProjectHandoffPicker(origin, groups, blobs, store, plan, onEdit, actions)
+        val excerpt = origin.excerpt.trim()
+        if (excerpt.isNotEmpty()) {
+            TextButton(enabled = !busy && !plan.brief.contains(excerpt), onClick = {
+                val combined = listOf(plan.brief.trim(), excerpt).filter(String::isNotEmpty).joinToString("\n\n")
+                if (workgroupBriefError(combined) != null) {
+                    excerptError = "摘录超过议题长度，请手动选取相关部分"
+                } else {
+                    excerptError = ""
+                    onEdit(plan.copy(brief = combined))
+                }
+            }) { Text("将原回复摘录加入议题") }
+        }
+        if (origin.fileNames.isNotEmpty()) {
+            Text(
+                "原消息中的附件需从手机重选：" + origin.fileNames.joinToString("、"),
+                color = LocalPalette.current.ink2,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        for (file in origin.localFiles.filter { f -> selected.none { it.id == f.id } }) {
+            TextButton(enabled = !busy && selected.size < 8, onClick = { add { listOf(file) } }) {
+                Text("带入 ${file.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        val sourceFiles =
+            remember(events) {
+                events.asReversed().flatMap { event -> event.files.map { event to it } }.distinctBy {
+                    it.first.id to
+                        it.second.id
+                }
+            }
+        for ((event, file) in sourceFiles.take(displayCount)) {
+            val reference = projectAttachmentReference(room?.key.orEmpty(), event.id, file.id)
+            if (selected.none { it.sourceUri == reference } && room != null) {
+                TextButton(enabled = !busy && selected.size < 8, onClick = {
+                    add {
+                        val bytes = groups.download(room, event, file)
+                        listOf(withContext(Dispatchers.IO) { blobs.importGroupFile(file, bytes, reference) })
+                    }
+                }) { Text("带入 ${file.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+        if (displayCount < sourceFiles.size) TextButton(onClick = { displayCount += 6 }) { Text("显示更多群附件") }
+        for (file in selected) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(file.name, Modifier.weight(1f), color = LocalPalette.current.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(enabled = !busy, onClick = { remove(file) }) { Text("移除") }
+            }
+        }
+        if (busy) Text("正在读取材料…", color = LocalPalette.current.ink2)
+        if (error.isNotBlank()) Text(error, color = LocalPalette.current.ink)
+        if (excerptError.isNotBlank()) Text(excerptError, color = LocalPalette.current.ink2)
+    }
+}

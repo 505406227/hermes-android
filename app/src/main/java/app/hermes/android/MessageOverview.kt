@@ -1,0 +1,169 @@
+package app.hermes.android
+
+import java.util.UUID
+
+internal enum class MessageStatus { Idle, Working, Waiting, Failed }
+
+internal data class MessageSummary(
+    val preview: String,
+    val time: Long,
+    val unread: Int,
+    val status: MessageStatus,
+)
+
+internal data class MessageRequest(
+    val key: String,
+    val section: String,
+    val time: Long,
+)
+
+private fun noticeKey(vararg fields: String): String {
+    val identity = fields.joinToString("") { "${it.length}:$it" }
+    return UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
+}
+
+/** Only stable server requests can produce a number. A waiting state alone is still visible. */
+internal fun SessionState.messageRequests(): List<MessageRequest> {
+    val turn = live?.takeUnless { it.finished } ?: return emptyList()
+    val source = resultWatch(turn) ?: return emptyList()
+    return turn.parts.filter { it.pendingQuestionOrApproval() }.mapNotNull { part ->
+        val section = part.promptSection()?.takeIf { it.substringAfter(':').isNotBlank() } ?: return@mapNotNull null
+        MessageRequest(noticeKey("private", source.profile.orEmpty(), source.owner, source.task, section), section, turn.startedAt)
+    }
+}
+
+internal fun HostedGroupAction.messageRequest(room: HostedGroupRoom): MessageRequest? {
+    if (kind != "approval" || requestId.isBlank() || taskId.isBlank() || memberId.isBlank()) return null
+    val section = "approval:$requestId"
+    return MessageRequest(noticeKey("group", room.key, memberId, taskId, generation.toString(), section), section, room.updatedAt)
+}
+
+internal fun SessionSidebarItem.inPrivateFeed(): Boolean =
+    !cloudArchived &&
+        directoryEntry?.archived != true &&
+        !key.startsWith("group:") &&
+        !isExternalChannelItem() &&
+        (sessionIds.isNotEmpty() || lastActiveAt > 0 || hasLocalDraft)
+
+private val rowWhitespace = Regex("\\s+")
+
+private fun String.singleLine(): String = trim().take(512).replace(rowWhitespace, " ")
+
+private fun ChatMsg.summaryText(): String =
+    plainText.singleLine().ifBlank {
+        if (attachmentNames.isNotEmpty() || attachmentIds.isNotEmpty() || hasHiddenOriginalAttachments) "[附件]" else ""
+    }
+
+/** A result can arrive from a running turn and again from the subscription cursor. */
+private fun List<TaskResult>.deliveries(key: (TaskResult) -> String): List<TaskResult> =
+    groupBy(key).mapNotNull { (id, copies) ->
+        if (id.isBlank()) return@mapNotNull null
+        val newest = copies.maxBy { it.occurred }
+        if (newest.unread && copies.any { !it.unread }) newest.copy(unread = false) else newest
+    }
+
+private fun composeSummary(
+    status: String?,
+    preview: String,
+    time: Long,
+    deliveries: List<TaskResult>,
+    requests: List<MessageRequest>,
+    read: (String) -> Boolean,
+): MessageSummary {
+    val distinct = requests.distinctBy { it.key }
+    val approval = distinct.any { it.section.startsWith("approval:") }
+    val recent = deliveries.maxByOrNull { it.occurred }
+    val failed = recent?.label == "任务失败" && recent.occurred >= time
+    val state =
+        when {
+            distinct.isNotEmpty() || status in setOf("待输入", "等待审批", "等待回答") -> MessageStatus.Waiting
+            status == RUNNING_LABEL -> MessageStatus.Working
+            status in setOf("待恢复", "加载失败", "失败", "群消息待确认") || failed -> MessageStatus.Failed
+            else -> MessageStatus.Idle
+        }
+    val summary =
+        when {
+            approval -> "等待审批"
+            distinct.isNotEmpty() -> "等待回答"
+            status != null -> status
+            failed -> "任务失败"
+            else -> preview
+        }
+    return MessageSummary(
+        summary,
+        maxOf(time, recent?.occurred ?: 0, distinct.maxOfOrNull { it.time } ?: 0),
+        deliveries.count { it.unread } + distinct.count { !read(it.key) },
+        state,
+    )
+}
+
+internal fun List<ChatMsg>.lastVisibleMessage(): ChatMsg? =
+    lastOrNull { msg ->
+        (msg.role == "user" || msg.role == "assistant" && msg.completedReply) && msg.summaryText().isNotEmpty()
+    }
+
+internal fun privateMessageSummary(
+    row: SessionSidebarItem,
+    session: SessionState?,
+    events: List<TaskResult>,
+    requests: List<MessageRequest>,
+    cached: ChatMsg? = null,
+    read: (String) -> Boolean = { false },
+): MessageSummary {
+    val deliveries =
+        events
+            .filter { result ->
+                result.source.kind == ResultKind.Native &&
+                    result.source.profile == row.resolvedProfileName() &&
+                    row.sessionIds.any(result.source::belongsToSession)
+            }.deliveries { it.source.task }
+    val local = session?.takeIf { !it.previewUnavailable && it.botProfile == row.resolvedProfileName() }
+    val last =
+        listOfNotNull(local?.messages?.lastVisibleMessage(), cached.takeUnless { session?.previewUnavailable == true })
+            .maxByOrNull { it.sentAt }
+    val recent = deliveries.maxByOrNull { it.occurred }
+    val preview =
+        when {
+            recent != null && recent.occurred >= (last?.sentAt ?: 0) -> recent.body.singleLine().ifBlank { recent.label }
+            last != null -> last.summaryText()
+            row.hasLocalDraft -> "草稿"
+            else -> ""
+        }
+    val status = if (row.hasPendingApproval) "等待审批" else row.status
+    return composeSummary(status, preview, maxOf(row.lastActiveAt, last?.sentAt ?: 0), deliveries, requests, read)
+}
+
+internal fun groupMessageSummary(
+    room: HostedGroupRoom,
+    history: HostedGroupHistory,
+    events: List<TaskResult>,
+    pendingSend: Boolean = false,
+    read: (String) -> Boolean = { false },
+): MessageSummary {
+    val deliveries =
+        events
+            .filter {
+                it.source.kind == ResultKind.Group && it.source.profile == room.profile && it.source.owner == room.key
+            }.deliveries { it.eventId }
+    val latest = history.events.lastOrNull { !it.notice && (it.text.isNotBlank() || it.files.isNotEmpty()) }
+    val preview =
+        if (latest == null) {
+            deliveries
+                .maxByOrNull { it.occurred }
+                ?.body
+                ?.singleLine()
+                .orEmpty()
+        } else {
+            val speaker = if (latest.mine) "我" else latest.author.ifBlank { latest.memberId }
+            "$speaker：${latest.text.singleLine().ifEmpty { "[附件]" }}"
+        }
+    val status =
+        when {
+            room.needsAction || history.actions.isNotEmpty() -> "待输入"
+            pendingSend -> "群消息待确认"
+            history.working -> "运行中"
+            else -> null
+        }
+    val requests = history.actions.mapNotNull { it.messageRequest(room) }
+    return composeSummary(status, preview, room.updatedAt, deliveries, requests, read)
+}

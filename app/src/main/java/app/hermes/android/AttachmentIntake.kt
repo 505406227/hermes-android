@@ -1,0 +1,351 @@
+package app.hermes.android
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+internal enum class AttachmentSource { Camera, Photos, Files }
+
+internal data class AttachmentOwner(
+    val session: SessionState,
+    val auth: Int,
+) {
+    fun valid(state: ChatState): Boolean =
+        state.appScope.isActive &&
+            state.logged &&
+            state.authGeneration == auth &&
+            !session.directoryViewOnly &&
+            (state.composer === session || state.sessions[session.key] === session)
+}
+
+private data class AttachmentSourceKey(
+    val owner: AttachmentOwner,
+    val uri: Uri,
+)
+
+private class DraftImport(
+    val key: AttachmentSourceKey,
+    photoOnly: Boolean,
+) {
+    var reservesPhoto by mutableStateOf(photoOnly)
+}
+
+internal const val PHOTO_LIMIT_NOTICE = "一条消息最多可附 $MAX_COMPOSER_IMAGES 张图片"
+
+/** UI and system results reserve on Main. The mutex preserves request order across suspending file reads. */
+internal class AttachmentIntake(
+    private val state: ChatState,
+    val store: ComposerAttachmentStore,
+    private val canEdit: (SessionState) -> Boolean = { true },
+    private val onAdd: (SessionState, List<ComposerAttachment>) -> Boolean,
+) {
+    internal var launchSystem: ((AttachmentOwner, AttachmentSource) -> Unit)? = null
+    internal var askPermission: (() -> Unit)? = null
+    internal var pickerOwner: AttachmentOwner? = null
+    var photoAccessRevision by mutableIntStateOf(0)
+        internal set
+    var recentPhotos by mutableStateOf<List<RecentComposerPhoto>?>(null)
+        private set
+    private val recentPhotoRead = Mutex()
+    private var photoRevisionRead = -1
+    private var lastPhotoRead = 0L
+
+    suspend fun refreshRecentPhotos(context: Context) {
+        val revision = photoAccessRevision
+        recentPhotoRead.withLock {
+            if (!canReadRecentPhotos(context)) {
+                recentPhotos = emptyList()
+                photoRevisionRead = -1
+                return
+            }
+            if (revision == photoRevisionRead && SystemClock.elapsedRealtime() - lastPhotoRead < 5_000) return
+            val photos = withContext(Dispatchers.IO) { recentComposerPhotos(context) }
+            if (revision == photoAccessRevision && state.logged) {
+                recentPhotos = if (canReadRecentPhotos(context)) photos else emptyList()
+                photoRevisionRead = revision
+                lastPhotoRead = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+
+    private val pending = mutableStateMapOf<AttachmentSourceKey, DraftImport>()
+    private val sending = mutableStateMapOf<AttachmentSourceKey, Unit>()
+    private val order = Mutex()
+
+    private fun owns(owner: AttachmentOwner) = owner.valid(state) && canEdit(owner.session)
+
+    suspend fun markPhoto(
+        session: SessionState,
+        original: ComposerAttachment,
+        marks: List<ScreenshotMark>,
+    ): String? {
+        val owner = AttachmentOwner(session, state.authGeneration)
+
+        fun stillSelected() = owns(owner) && original in session.draftAttachments
+        if (!stillSelected()) return "这张图片已不在可编辑的草稿中"
+        var copy: ComposerAttachment? = null
+        try {
+            withContext(Dispatchers.IO) { copy = store.markedCopy(original, marks) }
+            if (!stillSelected()) return "这张图片已不在可编辑的草稿中"
+            val edited = checkNotNull(copy)
+            val attachments = session.draftAttachments.map { if (it.id == original.id) edited else it }
+            // A failed disk commit can still publish in-memory preferences. Let normal pruning reconcile the file.
+            copy = null
+            return if (session.saveComposer(session.queue, session.input, attachments)) null else "标注副本未能保存到草稿"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: AttachmentTooLarge) {
+            return "标注副本太大，请选用较小的图片"
+        } catch (_: Exception) {
+            return "标注副本保存失败，请检查手机存储后重试"
+        } finally {
+            copy?.let { withContext(NonCancellable + Dispatchers.IO) { store.discard(it) } }
+        }
+    }
+
+    fun openCamera(session: SessionState) = open(session, AttachmentSource.Camera)
+
+    fun openPhotos(session: SessionState) = open(session, AttachmentSource.Photos)
+
+    fun openFiles(session: SessionState) = open(session, AttachmentSource.Files)
+
+    fun requestPhotoAccess() {
+        askPermission?.invoke()
+    }
+
+    private fun open(
+        session: SessionState,
+        kind: AttachmentSource,
+    ) {
+        val owner = AttachmentOwner(session, state.authGeneration)
+        if (!owns(owner)) return
+        val group = session.hostedRoomKey != null
+        if ((kind == AttachmentSource.Camera || kind == AttachmentSource.Photos || group && kind == AttachmentSource.Files) &&
+            remainingPhotoSlots(session) == 0
+        ) {
+            session.queueNotice = if (group) GROUP_ATTACHMENT_NOTICE else PHOTO_LIMIT_NOTICE
+            return
+        }
+        launchSystem?.invoke(owner, kind)
+    }
+
+    fun isImporting(session: SessionState): Boolean {
+        val owner = AttachmentOwner(session, state.authGeneration)
+        return pending.keys.any { it.owner == owner } || sending.keys.any { it.owner == owner }
+    }
+
+    fun isImporting(
+        session: SessionState,
+        uri: Uri,
+    ): Boolean = pending.containsKey(AttachmentSourceKey(AttachmentOwner(session, state.authGeneration), uri))
+
+    fun remainingPhotoSlots(session: SessionState): Int {
+        val owner = AttachmentOwner(session, state.authGeneration)
+        if (session.hostedRoomKey != null) {
+            val reserved = pending.keys.count { it.owner == owner }
+            return (GROUP_ATTACHMENT_LIMIT - session.draftAttachments.size - reserved).coerceAtLeast(0)
+        }
+        val reserved = pending.values.count { it.key.owner == owner && it.reservesPhoto }
+        return (MAX_COMPOSER_IMAGES - session.draftAttachments.count { it.isImage } - reserved).coerceAtLeast(0)
+    }
+
+    fun selectRecent(
+        session: SessionState,
+        uri: Uri,
+    ): Boolean = accept(AttachmentOwner(session, state.authGeneration), listOf(uri), photoOnly = true)
+
+    fun toggleRecent(
+        session: SessionState,
+        uri: Uri,
+    ) {
+        val owner = AttachmentOwner(session, state.authGeneration)
+        if (!owns(owner)) return
+        if (pending.remove(AttachmentSourceKey(owner, uri)) != null) return
+        val selected = session.draftAttachments.firstOrNull { it.sourceUri == uri.toString() }
+        if (selected == null) selectRecent(session, uri) else session.removeDraftAttachment(selected.id)
+    }
+
+    fun addRecent(
+        session: SessionState,
+        photo: RecentComposerPhoto,
+    ) {
+        selectRecent(session, photo.uri)
+    }
+
+    /** A drop is its own message. Ownership transfers only when the sender has durably accepted the single attachment. */
+    fun sendRecent(
+        session: SessionState,
+        uri: Uri,
+        onReady: suspend (SessionState, ComposerAttachment) -> Boolean,
+    ): Boolean {
+        val owner = AttachmentOwner(session, state.authGeneration)
+        if (!owns(owner)) return false
+        val key = AttachmentSourceKey(owner, uri)
+        if (key in sending) return false
+        sending[key] = Unit
+        state.appScope.launch {
+            var privateCopy: ComposerAttachment? = null
+            try {
+                order.withLock {
+                    if (!owns(owner)) return@withLock
+                    val existing = session.draftAttachments.firstOrNull { it.isImage && it.sourceUri == uri.toString() }
+                    if (existing == null) {
+                        val error = readSelected(uri, photoOnly = true, captured = false) { privateCopy = it }
+                        if (!owns(owner)) return@withLock
+                        if (error != null) {
+                            session.queueNotice = "图片未发送，$error"
+                            return@withLock
+                        }
+                    }
+                    val attachment = existing ?: checkNotNull(privateCopy)
+                    try {
+                        session.queueNotice = null
+                        if (onReady(session, attachment)) {
+                            privateCopy = null
+                        } else if (session.queueNotice == null) {
+                            session.queueNotice = "图片未发送或加入待发队列，请重试"
+                        }
+                    } catch (cancelled: CancellationException) {
+                        // The sender can be cancelled after publishing its checkpoint.
+                        privateCopy = null
+                        if (owns(owner)) session.queueNotice = "图片投递已中断，请检查本会话"
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A checkpoint may already reference this file. Normal pruning reconciles any unreferenced copy.
+                        privateCopy = null
+                        session.queueNotice = "无法确认图片是否已发送，请检查本会话"
+                    }
+                }
+            } finally {
+                try {
+                    privateCopy?.let { withContext(NonCancellable + Dispatchers.IO) { store.discard(it) } }
+                } finally {
+                    sending.remove(key)
+                }
+            }
+        }
+        return true
+    }
+
+    internal fun accept(
+        owner: AttachmentOwner?,
+        uris: List<Uri>,
+        photoOnly: Boolean,
+        captured: Boolean = false,
+    ): Boolean {
+        if (owner == null || !owns(owner)) {
+            if (captured) uris.forEach(store::discardCapture)
+            return false
+        }
+        val session = owner.session
+        val group = session.hostedRoomKey != null
+        var available = remainingPhotoSlots(session)
+        val selected = session.draftAttachments.mapNotNull { it.sourceUri }.toHashSet()
+        val requests = mutableListOf<DraftImport>()
+        val unique =
+            uris.distinct().filter { uri ->
+                AttachmentSourceKey(owner, uri) !in pending && uri.toString() !in selected
+            }
+        if (group && unique.size > available) {
+            if (captured) unique.forEach(store::discardCapture)
+            session.queueNotice = GROUP_ATTACHMENT_NOTICE
+            return false
+        }
+        for (uri in unique) {
+            val key = AttachmentSourceKey(owner, uri)
+            if (photoOnly && available == 0) {
+                session.queueNotice = PHOTO_LIMIT_NOTICE
+                if (captured) store.discardCapture(uri)
+                continue
+            }
+            val request = DraftImport(key, photoOnly)
+            pending[key] = request
+            requests += request
+            if (photoOnly) available--
+        }
+        if (requests.isEmpty()) return false
+        state.appScope.launch {
+            val imported = mutableMapOf<DraftImport, ComposerAttachment>()
+            try {
+                order.withLock {
+                    val failures = mutableSetOf<String>()
+                    for (request in requests) {
+                        if (!owns(owner)) return@withLock
+                        if (pending[request.key] !== request) continue
+                        val failure = readSelected(request.key.uri, photoOnly, captured) { imported[request] = it }
+                        if (!owns(owner)) return@withLock
+                        if (pending[request.key] !== request) continue
+                        if (failure != null) {
+                            failures += failure
+                            pending.remove(request.key)
+                        } else if (!group && !request.reservesPhoto && imported[request]?.isImage == true) {
+                            // A general document picker can return an image. Allocate its slot once the real format is known.
+                            if (remainingPhotoSlots(session) > 0) {
+                                request.reservesPhoto = true
+                            } else {
+                                failures += PHOTO_LIMIT_NOTICE
+                                pending.remove(request.key)
+                            }
+                        }
+                    }
+                    if (!owns(owner)) return@withLock
+                    val ready = requests.filter { pending[it.key] === it }.mapNotNull(imported::get)
+                    if (ready.isEmpty() || onAdd(session, ready)) {
+                        val kept = session.draftAttachments.toSet()
+                        imported.values.removeAll(kept)
+                        if (failures.isNotEmpty()) session.queueNotice = failures.joinToString("；")
+                    } else if (session.queueNotice == null) {
+                        session.queueNotice = "附件未能保存，请重新选择"
+                    }
+                }
+            } finally {
+                for (request in requests) {
+                    if (pending[request.key] === request) pending.remove(request.key)
+                }
+                withContext(NonCancellable + Dispatchers.IO) {
+                    imported.values.forEach(store::discard)
+                    if (captured) requests.forEach { store.discardCapture(it.key.uri) }
+                }
+            }
+        }
+        return true
+    }
+
+    private suspend fun readSelected(
+        uri: Uri,
+        photoOnly: Boolean,
+        captured: Boolean,
+        keep: (ComposerAttachment) -> Unit,
+    ): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                // Keep ownership inside the IO block, even if the caller is cancelled before resuming on Main.
+                keep(store.importUri(uri, photoOnly, captured))
+                null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: AttachmentTooLarge) {
+                "文件太大，请选择较小的文件"
+            } catch (_: SecurityException) {
+                "无法访问所选附件，请重新选择"
+            } catch (_: IOException) {
+                "附件读取或保存失败，请重新选择"
+            } catch (_: RuntimeException) {
+                "无法读取该附件"
+            }
+        }
+}

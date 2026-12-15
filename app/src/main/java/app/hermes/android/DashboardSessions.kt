@@ -1,0 +1,494 @@
+package app.hermes.android
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+
+internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。"
+
+internal fun serverRemovalExplanation(site: String) = "清除此手机上「$site」的登录和地址。隔离的草稿和会话仍保留。移除不会撤销远端设备登记，如需撤权，请先在原站的「自动化」中关闭共享。"
+
+internal class DashboardAccount(
+    val api: Api,
+    val storage: AccountStorageScope,
+    userId: String,
+) {
+    val reminderOwner = ResultReminderOwner(storage.key, api.origin.toString(), userId)
+    private val views = mutableSetOf<() -> Unit>()
+
+    fun attachView(onLeave: () -> Unit): () -> Unit {
+        views.add(onLeave)
+        return { views.remove(onLeave) }
+    }
+
+    fun lockViews() {
+        val attached = views.toList()
+        views.clear()
+        attached.forEach { it() }
+    }
+}
+
+/** Activity, accessibility and the reminder service share one revocable connection in this process. */
+internal class DashboardSessions(
+    private val context: Context,
+    private val discoveryTransport: OkHttpClient = OkHttpClient(),
+    private val createApi: (Context, HttpUrl) -> Api = ::Api,
+) {
+    private val store = DashboardServerStore(context)
+    val migration = LocalDataMigration(context)
+    var servers by mutableStateOf(store.servers)
+        private set
+    var selected by mutableStateOf(store.active)
+        private set
+    private var api: Api? = null
+    private val secondary = mutableMapOf<DashboardServer, Api>()
+    private var switchSequence = 0L
+    var switching by mutableStateOf<DashboardServer?>(null)
+        private set
+    var account by mutableStateOf<DashboardAccount?>(null)
+        private set
+    var legacyOffer by mutableStateOf<DashboardAccount?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    var credentialRevision by mutableIntStateOf(0)
+        private set
+
+    init {
+        selected?.let(::select)
+        if (account == null) ResultReminders.schedule(context, null)
+    }
+
+    private fun connect(server: DashboardServer): Api? {
+        error = null
+        if (server == selected) api?.let { return it }
+        if (account != null || legacyOffer != null) {
+            error = "请先核对目标服务器的账号。"
+            return null
+        }
+        return try {
+            migration.discardLegacyLoginHint()
+            release()
+            store.select(server)
+            selected = store.active
+            servers = store.servers
+            createApi(context, server.origin).also { api = it }
+        } catch (_: Exception) {
+            error = "无法打开本机的服务器记录，请重试。"
+            null
+        }
+    }
+
+    fun select(server: DashboardServer) {
+        val target = connect(server) ?: return
+        openAccount(target)
+    }
+
+    // A switch is committed on the UI dispatcher only after both the remote identity and its local space are usable.
+    suspend fun switchTo(server: DashboardServer): String? {
+        val source = account ?: return "原登录已结束。"
+        if (server == selected) return null
+        if (server !in servers) return "目标服务器已移除。"
+        if (server in secondary) return "正在核对此服务器，请稍候。"
+        val request = ++switchSequence
+        switching = server
+        var candidate: Api? = null
+
+        fun stillCurrent() = request == switchSequence && account === source && server in servers
+
+        try {
+            val target = borrow(server)
+            candidate = target
+            val identity = target.identity ?: return "请先登录目标服务器。"
+            val verified = target.capabilities.accountInfo()
+            currentCoroutineContext().ensureActive()
+            if (!stillCurrent()) return SWITCH_CANCELLED
+            if (verified == null || verified.subject != identity.userId || target.identity != identity) {
+                return "无法核对目标站的登录身份，已保留当前会话。"
+            }
+            val storage = migration.open(server.origin, identity, target.upgradeOwner)
+            val next = DashboardAccount(target, storage, identity.userId)
+            val offer = shouldOffer(storage)
+            if (!stillCurrent() || target.identity != identity) return SWITCH_CANCELLED
+            store.select(server)
+            secondary.remove(server, target)
+            candidate = null
+            release()
+            selected = server
+            api = target
+            error = null
+            if (offer) legacyOffer = next else enter(next)
+            return null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: ApiException) {
+            if (!stillCurrent()) return SWITCH_CANCELLED
+            if (failure.httpCode == 401) {
+                try {
+                    candidate?.clearSession()
+                } catch (_: Exception) {
+                    return "目标站登录已失效，暂时无法清除本机凭据。"
+                } finally {
+                    credentialRevision++
+                }
+                return "目标站登录已失效，请重新登录。"
+            }
+            return "暂时无法验证目标服务器，已保留当前会话。"
+        } catch (_: LocalDataMigrationException) {
+            return "暂时无法打开目标账号的本机数据，已保留当前会话。"
+        } catch (_: Exception) {
+            return "无法打开目标服务器，已保留当前会话。"
+        } finally {
+            candidate?.let { closeSecondary(server, it) }
+            if (request == switchSequence) switching = null
+        }
+    }
+
+    private fun borrow(server: DashboardServer): Api {
+        if (server == selected || server !in servers || server in secondary) throw ApiException("服务器不可用或正在核对登录")
+        return createApi(context, server.origin).also { secondary[server] = it }
+    }
+
+    private fun closeSecondary(
+        server: DashboardServer,
+        target: Api,
+    ) {
+        if (secondary.remove(server, target)) target.deactivate()
+    }
+
+    fun lastProvider(server: DashboardServer): String? = store.lastProvider(server)
+
+    private var labelRevision by mutableIntStateOf(0)
+
+    fun label(server: DashboardServer): String? {
+        labelRevision
+        return store.label(server)
+    }
+
+    fun rename(
+        server: DashboardServer,
+        note: String,
+    ): Boolean = store.rename(server, note).also { if (it) labelRevision++ }
+
+    fun addServer(server: DashboardServer) {
+        store.add(server)
+        servers = store.servers
+        error = null
+    }
+
+    // Public discovery must never borrow or invalidate another request's rotating native session.
+    suspend fun fetchAuthProviders(server: DashboardServer): List<DashboardAuthProviderOption> =
+        HermesLoginProtocol(server.origin, discoveryTransport).fetchAuthProviders()
+
+    suspend fun signInWithPassword(
+        server: DashboardServer,
+        provider: String,
+        username: String,
+        password: CharArray,
+    ): String? {
+        val target =
+            try {
+                connect(server)
+            } catch (_: Exception) {
+                password.fill('\u0000')
+                return error
+            }
+        if (target == null) {
+            password.fill('\u0000')
+            return error
+        }
+        if (!target.hasSession()) {
+            target.signInWithPassword(provider, username, password)?.let { return it }
+        } else {
+            password.fill('\u0000')
+        }
+        if (target !== api) return "服务器已切换，请重新选择。"
+        return null
+    }
+
+    suspend fun signInSecondaryWithPassword(
+        server: DashboardServer,
+        provider: String,
+        username: String,
+        password: CharArray,
+    ): String? =
+        try {
+            signInSecondary(server) { it.signInWithPassword(provider, username, password) }
+        } finally {
+            password.fill('\u0000')
+        }
+
+    suspend fun signInSecondaryWithNous(
+        server: DashboardServer,
+        openBrowser: (Uri) -> Unit,
+    ): String? = signInSecondary(server) { it.signInWithNous(openBrowser) }
+
+    private suspend fun signInSecondary(
+        server: DashboardServer,
+        login: suspend (Api) -> String?,
+    ): String? {
+        if (server == selected && api?.hasSession() == true) return null
+        var ephemeral: Api? = null
+        return try {
+            val target = borrow(server).also { ephemeral = it }
+            val failure = if (target.hasSession()) null else login(target)
+            if (secondary[server] !== target || server !in servers) return SWITCH_CANCELLED
+            if (failure == null) {
+                target.identity?.let { store.recordProvider(server, it.provider) }
+                credentialRevision++
+            }
+            failure
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            "无法连接该服务器，请重试。"
+        } finally {
+            ephemeral?.let { closeSecondary(server, it) }
+        }
+    }
+
+    fun savedServerCredentialUserId(server: DashboardServer): String? {
+        credentialRevision
+        return if (server == selected && api != null) {
+            api?.userId
+        } else {
+            runCatching { KeystoreNativeCredentialStore(context, server.originKey).read()?.userId }.getOrNull()
+        }
+    }
+
+    /**
+     * Opens a short-lived authenticated [Api] for another saved and signed-in HTTPS server in
+     * [servers] strictly for in-memory cross-host group pairing (`invite` -> `register`), and
+     * immediately deactivates it once [block] completes.
+     */
+    suspend fun <T> withSavedPeerApi(
+        originKey: String,
+        block: suspend (Api) -> T,
+    ): T {
+        val targetServer =
+            servers.firstOrNull { it.originKey == originKey }
+                ?: throw ApiException("目标服务器不在已保存列表中", maybeAccepted = false)
+        if (targetServer == selected) {
+            throw ApiException("请选择另一台已登录的服务器进行跨机配对", maybeAccepted = false)
+        }
+        val peerApi = borrow(targetServer)
+        return try {
+            if (!peerApi.hasSession()) throw ApiException("目标服务器尚未登录，请先登录后再配对", maybeAccepted = false)
+            block(peerApi)
+        } finally {
+            closeSecondary(targetServer, peerApi)
+        }
+    }
+
+    suspend fun signIn(
+        server: DashboardServer,
+        openBrowser: (Uri) -> Unit,
+    ): String? {
+        val target = connect(server) ?: return error
+        if (!target.hasSession()) target.signInWithNous(openBrowser)?.let { return it }
+        if (target !== api) return "服务器已切换，请重新选择。"
+        return null
+    }
+
+    fun completeLogin() {
+        api?.let(::openAccount)
+    }
+
+    private fun shouldOffer(storage: AccountStorageScope) =
+        migration.canClaimLegacy(storage) && !storage.chatPreferences(context).getBoolean(DEFER_CLAIM, false)
+
+    private fun openAccount(target: Api) {
+        val identity = target.identity ?: return
+        try {
+            val storage = migration.open(target.origin, identity, target.upgradeOwner)
+            val next = DashboardAccount(target, storage, identity.userId)
+            account?.let { current ->
+                if (current.api === target && current.reminderOwner == next.reminderOwner) return
+                suspendAccount()
+            }
+            if (shouldOffer(storage)) {
+                legacyOffer = next
+            } else {
+                enter(next)
+            }
+        } catch (_: LocalDataMigrationException) {
+            error = "暂时无法打开此账号的本机数据，请重试。"
+        }
+    }
+
+    private fun enter(next: DashboardAccount) {
+        if (next.api !== api) return
+        val currentOwner = next.api.reminderOwner(next.storage.key)
+        if (currentOwner == null && !next.api.hasSession()) {
+            signOut(next.api, LOGIN_EXPIRED_MESSAGE)
+            return
+        }
+        if (currentOwner != next.reminderOwner) {
+            legacyOffer = null
+            openAccount(next.api)
+            return
+        }
+        legacyOffer = null
+        error = null
+        account = next
+        next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
+        ResultInboxStore.get(context, next.storage.key).activate(next.reminderOwner)
+    }
+
+    fun requestClaim(from: DashboardAccount) {
+        if (account !== from || !migration.canClaimLegacy(from.storage)) return
+        val identity = from.api.identity ?: return
+        if (from.api.reminderOwner(from.storage.key) != from.reminderOwner) return
+        suspendAccount()
+        from.api.deactivate()
+        val fresh = createApi(context, from.api.origin)
+        api = fresh
+        if (fresh.identity == identity) {
+            legacyOffer = DashboardAccount(fresh, from.storage, identity.userId)
+        } else {
+            openAccount(fresh)
+        }
+    }
+
+    fun deferClaim(from: DashboardAccount) {
+        if (legacyOffer !== from) return
+        from.storage
+            .chatPreferences(context)
+            .edit()
+            .putBoolean(DEFER_CLAIM, true)
+            .apply()
+        enter(from)
+    }
+
+    suspend fun claim(from: DashboardAccount) {
+        if (legacyOffer !== from) return
+        if (from.api.reminderOwner(from.storage.key) != from.reminderOwner) return
+        try {
+            withContext(Dispatchers.IO) { migration.claimLegacy(from.storage) }
+            if (legacyOffer === from) {
+                val identity = from.api.identity
+                if (identity == null) {
+                    signOut(from.api, LOGIN_EXPIRED_MESSAGE)
+                } else {
+                    enter(DashboardAccount(from.api, migration.open(from.api.origin, identity), identity.userId))
+                }
+            }
+        } catch (failure: LocalDataMigrationException) {
+            if (legacyOffer === from) error = failure.message ?: "本机旧数据暂时无法认领。"
+        }
+    }
+
+    fun cancelLogin() {
+        api?.cancelLogin()
+        error = null
+    }
+
+    fun chooseAnother() {
+        release()
+        store.deselect()
+        selected = store.active
+        error = null
+    }
+
+    fun remove(server: DashboardServer) = forgetLogin(server, removeAddress = true)
+
+    fun signOutSaved(server: DashboardServer) = forgetLogin(server, removeAddress = false)
+
+    private fun forgetLogin(
+        server: DashboardServer,
+        removeAddress: Boolean,
+    ) {
+        if (server !in servers) return
+        val current = server == selected
+        val target =
+            try {
+                if (current) api ?: createApi(context, server.origin) else secondary.remove(server) ?: createApi(context, server.origin)
+            } catch (_: Exception) {
+                error = "无法读取此站的登录状态，已保留地址。"
+                return
+            }
+        if (switching == server) {
+            switchSequence++
+            switching = null
+        }
+        if (current) {
+            suspendAccount()
+            legacyOffer = null
+            api = null
+        }
+        try {
+            target.clearSession()
+            if (removeAddress) store.remove(server)
+            error = null
+        } catch (_: Exception) {
+            if (current) store.deselect()
+            error = if (removeAddress) "未能确认清除本机登录和地址，请稍后重新移除。" else "未能确认清除此站本机登录，请重试。"
+        } finally {
+            target.deactivate()
+            selected = store.active
+            servers = store.servers
+            credentialRevision++
+        }
+    }
+
+    fun signOut(
+        from: Api,
+        message: String?,
+    ) {
+        if (api !== from) return
+        suspendAccount()
+        legacyOffer = null
+        try {
+            from.clearSession()
+            error = message
+        } catch (_: Exception) {
+            store.deselect()
+            selected = store.active
+            error = "未能确认清除本机凭据。已关闭此站连接，请在手机存储恢复后重新选择该站并退出。"
+        } finally {
+            from.deactivate()
+            api = null
+        }
+    }
+
+    private fun suspendAccount() {
+        switchSequence++
+        switching = null
+        val retired = secondary.values.toList()
+        secondary.clear()
+        retired.forEach { it.deactivate() }
+        val previous = account ?: return
+        previous.lockViews()
+        account = null
+        PhoneAssist.stop()
+        ListeningQueue.deactivate(previous.storage.key)
+        ListeningVoiceSettings.release(context, previous.storage.key)
+        ResultInboxStore.get(context, previous.storage.key).deactivate()
+    }
+
+    private fun release() {
+        suspendAccount()
+        legacyOffer = null
+        api?.deactivate()
+        api = null
+    }
+
+    companion object {
+        private const val SWITCH_CANCELLED = "切换已取消。"
+        private const val DEFER_CLAIM = "dashboard_defer_legacy_claim"
+        private var instance: DashboardSessions? = null
+
+        @Synchronized
+        fun get(context: Context): DashboardSessions = instance ?: DashboardSessions(context.applicationContext).also { instance = it }
+    }
+}

@@ -1,0 +1,143 @@
+package app.hermes.android
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.caverock.androidsvg.RenderOptions
+import com.caverock.androidsvg.SVG
+
+/** 超过这个长度的 SVG 不渲染，按代码块显示，避免一张图拖慢整个聊天页。 */
+internal const val SVG_MAX_CHARS = 100_000
+private const val SVG_MAX_HEIGHT_DP = 420
+
+/** 解析 SVG 文本。AndroidSVG 只读内嵌数据，不会去加载外部地址；解析失败或超限返回 null。 */
+internal fun parseAssistantSvg(
+    code: String,
+    darkInk: String? = null,
+): SVG? {
+    if (code.length > SVG_MAX_CHARS || "<svg" !in code.lowercase()) return null
+    val svg = runCatching { SVG.getFromString(if (darkInk == null) code else lightenBlack(code, darkInk)) }.getOrNull() ?: return null
+    // 只写了 width/height 没写 viewBox 的图，补上 viewBox，才能按画布大小等比拉伸；否则只会按原始像素画在左上角。
+    if (svg.documentViewBox == null && svg.documentWidth > 0f && svg.documentHeight > 0f) {
+        svg.setDocumentViewBox(0f, 0f, svg.documentWidth, svg.documentHeight)
+    }
+    svg.setDocumentWidth("100%")
+    svg.setDocumentHeight("100%")
+    return svg
+}
+
+internal fun SVG.aspectRatio(): Float {
+    val box = documentViewBox
+    val width = box?.width() ?: 0f
+    val height = box?.height() ?: 0f
+    return if (width > 0f && height > 0f) (width / height).coerceIn(0.2f, 5f) else 1f
+}
+
+/** SVG 图卡：默认显示图，可切到源码或复制。使用低层画布表面；深色主题下没写颜色的默认黑色改成浅色。 */
+@Composable
+internal fun AssistantSvgCard(
+    p: Palette,
+    svg: SVG,
+    code: String,
+    showSaveAction: Boolean = true,
+) {
+    val typography = MaterialTheme.typography
+    var showSource by remember(code) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(shape)
+            .background(p.chip, shape),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(p.raised)
+                .padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("SVG 图", Modifier.weight(1f), color = p.ink2, style = typography.labelMedium)
+            if (showSaveAction) SvgSaveAction(code)
+            Box(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = if (showSource) "查看图" else "查看源码") { showSource = !showSource }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (showSource) "看图" else "源码",
+                    color = p.accent,
+                    style = typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        if (showSource) {
+            AssistantFencedCode(p, "svg", code)
+        } else {
+            val ratio = remember(svg) { svg.aspectRatio() }
+            Canvas(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = SVG_MAX_HEIGHT_DP.dp)
+                    .aspectRatio(ratio)
+                    .padding(8.dp)
+                    .semantics { contentDescription = "SVG 图" },
+            ) {
+                drawIntoCanvas { canvas ->
+                    svg.renderToCanvas(canvas.nativeCanvas, RenderOptions.create().viewPort(0f, 0f, size.width, size.height))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SvgSaveAction(code: String) {
+    DeliveryTextAction("保存 SVG", "图.svg", "image/svg+xml") { code }
+}
+
+private val svgRoot = Regex("""<svg\b""", RegexOption.IGNORE_CASE)
+private val blackAttribute = Regex("""(fill|stroke)(\s*=\s*)(["'])(?:black|#000|#000000)\3""", RegexOption.IGNORE_CASE)
+private val blackStyle = Regex("""(fill|stroke)(\s*:\s*)(?:black|#000000|#000)(?![0-9a-zA-Z])""", RegexOption.IGNORE_CASE)
+
+/** 深色主题下，把显式写成黑色的填充和描边换成浅色，其余颜色不动；没写颜色的默认黑色由根元素的 fill 处理。 */
+private fun lightenBlack(
+    code: String,
+    ink: String,
+): String {
+    val root = svgRoot.find(code) ?: return code
+    val withRoot = code.replaceRange(root.range, "<svg fill=\"$ink\" color=\"$ink\"")
+    return withRoot
+        .replace(blackAttribute) { "${it.groupValues[1]}${it.groupValues[2]}${it.groupValues[3]}$ink${it.groupValues[3]}" }
+        .replace(blackStyle) { "${it.groupValues[1]}${it.groupValues[2]}$ink" }
+}

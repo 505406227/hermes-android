@@ -1,0 +1,89 @@
+package app.hermes.android
+
+/**
+ * The native gateway stores a user caption followed by retained inputs, in either
+ * of two text formats. Never open or offer these host paths as links. Use only
+ * the ordered, content-addressed upload identities to recognise our own receipt.
+ */
+internal data class RetainedImage(
+    val sha256: String,
+    val upload: String,
+)
+
+internal class NativeImageHistory(
+    val text: String,
+    val images: List<RetainedImage>,
+    val native: Boolean,
+) {
+    val caption: String
+        get() = if (native) imageCaption(text) else text
+
+    val labels: List<String>
+        get() = images.mapIndexed { index, image -> "图片 ${index + 1}.${image.upload.substringAfterLast('.')}" }
+}
+
+internal val uploadImageName = Regex("""upload_[a-zA-Z0-9_-]{6,96}\.(?:png|jpe?g|webp|gif)""")
+private val retainedDigest = Regex("[a-f0-9]{64}")
+private val driveRoot = Regex("""^[a-zA-Z]:/""")
+
+private fun retainedImage(path: String): RetainedImage? {
+    if (path.length !in 80..4096 || path.any(Char::isISOControl)) return null
+    val value = path.replace('\\', '/')
+    if ((!value.startsWith('/') && !driveRoot.containsMatchIn(value)) || "//" in value || "/../" in value || "/./" in value) return null
+    val name = value.substringAfterLast('/')
+    val directory = value.substringBeforeLast('/')
+    val digest = directory.substringAfterLast('/')
+    if (!directory.substringBeforeLast('/').endsWith("/native-inputs") ||
+        !uploadImageName.matches(name) ||
+        !retainedDigest.matches(digest)
+    ) {
+        return null
+    }
+    return RetainedImage(digest, name)
+}
+
+internal fun nativeImageHistory(content: String): NativeImageHistory? {
+    val native = content.endsWith("\n[screenshot]")
+    if (!native && !content.contains("@image:")) return null
+    var end = content.length
+    val images = ArrayList<RetainedImage>()
+    if (native) {
+        val mark = "\n[screenshot]"
+        var count = 0
+        while (content.startsWith(mark, end - mark.length)) {
+            end -= mark.length
+            if (++count > MAX_COMPOSER_IMAGES) return null
+        }
+        val prefix = "[Image attached at: "
+        repeat(count) {
+            val start = content.lastIndexOf('\n', end - 1) + 1
+            if (end - start !in (prefix.length + 2)..(prefix.length + 4097) ||
+                !content.startsWith(prefix, start) ||
+                content[end - 1] != ']'
+            ) {
+                return null
+            }
+            images += retainedImage(content.substring(start + prefix.length, end - 1)) ?: return null
+            end = start - 1
+        }
+        if (end < 1 || content[end - 1] != '\n') return null
+        end--
+    } else {
+        while (end > 0) {
+            val start = content.lastIndexOf('\n', end - 1) + 1
+            if (!content.startsWith("@image:", start) || end - start > 4105) break
+            val ref = content.substring(start + 7, end)
+            val path =
+                if (ref.length > 1 && ref.first() in listOf('`', '"', '\'') && ref.first() == ref.last()) {
+                    ref.substring(1, ref.lastIndex)
+                } else {
+                    ref
+                }
+            images += retainedImage(path) ?: break
+            if (images.size > MAX_COMPOSER_IMAGES) return null
+            end = (start - 1).coerceAtLeast(0)
+        }
+    }
+    if (images.isEmpty()) return null
+    return NativeImageHistory(content.substring(0, end), images.reversed(), native)
+}

@@ -1,0 +1,964 @@
+package app.hermes.android
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+internal const val DEFAULT_HISTORY_TOOL_PREVIEW_CHARS = 1200
+
+open class ApiException(
+    message: String,
+    val httpCode: Int = 0,
+    val retryable: Boolean = false,
+    val maybeAccepted: Boolean = false,
+) : Exception(message)
+
+sealed interface SessionMessagesOutcome {
+    data class Success(
+        val messages: List<SessionMessage>,
+        val hasMore: Boolean,
+    ) : SessionMessagesOutcome
+
+    object Unauthorized : SessionMessagesOutcome
+
+    data class Failure(
+        val message: String,
+        val retryable: Boolean,
+        val httpCode: Int = 0,
+    ) : SessionMessagesOutcome
+}
+
+class Api internal constructor(
+    val origin: HttpUrl,
+    transport: OkHttpClient,
+    private val auth: HermesNativeAuth,
+    private val photoContext: Context? = null,
+) {
+    constructor(ctx: Context, origin: HttpUrl) : this(ctx, origin, OkHttpClient())
+
+    private constructor(ctx: Context, origin: HttpUrl, transport: OkHttpClient) :
+        this(origin, transport, HermesNativeAuth.forContext(ctx, origin, transport), ctx.applicationContext)
+
+    companion object {
+        fun newIdempotencyKey(): String = UUID.randomUUID().toString().replace("-", "")
+    }
+
+    internal val identity: NativeAccountIdentity? get() = auth.account
+    internal val photoAccount: String? get() = identity?.let { AccountStorageScope.forAccount(origin, it).identity }
+
+    internal fun sentPhotos(): SentPhotoStore? {
+        val context = photoContext ?: return null
+        return photoAccount?.let { SentPhotoStore(context, it) }
+    }
+
+    internal val upgradeOwner get() = auth.upgradeOwner
+    val userId: String? get() = auth.userId
+    val authProvider: String? get() = auth.provider
+
+    init {
+        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
+        require(origin.username.isEmpty() && origin.password.isEmpty())
+    }
+
+    private val client =
+        auth.authenticated(
+            transport
+                .newBuilder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build(),
+        )
+
+    internal val nativeGateway =
+        NativeGateway(origin, client, socketTransport = transport) {
+            auth.account?.let { AccountStorageScope.forAccount(origin, it).identity }
+        }.also(auth::register)
+
+    internal fun scheduledTasks(
+        profile: String,
+        grant: (() -> Long)? = null,
+        authorizedRoomDeliveries: () -> Set<String> = { emptySet() },
+    ): ScheduledTaskClient {
+        val owner = identity
+        val issued = grant?.let { runCatching { it() }.getOrNull() }
+        return ScheduledTaskClient(
+            origin = origin,
+            client = client,
+            profile = profile,
+            writeGuard =
+                NativeWriteGuard {
+                    check(owner != null && identity == owner)
+                    if (grant != null) check(issued != null && grant() == issued)
+                },
+            authorizedRoomDeliveries = authorizedRoomDeliveries,
+        )
+    }
+
+    internal fun voiceAudio(): VoiceAudioClient = VoiceAudioClient(origin, client) { nativeGateway.currentProfile }
+
+    internal fun kanban(
+        accountKey: String,
+        capabilityCache: GatewayCapabilityCache,
+    ): KanbanClient =
+        KanbanClient(
+            origin = origin,
+            client = client,
+            accountKey = accountKey,
+            capabilityCache = capabilityCache,
+            authGeneration = { nativeGateway.authenticationGeneration },
+        )
+
+    internal fun analyticsAndPreview(
+        accountKey: String,
+        capabilityCache: GatewayCapabilityCache,
+    ): AnalyticsAndPreviewClient =
+        AnalyticsAndPreviewClient(
+            origin = origin,
+            client = client,
+            accountKey = accountKey,
+            capabilityCache = capabilityCache,
+            authGeneration = { nativeGateway.authenticationGeneration },
+            currentProfile = { nativeGateway.currentProfile },
+        )
+
+    internal fun cloudDiscovery(): MultiServerAndCloudClient = MultiServerAndCloudClient(origin, client)
+
+    internal val capabilities = MobileCapabilitiesClient(origin, client) { auth.account }
+    internal val authenticatedHttpClient: OkHttpClient get() = client
+    private val sessionsEndpoint = requireNotNull(origin.resolve("/api/sessions"))
+    private val recentDirectory = RecentDirectoryClient(sessionsEndpoint, client) { nativeGateway.currentProfile }
+
+    internal fun sessionControl(
+        accountKey: String,
+        capabilityCache: GatewayCapabilityCache,
+        writeCoordinator: SessionWriteCoordinator,
+    ): SessionControlClient =
+        SessionControlClient(
+            origin = origin,
+            client = client,
+            gateway = nativeGateway,
+            accountKey = accountKey,
+            capabilityCache = capabilityCache,
+            writeCoordinator = writeCoordinator,
+            currentProfile = { nativeGateway.currentProfile },
+        )
+
+    internal fun routinesInbox(
+        accountKey: String,
+        capabilityCache: GatewayCapabilityCache,
+    ): RoutinesInboxClient =
+        RoutinesInboxClient(
+            gateway = nativeGateway,
+            accountKey = accountKey,
+            capabilityCache = capabilityCache,
+        )
+
+    fun hasSession(): Boolean = auth.hasSession()
+
+    fun cancelLogin() = auth.cancelLogin()
+
+    fun deactivate() = auth.deactivate()
+
+    fun clearSession() = auth.clear()
+
+    suspend fun signInWithNous(openBrowser: (Uri) -> Unit): String? =
+        try {
+            auth.signIn { openBrowser(Uri.parse(it.toString())) }
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: ActivityNotFoundException) {
+            "未找到可用的系统浏览器，请安装浏览器后重试。"
+        } catch (failure: NativeSignInException) {
+            failure.message ?: "Nous 登录未完成，请重试。"
+        } catch (_: IOException) {
+            "暂时无法连接 Hermes，请检查网络后重试。"
+        } catch (_: Exception) {
+            "无法完成登录，请重试。"
+        }
+
+    internal suspend fun fetchAuthProviders(): List<DashboardAuthProviderOption> =
+        try {
+            auth.fetchAuthProviders()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+    suspend fun signInWithPassword(
+        provider: String,
+        username: String,
+        password: CharArray,
+    ): String? =
+        try {
+            auth.signInWithPassword(provider, username, password)
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: NativeSignInException) {
+            failure.message ?: "账号密码登录未完成，请重试。"
+        } catch (_: IOException) {
+            "暂时无法连接 Hermes，请检查网络后重试。"
+        } catch (_: Exception) {
+            "无法完成登录，请重试。"
+        } finally {
+            password.fill('\u0000')
+        }
+
+    internal suspend fun refreshHistoryDirectory(
+        profile: String,
+        read: ProfileDirectoryRead,
+        previous: List<DirectorySession>,
+        includeExternal: Boolean,
+    ): DirectoryResponse {
+        val generation = nativeGateway.authenticationGeneration
+        return recentDirectory.refresh(profile, read, previous, includeExternal) {
+            if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
+        }
+    }
+
+    internal suspend fun loadHistoryDirectory(
+        profile: String,
+        archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
+        includeExternalSources: Boolean = false,
+    ): DirectoryResponse {
+        val generation = nativeGateway.authenticationGeneration
+        return recentDirectory.load(profile, archivedMode, includeExternalSources) {
+            if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
+        }
+    }
+
+    suspend fun getSessionMessagesOutcome(
+        sessionId: String,
+        profile: String,
+        limit: Int = PAGE_SIZE,
+        offset: Int = 0,
+        toolPreviewChars: Int = DEFAULT_HISTORY_TOOL_PREVIEW_CHARS,
+    ): SessionMessagesOutcome {
+        val invalid = invalidSessionRoute(profile, nativeGateway.currentProfile, sessionId)
+        if (invalid != null) return SessionMessagesOutcome.Failure(invalid, retryable = false)
+        if (limit !in 1..500 || offset < 0) return SessionMessagesOutcome.Failure("无效的历史页码", retryable = false)
+        val boundedToolPreviewChars = toolPreviewChars.coerceIn(100, 10_000)
+        val url =
+            sessionsEndpoint
+                .newBuilder()
+                .addPathSegment(sessionId)
+                .addPathSegment("messages")
+                .addQueryParameter("profile", profile)
+                .addQueryParameter("limit", limit.toString())
+                .addQueryParameter("offset", offset.toString())
+                .addQueryParameter("order", "latest")
+                .addQueryParameter("include_compacted", "true")
+                .addQueryParameter("tool_preview_chars", boundedToolPreviewChars.toString())
+                .build()
+        val account = identity
+        return try {
+            val body = client.dashboardObject(url)
+            val page =
+                withContext(Dispatchers.IO) {
+                    val lookup: PhotoLookup = { row, album ->
+                        if (account == null || account != identity) null else sentPhotos()?.lookup(profile, sessionId)?.invoke(row, album)
+                    }
+                    body.checkedHistoryPage(profile, sessionId, limit, offset, lookup)
+                }
+            if (account == identity) SessionMessagesOutcome.Success(page.messages, page.hasMore) else SessionMessagesOutcome.Unauthorized
+        } catch (failure: ApiException) {
+            if (failure.httpCode == 401) {
+                SessionMessagesOutcome.Unauthorized
+            } else {
+                SessionMessagesOutcome.Failure(failure.message.orEmpty(), failure.retryable, failure.httpCode)
+            }
+        }
+    }
+
+    suspend fun getSession(
+        sessionId: String,
+        profile: String,
+    ): Result<SessionInfo?> =
+        try {
+            val row = recentDirectory.metadata(profile, sessionId)
+            Result.success(
+                SessionInfo(
+                    sessionId,
+                    row.clean("title"),
+                    row.optInt("message_count"),
+                    row.optDouble("last_active", 0.0),
+                    row.nativeText("end_reason").ifBlank { null },
+                    pinned = row.optBoolean("pinned") || row.optInt("pinned", 0) == 1,
+                    archived = row.optBoolean("archived") || row.optInt("archived", 0) == 1,
+                    source = row.nativeText("source"),
+                ),
+            )
+        } catch (failure: ApiException) {
+            if (failure.httpCode == 404) Result.success(null) else Result.failure(failure)
+        }
+
+    suspend fun getSessionTitle(
+        sessionId: String,
+        profile: String,
+    ): String? = getSession(sessionId, profile).getOrNull()?.title?.takeIf(String::isNotBlank)
+}
+
+private fun invalidSessionRoute(
+    profile: String,
+    currentProfile: String?,
+    id: String? = null,
+): String? =
+    when {
+        !nativeProfileName.matches(profile) -> "此记录缺少有效的 Bot 身份"
+        profile == "current" && currentProfile != profile -> "Dashboard 将 current 解释为当前 Bot，无法单独读取这个同名 Bot 的会话"
+        id != null && (id.isBlank() || id == "." || id == "..") -> "无效的会话号"
+        else -> null
+    }
+
+internal class RecentDirectoryClient(
+    private val endpoint: HttpUrl,
+    private val client: OkHttpClient,
+    private val currentProfile: () -> String? = { null },
+) {
+    suspend fun metadata(
+        profile: String,
+        sessionId: String,
+    ): JSONObject {
+        invalidSessionRoute(profile, currentProfile(), sessionId)?.let { throw ApiException(it) }
+        val url =
+            endpoint
+                .newBuilder()
+                .addPathSegment(sessionId)
+                .addQueryParameter("profile", profile)
+                .build()
+        val row = client.dashboardObject(url)
+        if (row.nativeText("id") != sessionId ||
+            ((profile == "current" || row.has("profile")) && row.nativeText("profile") != profile)
+        ) {
+            throw ApiException("会话信息与所选 Bot 或会话不符", retryable = true)
+        }
+        return row
+    }
+
+    suspend fun refresh(
+        profile: String,
+        read: ProfileDirectoryRead,
+        previous: List<DirectorySession>,
+        includeExternal: Boolean,
+        checkAccount: () -> Unit = {},
+    ): DirectoryResponse {
+        suspend fun reconcile() = load(profile, DirectoryArchivedMode.INCLUDE, includeExternal, checkAccount)
+        if (read.full || read.changed.isEmpty() || read.deleted.isNotEmpty()) return reconcile()
+        val rows = previous.filter { it.storedSessionId.sessionProfile() == profile }.associateBy { it.storedSessionId }.toMutableMap()
+        for (id in read.changed) {
+            val key = profileSessionKey(profile, id)
+            val prior = rows[key] ?: return reconcile()
+            checkAccount()
+            val updated =
+                try {
+                    metadata(profile, id)
+                } catch (failure: ApiException) {
+                    if (failure.httpCode == 401) throw failure
+                    if (failure.retryable || failure.httpCode in setOf(403, 404, 405)) return reconcile()
+                    return DirectoryResponse(Result.failure(failure))
+                }
+            checkAccount()
+            rows[key] = updated.changedDirectoryEntry(profile, prior, includeExternal) ?: return reconcile()
+        }
+        return DirectoryResponse(Result.success(rows.values.sortedByDescending { it.lastActiveAt }))
+    }
+
+    suspend fun load(
+        profile: String,
+        archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
+        includeExternalSources: Boolean = false,
+        checkAccount: () -> Unit = {},
+    ): DirectoryResponse =
+        loadRecentDirectory(profile, archivedMode, includeExternalSources) { offset ->
+            checkAccount()
+            invalidSessionRoute(profile, currentProfile())?.let { throw ApiException(it) }
+            val builder =
+                endpoint
+                    .newBuilder()
+                    .addQueryParameter("profile", profile)
+                    .addQueryParameter("limit", DIRECTORY_LIMIT.toString())
+                    .addQueryParameter("offset", offset.toString())
+                    .addQueryParameter("order", "recent")
+            if (archivedMode != DirectoryArchivedMode.EXCLUDE) {
+                builder.addQueryParameter("archived", archivedMode.wire)
+            }
+            if (!includeExternalSources) {
+                builder.addQueryParameter("sources", directDirectorySources.joinToString(","))
+            }
+            client.dashboardObject(builder.build()).also { checkAccount() }
+        }
+}
+
+private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
+    suspendCancellableCoroutine { continuation ->
+        val call =
+            newCall(
+                Request
+                    .Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .build(),
+            )
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(
+                    call: Call,
+                    e: IOException,
+                ) {
+                    continuation.resumeWith(Result.failure(ApiException(friendlyMessage(e), retryable = true)))
+                }
+
+                override fun onResponse(
+                    call: Call,
+                    response: Response,
+                ) {
+                    val result =
+                        try {
+                            response.use {
+                                if (!it.isSuccessful) {
+                                    throw ApiException(httpMessage(it.code), it.code, retryable = it.code == 429 || it.code in 500..599)
+                                }
+                                Result.success(JSONObject(it.body.string()))
+                            }
+                        } catch (failure: ApiException) {
+                            Result.failure(failure)
+                        } catch (_: JSONException) {
+                            Result.failure(ApiException("Dashboard 响应格式无效", retryable = true))
+                        } catch (failure: IOException) {
+                            Result.failure(ApiException(friendlyMessage(failure), retryable = true))
+                        }
+                    continuation.resumeWith(result)
+                }
+            },
+        )
+    }
+
+internal fun JSONObject.checkedHistoryPage(
+    profile: String,
+    sessionId: String,
+    limit: Int,
+    offset: Int,
+    photos: PhotoLookup? = null,
+): HistoryPage {
+    val pagination = optJSONObject("pagination")
+    val rows = optJSONArray("messages")
+    if (nativeText("profile") != profile ||
+        nativeText("session_id") != sessionId ||
+        pagination?.nativeText("order") != "latest" ||
+        pagination.pageInt("limit") != limit ||
+        pagination.pageInt("offset") != offset ||
+        rows == null ||
+        rows.length() > limit ||
+        (pagination.has("returned") && pagination.pageInt("returned") != rows.length()) ||
+        (0 until rows.length()).any { rows.optJSONObject(it) == null }
+    ) {
+        throw ApiException("会话记录与所选 Bot、会话或分页不符", retryable = true)
+    }
+    return HistoryPage(readHistoryRows(rows, photos), rows.length() == limit)
+}
+
+internal fun JSONObject.pageInt(key: String): Int? =
+    when (val number = opt(key)) {
+        is Int -> number.takeIf { it >= 0 }
+        is Long -> number.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
+        else -> null
+    }
+
+internal fun httpMessage(code: Int): String =
+    when {
+        code == 401 -> "HTTP 401" // 401 由调用方统一走重新验证，标记不能变
+        code == 403 -> "没有权限"
+        code == 404 -> "接口不存在"
+        code == 429 -> "服务繁忙，稍后再试"
+        code in 500..599 -> "服务繁忙，稍后再试"
+        else -> "请求失败（$code）"
+    }
+
+private fun friendlyMessage(e: Exception): String =
+    when (e) {
+        is SocketTimeoutException -> "等太久了，没收到回复"
+        is UnknownHostException -> "网络好像断了"
+        is ConnectException -> "连不上服务器"
+        is IOException -> "连接中断了"
+        else -> "连接失败"
+    }
+
+internal fun readHistoryRows(
+    arr: JSONArray,
+    photos: PhotoLookup? = null,
+): List<SessionMessage> {
+    val out = ArrayList<SessionMessage>(arr.length())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i)
+        if (o == null) continue
+        val role = o.clean("role").ifBlank { "assistant" }
+        val rowId = o.longOrNull("id") ?: o.longOrNull("message_id") ?: o.longOrNull("row_id")
+        if (o.nativeText("display_kind") == "hidden" ||
+            o.optJSONObject("display_metadata")?.opt("model_only") == true ||
+            role == "system" ||
+            role == "developer"
+        ) {
+            // Preserve the physical row count for offset pagination without exposing model-only content.
+            out.add(SessionMessage(role = "hidden", content = "", serverId = rowId))
+            continue
+        }
+        val kind = displayKind(o)
+        val display =
+            o.opt("display_content")?.takeUnless { it == JSONObject.NULL }
+                ?: if (role == "user" && kind == "steer") storedInterjection(o.nativeText("content")) else null
+        val visible = if (display == null) o else JSONObject(o.toString()).put("content", display)
+        val ordered = if (role == "assistant") orderedAssistantParts(visible.optJSONArray("content")) else emptyList()
+        val source = visible.opt("content")
+        val album = if (role == "user" && source is String) nativeImageHistory(source) else null
+        val omittedImages = role == "user" && display != null && (o.opt("content") as? String)?.let(::nativeImageHistory) != null
+        val preview =
+            if (album != null &&
+                rowId != null &&
+                display == null &&
+                !o.optBoolean("truncated") &&
+                !o.optBoolean("content_truncated") &&
+                o.optJSONObject("display_metadata")?.optBoolean("truncated") != true
+            ) {
+                runCatching { photos?.invoke(rowId, album) }.getOrNull()
+            } else {
+                null
+            }
+        val content =
+            when {
+                album != null -> preview?.caption ?: album.caption
+                ordered.isEmpty() -> messageContent(visible)
+                else -> ordered.filterIsInstance<Part.Text>().joinToString("\n") { it.text }
+            }
+        val historyAttachments =
+            if (role == "user") {
+                extractHistoryAttachmentMetadata(o, visible)
+            } else {
+                HistoryAttachmentMetadata()
+            }
+        // A flat assistant row that calls tools precedes the final answer. Keep its narration
+        // in the process without giving it separate copy, read-aloud or branch actions.
+        val toolRequest = role == "assistant" && (o.optJSONArray("tool_calls")?.length() ?: 0) > 0
+        val bodyParts =
+            when {
+                !toolRequest || content.isBlank() -> ordered
+                ordered.isEmpty() -> listOf(Part.Interim(content.trim()))
+                else -> ordered.map { if (it is Part.Text) Part.Interim(it.text) else it }
+            }
+        out.add(
+            SessionMessage(
+                role = role,
+                content = content,
+                timestamp = o.str("timestamp").ifBlank { null },
+                displayKind = kind,
+                toolName = o.str("tool_name").ifBlank { null },
+                toolCallId = o.str("tool_call_id").ifBlank { null },
+                toolFailed =
+                    if (role == "tool") {
+                        (o.opt("is_error") as? Boolean) ?: (source as? JSONObject)?.let { nativeToolFailed(o.str("tool_name"), it) }
+                    } else {
+                        null
+                    },
+                // 服务端消息 id：merge/去重的唯一可靠标识（P1-3）
+                serverId = rowId,
+                orderedParts = bodyParts,
+                structuredSearchText = sessionSearchWireText(visible),
+                delegationNotice = o.historyDelegationNotice(role, kind, content),
+                reasoning =
+                    if (role == "assistant") {
+                        o.nativeText("reasoning_content").ifBlank { o.nativeText("reasoning") }
+                    } else {
+                        ""
+                    },
+                truncated =
+                    o.optBoolean("truncated") ||
+                        o.optBoolean("content_truncated") ||
+                        o.optBoolean("tool_truncated") ||
+                        o.optJSONObject("display_metadata")?.optBoolean("truncated") == true,
+                attachmentNames =
+                    if (album !=
+                        null
+                    ) {
+                        historyAttachments.names + (preview?.photos?.map { it.name } ?: album.labels)
+                    } else {
+                        historyAttachments.names
+                    },
+                photoPreview = preview,
+                attachmentIds = historyAttachments.ids,
+                hasHiddenOriginalAttachments = album != null || omittedImages || historyAttachments.hasHiddenOriginalAttachments,
+                reactions = parseMessageReactions(o.optJSONArray("reactions")).map { it.toMessageReaction() },
+            ),
+        )
+    }
+    return out
+}
+
+private val historyMultimodalAttachmentTypes =
+    setOf(
+        "image",
+        "image_url",
+        "input_image",
+        "file",
+        "input_file",
+        "document",
+        "audio",
+        "input_audio",
+        "attachment",
+        "video",
+    )
+
+private data class HistoryAttachmentMetadata(
+    val names: List<String> = emptyList(),
+    val ids: List<String> = emptyList(),
+    val hasHiddenOriginalAttachments: Boolean = false,
+)
+
+private fun normalizeAttachmentBasename(raw: String): String {
+    val trimmed =
+        raw
+            .removePrefix("@file:")
+            .trim()
+            .trim('`', '"', '\'')
+    return trimmed
+        .substringAfterLast('/')
+        .substringAfterLast('\\')
+        .trim()
+        .lowercase()
+}
+
+private fun extractHistoryAttachmentMetadata(
+    raw: JSONObject,
+    visible: JSONObject,
+): HistoryAttachmentMetadata {
+    // Keep names and IDs strictly 1:1 positionally aligned; an entry without an ID gets "".
+    // Preserve exact multiplicity of ID-less entries within any single source array, while avoiding
+    // artificial double-counting when identical entries are mirrored across separate metadata fields.
+    val visibleEntries = ArrayList<Pair<String, String>>()
+    val visibleSeenIds = HashSet<String>()
+    val visibleEmittedByName = HashMap<String, Int>()
+    var visibleCount = 0
+
+    fun appendEntryInto(
+        name: String,
+        id: String,
+        targetEntries: MutableList<Pair<String, String>>,
+        seenIds: MutableSet<String>,
+        emittedByName: MutableMap<String, Int>,
+        sourceByName: MutableMap<String, Int>,
+        onCount: () -> Unit,
+    ) {
+        val cleanName = name.trim()
+        val cleanId = id.trim()
+        val effectiveName = cleanName.ifEmpty { cleanId }
+        if (effectiveName.isEmpty()) return
+        val sourceCount = (sourceByName[effectiveName] ?: 0) + 1
+        sourceByName[effectiveName] = sourceCount
+        if (cleanId.isNotEmpty()) {
+            if (seenIds.add(cleanId)) {
+                targetEntries.add(effectiveName to cleanId)
+                emittedByName[effectiveName] = maxOf(emittedByName[effectiveName] ?: 0, sourceCount)
+                onCount()
+            }
+            return
+        }
+        val emitted = emittedByName[effectiveName] ?: 0
+        if (sourceCount > emitted) {
+            targetEntries.add(effectiveName to "")
+            emittedByName[effectiveName] = sourceCount
+            onCount()
+        }
+    }
+
+    fun recordEntryInto(
+        entry: Any?,
+        targetEntries: MutableList<Pair<String, String>>,
+        seenIds: MutableSet<String>,
+        emittedByName: MutableMap<String, Int>,
+        sourceByName: MutableMap<String, Int>,
+        onCount: () -> Unit,
+    ) {
+        when (entry) {
+            is String -> {
+                val clean = entry.trim()
+                if (clean.isNotEmpty()) {
+                    appendEntryInto(clean, "", targetEntries, seenIds, emittedByName, sourceByName, onCount)
+                }
+            }
+            is JSONObject -> {
+                val id =
+                    entry
+                        .clean("attachment_id")
+                        .ifBlank { entry.clean("upload_id") }
+                        .ifBlank { entry.clean("file_id") }
+                        .ifBlank { entry.clean("id") }
+                val nestedFile = entry.optJSONObject("file")
+                val name =
+                    entry
+                        .clean("filename")
+                        .ifBlank { entry.clean("name") }
+                        .ifBlank { entry.clean("title") }
+                        .ifBlank { nestedFile?.clean("filename").orEmpty() }
+                        .ifBlank { nestedFile?.clean("name").orEmpty() }
+                appendEntryInto(name, id, targetEntries, seenIds, emittedByName, sourceByName, onCount)
+            }
+        }
+    }
+
+    fun scanAttachmentArrayInto(
+        arr: JSONArray?,
+        targetEntries: MutableList<Pair<String, String>>,
+        seenIds: MutableSet<String>,
+        emittedByName: MutableMap<String, Int>,
+        onCount: () -> Unit,
+    ) {
+        if (arr == null) return
+        val sourceByName = HashMap<String, Int>()
+        for (i in 0 until arr.length()) {
+            recordEntryInto(arr.opt(i), targetEntries, seenIds, emittedByName, sourceByName, onCount)
+        }
+    }
+
+    fun scanContentBlocksInto(
+        arr: JSONArray?,
+        targetEntries: MutableList<Pair<String, String>>,
+        seenIds: MutableSet<String>,
+        emittedByName: MutableMap<String, Int>,
+        onCount: () -> Unit,
+    ) {
+        if (arr == null) return
+        val sourceByName = HashMap<String, Int>()
+        for (i in 0 until arr.length()) {
+            val block = arr.optJSONObject(i) ?: continue
+            val type = block.clean("type").lowercase()
+            val hasAttachmentPayload =
+                type in historyMultimodalAttachmentTypes ||
+                    block.has("image_url") ||
+                    block.has("file") ||
+                    block.has("attachment_id") ||
+                    block.has("upload_id")
+            if (!hasAttachmentPayload) continue
+            val beforeCount = targetEntries.size
+            recordEntryInto(block, targetEntries, seenIds, emittedByName, sourceByName, onCount)
+            if (targetEntries.size == beforeCount) {
+                appendEntryInto(
+                    "[${type.ifBlank { "attachment" }}:${i + 1}]",
+                    "",
+                    targetEntries,
+                    seenIds,
+                    emittedByName,
+                    sourceByName,
+                    onCount,
+                )
+            }
+        }
+    }
+
+    fun alignedIds(entries: List<Pair<String, String>>): List<String> =
+        if (entries.any { it.second.isNotEmpty() }) entries.map { it.second } else emptyList()
+
+    val hasDisplayProjection = visible !== raw
+    if (hasDisplayProjection) {
+        // When Hermes supplies display_content, build user-visible attachments strictly from the display projection.
+        scanAttachmentArrayInto(
+            raw.optJSONObject("display_metadata")?.optJSONArray("attachments"),
+            visibleEntries,
+            visibleSeenIds,
+            visibleEmittedByName,
+        ) { visibleCount++ }
+        scanContentBlocksInto(
+            visible.optJSONArray("content"),
+            visibleEntries,
+            visibleSeenIds,
+            visibleEmittedByName,
+        ) { visibleCount++ }
+        val visibleAtSourceByName = HashMap<String, Int>()
+        scanLeadingAtFileLines(messageContent(visible)) { token ->
+            appendEntryInto(
+                token,
+                "",
+                visibleEntries,
+                visibleSeenIds,
+                visibleEmittedByName,
+                visibleAtSourceByName,
+            ) { visibleCount++ }
+        }
+        val rawEntries = ArrayList<Pair<String, String>>()
+        val rawSeenIds = HashSet<String>()
+        val rawEmittedByName = HashMap<String, Int>()
+        var rawCount = 0
+        scanAttachmentArrayInto(raw.optJSONArray("attachments"), rawEntries, rawSeenIds, rawEmittedByName) { rawCount++ }
+        scanAttachmentArrayInto(
+            raw.optJSONObject("metadata")?.optJSONArray("attachments"),
+            rawEntries,
+            rawSeenIds,
+            rawEmittedByName,
+        ) { rawCount++ }
+        scanAttachmentArrayInto(
+            raw.optJSONObject("meta")?.optJSONArray("attachments"),
+            rawEntries,
+            rawSeenIds,
+            rawEmittedByName,
+        ) { rawCount++ }
+        scanContentBlocksInto(raw.optJSONArray("content"), rawEntries, rawSeenIds, rawEmittedByName) { rawCount++ }
+        val rawAtSourceByName = HashMap<String, Int>()
+        scanLeadingAtFileLines(messageContent(raw)) { token ->
+            appendEntryInto(
+                token,
+                "",
+                rawEntries,
+                rawSeenIds,
+                rawEmittedByName,
+                rawAtSourceByName,
+            ) { rawCount++ }
+        }
+        val visibleNames = visibleEntries.map { it.first }
+        val visibleNonBlankIds = visibleEntries.mapNotNull { it.second.takeIf(String::isNotEmpty) }.toSet()
+        val visibleNameCounts = visibleNames.groupingBy { it }.eachCount()
+        val visibleBasenameCounts =
+            visibleNames
+                .map(::normalizeAttachmentBasename)
+                .filter { it.isNotEmpty() }
+                .groupingBy { it }
+                .eachCount()
+        val rawNameCounts = rawEntries.map { it.first }.groupingBy { it }.eachCount()
+        val rawBasenameCounts =
+            rawEntries
+                .map { normalizeAttachmentBasename(it.first) }
+                .filter { it.isNotEmpty() }
+                .groupingBy { it }
+                .eachCount()
+        val hasUnrepresentedRawId =
+            rawEntries.any { (_, rawId) -> rawId.isNotEmpty() && rawId !in visibleNonBlankIds }
+        val hasUnrepresentedRawName =
+            rawNameCounts.any { (rawName, count) ->
+                val base = normalizeAttachmentBasename(rawName)
+                val exactMatch = (visibleNameCounts[rawName] ?: 0) >= count
+                val baseMatch = base.isNotEmpty() && (visibleBasenameCounts[base] ?: 0) >= (rawBasenameCounts[base] ?: count)
+                !exactMatch && !baseMatch
+            }
+        val hasHidden =
+            rawCount > visibleCount ||
+                hasUnrepresentedRawId ||
+                hasUnrepresentedRawName
+        return HistoryAttachmentMetadata(
+            names = visibleNames,
+            ids = alignedIds(visibleEntries),
+            hasHiddenOriginalAttachments = hasHidden,
+        )
+    }
+
+    scanAttachmentArrayInto(raw.optJSONArray("attachments"), visibleEntries, visibleSeenIds, visibleEmittedByName) { visibleCount++ }
+    scanAttachmentArrayInto(
+        raw.optJSONObject("display_metadata")?.optJSONArray("attachments"),
+        visibleEntries,
+        visibleSeenIds,
+        visibleEmittedByName,
+    ) { visibleCount++ }
+    scanAttachmentArrayInto(
+        raw.optJSONObject("metadata")?.optJSONArray("attachments"),
+        visibleEntries,
+        visibleSeenIds,
+        visibleEmittedByName,
+    ) { visibleCount++ }
+    scanAttachmentArrayInto(
+        raw.optJSONObject("meta")?.optJSONArray("attachments"),
+        visibleEntries,
+        visibleSeenIds,
+        visibleEmittedByName,
+    ) { visibleCount++ }
+    scanContentBlocksInto(visible.optJSONArray("content"), visibleEntries, visibleSeenIds, visibleEmittedByName) { visibleCount++ }
+    val atSourceByName = HashMap<String, Int>()
+    scanLeadingAtFileLines(messageContent(visible)) { token ->
+        appendEntryInto(token, "", visibleEntries, visibleSeenIds, visibleEmittedByName, atSourceByName) { visibleCount++ }
+    }
+    return HistoryAttachmentMetadata(
+        names = visibleEntries.map { it.first },
+        ids = alignedIds(visibleEntries),
+        hasHiddenOriginalAttachments = false,
+    )
+}
+
+private val leadingAtFileLinePattern =
+    Regex("""^[ \t]*@file:(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s\r\n]+))[ \t]*$""")
+
+private fun scanLeadingAtFileLines(
+    text: String,
+    onToken: (String) -> Unit,
+) {
+    if (text.isBlank() || "@file:" !in text) return
+    val lines = text.split('\n')
+    var index = 0
+    while (index < lines.size && lines[index].isBlank()) index++
+    while (index < lines.size) {
+        val line = lines[index].trimEnd('\r')
+        val match = leadingAtFileLinePattern.matchEntire(line) ?: break
+        val token =
+            match.groupValues[1]
+                .ifBlank { match.groupValues[2] }
+                .ifBlank { match.groupValues[3] }
+                .ifBlank { match.groupValues[4] }
+                .trim()
+        if (token.isNotEmpty()) onToken("@file:$token")
+        index++
+    }
+}
+
+/** content 一般是字符串；兼容 [{type:"text",text:"..."}] 结构 */
+internal fun messageContent(o: JSONObject): String {
+    if (!o.has("content") || o.isNull("content")) return o.nativeText("text").ifEmpty { o.str("output") }
+    return when (val raw = o.opt("content")) {
+        is String -> raw
+        is JSONArray -> {
+            val sb = StringBuilder()
+            for (i in 0 until raw.length()) {
+                val item = raw.optJSONObject(i)
+                if (item == null) continue
+                val t = item.str("text").ifBlank { item.str("content") }
+                if (t.isNotEmpty()) {
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(t)
+                }
+            }
+            sb.toString()
+        }
+        is JSONObject -> raw.str("text").ifBlank { raw.str("content") }.ifBlank { raw.toString() }
+        else -> o.str("content")
+    }
+}
+
+internal fun displayKind(o: JSONObject): String? {
+    val direct = o.str("display_kind").ifBlank { o.str("displayKind") }
+    if (direct.isNotBlank()) return direct
+    val meta = o.optJSONObject("metadata") ?: o.optJSONObject("meta") ?: return null
+    return meta.str("display_kind").ifBlank { null }
+}
+
+/** 数字或数字字符串都能读；缺失/非法返回 null（消息 id 用） */
+internal fun JSONObject.longOrNull(key: String): Long? {
+    if (!has(key) || isNull(key)) return null
+    val n = optLong(key, Long.MIN_VALUE)
+    if (n != Long.MIN_VALUE) return n
+    return str(key).trim().toLongOrNull()
+}

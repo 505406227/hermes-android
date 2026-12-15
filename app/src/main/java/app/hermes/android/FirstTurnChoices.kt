@@ -1,0 +1,124 @@
+package app.hermes.android
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+
+/** The draft owns the choice until the first submission. No empty chat or profile mutation on selection. */
+@Composable
+internal fun rememberFirstTurnChoices(
+    state: ChatState,
+    session: SessionState,
+    profile: String,
+    authority: Boolean,
+    summary: RuntimeSummary?,
+    sprint: SprintWorkspaceController,
+    profiles: BotProfileStore,
+    auth: Int,
+    onUnauthorized: (Int) -> Unit,
+): SessionChoiceControls? {
+    if (session.sessionId != null ||
+        session.storedSessionId != null ||
+        session.observedNative != null ||
+        session.placeholderSid ||
+        session.hostedRoomKey != null ||
+        session.previewUnavailable ||
+        session.directoryViewOnly ||
+        session.botProfile != profile ||
+        session !== state.composer &&
+        session.projectStart == null
+    ) {
+        return null
+    }
+    val chosen = session.queue.firstTurn
+    val caps = summary?.takeIf { authority }?.firstTurn ?: FirstTurnCapabilities()
+    if (!caps.model && chosen == null) return null
+    val grant = if (profiles.canStartChat(profile)) profiles.profileGrant(profile) else null
+    val slot = session.composerSlot
+    val start = session.projectStart
+    val catalog = sprint.modelCatalogs[profile]
+    val parameters = firstTurnParameters(profile, caps, catalog, chosen)
+    var menu by remember(session, slot, auth, grant) { mutableStateOf<SessionMenu?>(null) }
+
+    fun eligible() =
+        state.logged &&
+            state.authGeneration == auth &&
+            state.current === session &&
+            session.sessionId == null &&
+            session.composerSlot == slot &&
+            session.projectStart === start &&
+            session.botProfile == profile &&
+            session.queue.firstTurn == chosen &&
+            !session.directoryViewOnly &&
+            !session.preparingPhonePrompt &&
+            session.nativePending == null &&
+            session.live == null &&
+            !session.holdingQueue
+
+    fun refresh(force: Boolean) {
+        if (eligible() && grant != null && caps.model && profiles.canReceiveChat(profile, grant)) {
+            sprint.loadModelCatalog(profile, auth, force = force, onUnauthorized = onUnauthorized)
+        }
+    }
+    LaunchedEffect(session, profile, grant, auth, caps.model) {
+        refresh(false)
+    }
+
+    fun select(next: FirstTurnModel?) {
+        if (!eligible()) return
+        menu = null
+        if (next != null &&
+            (
+                grant == null ||
+                    !profiles.canReceiveChat(profile, grant) ||
+                    !profiles.canStartChat(profile) ||
+                    !next.allowed(profile, caps, sprint.modelCatalogs[profile])
+            )
+        ) {
+            session.queueNotice = "可选模型已变化，请重新选择"
+            return
+        }
+        if (session.saveComposer(session.queue.copy(firstTurn = next))) {
+            session.projectIssue = null
+            session.queueNotice = null
+        }
+    }
+    val loading = sprint.modelCatalogLoading[profile] == true
+    val unavailable =
+        when {
+            chosen == null || loading -> null
+            !chosen.allowed(profile, caps, catalog) -> "请重新选择模型或恢复跟随"
+            else -> null
+        }
+    return SessionChoiceControls(
+        state = parameters,
+        menu = menu,
+        catalog = catalog,
+        summary = null,
+        busy = !eligible(),
+        loading = loading,
+        error = sprint.modelCatalogErrors[profile] ?: unavailable,
+        open = { target ->
+            if (eligible()) {
+                menu = target
+                if (target == SessionMenu.Models) refresh(false)
+            }
+        },
+        dismiss = { menu = null },
+        selectModel = { provider, model -> select(FirstTurnModel(profile, provider, model)) },
+        selectEffort = { level ->
+            if (parameters.allowsEffort(level)) select(FirstTurnModel(profile, parameters.provider, parameters.model, level))
+        },
+        resetFirstTurn =
+            if (chosen == null) {
+                null
+            } else {
+                { select(null) }
+            },
+        retry = { refresh(true) },
+        openDetails = {},
+    )
+}

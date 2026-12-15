@@ -1,0 +1,175 @@
+package app.hermes.android
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.net.Uri
+import android.text.TextUtils
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
+import app.hermes.android.TranscriptInk.accent
+import app.hermes.android.TranscriptInk.border
+import app.hermes.android.TranscriptInk.faint
+import app.hermes.android.TranscriptInk.font
+import app.hermes.android.TranscriptInk.pen
+import app.hermes.android.TranscriptInk.secondary
+import app.hermes.android.TranscriptInk.text
+import kotlinx.coroutines.ensureActive
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
+import kotlin.math.roundToInt
+
+private const val SHEET_WIDTH = 1080
+private const val MARGIN = 64
+private const val INNER = SHEET_WIDTH - 2 * MARGIN
+private const val CONTENT_HEIGHT = 4096
+private const val LINE_GAP = 32
+
+private class PrintedMessage(
+    val entry: ExcerptMessage?,
+    val pieces: List<TranscriptPiece>,
+) {
+    val measurement =
+        TranscriptMeasure(
+            when {
+                entry == null -> 0
+                entry.mine -> 100
+                else -> 72
+            },
+            pieces.map { it.height },
+        )
+
+    fun draw(
+        canvas: Canvas,
+        slice: TranscriptSlice,
+    ) = with(canvas) {
+        var y = slice.top + MARGIN
+        val mine = entry?.mine == true
+        val x = if (mine) MARGIN + 136 else MARGIN
+        if (entry != null) {
+            val label = font(34, if (mine) secondary else accent, true)
+            val speaker = TextUtils.ellipsize(entry.speaker, label, INNER - 96f, TextUtils.TruncateAt.END)
+            val name = if (slice.parts.first == 0) speaker.toString() else "$speaker · 续"
+            val xName = if (mine) SHEET_WIDTH - MARGIN - label.measureText(name) else x + 28f
+            if (!mine) drawRoundRect(x.toFloat(), y + 9f, x + 9f, y + 47f, 5f, 5f, pen(accent))
+            drawText(name, xName, y + 40f, label)
+            if (mine) {
+                drawRoundRect(
+                    x - 38f,
+                    y + 66f,
+                    SHEET_WIDTH - MARGIN.toFloat(),
+                    y + slice.height.toFloat(),
+                    37f,
+                    37f,
+                    pen(faint),
+                )
+            }
+            y += measurement.header
+        }
+        for (index in slice.parts) {
+            val piece = pieces[index]
+            withTranslation(x.toFloat(), y.toFloat(), piece.paint)
+            y += piece.height
+        }
+    }
+}
+
+private fun photoPiece(
+    context: Context,
+    image: File,
+    width: Int,
+): TranscriptPiece {
+    // Raw bytes live in the private preview folder only. Reuse the same orientation
+    // handling as the gallery. Decode one bounded bitmap at a time.
+    fun decode(): Bitmap =
+        loadComposerPreview(context, Uri.fromFile(image), 1720)
+            ?: throw IOException("所选图片无法读取")
+    val probe = decode()
+    val height =
+        try {
+            (probe.height.toFloat() * width / probe.width).roundToInt().coerceIn(1, 1720)
+        } finally {
+            probe.recycle()
+        }
+    return TranscriptPiece(height + 26) {
+        val picture = decode()
+        try {
+            val w = minOf(width.toFloat(), height.toFloat() * picture.width / picture.height)
+            val left = (width - w) / 2f
+            drawBitmap(picture, null, RectF(left, 0f, left + w, height.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+        } finally {
+            picture.recycle()
+        }
+    }
+}
+
+private fun ExcerptMessage.toPrint(
+    context: Context,
+    selected: Map<TranscriptSlot, File>,
+): PrintedMessage {
+    val width = if (mine) INNER - 174 else INNER
+    val parts =
+        buildList {
+            if (body.isNotBlank()) {
+                if (mine) addAll(text(body, width, font(42), gap = 32)) else addAll(TranscriptInk.reply(body, width))
+            }
+            for ((index, file) in files.withIndex()) {
+                val image = selected[TranscriptSlot(key, index)]
+                if (image != null) {
+                    add(photoPiece(context, image, width))
+                } else {
+                    addAll(text("附件 · $file", width, font(36, secondary)))
+                }
+            }
+        }
+    return PrintedMessage(this, parts)
+}
+
+internal suspend fun renderTranscript(
+    context: Context,
+    excerpt: TranscriptExcerpt,
+    selected: Map<TranscriptSlot, File>,
+    reserve: () -> File,
+): List<TranscriptPage> {
+    val messages =
+        buildList {
+            excerpt.title?.let { add(PrintedMessage(null, text(it, INNER, font(57, weight = true), gap = 12))) }
+            for (message in excerpt.messages) {
+                coroutineContext.ensureActive()
+                add(message.toPrint(context, selected))
+            }
+        }
+    val pages = transcriptPages(messages.map { it.measurement }, CONTENT_HEIGHT, LINE_GAP)
+    return pages.mapIndexed { i, slices ->
+        coroutineContext.ensureActive()
+        val footer = pages.size > 1
+        val height = 2 * MARGIN + slices.last().let { it.top + it.height } + if (footer) 96 else 0
+        val sheet = createBitmap(SHEET_WIDTH, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(sheet)
+            canvas.drawColor(Color.WHITE)
+            for (slice in slices) {
+                coroutineContext.ensureActive()
+                messages[slice.message].draw(canvas, slice)
+            }
+            if (footer) {
+                val label = font(32, secondary)
+                val page = "${i + 1} / ${pages.size}"
+                val x = SHEET_WIDTH - MARGIN - label.measureText(page)
+                canvas.drawRect(MARGIN.toFloat(), height - 78f, x - 36f, height - 76f, pen(border))
+                canvas.drawText(page, x, height - 66f, label)
+            }
+            val file = reserve()
+            file.outputStream().buffered().use { output ->
+                if (!sheet.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("长图保存失败")
+            }
+            TranscriptPage(file, SHEET_WIDTH, height)
+        } finally {
+            sheet.recycle()
+        }
+    }
+}

@@ -1,0 +1,270 @@
+package app.hermes.android
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.pm.PackageInfoCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.zip.ZipFile
+
+private const val UPSTREAM_HERMES = "https://github.com/NousResearch/hermes-agent"
+private const val NOUS_HOMEPAGE = "https://nousresearch.com/"
+
+internal class ClientBuild(
+    private val name: String,
+    private val code: Long,
+    private val debug: Boolean,
+) {
+    val version: String
+        get() {
+            val kind =
+                when {
+                    debug -> "Debug"
+                    name.endsWith("-preview") -> "预览"
+                    else -> "正式构建"
+                }
+            return "$name（$code） · $kind"
+        }
+
+    fun diagnostics(
+        android: String,
+        signedIn: Boolean,
+        server: SettingsServerEntry?,
+    ): String =
+        buildString {
+            appendLine("Hermes Android  $version")
+            appendLine("Android ${android.substringBefore('.').toIntOrNull() ?: "未知"}")
+            if (!signedIn) {
+                append("未登录")
+                return@buildString
+            }
+            val selected = server?.takeIf { it.isCurrent }
+            val health = selected?.health?.takeIf { it.originKey == selected.originKey }
+            append("站点检测　${health?.state?.label ?: "未检测"}")
+            health?.checkedAt?.let { time ->
+                val local = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
+                append("\n检测时间　${local.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))}")
+            }
+            append("\n")
+            append(
+                when {
+                    selected == null -> "登录方式未检测"
+                    selected.discoveryError != null -> "登录方式获取失败"
+                    selected.discoveryPending -> "正在获取登录方式"
+                    selected.authProviders.isEmpty() -> "未发现手机登录方式"
+                    else -> "已获取登录方式"
+                },
+            )
+        }
+}
+
+private fun Context.versionInfo(): ClientBuild {
+    val info = packageManager.getPackageInfo(packageName, 0)
+    val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    return ClientBuild(info.versionName.orEmpty(), PackageInfoCompat.getLongVersionCode(info), debug)
+}
+
+private fun Context.copyForUser(
+    label: String,
+    content: String,
+) {
+    val success =
+        runCatching {
+            val manager = checkNotNull(getSystemService(ClipboardManager::class.java))
+            manager.setPrimaryClip(ClipData.newPlainText(label, content))
+        }.isSuccess
+    if (!success || Build.VERSION.SDK_INT < 33) {
+        Toast.makeText(this, if (success) "已复制$label" else "未能复制$label", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private class Notice(
+    val modules: String,
+    val body: String,
+)
+
+private fun packagedNotices(context: Context): List<Notice> {
+    val entries = linkedMapOf<String, MutableList<String>>()
+    val app = context.applicationInfo
+    for (path in listOf(app.sourceDir) + app.splitSourceDirs.orEmpty()) {
+        ZipFile(path).use { apk ->
+            for (file in apk.entries().asSequence()) {
+                if (file.isDirectory) continue
+                val name = file.name
+                val label =
+                    when {
+                        name.startsWith("assets/licenses/") && name.endsWith(".txt") ->
+                            name.substringAfterLast('/').removeSuffix(".txt")
+                        name.startsWith("META-INF/") && name.substringAfterLast('/') in setOf("LICENSE.txt", "NOTICE.txt") ->
+                            name.substringAfter('/').substringBeforeLast('/').replace('/', ':')
+                        else -> continue
+                    }
+                val content =
+                    apk
+                        .getInputStream(file)
+                        .bufferedReader()
+                        .use { it.readText() }
+                        .trim()
+                if (content.isNotEmpty()) entries.getOrPut(content) { mutableListOf() }.add(label)
+            }
+        }
+    }
+    return entries.map { (text, modules) -> Notice(modules.distinct().sorted().joinToString(" · "), text) }
+}
+
+@Composable
+private fun LinkRow(
+    title: String,
+    url: String,
+    index: Int = 0,
+    count: Int = 1,
+) {
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    var failed by remember(url) { mutableStateOf(false) }
+    ProfileSettingsRow("$title ↗", index = index, count = count, showChevron = false) {
+        failed = runCatching { uriHandler.openUri(url) }.isFailure
+    }
+    if (failed) {
+        ProfileSettingsRow("无法打开，点此复制链接", url) { context.copyForUser("链接", url) }
+    }
+}
+
+@Composable
+internal fun AboutHermes(
+    onBack: () -> Unit,
+    signedIn: Boolean = true,
+    server: SettingsServerEntry? = null,
+    check: (() -> Unit)? = null,
+    onStorage: (() -> Unit)? = null,
+) {
+    val ctx = LocalContext.current
+    val build = remember(ctx) { ctx.versionInfo() }
+    val repository = stringResource(R.string.client_repository).takeIf { it.isNotBlank() }
+    val diagnosticsTitle = if (repository == null) "诊断信息" else "诊断与反馈"
+    val linkGroupSize = if (repository == null) 1 else 2
+    var page by rememberSaveable { mutableStateOf("") }
+    val back = { page = "" }
+    when (page) {
+        "diagnostics" -> {
+            val summary = build.diagnostics(Build.VERSION.RELEASE, signedIn, server)
+            ProfileSettingsLayout(diagnosticsTitle, back) {
+                SettingsSectionHeader("诊断摘要")
+                SelectionContainer { Text(summary) }
+                if (signedIn && check != null) {
+                    ProfileSettingsRow(
+                        "重新检测",
+                        "检查站点状态和登录方式，不发送聊天消息",
+                        enabled = server?.health?.state != ServerHealthState.CHECKING,
+                        onClick = check,
+                    )
+                }
+                SettingsSegmentedGroup {
+                    ProfileSettingsRow("复制诊断摘要", index = 0, count = linkGroupSize) {
+                        ctx.copyForUser("诊断摘要", summary)
+                    }
+                    if (repository != null) LinkRow("反馈问题", "$repository/issues", 1, 2)
+                }
+                if (repository != null) {
+                    Text(
+                        "反馈链接由浏览器打开，不会自动附上摘要或提交问题。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        "privacy" ->
+            ProfileSettingsLayout("隐私与数据", back) {
+                SettingsSectionHeader("会发送什么")
+                Text("登录信息交给所选站点或登录服务。发送消息时，文字、附件、引用和已启用的提示词会交给当前服务器。")
+                Text("启用设备信息、语音服务或自动化后，可能按你的设置发送设备信息、音频、朗读文字或授权的页面内容。")
+                SettingsSectionHeader("本机留存")
+                Text("本机会保存登录凭据和偏好，并保留消息预览、搜索记录、阅读位置、草稿、待发内容和部分附件。")
+                Text("导出文件和主动保存的副本由你管理。个人配置文件含模板原文，请妥善保存。")
+                SettingsSectionHeader("权限和清理")
+                Text("可在系统设置撤销相机、照片、麦克风、定位等权限。在自动化中检查共享和设备协助，停止使用前先确认登记状态。")
+                Text("清理本机缓存不会删除服务器记录。移除账号前请先检查草稿、队列和需要保留的内容。")
+                if (onStorage != null) ProfileSettingsRow("数据与存储", onClick = onStorage)
+            }
+        "notices" -> NoticesScreen(back)
+        else ->
+            ProfileSettingsLayout("关于 Hermes", onBack) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    LauncherArtwork(72.dp)
+                    Text("Hermes Android", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "个人自用 · AI 辅助创作 · 非官方客户端",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                ProfileSettingsRow("应用版本", build.version, showChevron = false) {
+                    ctx.copyForUser("版本", build.version)
+                }
+                SettingsSegmentedGroup {
+                    if (repository != null) LinkRow("查看更新", "$repository/releases/latest", 0, 2)
+                    LinkRow("Nous Research 官网", NOUS_HOMEPAGE, linkGroupSize - 1, linkGroupSize)
+                }
+                SettingsSegmentedGroup {
+                    ProfileSettingsRow(diagnosticsTitle, index = 0, count = 3) { page = "diagnostics" }
+                    ProfileSettingsRow("隐私与数据", index = 1, count = 3) { page = "privacy" }
+                    ProfileSettingsRow("开源许可与素材来源", index = 2, count = 3) { page = "notices" }
+                }
+            }
+    }
+}
+
+@Composable
+private fun NoticesScreen(onBack: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val notices by produceState<List<Notice>?>(null, app) {
+        value = withContext(Dispatchers.IO) { runCatching { packagedNotices(app) }.getOrDefault(emptyList()) }
+    }
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    ProfileSettingsLayout("开源许可与素材来源", onBack) {
+        Text("本客户端是个人项目，与 Nous Research 及 Hermes Agent 项目无隶属关系，未获其背书。")
+        LinkRow("Hermes Agent 上游项目", UPSTREAM_HERMES)
+        SettingsSectionHeader("随安装包提供的声明")
+        val current = notices
+        when {
+            current == null -> Text("正在读取…")
+            current.isEmpty() -> Text("未能读取安装包中的许可文件")
+            else ->
+                current.forEach { notice ->
+                    val open = expanded == notice.modules
+                    ProfileSettingsRow(
+                        notice.modules,
+                        if (open) "收起" else "查看声明",
+                        showChevron = false,
+                    ) { expanded = if (open) null else notice.modules }
+                    if (open) SelectionContainer { Text(notice.body, style = MaterialTheme.typography.bodySmall) }
+                }
+        }
+    }
+}

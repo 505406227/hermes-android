@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Hermes Android 预览</string>
+    <string name="phone_assist_label">Hermes Android 预览 · 手机协助</string>
+</resources>

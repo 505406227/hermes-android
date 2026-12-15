@@ -1,0 +1,950 @@
+package app.hermes.android
+
+import android.os.SystemClock
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
+
+private const val PREVENT_SECOND_SEND_MS = 500L
+
+internal fun shouldShowBotMentionOverlay(
+    input: String,
+    cursorIndex: Int,
+    candidates: List<BotMentionCandidate>,
+    isGroupChat: Boolean,
+): Boolean {
+    if (!isGroupChat && candidates.size < 2) return false
+    if (candidates.isEmpty()) return false
+    val match = extractBotMentionMatch(input, cursorIndex) ?: return false
+    return filterBotMentionCandidates(match.query, candidates).isNotEmpty()
+}
+
+internal fun parseSupportedSafeWorkflowCommand(
+    trimmedInput: String,
+    capabilities: SlashCommandCapabilities?,
+): Pair<String, String>? {
+    if (capabilities == null || !capabilities.sessionAuthority) return null
+    if (!trimmedInput.startsWith("/")) return null
+    val cmdToken = trimmedInput.substring(1).takeWhile { !it.isWhitespace() }.lowercase()
+    if (!isSafeWorkflowDispatchName(cmdToken)) return null
+    val supportedNormalized =
+        capabilities.supportedWorkflowCommands
+            .map { it.trim().removePrefix("/").lowercase() }
+            .toSet()
+    if (cmdToken !in supportedNormalized) return null
+    val arg = trimmedInput.substring(1 + cmdToken.length).trim()
+    return cmdToken to arg
+}
+
+@Composable
+internal fun ChatComposer(
+    p: Palette,
+    session: SessionState,
+    queue: ComposerQueue,
+    actions: ComposerQueueActions,
+    runningInput: RunningInput,
+    onSend: (String) -> Unit,
+    onStop: (LiveTurn) -> Unit,
+    attachmentIntake: AttachmentIntake? = null,
+    attachmentDock: AttachmentDock? = null,
+    references: ConversationReferences? = null,
+    onInsertInquiry: ((ScheduledInquiry) -> Unit)? = null,
+    photoDrag: ComposerPhotoDrag? = null,
+    locationSharingRoom: HostedGroupRoom? = null,
+    allowSend: Boolean = true,
+    allowDraft: Boolean = allowSend,
+    editorFocus: FocusRequester = remember { FocusRequester() },
+    slashCapabilities: SlashCommandCapabilities? = null,
+    onSlashCommand: ((SlashCommandSpec) -> Unit)? = null,
+    btwModeActive: Boolean = false,
+    onCancelBtwMode: (() -> Unit)? = null,
+    onSendBtw: ((String) -> Unit)? = null,
+    pendingRewindRecovery: PendingRewindRecovery? = null,
+    onRestorePendingRewind: (() -> Unit)? = null,
+    onCheckPendingRewindProgress: (() -> Unit)? = null,
+    onBringBackPendingRewindDraft: (() -> Unit)? = null,
+    onDismissPendingRewind: (() -> Unit)? = null,
+    serverQueueHeld: Boolean = false,
+    serverQueueCount: Int = 0,
+    serverQueueReason: String = "",
+    serverQueueResuming: Boolean = false,
+    serverQueueError: String? = null,
+    onResumeServerQueue: (() -> Unit)? = null,
+    sessionChoices: SessionChoiceControls? = null,
+    availableHeight: Dp = Dp.Infinity,
+    onReviewPrompt: () -> Unit = {},
+    onComposerFocusChanged: ((Boolean) -> Unit)? = null,
+    voiceAction: VoiceCaptureAction? = null,
+    voiceState: VoiceDictationState = VoiceDictationState.Idle,
+    onCancelVoiceRecording: (() -> Unit)? = null,
+    onFinishVoiceRecording: (() -> Unit)? = null,
+    onRetryVoiceTranscribe: (() -> Unit)? = null,
+    onDiscardVoiceFailed: (() -> Unit)? = null,
+    mentionCandidates: List<BotMentionCandidate> = emptyList(),
+    onSendBackground: ((String) -> Unit)? = null,
+    onDispatchSafeWorkflow: ((name: String, arg: String) -> Unit)? = null,
+    onRequestHandoff: (() -> Unit)? = null,
+) {
+    val input = session.input
+    val live = session.live
+    val native = live?.native
+    val running = live != null && !live.finished
+    val pendingApproval = live?.parts?.any { it is Part.Approval && it.resolved == null } == true
+    val pendingClarify = live?.parts?.any { it is Part.Clarify && it.resolved == null } == true
+    val needsAnswer = pendingApproval || pendingClarify
+    val writable = allowSend && !session.directoryViewOnly && (!needsAnswer || native != null)
+    val haptic = LocalHapticFeedback.current
+    val messageScale = LocalHermesAppearance.current.reading.size.factor
+    val inputStyle =
+        TextStyle(
+            color = p.ink,
+            fontSize = 14.sp * messageScale,
+            lineHeight = 20.sp * messageScale,
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+        )
+    val nativeCanAct = native?.connection != null && native.generation != null && !native.stopping && !native.steering
+    val canSteer =
+        writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() && !session.directoryViewOnly
+    val canStop = running && native?.canControl == true && !native.stopping && !session.directoryViewOnly
+    val hasText = input.isNotBlank()
+    val hasAttachments = session.draftAttachments.isNotEmpty()
+    val attachmentEnabled = allowSend && attachmentIntake != null && session.canOpenAttachmentPanel()
+    val importing = attachmentIntake?.isImporting(session) == true
+    val dock = attachmentDock ?: rememberAttachmentDock(session.key, attachmentEnabled)
+    var pages by remember(session) { mutableStateOf<ComposerPhotoPages?>(null) }
+    var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
+    var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
+    var dismissedSlashInput by remember(session.key) { mutableStateOf<String?>(null) }
+    var blockedNotice by remember(session.key) { mutableStateOf<String?>(null) }
+    if (dismissedSlashInput != null && dismissedSlashInput != input) dismissedSlashInput = null
+    if (blockedNotice != null && blockedCommandNotice(input) == null) blockedNotice = null
+
+    val slashOverlayVisible =
+        writable &&
+            locationSharingRoom == null &&
+            !btwModeActive &&
+            queue.draftReferences == null &&
+            voiceState !is VoiceDictationState.Recording &&
+            voiceState !is VoiceDictationState.Transcribing &&
+            slashCapabilities != null &&
+            onSlashCommand != null &&
+            dismissedSlashInput != input &&
+            remember(input, slashCapabilities) {
+                filterSlashCommands(input, slashCapabilities).isNotEmpty()
+            }
+
+    val mentionCursorIndex = session.composerEditor.selection.end
+    val isGroupChat = locationSharingRoom != null
+    val mentionOverlayVisible =
+        writable &&
+            !slashOverlayVisible &&
+            !btwModeActive &&
+            voiceState !is VoiceDictationState.Recording &&
+            voiceState !is VoiceDictationState.Transcribing &&
+            remember(input, mentionCursorIndex, mentionCandidates, isGroupChat) {
+                shouldShowBotMentionOverlay(
+                    input = input,
+                    cursorIndex = mentionCursorIndex,
+                    candidates = mentionCandidates,
+                    isGroupChat = isGroupChat,
+                )
+            }
+
+    val paused = queue.paused && queue.entries.isNotEmpty()
+    val canUseMic =
+        voiceAction != null &&
+            !importing &&
+            writable &&
+            !running &&
+            !hasText &&
+            !hasAttachments &&
+            !paused &&
+            !btwModeActive &&
+            queue.entries.isEmpty()
+
+    val action =
+        when {
+            btwModeActive && hasText -> ComposerAction.Send
+            running && native != null -> runningAction(queue, hasText, hasAttachments || importing, canSteer, runningInput)
+            running -> ComposerAction.Stop
+            (hasAttachments || importing) && queue.entries.isNotEmpty() -> ComposerAction.AttachmentsQueue
+            hasText && queue.entries.isNotEmpty() -> ComposerAction.Queue
+            paused -> ComposerAction.Clear
+            canUseMic -> ComposerAction.Mic
+            else -> ComposerAction.Send
+        }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val separateStop = running && native != null && action.needsSeparateStop
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val imeCoversFeed = availableHeight < 220.dp && imeOpen
+    val showReview = imeCoversFeed && needsAnswer
+    val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueueHeld
+    val inline =
+        voiceState !is VoiceDictationState.Recording &&
+            voiceState !is VoiceDictationState.Transcribing &&
+            (
+                imeCoversFeed ||
+                    (imeOpen && needsAnswer && availableHeight < 580.dp) ||
+                    availableHeight < 380.dp &&
+                    (needsAnswer || separateStop || queue.entries.isNotEmpty())
+            )
+    val maxEditorLines =
+        when {
+            imeCoversFeed -> 1
+            inline -> 2
+            isShortLandscapeWindow(availableHeight.value) -> 3
+            else -> 6
+        }
+    val enabled =
+        when (action) {
+            ComposerAction.Clear -> queue.steering == null
+            ComposerAction.Stop -> canStop
+            ComposerAction.Interject -> canSteer && !importing
+            ComposerAction.Queue -> writable && !importing
+            ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
+            ComposerAction.Mic -> true
+            ComposerAction.Send ->
+                if (btwModeActive) {
+                    writable && hasText && onSendBtw != null
+                } else {
+                    writable &&
+                        !importing &&
+                        !session.preparingPhonePrompt &&
+                        (hasText || hasAttachments) &&
+                        live == null &&
+                        session.canSubmitInDirectory()
+                }
+        }
+    val placeholder =
+        when {
+            !allowSend -> "当前不可对话，草稿已保留"
+            session.directoryViewOnly -> "此会话仅支持查看"
+            btwModeActive -> "输入旁路提问（不记入主对话）"
+            running && !needsAnswer ->
+                if (runningInput.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) "输入文字插话" else "输入下一条消息"
+            needsAnswer && native != null -> "可以先写下一条"
+            pendingClarify -> "请在问题卡片中回答"
+            pendingApproval -> "等待批准…"
+            locationSharingRoom != null -> "发消息，@ 指定 Bot"
+            else -> "发消息"
+        }
+    var frame by remember { mutableStateOf(Rect.Zero) }
+    var hovering by remember { mutableStateOf(false) }
+    var collapse by remember { mutableIntStateOf(0) }
+    LaunchedEffect(session) {
+        snapshotFlow { session.input }.collect {
+            if (session.flushEditorDraft()) collapse++
+        }
+    }
+    DisposableEffect(session) { onDispose { session.flushEditorDraft() } }
+    val scale by animateFloatAsState(
+        targetValue = if (hovering) 1.025f else 1f,
+        animationSpec = HermesMotion.spatialFastSpec(),
+        label = "收回消息",
+    )
+    val split = remember { Animatable(1f) }
+    val currentEntries by rememberUpdatedState(queue.entries)
+    val returnToEditor by rememberUpdatedState(dock.edit)
+    val scheme = MaterialTheme.colorScheme
+    val composerShape = RoundedCornerShape(24.dp)
+    LaunchedEffect(session.key) {
+        var previous = currentEntries.mapTo(mutableSetOf()) { it.id }
+        snapshotFlow { currentEntries.map { it.id } }.collect { ids ->
+            if (ids.any { it !in previous }) {
+                launch {
+                    split.snapTo(0f)
+                    split.animateTo(1f, tween(380))
+                }
+            }
+            previous = ids.toMutableSet()
+        }
+    }
+
+    if (pendingRewindRecovery != null && onRestorePendingRewind != null && onDismissPendingRewind != null) {
+        PendingRewindRecoveryBanner(
+            recovery = pendingRewindRecovery,
+            onRestoreDraft = onRestorePendingRewind,
+            onBringBackDraftOnly = onBringBackPendingRewindDraft,
+            onCheckProgress = onCheckPendingRewindProgress,
+            onDismiss = onDismissPendingRewind,
+        )
+    }
+
+    if (serverQueueHeld && onResumeServerQueue != null && !slashOverlayVisible) {
+        ServerQueueHeldBanner(
+            queuedCount = serverQueueCount,
+            reason = serverQueueReason,
+            resuming = serverQueueResuming,
+            error = serverQueueError,
+            onResume = onResumeServerQueue,
+        )
+    }
+
+    if (!blockedNotice.isNullOrBlank()) {
+        Box(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+            SettingsNoticeCard(text = blockedNotice.orEmpty(), tone = HermesBadgeTone.Secondary)
+        }
+    }
+
+    if (voiceState is VoiceDictationState.Failed) {
+        VoiceFailedBanner(
+            reason = voiceState.shortReason,
+            canRetry = voiceState.canRetry && onRetryVoiceTranscribe != null,
+            onRetry = { onRetryVoiceTranscribe?.invoke() },
+            onDiscard = { onDiscardVoiceFailed?.invoke() },
+        )
+    }
+
+    if (btwModeActive && onCancelBtwMode != null) {
+        BtwModeComposerBanner(onCancel = onCancelBtwMode)
+    }
+
+    clearQueue?.let { captured ->
+        AlertDialog(
+            onDismissRequest = { clearQueue = null },
+            title = { Text("清空本机待发消息？") },
+            text = { Text("将移除当前会话的 ${captured.entries.size} 条待发消息，保留输入框中的草稿。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新核对"
+                        clearQueue = null
+                    },
+                ) { Text("确认清空") }
+            },
+            dismissButton = { TextButton(onClick = { clearQueue = null }) { Text("取消") } },
+        )
+    }
+
+    if (slashOverlayVisible) {
+        SlashCommandOverlay(
+            input = input,
+            capabilities = slashCapabilities,
+            onSelect = { spec ->
+                dismissedSlashInput = null
+                onSlashCommand(spec)
+            },
+            onDismiss = { dismissedSlashInput = input },
+            modifier = Modifier.zIndex(2f),
+        )
+    } else if (mentionOverlayVisible) {
+        BotMentionOverlay(
+            input = input,
+            candidates = mentionCandidates,
+            onSelect = { match, candidate ->
+                session.input = applyBotMentionSelection(input, match, candidate)
+            },
+            cursorIndex = mentionCursorIndex,
+            modifier = Modifier.zIndex(2f),
+        )
+    } else if (!serverQueueHeld && !foldQueue) {
+        QueueCards(
+            p = p,
+            queue = queue,
+            actions = actions,
+            live = live,
+            composerBounds = frame,
+            onComposerHover = { hovering = it },
+            collapseSignal = collapse,
+            canSteer = canSteer,
+            dockHeight = dock.extraHeight,
+        )
+    }
+
+    session.pendingInquiry?.let { request ->
+        if (onInsertInquiry != null && request.profile == session.botProfile) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = request.message.lineSequence().first(),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                TextButton(onClick = { onInsertInquiry(request) }, enabled = allowDraft && !running) { Text("插入问询") }
+                TextButton(onClick = { if (session.pendingInquiry == request) session.pendingInquiry = null }) { Text("取消") }
+            }
+        }
+    }
+    if (references != null && queue.draftReferences != null) ReferenceDraftBar(references)
+    if (separateStop && !inline) {
+        Row(
+            modifier = Modifier.fillMaxWidth().testTag("active-turn-controls"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text =
+                    when {
+                        native.stopping -> "正在停止…"
+                        native.notice == "停止结果未确认" -> "停止结果未确认"
+                        pendingApproval -> "等待审批"
+                        pendingClarify -> "等待回答"
+                        native.canControl -> "正在执行"
+                        else -> "正在恢复连接"
+                    },
+                modifier = Modifier.weight(1f).padding(start = 12.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurfaceVariant,
+            )
+            ComposerStopButton(canStop) { onStop(live) }
+        }
+    }
+
+    Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 4.dp else 12.dp)) {
+        when (voiceState) {
+            is VoiceDictationState.Recording -> {
+                Column(Modifier.fillMaxWidth()) {
+                    voiceState.partial?.let { transcript ->
+                        Text(
+                            text = transcript.ifBlank { "正在实时转写…" },
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = 16.dp,
+                                        vertical = 8.dp,
+                                    ).testTag("voice-preview"),
+                            maxLines = 1,
+                            overflow = TextOverflow.StartEllipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    VoiceRecordingCapsule(
+                        state = voiceState,
+                        onCancel = { onCancelVoiceRecording?.invoke() },
+                        onFinish = { onFinishVoiceRecording?.invoke() },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned {
+                                    frame = it.boundsInRoot()
+                                    photoDrag?.composerBounds = frame
+                                }.testTag("composer-surface"),
+                    )
+                }
+            }
+            is VoiceDictationState.Transcribing -> {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainerHigh, CircleShape)
+                            .padding(horizontal = 16.dp)
+                            .testTag("composer-surface"),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "正在转成文字…",
+                        color = scheme.onSurfaceVariant,
+                        fontSize = 13.5.sp,
+                        lineHeight = 18.sp,
+                    )
+                    if (voiceState.tempFilePath == null && onCancelVoiceRecording != null) {
+                        HermesButton(
+                            text = "取消",
+                            style = HermesButtonStyle.Text,
+                            onClick = onCancelVoiceRecording,
+                        )
+                    }
+                }
+            }
+            else -> {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned {
+                            frame = it.boundsInRoot()
+                            photoDrag?.composerBounds = frame
+                        }.hermesFloat(p, composerShape)
+                        .testTag("composer-surface"),
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }.composerMembrane(scheme.surfaceContainerHigh) { split.value }
+                            .animateContentSize(alignment = Alignment.BottomCenter),
+                    ) {
+                        if (hasAttachments && attachmentIntake != null) {
+                            AttachmentTray(p, session, attachmentIntake) { photos, initial ->
+                                pages = ComposerPhotoPages(photos, initial, false)
+                            }
+                        }
+
+                        ComposerInputRows(
+                            inline = inline,
+                            editor = {
+                                BasicTextField(
+                                    state = session.composerEditor,
+                                    enabled = allowDraft && !session.directoryViewOnly && (!needsAnswer || native != null),
+                                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxEditorLines),
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp)
+                                            .padding(top = if (inline) 0.dp else 12.dp, bottom = if (inline) 0.dp else 4.dp)
+                                            .focusRequester(editorFocus)
+                                            .onFocusChanged {
+                                                onComposerFocusChanged?.invoke(it.isFocused)
+                                                if (it.isFocused) returnToEditor()
+                                            }.pointerInput(Unit) {
+                                                awaitEachGesture {
+                                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                    collapse++
+                                                    returnToEditor()
+                                                }
+                                            }.testTag("composer-text"),
+                                    textStyle = inputStyle,
+                                    cursorBrush = SolidColor(scheme.primary),
+                                    decorator = { inner ->
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            if (input.isEmpty()) Text(placeholder, style = inputStyle, color = p.ink2)
+                                            inner()
+                                        }
+                                    },
+                                )
+                            },
+                            leading = {
+                                if (showReview) {
+                                    TextButton(onClick = onReviewPrompt) {
+                                        Text(if (pendingApproval) "查看审批" else "查看问题", maxLines = 1)
+                                    }
+                                } else if (foldQueue) {
+                                    TextButton(onClick = { keyboard?.hide() }) {
+                                        Text("待发 ${queue.entries.size}", maxLines = 1)
+                                    }
+                                } else if (attachmentIntake != null) {
+                                    HermesIconButton(
+                                        icon = AppIconName.Attach,
+                                        contentDescription = if (dock.open) "收起附件面板" else "添加附件",
+                                        selected = dock.open,
+                                        enabled = attachmentEnabled,
+                                        onClick = dock.toggle,
+                                        modifier = Modifier.testTag("attachment-toggle"),
+                                    )
+                                }
+                                if (!inline && locationSharingRoom == null && !session.directoryViewOnly && sessionChoices != null) {
+                                    SessionChoiceBar(sessionChoices, Modifier.weight(1f))
+                                }
+                            },
+                            trailing = {
+                                if (inline && separateStop) {
+                                    ComposerStopButton(canStop) { onStop(live) }
+                                }
+                                ComposerRightActionButton(
+                                    action = action,
+                                    sendVoice = voiceAction?.sendFinal == true,
+                                    enabled = enabled,
+                                    onClick = {
+                                        val now = SystemClock.uptimeMillis()
+                                        if (now - lastSend < PREVENT_SECOND_SEND_MS &&
+                                            action in listOf(ComposerAction.Stop, ComposerAction.Clear)
+                                        ) {
+                                            return@ComposerRightActionButton
+                                        }
+                                        val trimmed = input.trim()
+                                        if (action == ComposerAction.Mic) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            voiceAction?.start?.invoke()
+                                            return@ComposerRightActionButton
+                                        }
+                                        if (locationSharingRoom == null && action == ComposerAction.Send) {
+                                            val blocked = blockedCommandNotice(trimmed)
+                                            if (blocked != null) {
+                                                blockedNotice = blocked
+                                                return@ComposerRightActionButton
+                                            }
+                                            if (queue.draftReferences != null &&
+                                                (
+                                                    btwModeActive ||
+                                                        trimmed.startsWith("/btw ") ||
+                                                        trimmed.startsWith("/bg ") ||
+                                                        trimmed == "/handoff" ||
+                                                        parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities) != null
+                                                )
+                                            ) {
+                                                blockedNotice = "快捷操作无法携带会话引用，请移除引用或发送普通消息"
+                                                return@ComposerRightActionButton
+                                            }
+                                            if (btwModeActive && onSendBtw != null) {
+                                                val question = trimmed.removePrefix("/btw").trim()
+                                                if (question.isNotEmpty()) {
+                                                    onSendBtw(question)
+                                                    session.input = ""
+                                                    onCancelBtwMode?.invoke()
+                                                }
+                                                return@ComposerRightActionButton
+                                            }
+                                            if (trimmed.startsWith("/btw ") &&
+                                                slashCapabilities?.sessionAuthority == true &&
+                                                slashCapabilities.canBtw &&
+                                                onSendBtw != null
+                                            ) {
+                                                val question = trimmed.removePrefix("/btw").trim()
+                                                if (question.isNotEmpty()) {
+                                                    onSendBtw(question)
+                                                    session.input = ""
+                                                    return@ComposerRightActionButton
+                                                }
+                                            }
+                                            if (trimmed.startsWith("/bg ") &&
+                                                slashCapabilities?.sessionAuthority == true &&
+                                                slashCapabilities.canBackground &&
+                                                onSendBackground != null
+                                            ) {
+                                                val prompt = trimmed.removePrefix("/bg").trim()
+                                                if (prompt.isNotEmpty()) {
+                                                    onSendBackground(prompt)
+                                                    session.input = ""
+                                                    return@ComposerRightActionButton
+                                                }
+                                            }
+                                            if (trimmed == "/handoff" &&
+                                                slashCapabilities?.sessionAuthority == true &&
+                                                onRequestHandoff != null
+                                            ) {
+                                                session.input = ""
+                                                onRequestHandoff()
+                                                return@ComposerRightActionButton
+                                            }
+                                            val safeWorkflow = parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities)
+                                            if (safeWorkflow != null && onDispatchSafeWorkflow != null) {
+                                                onDispatchSafeWorkflow(safeWorkflow.first, safeWorkflow.second)
+                                                session.input = ""
+                                                return@ComposerRightActionButton
+                                            }
+                                        }
+                                        if (action != ComposerAction.Stop && action != ComposerAction.Clear) {
+                                            if (input != session.input || queue !== session.queue) return@ComposerRightActionButton
+                                            lastSend = now
+                                        }
+                                        when (action) {
+                                            ComposerAction.Queue -> actions.enqueue(input)
+                                            ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
+                                            ComposerAction.AttachmentsQueue -> {
+                                                actions.enqueue(input)
+                                                dock.close()
+                                            }
+                                            ComposerAction.Stop -> live?.let(onStop)
+                                            ComposerAction.Clear -> clearQueue = queue
+                                            ComposerAction.Send -> {
+                                                onSend(trimmed)
+                                                dock.close()
+                                            }
+                                            ComposerAction.Mic -> Unit
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (attachmentIntake != null && dock.visible) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clipToBounds()
+                .testTag("attachment-dock")
+                .then(dock.size),
+        ) {
+            AttachmentPanel(
+                p = p,
+                session = session,
+                intake = attachmentIntake,
+                gesturesEnabled = dock.open,
+                photoDrag = photoDrag,
+            ) { photos, initial ->
+                pages = ComposerPhotoPages(photos, initial, true)
+            }
+        }
+    }
+    val viewer = pages
+    if (viewer != null && attachmentIntake != null) {
+        ComposerPhotoViewer(p, viewer, session, attachmentIntake) { pages = null }
+    }
+}
+
+@Composable
+private fun ComposerStopButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    HermesIconButton(
+        icon = AppIconName.Stop,
+        contentDescription = "停止当前任务",
+        enabled = enabled,
+        onClick = onClick,
+        modifier = Modifier.testTag("stop-current-turn"),
+    )
+}
+
+@Composable
+private fun ComposerRightActionButton(
+    action: ComposerAction,
+    enabled: Boolean,
+    sendVoice: Boolean,
+    onClick: () -> Unit,
+) {
+    val actionSemantics = Modifier.testTag("composer-action")
+    when (action) {
+        ComposerAction.Mic ->
+            HermesIconButton(
+                icon = AppIconName.Mic,
+                contentDescription = if (sendVoice) "语音输入，识别后自动发送" else action.label,
+                enabled = enabled,
+                onClick = onClick,
+                modifier = actionSemantics,
+            )
+        ComposerAction.Stop, ComposerAction.Clear ->
+            HermesIconButton(
+                icon = AppIconName.Stop,
+                contentDescription = action.label,
+                enabled = enabled,
+                onClick = onClick,
+                modifier = actionSemantics,
+            )
+        ComposerAction.Send, ComposerAction.Queue, ComposerAction.AttachmentsQueue, ComposerAction.Interject ->
+            HermesSendFab(
+                onClick = onClick,
+                enabled = enabled,
+                contentDescription = action.label,
+                modifier = actionSemantics,
+            )
+    }
+}
+
+@Composable
+private fun VoiceRecordingCapsule(
+    state: VoiceDictationState.Recording,
+    onCancel: () -> Unit,
+    onFinish: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val actionAccent = LocalActionAccent.current
+    val reducedMotion = rememberReducedMotion()
+    val clockColor = if (state.nearDurationLimit) semantic.warning else scheme.onPrimaryContainer
+
+    Row(
+        modifier =
+            modifier
+                .heightIn(min = 56.dp)
+                .clip(CircleShape)
+                .background(scheme.primaryContainer.copy(alpha = 0.72f), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HermesButton(
+            text = "取消",
+            style = HermesButtonStyle.Text,
+            destructive = true,
+            onClick = onCancel,
+        )
+
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.slideToCancelActive) {
+                Text(
+                    text = "松手取消",
+                    color = semantic.danger,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } else {
+                VoiceWaveformIndicator(
+                    amplitude = state.amplitudeNormalized,
+                    reducedMotion = reducedMotion,
+                    barColor = actionAccent,
+                )
+            }
+            Text(
+                text = formatVoiceDurationClock(state.elapsedSec),
+                color = clockColor,
+                style = MaterialTheme.typography.labelLarge.tabular(),
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        HermesButton(
+            text =
+                when {
+                    state.partial != null && state.sendFinal -> "完成发送"
+                    state.partial != null -> "完成"
+                    state.sendFinal -> "转写发送"
+                    else -> "转文字"
+                },
+            style = HermesButtonStyle.Primary,
+            onClick = onFinish,
+        )
+    }
+}
+
+@Composable
+private fun VoiceWaveformIndicator(
+    amplitude: Float,
+    reducedMotion: Boolean,
+    barColor: androidx.compose.ui.graphics.Color,
+) {
+    if (reducedMotion) {
+        AppIcon(name = AppIconName.Mic, size = 18.dp, tint = barColor)
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "voiceWave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse),
+        label = "voiceWavePhase",
+    )
+    val base = amplitude.coerceIn(0.18f, 1f)
+    val multipliers = listOf(0.55f, 0.95f, 0.72f, 1.0f, 0.62f)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        multipliers.forEachIndexed { idx, factor ->
+            val wave = if (idx % 2 == 0) phase else (1f - phase)
+            val heightDp = (6f + 14f * base * factor * (0.45f + 0.55f * wave)).dp
+            Box(
+                modifier =
+                    Modifier
+                        .width(3.dp)
+                        .height(heightDp)
+                        .clip(CircleShape)
+                        .background(barColor, CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceFailedBanner(
+    reason: String,
+    canRetry: Boolean,
+    onRetry: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    val semantic = LocalHermesSemanticColors.current
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .clip(shape)
+                .background(semantic.dangerContainer, shape)
+                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = reason,
+            color = semantic.onDangerContainer,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (canRetry) {
+            HermesButton(
+                text = "重试",
+                style = HermesButtonStyle.Text,
+                onClick = onRetry,
+            )
+        }
+        HermesButton(
+            text = "丢弃",
+            style = HermesButtonStyle.Text,
+            destructive = true,
+            onClick = onDiscard,
+        )
+    }
+}

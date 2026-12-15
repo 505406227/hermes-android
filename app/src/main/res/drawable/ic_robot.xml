@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 子任务（🤖）：机器人头轮廓，颜色由 Compose tint 决定 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.8"
+        android:pathData="M11,3h2v3h-2zM6,7h12v11H6zM4,11h2v5H4zM18,11h2v5h-2z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M9,12h2v2H9zM13,12h2v2h-2z" />
+</vector>

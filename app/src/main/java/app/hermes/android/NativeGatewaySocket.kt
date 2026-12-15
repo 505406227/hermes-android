@@ -1,0 +1,1404 @@
+package app.hermes.android
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+internal data class GroupChangeHint(
+    val profile: String,
+    val connectionGeneration: Long,
+    val broadcastId: String?,
+    val roomIds: Set<String>,
+)
+
+internal data class BtwCompleteSignal(
+    val profile: String,
+    val connectionGeneration: Long,
+    val sessionId: String,
+    val payload: JSONObject,
+)
+
+internal data class BackgroundCompleteSignal(
+    val profile: String,
+    val connectionGeneration: Long,
+    val sessionId: String,
+    val payload: JSONObject,
+)
+
+internal data class MoaEventSignal(
+    val profile: String,
+    val connectionGeneration: Long,
+    val sessionId: String,
+    val type: String,
+    val payload: JSONObject,
+)
+
+internal data class MessageReactionSignal(
+    val profile: String,
+    val connectionGeneration: Long,
+    val sessionId: String,
+    val rowId: Long,
+    val reactions: List<MessageReactionItem>,
+    val role: String? = null,
+)
+
+internal class NativeGatewaySocket(
+    private val rpcTimeoutMillis: Long,
+    private val reverseRequests: NativeGatewayReverseRequests = NativeGatewayReverseRequests(),
+    private val replayEpochs: NativeGatewayReplayEpochs = NativeGatewayReplayEpochs(),
+    private val onDirectoryChanged: (NativeGatewaySocket, DirectoryHint) -> Unit = { _, _ -> },
+    private val onUnused: (NativeGatewaySocket) -> Unit = {},
+    internal val profile: String,
+    internal val accountIdentity: String? = null,
+    private val onGroupsChanged: (NativeGatewaySocket, GroupChangeHint) -> Unit = { _, _ -> },
+    private val onBtwEvent: (NativeGatewaySocket, BtwCompleteSignal) -> Unit = { _, _ -> },
+    internal val connectionGeneration: Long = 0L,
+    private val onBackgroundEvent: (NativeGatewaySocket, BackgroundCompleteSignal) -> Unit = { _, _ -> },
+    private val onMoaEvent: (NativeGatewaySocket, MoaEventSignal) -> Unit = { _, _ -> },
+    private val onReactionEvent: (NativeGatewaySocket, MessageReactionSignal) -> Unit = { _, _ -> },
+) : WebSocketListener() {
+    private val lock = Any()
+    private val ready = CompletableDeferred<Unit>()
+    private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val subscriptionRpc = Mutex()
+
+    // Several sessions share OkHttp's bounded outgoing queue. Submit one large attachment at a time.
+    private val uploadRpc = Mutex()
+    private val handles = LinkedHashSet<NativeGatewayConnection>()
+    private val workspaceHandles = mutableMapOf<NativeGatewayConnection, NativeWorkspaceAccess>()
+    private val sessions = mutableMapOf<String, SessionRoute>()
+    private val pending = mutableMapOf<Long, PendingRpc>()
+    private val reverseOwners = mutableMapOf<String, NativeGatewayConnection>()
+    private val deliveredReverse = mutableMapOf<String, NativeGatewayConnection>()
+    private val seenGroupBroadcasts = LinkedHashSet<String>()
+    private var attaching: Binding? = null
+    private var socket: WebSocket? = null
+    private var readyEvent: JSONObject? = null
+    private var nextId = 0L
+
+    @Volatile private var failure: ApiException? = null
+
+    @Volatile private var consumers = 0
+
+    val isClosed: Boolean get() = failure != null
+    val capabilities: NativeGatewayCapabilities
+        get() =
+            synchronized(lock) {
+                val payload = readyEvent?.optJSONObject("payload")
+                NativeGatewayCapabilities(payload?.opt("change_events") == true, payload?.opt("heartbeat") == true)
+            }
+
+    private data class SessionRoute(
+        val epoch: String,
+        val subscriptionId: String,
+        var execution: NativeAdmission?,
+        var sequence: Long,
+        val retiredEpochs: List<String> = emptyList(),
+        var replayGap: Boolean = false,
+    )
+
+    private class Binding(
+        val handle: NativeGatewayConnection,
+    ) {
+        val frames = ArrayDeque<ScopedFrame>()
+        val overflowed = HashSet<String>()
+        var overflowedAll = false
+
+        fun record(frame: ScopedFrame) {
+            if (frames.size == 512) {
+                val removed = frames.removeFirst().sessionId
+                if (overflowed.size < 64) overflowed.add(removed) else overflowedAll = true
+            }
+            frames.addLast(frame)
+        }
+    }
+
+    private data class ScopedFrame(
+        val sessionId: String,
+        val frame: JSONObject,
+        val reverse: Boolean = false,
+        val execution: NativeAdmission? = null,
+        val pendingSidebandSignal: Boolean = false,
+    )
+
+    private data class PendingRpc(
+        val handle: NativeGatewayConnection?,
+        val method: String,
+        val sessionId: String?,
+        val response: CompletableDeferred<JSONObject>,
+        val binding: Binding?,
+    )
+
+    suspend fun awaitReady() = ready.await()
+
+    fun hasConsumers(): Boolean = consumers != 0
+
+    fun acquire(
+        receivePrompts: Boolean,
+        allowBranch: Boolean = false,
+        workspace: NativeWorkspaceAccess? = null,
+        allowSessionControl: Boolean = false,
+    ): NativeGatewayConnection =
+        synchronized(lock) {
+            val event = readyEvent ?: throw (failure ?: disconnected())
+            failure?.let { throw it }
+            val contract = if (event.authorityReady()) NativeChatContract.SessionAuthority else NativeChatContract.PlainDesktop
+            NativeGatewayConnection(this, contract, receivePrompts, allowBranch, allowSessionControl).also { handle ->
+                handles.add(handle)
+                if (workspace != null) workspaceHandles[handle] = workspace
+                consumers++
+                handle.inbox.trySend(event.copyJson())
+            }
+        }
+
+    suspend fun call(
+        handle: NativeGatewayConnection,
+        method: String,
+        input: JSONObject,
+        beforeSend: () -> Unit = {},
+    ): JSONObject {
+        val params = boundRpcInput(method, input, profile)
+        if (method.isAttachmentUpload()) {
+            return uploadRpc.withLock {
+                beforeSend()
+                request(handle, method, params, beforeSend = beforeSend)
+            }
+        }
+        if (method != "session.create" && method != "session.resume") return request(handle, method, params, beforeSend = beforeSend)
+        val caller = currentCoroutineContext()
+        // The physical socket owns cleanup of an issued attach even if its caller leaves before the ACK.
+        val operation =
+            lifetime.async {
+                subscriptionRpc.withLock {
+                    caller.ensureActive()
+                    request(handle, method, params, Binding(handle), beforeSend = beforeSend)
+                }
+            }
+        return try {
+            select {
+                handle.ended.onAwait { throw it.unknownAcceptance() }
+                operation.onAwait { it }
+            }
+        } catch (cancelled: CancellationException) {
+            if (!caller.isActive) {
+                release(handle)
+                throw cancelled
+            }
+            throw (failure ?: cancelled)
+        }
+    }
+
+    private suspend fun request(
+        handle: NativeGatewayConnection?,
+        method: String,
+        params: JSONObject,
+        binding: Binding? = null,
+        beforeSend: () -> Unit = {},
+    ): JSONObject {
+        val caller = currentCoroutineContext()
+        val reply = CompletableDeferred<JSONObject>()
+        val id = synchronized(lock) { ++nextId }
+        val workspace =
+            synchronized(lock) {
+                activeSocket(handle)
+                workspaceHandles[handle]
+            }
+        if (handle != null) {
+            val allowed =
+                when (workspace) {
+                    null -> chatCallAllowed(handle.contract, method, params)
+                    NativeWorkspaceAccess.Groups ->
+                        handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
+                    is NativeWorkspaceAccess.InboxRead ->
+                        handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
+                    is NativeWorkspaceAccess.ProjectWrite ->
+                        workspace.change.profile == profile && workspace.allows(method, params)
+                    is NativeWorkspaceAccess.Profile ->
+                        (method !in authorityOnlyProfileWorkspaceMethods || handle.contract == NativeChatContract.SessionAuthority) &&
+                            workspace.allows(method, params)
+                }
+            if (!allowed) throw permissionDenied()
+        }
+        val wireParams = nativeRoutedParams(method, params, profile)
+        val json =
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", id)
+                .put("method", method)
+                .put("params", wireParams)
+                .toString()
+        val frame =
+            if (method.isAttachmentUpload()) {
+                compactUploadFrame(json)
+            } else {
+                json
+            }
+        val sent =
+            synchronized(lock) {
+                caller.ensureActive()
+                beforeSend()
+                val active = activeSocket(handle)
+                if (handle != null) authorizeCall(handle, method, params, binding != null)
+                pending[id] = PendingRpc(handle, method, params.string("session_id"), reply, binding)
+                if (binding != null) attaching = binding
+                active.send(frame)
+            }
+        if (!sent) {
+            val error = ApiException("无法发送原生网关请求", retryable = true)
+            finish(error)?.cancel()
+            throw error
+        }
+        return try {
+            withTimeoutOrNull(rpcTimeoutMillis) { reply.await() }
+                ?: throw ApiException("等待原生网关回执超时", retryable = true, maybeAccepted = true)
+        } finally {
+            synchronized(lock) {
+                pending.remove(id)
+                if (attaching === binding && binding != null) attaching = null
+            }
+        }
+    }
+
+    private fun activeSocket(handle: NativeGatewayConnection?): WebSocket {
+        failure?.let { throw it }
+        if (handle != null && handle !in handles) throw disconnected()
+        return socket?.takeIf { readyEvent != null } ?: throw disconnected()
+    }
+
+    private fun authorizeCall(
+        handle: NativeGatewayConnection,
+        method: String,
+        params: JSONObject,
+        binding: Boolean,
+    ) {
+        if (handle in workspaceHandles) return
+        val scope = handle.subscription?.sessionId
+        val sessionId = params.string("session_id")
+        if (!handle.receivePrompts &&
+            method == "prompt.receipt" &&
+            (scope == null || sessionId != scope || params.string("admission_id").isNullOrBlank())
+        ) {
+            throw permissionDenied()
+        }
+        val branch =
+            handle.allowBranch &&
+                scope != null &&
+                scope == sessionId &&
+                method == "session.mutate" &&
+                params.string("operation") == "branch"
+        val sessionControl =
+            handle.allowSessionControl &&
+                handle.contract == NativeChatContract.SessionAuthority &&
+                scope != null &&
+                scope == sessionId &&
+                isAllowedSessionControlCall(method, params)
+        if (!handle.receivePrompts && method !in readOnlyCalls && !branch && !sessionControl) throw permissionDenied()
+        if (scope != null && (sessionId != null && sessionId != scope || binding && sessionId != scope)) throw permissionDenied()
+        if (scope == null && method !in unboundCalls) throw permissionDenied()
+        if (method == "clarify.lock") {
+            val requestId = params.string("request_id") ?: throw permissionDenied()
+            val session = scope ?: throw permissionDenied()
+            val execution = sessions[session]?.execution ?: throw permissionDenied()
+            if (!ownsClarification(handle, requestId, session, execution.generation)) throw permissionDenied()
+        }
+    }
+
+    fun release(handle: NativeGatewayConnection) = release(handle, ApiException("原生网关连接已关闭", retryable = true), discardBuffered = true)
+
+    private fun release(
+        handle: NativeGatewayConnection,
+        error: ApiException,
+        discardBuffered: Boolean,
+    ) {
+        val (sessionId, inFlight) =
+            synchronized(lock) {
+                if (!handles.remove(handle)) return
+                workspaceHandles.remove(handle)
+                consumers--
+                reverseOwners.entries.removeAll { (_, owner) -> owner === handle }
+                deliveredReverse.entries.removeAll { (_, owner) -> owner === handle }
+                val calls = pending.filterValues { it.handle === handle && it.binding == null }
+                calls.keys.forEach(pending::remove)
+                handle.subscription?.sessionId to calls.values.toList()
+            }
+        handle.terminate(error, discardBuffered)
+        inFlight.forEach { it.response.completeExceptionally(error.unknownAcceptance()) }
+        if (sessionId != null) detachWhenUnused(sessionId)
+        onUnused(this)
+    }
+
+    private fun detachWhenUnused(sessionId: String) {
+        lifetime.launch {
+            subscriptionRpc.withLock {
+                val subscription =
+                    synchronized(lock) {
+                        if (handles.any { it.subscription?.sessionId == sessionId }) return@withLock
+                        sessions.remove(sessionId)?.subscriptionId
+                    }.orEmpty()
+                if (subscription.isEmpty()) return@withLock
+                try {
+                    request(null, "session.detach", JSONObject().put("session_id", sessionId).put("subscription_id", subscription))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Another consumer still owns the socket. A fresh resume reestablishes a subscription.
+                }
+            }
+        }
+    }
+
+    private fun controller(
+        sessionId: String,
+        epoch: String,
+    ): NativeGatewayConnection? =
+        handles.firstOrNull { it.receivePrompts && it.subscription == NativeGatewaySubscription(sessionId, epoch) }
+
+    private fun clarificationIdentity(
+        handle: NativeGatewayConnection,
+        sessionId: String,
+        generation: Long,
+    ): NativeGatewayReverseIdentity? {
+        val route = sessions[sessionId] ?: return null
+        val claim = route.execution?.takeIf { it.generation == generation } ?: return null
+        if (route.replayGap || controller(sessionId, route.epoch) !== handle) return null
+        return NativeGatewayReverseIdentity(sessionId, claim)
+    }
+
+    /** A snapshot can recover a batch even if this socket never saw the original reverse request. */
+    fun recoverClarifications(
+        handle: NativeGatewayConnection,
+        sessionId: String,
+        execution: NativeAdmission,
+        reply: JSONObject,
+    ): List<Part.Clarify>? =
+        synchronized(lock) {
+            val identity = clarificationIdentity(handle, sessionId, execution.generation) ?: return null
+            if (identity.execution != execution ||
+                handle.subscription?.replayEpoch != reply.string("replay_epoch") ||
+                reply.has("session_id") &&
+                reply.string("session_id") != sessionId ||
+                reply.optBoolean("truncated") ||
+                reply.optBoolean("snapshot_required") ||
+                !matchesProfile(reply)
+            ) {
+                return null
+            }
+            val entries = reply.optJSONArray("open_requests") ?: return null
+            val prompts = mutableListOf<Part.Clarify>()
+            for (i in 0 until entries.length()) {
+                val record = entries.optJSONObject(i) ?: return null
+                if (record.string("method") != "clarify") continue
+                val params = record.optJSONObject("params") ?: return null
+                if (!matchesProfile(record) || !matchesProfile(params)) return null
+                // OpenRequestEntry omits the live frame's JSON-RPC envelope.
+                val frame = record.copyJson().apply { if (!has("jsonrpc")) put("jsonrpc", "2.0") }
+                val request = frame.nativeReverseClarification() ?: return null
+                if (request.sessionId != sessionId || prompts.any { it.requestId == request.prompt.requestId }) return null
+                prompts.add(request.prompt)
+            }
+            if (!prompts.all { reverseRequests.remember(it.requestId, identity) }) return null
+            prompts
+        }
+
+    fun bindClarification(
+        handle: NativeGatewayConnection,
+        requestId: String,
+        sessionId: String,
+        generation: Long,
+    ) {
+        synchronized(lock) {
+            val identity = clarificationIdentity(handle, sessionId, generation) ?: return
+            if (reverseRequests.matches(requestId, identity)) reverseOwners.putIfAbsent(requestId, handle)
+        }
+    }
+
+    fun forgetClarification(
+        handle: NativeGatewayConnection,
+        requestId: String,
+    ) {
+        synchronized(lock) {
+            if (reverseOwners[requestId] === handle) reverseOwners.remove(requestId)
+        }
+    }
+
+    fun ownsClarification(
+        handle: NativeGatewayConnection,
+        requestId: String,
+        sessionId: String,
+        generation: Long,
+    ): Boolean =
+        synchronized(lock) {
+            val identity = clarificationIdentity(handle, sessionId, generation)
+            identity != null && reverseOwners[requestId] === handle && reverseRequests.matches(requestId, identity)
+        }
+
+    suspend fun skipClarification(
+        handle: NativeGatewayConnection,
+        requestId: String,
+        sessionId: String,
+        generation: Long,
+    ) {
+        val context = currentCoroutineContext()
+        val sent =
+            synchronized(lock) {
+                context.ensureActive()
+                if (!ownsClarification(handle, requestId, sessionId, generation)) throw permissionDenied()
+                val response = JSONObject().put("jsonrpc", "2.0").put("id", requestId).put("result", JSONObject())
+                activeSocket(handle).send(response.toString())
+            }
+        if (!sent) {
+            val error = ApiException("无法发送澄清答复", retryable = true)
+            finish(error)?.cancel()
+            throw error
+        }
+    }
+
+    override fun onOpen(
+        webSocket: WebSocket,
+        response: Response,
+    ) {
+        if (response.code != 101 || response.headers(WS_PROTOCOL_HEADER) != listOf(GATEWAY_PROTOCOL)) {
+            finish(ApiException("原生网关子协议不匹配"))
+            webSocket.cancel()
+            return
+        }
+        synchronized(lock) {
+            if (!isClosed) {
+                socket = webSocket
+                return
+            }
+        }
+        webSocket.cancel()
+    }
+
+    override fun onMessage(
+        webSocket: WebSocket,
+        text: String,
+    ) {
+        val frame =
+            try {
+                JSONObject(text)
+            } catch (_: JSONException) {
+                return
+            }
+        if (frame.opt("jsonrpc") != "2.0") return
+        var directoryHint: DirectoryHint? = null
+        var groupHint: GroupChangeHint? = null
+        var btwSignal: BtwCompleteSignal? = null
+        var backgroundSignal: BackgroundCompleteSignal? = null
+        var moaSignal: MoaEventSignal? = null
+        var reactionSignal: MessageReactionSignal? = null
+        var flushedOutcomes: List<EventOutcome> = emptyList()
+        synchronized(lock) {
+            if (socket !== webSocket || isClosed) return
+            if (frame.has("method")) {
+                when (frame.opt("method")) {
+                    "event" ->
+                        if (!frame.has("id")) {
+                            frame.optJSONObject("params")?.let { eventParams ->
+                                val outcome = acceptEvent(eventParams)
+                                directoryHint = outcome.directoryHint
+                                groupHint = outcome.groupHint
+                                btwSignal = outcome.btwSignal
+                                backgroundSignal = outcome.backgroundSignal
+                                moaSignal = outcome.moaSignal
+                                reactionSignal = outcome.reactionSignal
+                            }
+                        }
+                    "clarify" -> if (readyEvent != null) acceptReverse(frame)
+                    "approval" -> if (readyEvent?.authorityReady() == false) acceptDesktopApproval(frame)
+                }
+            } else {
+                flushedOutcomes = acceptReply(frame, text)
+            }
+        }
+        directoryHint?.let { onDirectoryChanged(this, it) }
+        groupHint?.let { onGroupsChanged(this, it) }
+        btwSignal?.let { onBtwEvent(this, it) }
+        backgroundSignal?.let { onBackgroundEvent(this, it) }
+        moaSignal?.let { onMoaEvent(this, it) }
+        reactionSignal?.let { onReactionEvent(this, it) }
+        for (flushed in flushedOutcomes) {
+            flushed.backgroundSignal?.let { onBackgroundEvent(this, it) }
+            flushed.moaSignal?.let { onMoaEvent(this, it) }
+            flushed.reactionSignal?.let { onReactionEvent(this, it) }
+        }
+    }
+
+    private fun acceptReply(
+        envelope: JSONObject,
+        wire: String,
+    ): List<EventOutcome> {
+        val id = envelope.nativeInteger("id") ?: return emptyList()
+        val rpc = pending.remove(id) ?: return emptyList()
+        val frame =
+            if (rpc.method in strictReplyMethods) {
+                try {
+                    readCapabilityRpcFrame(wire)
+                } catch (error: ApiException) {
+                    rpc.response.completeExceptionally(error)
+                    return emptyList()
+                }
+            } else {
+                envelope
+            }
+        val result = frame.optJSONObject("result")
+        val error = frame.optJSONObject("error")
+        val code = error?.opt("code") as? Int
+        val flushedSignals = mutableListOf<EventOutcome>()
+        when {
+            result != null && !frame.has("error") -> {
+                val binding = rpc.binding
+                if (rpc.method != "runtime.describe" && !matchesReplyProfile(rpc.method, result)) {
+                    val failure =
+                        if (rpc.method in nonMutatingCalls) {
+                            NativeGatewayRpcException(4003, "profile_mismatch")
+                        } else {
+                            ApiException("回执属于其他 Bot，操作结果待核对", maybeAccepted = true)
+                        }
+                    rpc.response.completeExceptionally(failure)
+                } else if (rpc.method == "approval.pending" && !matchesPendingApprovals(result, rpc.sessionId)) {
+                    rpc.response.completeExceptionally(invalidReply())
+                } else if (binding != null && !acceptBinding(binding, result, flushedSignals)) {
+                    rpc.response.completeExceptionally(invalidReply())
+                    return emptyList()
+                } else {
+                    if (rpc.method == "session.events.since") restrictReplay(result, rpc.sessionId)
+                    rpc.response.complete(result)
+                }
+            }
+            code != null && !frame.has("result") -> {
+                val data = error.optJSONObject("data")
+                val rawReason = data?.optString("reason").orEmpty()
+                val detailText = data?.optString("detail").orEmpty()
+                val messageText = error.optString("message").orEmpty()
+                val compacted =
+                    rawReason == "compacted" ||
+                        detailText.trimStart().startsWith("compacted:", ignoreCase = true) ||
+                        messageText.trimStart().startsWith("compacted:", ignoreCase = true)
+                val reason =
+                    when {
+                        compacted -> "compacted"
+                        rawReason in knownRpcReasons -> rawReason
+                        code == -32601 -> "method_not_found"
+                        else -> ""
+                    }
+                rpc.response.completeExceptionally(NativeGatewayRpcException(code, reason))
+            }
+            else -> rpc.response.completeExceptionally(invalidReply())
+        }
+        return flushedSignals
+    }
+
+    private fun restrictReplay(
+        result: JSONObject,
+        sessionId: String?,
+    ) {
+        val records = result.optJSONArray("events") ?: return
+        val epoch = result.string("replay_epoch")
+        val safe = JSONArray()
+        for (index in 0 until records.length()) {
+            val event = records.optJSONObject(index) ?: continue
+            if (sessionId != null &&
+                event.string("session_id") == sessionId &&
+                event.string("replay_epoch") == epoch &&
+                matchesProfile(event)
+            ) {
+                val eventType = event.string("type")
+                when {
+                    eventType == "btw.complete" ->
+                        safe.put(
+                            JSONObject().apply {
+                                put("type", "btw.complete")
+                                put("session_id", sessionId)
+                                put("profile", profile)
+                                put("replay_epoch", epoch)
+                                put("payload", sanitizeBtwPayload(event.optJSONObject("payload") ?: JSONObject()))
+                            },
+                        )
+                    eventType == "background.complete" ->
+                        safe.put(
+                            JSONObject().apply {
+                                put("type", "background.complete")
+                                put("session_id", sessionId)
+                                put("profile", profile)
+                                put("replay_epoch", epoch)
+                                put("payload", sanitizeBackgroundPayload(event.optJSONObject("payload") ?: JSONObject()))
+                            },
+                        )
+                    eventType in moaEventTypes ->
+                        safe.put(
+                            JSONObject().apply {
+                                put("type", eventType)
+                                put("session_id", sessionId)
+                                put("profile", profile)
+                                put("replay_epoch", epoch)
+                                event.nativeInteger("seq")?.let { put("seq", it) }
+                                put("payload", sanitizeMoaPayload(eventType.orEmpty(), event.optJSONObject("payload") ?: JSONObject()))
+                            },
+                        )
+                    eventType == "message.reaction" -> {
+                        val sanitized = sanitizeMessageReactionPayload(event.optJSONObject("payload") ?: JSONObject())
+                        if (sanitized != null) {
+                            safe.put(
+                                JSONObject().apply {
+                                    put("type", "message.reaction")
+                                    put("session_id", sessionId)
+                                    put("profile", profile)
+                                    put("replay_epoch", epoch)
+                                    event.nativeInteger("seq")?.let { put("seq", it) }
+                                    put("payload", sanitized)
+                                },
+                            )
+                        }
+                    }
+                    else -> safe.put(event)
+                }
+            }
+        }
+        if (records.length() != safe.length()) {
+            // A mixed-owner or mixed-epoch replay is a gap, never a partial success.
+            result.put("truncated", true).put("snapshot_required", true).put("events", JSONArray())
+        } else {
+            result.put("events", safe)
+        }
+    }
+
+    private data class EventOutcome(
+        val directoryHint: DirectoryHint? = null,
+        val groupHint: GroupChangeHint? = null,
+        val btwSignal: BtwCompleteSignal? = null,
+        val backgroundSignal: BackgroundCompleteSignal? = null,
+        val moaSignal: MoaEventSignal? = null,
+        val reactionSignal: MessageReactionSignal? = null,
+    )
+
+    private fun acceptEvent(params: JSONObject): EventOutcome {
+        val type = params.string("type") ?: return EventOutcome()
+        if (type == "gateway.ready" && readyEvent == null) {
+            if (params.optJSONObject("payload") == null || params.string("session_id") != null) return EventOutcome()
+            readyEvent = params
+            ready.complete(Unit)
+            return EventOutcome()
+        }
+        if (readyEvent == null || !matchesProfile(params)) return EventOutcome()
+        val sessionId = params.string("session_id")
+        if (sessionId != null) {
+            return acceptScoped(ScopedFrame(sessionId, params))
+        } else if (type == "sessions.changed" && params.isGlobalChange()) {
+            val change = params.optJSONObject("payload")?.directoryHint(profile, connectionGeneration) ?: return EventOutcome()
+            // Room and profile calls have no chat event consumer, even when a room keeps its lease for polling.
+            handles.filterNot(workspaceHandles::containsKey).forEach { offer(it, params.copyJson()) }
+            activityChanged()
+            return EventOutcome(directoryHint = change)
+        } else if (type == "groups.changed" && params.isGlobalChange() && readyEvent?.authorityReady() == true) {
+            val payload = params.optJSONObject("payload") ?: return EventOutcome()
+            val broadcastId = payload.string("broadcast_id")
+            if (broadcastId != null) {
+                if (!seenGroupBroadcasts.add(broadcastId)) return EventOutcome()
+                if (seenGroupBroadcasts.size > 256) {
+                    val oldest = seenGroupBroadcasts.iterator()
+                    if (oldest.hasNext()) {
+                        oldest.next()
+                        oldest.remove()
+                    }
+                }
+            }
+            val roomIds =
+                buildSet {
+                    val array = payload.optJSONArray("room_ids")
+                    if (array != null) {
+                        for (index in 0 until array.length()) {
+                            (array.opt(index) as? String)?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+                        }
+                    }
+                    payload.string("room_id")?.let(::add)
+                }
+            return EventOutcome(groupHint = GroupChangeHint(profile, connectionGeneration, broadcastId, roomIds))
+        }
+        return EventOutcome()
+    }
+
+    private fun matchesProfile(frame: JSONObject): Boolean =
+        listOfNotNull(frame, frame.optJSONObject("payload"), frame.optJSONObject("ref")).all {
+            !it.has("profile") ||
+                it.opt("profile") == profile
+        }
+
+    private fun matchesReplyProfile(
+        method: String,
+        result: JSONObject,
+    ): Boolean {
+        if (!matchesProfile(result)) return false
+        if (method in projectWriteMethods ||
+            method == "projects.for_cwd" ||
+            method == "projects.list" ||
+            method == "projects.tree" ||
+            method == "projects.project_sessions"
+        ) {
+            return sameProjectProfile(result, profile)
+        }
+        if (readyEvent?.authorityReady() == false && (method == "session.create" || method == "session.resume")) {
+            val info = result.optJSONObject("info")
+            if (info?.has("profile_name") == true && info.opt("profile_name") != profile) return false
+        }
+        val fields =
+            when (method) {
+                "session.create", "session.resume", "session.info" -> listOf("pending", "prompts")
+                "session.active_list", "session.list" -> listOf("sessions")
+                "inbox.list" -> listOf("items")
+                "subagent.roster" -> listOf("sessions", "tasks")
+                "bot_delivery.list" -> listOf("deliveries", "items")
+                "session.foreign.list" -> listOf("sessions", "items")
+                else -> return true
+            }
+        return fields.all { key ->
+            val rows = result.optJSONArray(key) ?: return@all true
+            (0 until rows.length()).all { index ->
+                val row = rows.optJSONObject(index) ?: return@all true
+                if (!matchesProfile(row)) return@all false
+                if (method == "subagent.roster" && key == "sessions") {
+                    val nestedTasks = row.optJSONArray("tasks") ?: return@all true
+                    (0 until nestedTasks.length()).all { taskIndex ->
+                        nestedTasks.optJSONObject(taskIndex)?.let(::matchesProfile) != false
+                    }
+                } else {
+                    true
+                }
+            }
+        }
+    }
+
+    private fun matchesPendingApprovals(
+        result: JSONObject,
+        sessionId: String?,
+    ): Boolean {
+        val rows = result.optJSONArray("approvals") ?: return false
+        return (0 until rows.length()).all { index ->
+            rows.optJSONObject(index)?.let { matchesProfile(it) && (!it.has("session_id") || it.opt("session_id") == sessionId) } == true
+        }
+    }
+
+    private fun acceptDesktopApproval(frame: JSONObject) {
+        val params = frame.optJSONObject("params") ?: return
+        val sessionId = params.string("session_id") ?: return
+        if (!matchesProfile(params) || !frame.has("id") || params.string("request_id") == null) return
+        val recipient = controller(sessionId, "")
+        if (recipient == null) {
+            attaching?.record(ScopedFrame(sessionId, frame, reverse = true))
+        } else {
+            offer(recipient, frame.copyJson())
+        }
+    }
+
+    private fun acceptReverse(frame: JSONObject) {
+        if (readyEvent?.authorityReady() != true || frame.optJSONObject("params")?.let(::matchesProfile) != true) return
+        if (frame.has("result") || frame.has("error")) return
+        val id = frame.string("id")?.takeIf { it.startsWith("srq-") && it.length > 4 } ?: return
+        val sessionId = frame.optJSONObject("params")?.string("session_id") ?: return
+        val execution = sessions[sessionId]?.takeUnless { it.replayGap }?.execution
+        val scoped = ScopedFrame(sessionId, frame, reverse = true, execution = execution)
+        attaching?.record(scoped.copy(frame = frame.copyJson()))
+        if (execution != null) deliverReverse(scoped, id, execution)
+    }
+
+    private fun deliverReverse(
+        scoped: ScopedFrame,
+        id: String,
+        execution: NativeAdmission,
+    ) {
+        val route = sessions[scoped.sessionId] ?: return
+        val owner = controller(scoped.sessionId, route.epoch) ?: return
+        if (deliveredReverse[id] === owner ||
+            route.replayGap ||
+            route.execution != execution ||
+            !reverseRequests.remember(id, NativeGatewayReverseIdentity(scoped.sessionId, execution))
+        ) {
+            return
+        }
+        deliveredReverse[id] = owner
+        offer(owner, scoped.frame.copyJson())
+    }
+
+    private fun acceptBinding(
+        binding: Binding,
+        snapshot: JSONObject,
+        flushedSignals: MutableList<EventOutcome>,
+    ): Boolean {
+        val sessionId = snapshot.string("session_id") ?: return false
+        if (binding.handle.contract == NativeChatContract.PlainDesktop) {
+            if (binding.handle !in handles) return true
+            if (binding.overflowedAll || sessionId in binding.overflowed) return false
+            binding.handle.subscription = NativeGatewaySubscription(sessionId, "")
+            binding.frames
+                .filter { it.sessionId == sessionId && (!it.reverse || controller(sessionId, "") === binding.handle) }
+                .forEach { offer(binding.handle, it.frame) }
+            return true
+        }
+        val epoch = snapshot.string("replay_epoch") ?: return false
+        val sequence = snapshot.nativeInteger("last_sequence")?.takeIf { it >= 0L } ?: return false
+        val previous = sessions[sessionId]
+        if (previous != null && previous.epoch != epoch) broadcastGap(sessionId, previous, epoch, sequence)
+        val oldEpochs = replayEpochs.adopt(sessionId, epoch)
+        val route =
+            SessionRoute(
+                epoch,
+                snapshot.string("subscription_id").orEmpty(),
+                snapshot.activeAdmission(sessionId),
+                sequence,
+                oldEpochs,
+            )
+        if (previous?.epoch == epoch && previous.sequence > sequence) {
+            route.sequence = previous.sequence
+            route.execution = previous.execution
+        }
+        sessions[sessionId] = route
+        if (binding.handle !in handles) {
+            detachWhenUnused(sessionId)
+            return true
+        }
+        binding.handle.subscription = NativeGatewaySubscription(sessionId, epoch)
+        val buffered = binding.frames.filter { it.sessionId == sessionId }
+        buffered.filterNot { it.reverse }.forEach { held ->
+            if (held.frame.string("replay_epoch") == epoch) reduceLifecycle(sessionId, route, held.frame)
+        }
+        if (binding.overflowedAll || sessionId in binding.overflowed) {
+            offer(binding.handle, replayGap(sessionId, epoch, route.sequence))
+        } else {
+            val earlyGap =
+                buffered.firstOrNull {
+                    val observed = it.frame.string("replay_epoch")
+                    val frameType = it.frame.string("type")
+                    !it.reverse &&
+                        frameType != "background.complete" &&
+                        observed != null &&
+                        observed != epoch &&
+                        observed !in route.retiredEpochs
+                }
+            if (earlyGap != null) {
+                broadcastGap(
+                    sessionId,
+                    route,
+                    checkNotNull(earlyGap.frame.string("replay_epoch")),
+                    earlyGap.frame.nativeInteger("seq") ?: route.sequence,
+                )
+                return true
+            }
+            val otherExecution =
+                buffered.any {
+                    !it.reverse &&
+                        it.frame.string("replay_epoch") == epoch &&
+                        it.frame.string("type") in executionEdges &&
+                        it.frame.nativeInteger("execution_generation")?.let { value -> value != route.execution?.generation } == true
+                }
+            buffered.forEach { held ->
+                val frameType = held.frame.string("type")
+                val heldEpoch = held.frame.string("replay_epoch")
+                val isSideband = frameType == "background.complete" || frameType in moaEventTypes || frameType == "message.reaction"
+                if (held.reverse) {
+                    val id = held.frame.string("id")
+                    val proof = held.execution ?: if (otherExecution) null else route.execution
+                    if (id != null && proof != null) deliverReverse(held, id, proof)
+                } else if (heldEpoch == epoch || frameType == "session.replay_gap" || (isSideband && heldEpoch == null)) {
+                    if (held.pendingSidebandSignal) {
+                        val payload = held.frame.optJSONObject("payload")?.copyJson() ?: JSONObject()
+                        when {
+                            frameType == "background.complete" ->
+                                flushedSignals.add(
+                                    EventOutcome(
+                                        backgroundSignal =
+                                            BackgroundCompleteSignal(profile, connectionGeneration, sessionId, payload),
+                                    ),
+                                )
+                            frameType != null && frameType in moaEventTypes ->
+                                flushedSignals.add(
+                                    EventOutcome(
+                                        moaSignal = MoaEventSignal(profile, connectionGeneration, sessionId, frameType, payload),
+                                    ),
+                                )
+                            frameType == "message.reaction" -> {
+                                val rowId = payload.nativeInteger("row_id")
+                                if (rowId != null && rowId > 0L) {
+                                    val reactions = parseMessageReactions(payload.optJSONArray("reactions"))
+                                    val role = (payload.opt("role") as? String)?.takeIf { it.isNotBlank() }
+                                    flushedSignals.add(
+                                        EventOutcome(
+                                            reactionSignal =
+                                                MessageReactionSignal(profile, connectionGeneration, sessionId, rowId, reactions, role),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    offer(binding.handle, held.frame)
+                }
+            }
+            if (buffered.any { !it.reverse && it.frame.string("replay_epoch") == epoch && it.frame.isActivityEdge() }) {
+                activityChanged()
+            }
+        }
+        return true
+    }
+
+    private fun acceptScoped(scoped: ScopedFrame): EventOutcome {
+        val frame = scoped.frame
+        val sessionId = scoped.sessionId
+        val route = sessions[sessionId]
+        val type = frame.string("type")
+        if (type == "btw.complete") {
+            if (readyEvent?.authorityReady() != true || route == null || route.replayGap) return EventOutcome()
+            val epoch = frame.string("replay_epoch")
+            if (epoch != null && epoch != route.epoch) return EventOutcome()
+            val safePayload = sanitizeBtwPayload(frame.optJSONObject("payload") ?: JSONObject())
+            val safeFrame =
+                JSONObject().apply {
+                    put("type", "btw.complete")
+                    put("session_id", sessionId)
+                    put("profile", profile)
+                    if (epoch != null) put("replay_epoch", epoch)
+                    put("payload", safePayload)
+                }
+            val recipients = subscribers(sessionId, route.epoch)
+            recipients.forEach { offer(it, safeFrame.copyJson()) }
+            return EventOutcome(btwSignal = BtwCompleteSignal(profile, connectionGeneration, sessionId, safePayload.copyJson()))
+        }
+        if (type == "background.complete") {
+            if (readyEvent?.authorityReady() != true) return EventOutcome()
+            val epoch = frame.string("replay_epoch")
+            if (route != null && (route.replayGap || (epoch != null && epoch != route.epoch))) return EventOutcome()
+            val safePayload = sanitizeBackgroundPayload(frame.optJSONObject("payload") ?: JSONObject())
+            val safeFrame =
+                JSONObject().apply {
+                    put("type", "background.complete")
+                    put("session_id", sessionId)
+                    put("profile", profile)
+                    if (epoch != null) put("replay_epoch", epoch)
+                    put("payload", safePayload)
+                }
+            if (route == null) {
+                attaching?.record(ScopedFrame(sessionId, safeFrame, pendingSidebandSignal = true))
+                return EventOutcome()
+            }
+            attaching?.record(ScopedFrame(sessionId, safeFrame.copyJson()))
+            val recipients = subscribers(sessionId, route.epoch)
+            recipients.forEach { offer(it, safeFrame.copyJson()) }
+            return EventOutcome(
+                backgroundSignal = BackgroundCompleteSignal(profile, connectionGeneration, sessionId, safePayload.copyJson()),
+            )
+        }
+        if (type in moaEventTypes) {
+            if (readyEvent?.authorityReady() != true) return EventOutcome()
+            val epoch = frame.string("replay_epoch")
+            val seq = frame.nativeInteger("seq")?.takeIf { it >= 0L }
+            if (route != null) {
+                if (route.replayGap) return EventOutcome()
+                if (epoch != null) {
+                    if (epoch in route.retiredEpochs) return EventOutcome()
+                    if (epoch != route.epoch) {
+                        if (seq != null) broadcastGap(sessionId, route, epoch, seq)
+                        return EventOutcome()
+                    }
+                }
+            }
+            val safeType = checkNotNull(type)
+            val safePayload = sanitizeMoaPayload(safeType, frame.optJSONObject("payload") ?: JSONObject())
+            val safeFrame =
+                JSONObject().apply {
+                    put("type", safeType)
+                    put("session_id", sessionId)
+                    put("profile", profile)
+                    if (epoch != null) put("replay_epoch", epoch)
+                    if (seq != null) put("seq", seq)
+                    put("payload", safePayload)
+                }
+            if (route == null) {
+                attaching?.record(ScopedFrame(sessionId, safeFrame, pendingSidebandSignal = true))
+                return EventOutcome()
+            }
+            attaching?.record(ScopedFrame(sessionId, safeFrame.copyJson()))
+            if (seq != null) reduceLifecycle(sessionId, route, safeFrame)
+            subscribers(sessionId, route.epoch).forEach { offer(it, safeFrame.copyJson()) }
+            return EventOutcome(
+                moaSignal = MoaEventSignal(profile, connectionGeneration, sessionId, safeType, safePayload.copyJson()),
+            )
+        }
+        if (type == "message.reaction") {
+            if (readyEvent?.authorityReady() != true) return EventOutcome()
+            val epoch = frame.string("replay_epoch")
+            val seq = frame.nativeInteger("seq")?.takeIf { it >= 0L }
+            if (route != null) {
+                if (route.replayGap) return EventOutcome()
+                if (epoch != null) {
+                    if (epoch in route.retiredEpochs) return EventOutcome()
+                    if (epoch != route.epoch) {
+                        if (seq != null) broadcastGap(sessionId, route, epoch, seq)
+                        return EventOutcome()
+                    }
+                }
+            }
+            val safePayload = sanitizeMessageReactionPayload(frame.optJSONObject("payload") ?: JSONObject()) ?: return EventOutcome()
+            val safeFrame =
+                JSONObject().apply {
+                    put("type", "message.reaction")
+                    put("session_id", sessionId)
+                    put("profile", profile)
+                    if (epoch != null) put("replay_epoch", epoch)
+                    if (seq != null) put("seq", seq)
+                    put("payload", safePayload)
+                }
+            if (route == null) {
+                attaching?.record(ScopedFrame(sessionId, safeFrame, pendingSidebandSignal = true))
+                return EventOutcome()
+            }
+            attaching?.record(ScopedFrame(sessionId, safeFrame.copyJson()))
+            if (seq != null) reduceLifecycle(sessionId, route, safeFrame)
+            subscribers(sessionId, route.epoch).forEach { offer(it, safeFrame.copyJson()) }
+            val rowId = safePayload.getLong("row_id")
+            val reactions = parseMessageReactions(safePayload.optJSONArray("reactions"))
+            val role = (safePayload.opt("role") as? String)?.takeIf { it.isNotBlank() }
+            return EventOutcome(
+                reactionSignal = MessageReactionSignal(profile, connectionGeneration, sessionId, rowId, reactions, role),
+            )
+        }
+        attaching?.record(if (route == null) scoped else scoped.copy(frame = frame.copyJson()))
+        if (readyEvent?.authorityReady() == false) {
+            subscribers(sessionId, "").forEach { offer(it, frame.copyJson()) }
+            return EventOutcome()
+        }
+        if (route == null) return EventOutcome()
+        val epoch = frame.string("replay_epoch")
+        if (type == "session.replay_gap") {
+            val reported = frame.optJSONObject("payload")?.string("replay_epoch") ?: return EventOutcome()
+            if (reported !in route.retiredEpochs) broadcastGap(sessionId, route, reported, route.sequence)
+            return EventOutcome()
+        }
+        val sequence = frame.nativeInteger("seq")?.takeIf { it >= 0L } ?: return EventOutcome()
+        if (epoch == null || epoch in route.retiredEpochs || route.replayGap) return EventOutcome()
+        if (epoch != route.epoch) {
+            broadcastGap(sessionId, route, epoch, sequence)
+            return EventOutcome()
+        }
+        reduceLifecycle(sessionId, route, frame)
+        val recipients = subscribers(sessionId, epoch)
+        for (index in 1 until recipients.size) offer(recipients[index], frame.copyJson())
+        recipients.firstOrNull()?.let { offer(it, frame) }
+        if (frame.isActivityEdge()) activityChanged()
+        return EventOutcome()
+    }
+
+    private fun subscribers(
+        sessionId: String,
+        epoch: String,
+    ): List<NativeGatewayConnection> = handles.filter { it.subscription == NativeGatewaySubscription(sessionId, epoch) }
+
+    private fun broadcastGap(
+        sessionId: String,
+        route: SessionRoute,
+        epoch: String,
+        sequence: Long,
+    ) {
+        if (route.replayGap) return
+        route.replayGap = true
+        subscribers(sessionId, route.epoch).forEach { offer(it, replayGap(sessionId, epoch, sequence)) }
+    }
+
+    private fun offer(
+        handle: NativeGatewayConnection,
+        frame: JSONObject,
+    ) {
+        if (!handle.inbox.trySend(frame).isSuccess && handle.inbox.close()) {
+            lifetime.launch { release(handle, ApiException("原生网关事件未能及时读取", retryable = true), discardBuffered = false) }
+        }
+    }
+
+    private fun activityChanged() {
+        handles.forEach { it.activity.trySend(Unit) }
+    }
+
+    private fun reduceLifecycle(
+        sessionId: String,
+        route: SessionRoute,
+        event: JSONObject,
+    ) {
+        val sequence = event.nativeInteger("seq") ?: return
+        if (sequence <= route.sequence) return
+        route.sequence = sequence
+        val previous = route.execution
+        val type = event.string("type")
+        val claim = event.nativeAdmission()
+        val payload = event.optJSONObject("payload")
+        val updated =
+            when {
+                type == "message.start" && claim != null && (previous == null || claim.generation >= previous.generation) -> claim
+                type == "message.complete" && claim == previous -> null
+                type == "session.info" && payload?.opt("running") == false -> null
+                type == "session.info" && payload?.opt("running") == true ->
+                    payload.activeAdmission(sessionId)
+                        ?: previous?.takeIf { it.generation == payload.nativeInteger("execution_generation") }
+                else -> previous
+            }
+        if (previous != null && updated != previous) {
+            reverseRequests.completeExecution(sessionId, previous)
+            reverseOwners.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
+            deliveredReverse.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
+        }
+        route.execution = updated
+        if (type == "request.cancel" && payload?.opt("method") == "clarify") {
+            val id = payload.string("id") ?: return
+            reverseRequests.complete(id, sessionId)
+            if (reverseOwners[id]?.subscription?.sessionId == sessionId) reverseOwners.remove(id)
+            if (deliveredReverse[id]?.subscription?.sessionId == sessionId) deliveredReverse.remove(id)
+        }
+    }
+
+    override fun onFailure(
+        webSocket: WebSocket,
+        t: Throwable,
+        response: Response?,
+    ) {
+        val error = response?.takeIf { it.code != 101 }?.let { gatewayHttpError(it.code, upgrading = true) }
+        finish(error ?: ApiException("原生网关连接中断", retryable = true))
+    }
+
+    override fun onClosing(
+        webSocket: WebSocket,
+        code: Int,
+        reason: String,
+    ) {
+        finish(ApiException("原生网关已断开", retryable = true))
+        webSocket.close(1000, null)
+    }
+
+    override fun onClosed(
+        webSocket: WebSocket,
+        code: Int,
+        reason: String,
+    ) {
+        finish(ApiException("原生网关已断开", retryable = true))
+    }
+
+    fun close() {
+        val active = finish(ApiException("原生网关连接已关闭", retryable = true)) ?: return
+        if (!active.close(1000, null)) active.cancel()
+    }
+
+    fun revoke() {
+        finish(nativeAuthenticationChanged(), discardBuffered = true)?.cancel()
+    }
+
+    private fun finish(
+        error: ApiException,
+        discardBuffered: Boolean = false,
+    ): WebSocket? {
+        val (active, listeners, calls) =
+            synchronized(lock) {
+                if (isClosed) return null
+                failure = error
+                readyEvent = null
+                consumers = 0
+                sessions.clear()
+                workspaceHandles.clear()
+                reverseOwners.clear()
+                deliveredReverse.clear()
+                seenGroupBroadcasts.clear()
+                attaching = null
+                Triple(
+                    socket.also { socket = null },
+                    handles.toList().also { handles.clear() },
+                    pending.values.toList().also { pending.clear() },
+                )
+            }
+        ready.completeExceptionally(error)
+        listeners.forEach { it.terminate(error, discardBuffered) }
+        calls.forEach { it.response.completeExceptionally(error.unknownAcceptance()) }
+        lifetime.cancel()
+        return active
+    }
+}
+
+private val moaEventTypes = setOf("moa.phase", "moa.progress", "moa.reference", "moa.aggregating")
+
+private val sessionControlMutateOperations = setOf("model", "reasoning", "compress", "rewind")
+
+private val authorityOnlyProfileWorkspaceMethods =
+    setOf(
+        "inbox.list",
+        "subagent.roster",
+        "bot_delivery.list",
+        "session.foreign.list",
+        "session.foreign.preview",
+        "session.foreign.import",
+    )
+
+private fun isAllowedSessionControlCall(
+    method: String,
+    params: JSONObject,
+): Boolean =
+    when (method) {
+        "session.mutate" -> params.string("operation") in sessionControlMutateOperations
+        "config.set" -> params.string("key") == "service_tier"
+        "prompt.btw",
+        "prompt.background",
+        "prompt.resume_queue",
+        "command.dispatch",
+        "handoff.request",
+        "handoff.state",
+        "handoff.fail",
+        "session.redirect",
+        "message.react",
+        "subagent.tail",
+        "subagent.interrupt",
+        -> true
+        else -> false
+    }
+
+private val unboundCalls =
+    setOf(
+        "ping",
+        "session.list",
+        "session.info",
+        "session.active_list",
+        "session.create",
+        "session.resume",
+        "runtime.describe",
+        "model.options",
+        "subagent.roster",
+        "bot_delivery.list",
+        "session.foreign.list",
+        "session.foreign.preview",
+        "session.foreign.import",
+    )
+private val readOnlyCalls =
+    unboundCalls.minus("session.create").minus("session.foreign.import") +
+        setOf(
+            "session.events.since",
+            "subagent.list",
+            "subagent.tail",
+            "handoff.state",
+            "prompt.receipt",
+            "config.get",
+            "session.context_breakdown",
+            "session.stats",
+            "session.worktrees",
+        )
+private val nonMutatingCalls =
+    readOnlyCalls +
+        setOf(
+            "config.get",
+            "profiles.list",
+            "profiles.describe",
+            "projects.list",
+            "projects.for_cwd",
+            "projects.tree",
+            "projects.project_sessions",
+            "profiles.get_asset",
+            "inbox.list",
+            "groups.capabilities",
+            "groups.list",
+            "groups.log",
+            "groups.state",
+            "groups.attachment.download",
+        )
+private val strictReplyMethods =
+    projectWriteMethods +
+        setOf(
+            "profiles.describe",
+            "projects.list",
+            "projects.for_cwd",
+            "projects.tree",
+            "projects.project_sessions",
+            "runtime.describe",
+            "model.options",
+            "session.context_breakdown",
+            "session.stats",
+            "session.worktrees",
+            "subagent.roster",
+            "subagent.tail",
+            "bot_delivery.list",
+            "inbox.list",
+            "inbox.read",
+            "session.foreign.list",
+            "session.foreign.preview",
+        )
+private val executionEdges = setOf("message.start", "message.complete")
+private val activityEdges =
+    executionEdges + setOf("approval.request", "approval.settled", "clarify.request", "clarify.settled", "request.cancel")
+
+// RPC diagnostics can echo request data. Surface only documented machine reasons.
+private val knownRpcReasons =
+    setOf(
+        "invalid_params",
+        "not_found",
+        "permission_denied",
+        "runtime_draining",
+        "storage_unavailable",
+        "stale_generation",
+        "revision_conflict",
+        "session_busy",
+        "profile_mismatch",
+        "profile_not_found",
+        "profile_unavailable",
+        "runtime_coordination_required",
+        "unknown_execution",
+        "admission_conflict",
+        "unknown_method",
+        "method_not_found",
+        "compacted",
+    )
+
+private fun String.isAttachmentUpload() = this == "image.attach_bytes" || this == "file.attach" || this == "groups.attachment.upload"
+
+private fun JSONObject.string(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotBlank)
+
+private fun JSONObject.copyJson(): JSONObject = JSONObject(toString())
+
+private fun JSONObject.authorityReady(): Boolean = optJSONObject("payload")?.opt("session_authority") == true
+
+private fun JSONObject.isActivityEdge(): Boolean {
+    val type = string("type")
+    return type in activityEdges || (type == "session.info" && optJSONObject("payload")?.opt("running") is Boolean)
+}
+
+private fun JSONObject.isGlobalChange(): Boolean =
+    (opt("session_id") == null || opt("session_id") == "") &&
+        !has("seq") &&
+        !has("admission_id") &&
+        !has("execution_generation") &&
+        optJSONObject("payload") != null
+
+private fun replayGap(
+    sessionId: String,
+    epoch: String,
+    sequence: Long,
+): JSONObject =
+    JSONObject()
+        .put("type", "session.replay_gap")
+        .put("session_id", sessionId)
+        .put("payload", JSONObject().put("replay_epoch", epoch).put("latest_seq", sequence))
+
+private fun ApiException.unknownAcceptance() = ApiException(message.orEmpty(), httpCode, retryable, maybeAccepted = true)
+
+private fun invalidReply() = ApiException("原生网关回执格式无效", retryable = true, maybeAccepted = true)
+
+private fun permissionDenied() = NativeGatewayRpcException(4003, "permission_denied")
+
+private fun disconnected() = ApiException("原生网关未连接", retryable = true)

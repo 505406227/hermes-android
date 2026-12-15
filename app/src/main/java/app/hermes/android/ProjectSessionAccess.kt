@@ -1,0 +1,130 @@
+package app.hermes.android
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+internal fun MessageFeedRow.projectSessionId(profile: String): String? {
+    if (room != null || this.profile != profile || archived || item.hasPendingApproval) return null
+    if (summary.status == MessageStatus.Waiting || summary.status == MessageStatus.Working || local?.live != null) return null
+    val entry = item.directoryEntry ?: return null
+    if (entry.running || entry.archived || entry.storedSessionId.sessionProfile() != profile) return null
+    return resolveSidebarPhysicalSessionId(item)?.takeIf { it.first == profile }?.second
+}
+
+internal class ProjectSessionAccess(
+    private val gateway: NativeGateway,
+    private val profiles: BotProfileStore,
+    private val sprint: SprintWorkspaceController,
+    private val current: (String) -> Boolean,
+    val changed: (String) -> Unit,
+) {
+    fun canEdit(profile: String): Boolean = current(profile) && !sprint.isDirectoryDenied(profile)
+
+    suspend fun files(
+        path: ProjectPath,
+        grant: Long,
+        authentication: Long,
+    ): ProjectContent {
+        val owner = path.project.profile
+        val guard = {
+            if (!canEdit(owner) ||
+                gateway.authenticationGeneration != authentication ||
+                runCatching { profiles.profileGrant(owner) }.getOrNull() != grant
+            ) {
+                throw ApiException("项目所属 Bot 或登录已变化", 403)
+            }
+        }
+        guard()
+        val roster = mobileProjects(owner, gateway.callProfile(owner, "projects.list"))
+        currentCoroutineContext().ensureActive()
+        guard()
+        val current = roster.singleOrNull { it.id == path.project.id }?.record
+        if (current == null || !current.sameIdentity(path.project) || current.archived || path.folder !in current.folders) {
+            throw ApiException("项目目录已变化，请返回重新选择", 409)
+        }
+        return sprint.sessionControl.readProjectPath(path, guard)
+    }
+
+    suspend fun submit(
+        draft: ProjectEditorTarget,
+        attempt: ProjectAttempt,
+    ): ProjectOutcome {
+        val owner = draft.owner
+        val guard: () -> Unit = {
+            if (attempt.change.profile != owner ||
+                !canEdit(owner) ||
+                gateway.authenticationGeneration != draft.authentication ||
+                runCatching { profiles.profileGrant(owner) }.getOrNull() != draft.grant
+            ) {
+                throw ApiException("项目所属 Bot 或登录已变化", 403)
+            }
+        }
+        guard()
+        return attempt.applyOnce(
+            read = { gateway.callProfile(owner, "projects.list") },
+            checkAccess = guard,
+            write = { gateway.writeProject(attempt.change, draft.authentication, guard) },
+        )
+    }
+
+    suspend fun review(
+        project: MobileProject,
+        sessionId: String,
+        row: () -> MessageFeedRow?,
+    ): ProjectSessionReview {
+        val owner = project.profile
+        val grant = profiles.profileGrant(owner)
+        val liveKey = row()?.local?.key
+        val stamp = liveKey?.let(sprint::captureSessionEpoch)
+        val check = {
+            val source = row()
+            val allowed = runCatching { profiles.profileGrant(owner) == grant }.getOrDefault(false)
+            if (!canEdit(owner) ||
+                project.kind != ProjectKind.Saved ||
+                project.archived ||
+                !allowed ||
+                source == null ||
+                source.projectSessionId(owner) != sessionId ||
+                source.item.sessionIds.any { sprint.isPhysicalSessionDenied(owner, it) } ||
+                (liveKey != null && (source.local?.key != liveKey || !sprint.isSessionEpochCurrent(liveKey, requireNotNull(stamp))))
+            ) {
+                throw ApiException("会话或 Bot 的状态已变化，请返回重新选择", 403)
+            }
+        }
+        check()
+        val snapshot = sprint.sessionControl.fetchMutationSnapshot(owner, sessionId, beforeSend = check)
+        check()
+        if (!snapshot.exists || snapshot.membership == null) throw ApiException("服务器未提供当前归类")
+        return ProjectSessionReview(gateway, sprint.sessionControl, snapshot, project, check)
+    }
+}
+
+internal class ProjectSessionReview(
+    private val gateway: NativeGateway,
+    private val client: SessionControlClient,
+    private val snapshot: SessionMutationSnapshot,
+    private val selected: MobileProject,
+    private val check: () -> Unit,
+) {
+    val membership = requireNotNull(snapshot.membership)
+
+    suspend fun apply(choice: ProjectMembership): SessionMutationOutcome<ProjectMembership> {
+        val owner = selected.profile
+        check()
+        val latest = mobileProjects(owner, gateway.callProfile(owner, "projects.list"))
+        currentCoroutineContext().ensureActive()
+        check()
+        if (selected.kind != ProjectKind.Saved ||
+            selected.archived ||
+            selected !in latest ||
+            choice is ProjectMembership.Assigned &&
+            choice.projectId != selected.id
+        ) {
+            return SessionMutationOutcome.Rejected("项目资料已变化，请返回重新选择")
+        }
+        val result = client.changeProjectMembership(snapshot, choice, check)
+        currentCoroutineContext().ensureActive()
+        check()
+        return result
+    }
+}

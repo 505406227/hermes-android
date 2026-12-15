@@ -1,0 +1,64 @@
+package app.hermes.android
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import java.text.Collator
+
+internal data class PhoneAssistTarget(
+    val component: ComponentName,
+    val label: String,
+) {
+    val pkg: String get() = component.packageName
+
+    fun launch(context: Context) {
+        context.startActivity(Intent.makeMainActivity(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+internal fun phoneAssistTargets(context: Context): List<PhoneAssistTarget> {
+    val manager = context.packageManager
+    val exclusions = phoneAssistExcludedPackages(context)
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val order = Collator.getInstance()
+    return manager
+        .queryIntentActivities(launcher, 0)
+        .mapNotNull { info ->
+            val activity = info.activityInfo
+            if (!activity.exported || activity.packageName in exclusions) return@mapNotNull null
+            PhoneAssistTarget(
+                ComponentName(activity.packageName, activity.name),
+                info.loadLabel(manager).toString().ifBlank { activity.packageName },
+            )
+        }.distinctBy(PhoneAssistTarget::pkg)
+        .sortedWith { a, b -> order.compare(a.label, b.label) }
+}
+
+internal fun phoneAssistExcludedPackages(context: Context): Set<String> {
+    val manager = context.packageManager
+    val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+    return buildSet {
+        add(context.packageName)
+        add("android")
+        add("com.android.systemui")
+        add("com.android.settings")
+        add("com.android.packageinstaller")
+        add("com.google.android.packageinstaller")
+        add("com.android.permissioncontroller")
+        add("com.google.android.permissioncontroller")
+        manager
+            .resolveActivity(Intent(Settings.ACTION_SETTINGS), 0)
+            ?.activityInfo
+            ?.packageName
+            ?.let(::add)
+        manager
+            .resolveActivity(home, 0)
+            ?.activityInfo
+            ?.packageName
+            ?.let(::add)
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.let {
+            ComponentName.unflattenFromString(it)?.packageName?.let(::add)
+        }
+    }
+}

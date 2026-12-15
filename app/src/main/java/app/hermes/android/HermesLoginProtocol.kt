@@ -1,0 +1,495 @@
+package app.hermes.android
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Authenticator
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.EventListener
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+
+private const val PASSWORD_PKCE_REDIRECT_URI = "http://127.0.0.1:49152/cb"
+private val authCodePattern = Regex("[A-Za-z0-9_-]{1,512}")
+
+/**
+ * Single-login ephemeral in-memory CookieJar scoped strictly to the target HTTPS origin.
+ * Never persisted to disk and cleared immediately in `finally`.
+ */
+private class EphemeralOriginCookieJar(
+    private val origin: HttpUrl,
+) : CookieJar {
+    private val lock = Any()
+    private val cookies = LinkedHashMap<String, Cookie>()
+
+    override fun saveFromResponse(
+        url: HttpUrl,
+        cookies: List<Cookie>,
+    ) {
+        if (!matchesOrigin(url)) return
+        synchronized(lock) {
+            for (cookie in cookies) {
+                val key = "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
+                if (cookie.expiresAt < System.currentTimeMillis() || cookie.value.isEmpty()) {
+                    this.cookies.remove(key)
+                } else {
+                    this.cookies[key] = cookie
+                }
+            }
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        if (!matchesOrigin(url)) return emptyList()
+        val now = System.currentTimeMillis()
+        return synchronized(lock) {
+            cookies.entries.removeAll { it.value.expiresAt < now }
+            cookies.values.filter { it.matches(url) }
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) { cookies.clear() }
+    }
+
+    private fun matchesOrigin(url: HttpUrl): Boolean = url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
+
+    override fun toString(): String = "EphemeralOriginCookieJar(redacted)"
+}
+
+internal class NativeSignInException(
+    message: String,
+) : IOException(message)
+
+private class AuthHttpFailure(
+    val status: Int,
+) : IOException()
+
+internal fun JSONObject.matchesNativeAccount(
+    expectedUserId: String,
+    expectedProvider: String = "nous",
+): Boolean =
+    expectedUserId.isNotBlank() &&
+        expectedProvider.isNotBlank() &&
+        opt("provider") == expectedProvider &&
+        opt("user_id") == expectedUserId &&
+        (!has("authenticated") || opt("authenticated") == true)
+
+internal class HermesLoginProtocol(
+    private val origin: HttpUrl,
+    transport: OkHttpClient,
+) {
+    private val http =
+        transport
+            .newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .authenticator(Authenticator.NONE)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+    private val baseTransport = transport
+    private val random = SecureRandom()
+    private val encoder = Base64.getUrlEncoder().withoutPadding()
+
+    suspend fun fetchAuthProviders(): List<DashboardAuthProviderOption> {
+        val request =
+            Request
+                .Builder()
+                .url(requireNotNull(origin.resolve("/api/auth/providers")))
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-store")
+                .get()
+                .build()
+        return try {
+            val raw = http.newCall(request).awaitStrictJson()
+            val rows =
+                when (raw) {
+                    is JSONArray -> raw
+                    is JSONObject -> raw.optJSONArray("providers") ?: throw NativeSignInException("服务器登录方式格式不完整。")
+                    else -> throw NativeSignInException("服务器登录方式格式不完整。")
+                }
+            buildList {
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: throw NativeSignInException("服务器登录方式格式不完整。")
+                    val name =
+                        (row.opt("name") as? String)?.trim()?.takeIf(nativeProfileName::matches)
+                            ?: throw NativeSignInException("服务器登录方式格式不完整。")
+                    if (name == "session-token") continue
+                    val displayName = (row.opt("display_name") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: name
+                    val supportsPassword = name != "nous" && row.opt("supports_password") == true
+                    add(DashboardAuthProviderOption(name = name, displayName = displayName, supportsPassword = supportsPassword))
+                }
+            }.distinctBy { it.name }
+        } catch (error: AuthHttpFailure) {
+            if (error.status !in listOf(404, 405)) throw NativeSignInException("暂时无法读取服务器登录方式。")
+            val announced =
+                try {
+                    supportsNativeLogin()
+                } catch (statusError: AuthHttpFailure) {
+                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("暂时无法读取服务器登录方式。")
+                    false
+                }
+            if (!announced) throw NativeSignInException("此版本没有公布可用的手机登录方式。")
+            listOf(DashboardAuthProviderOption("nous", "Nous", supportsPassword = false))
+        }
+    }
+
+    /**
+     * 3-step pure in-memory PKCE password login (zero persisted cookies, zero persisted/logged passwords):
+     * 1) `GET /auth/native/authorize?provider=<pw>&...` captures the broker PKCE cookie in memory.
+     * 2) `POST /auth/password-login` exchanges credentials + broker cookie for a loopback `next` URL carrying `code` & `state`.
+     * 3) `POST /auth/native/token` (cookie-free) exchanges `code` + `code_verifier` for standard Bearer + Refresh tokens.
+     */
+    suspend fun signInWithPassword(
+        provider: String,
+        username: String,
+        password: CharArray,
+    ): NativeCredentials {
+        val cleanProvider = provider.trim()
+        val cleanUsername = username.trim()
+        val ephemeralCookies = EphemeralOriginCookieJar(origin)
+        try {
+            if (!nativeProfileName.matches(cleanProvider) || cleanProvider == "nous") {
+                throw NativeSignInException("无效的账号密码登录方式")
+            }
+            if (cleanUsername.isEmpty() || password.isEmpty()) {
+                throw NativeSignInException("请输入账号和密码")
+            }
+            val verifier = randomString()
+            val state = randomString()
+            val challenge = encoder.encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.encodeToByteArray()))
+            val ephemeralHttp =
+                baseTransport
+                    .newBuilder()
+                    .apply {
+                        interceptors().clear()
+                        networkInterceptors().clear()
+                    }.cache(null)
+                    .cookieJar(ephemeralCookies)
+                    .authenticator(Authenticator.NONE)
+                    .proxyAuthenticator(Authenticator.NONE)
+                    .eventListener(EventListener.NONE)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .retryOnConnectionFailure(false)
+                    .build()
+
+            // Step 1: start native PKCE broker session in ephemeral in-memory CookieJar.
+            val authorizeUrl =
+                requireNotNull(origin.resolve("/auth/native/authorize"))
+                    .newBuilder()
+                    .addQueryParameter("provider", cleanProvider)
+                    .addQueryParameter("redirect_uri", PASSWORD_PKCE_REDIRECT_URI)
+                    .addQueryParameter("code_challenge_method", "S256")
+                    .addQueryParameter("code_challenge", challenge)
+                    .addQueryParameter("state", state)
+                    .build()
+            val authorizeReq =
+                Request
+                    .Builder()
+                    .url(authorizeUrl)
+                    .header("Cache-Control", "no-store")
+                    .get()
+                    .build()
+            val authorizeStatus = ephemeralHttp.newCall(authorizeReq).awaitStatusOnly()
+            if (authorizeStatus !in 200..399) {
+                throw AuthHttpFailure(authorizeStatus)
+            }
+
+            // Step 2: submit username + password with ephemeral broker cookie, verify returned loopback `next` URL & `state`.
+            val loginBody =
+                JSONObject()
+                    .put("provider", cleanProvider)
+                    .put("username", cleanUsername)
+                    .put("password", String(password))
+                    .put("next", "")
+            val loginReq =
+                Request
+                    .Builder()
+                    .url(requireNotNull(origin.resolve("/auth/password-login")))
+                    .header("Accept", "application/json")
+                    .header("Cache-Control", "no-store")
+                    .post(OneShotRequestBody(loginBody.toString().encodeToByteArray(), "application/json".toMediaType()))
+                    .build()
+            val loginReply = ephemeralHttp.newCall(loginReq).awaitJson()
+            if (loginReply.opt("ok") != true) {
+                throw NativeSignInException("账号或密码不正确，请检查后重试")
+            }
+            val nextRaw = (loginReply.opt("next") as? String)?.trim().orEmpty()
+            val nextUrl = nextRaw.toHttpUrlOrNull() ?: throw NativeSignInException("服务器未返回有效的授权跳转")
+            val expectedRedirect = requireNotNull(PASSWORD_PKCE_REDIRECT_URI.toHttpUrlOrNull())
+            if (nextRaw.substringBefore('?').substringBefore('#').contains('@') ||
+                nextUrl.scheme != expectedRedirect.scheme ||
+                nextUrl.host != expectedRedirect.host ||
+                nextUrl.port != expectedRedirect.port ||
+                nextUrl.encodedPath != expectedRedirect.encodedPath ||
+                nextUrl.username.isNotEmpty() ||
+                nextUrl.password.isNotEmpty()
+            ) {
+                throw NativeSignInException("授权回调地址不匹配，已终止登录")
+            }
+            if (nextUrl.queryParameterNames.any { it.equals("error", ignoreCase = true) }) {
+                throw NativeSignInException("授权未通过，请重新登录")
+            }
+            val echoedState =
+                nextUrl.queryParameterValues("state").singleOrNull()
+                    ?: throw NativeSignInException("授权状态参数缺失，已终止登录")
+            if (!MessageDigest.isEqual(state.encodeToByteArray(), echoedState.encodeToByteArray())) {
+                throw NativeSignInException("授权状态校验失败，请重新登录")
+            }
+            val code =
+                nextUrl.queryParameterValues("code").singleOrNull()?.takeIf(authCodePattern::matches)
+                    ?: throw NativeSignInException("授权码无效，请重新登录")
+
+            // Step 3: cookie-free PKCE token exchange via standard /auth/native/token.
+            val tokenBody = JSONObject().put("code", code).put("code_verifier", verifier)
+            val issued = credentials(post("/auth/native/token", tokenBody).awaitJson(), expectedProvider = cleanProvider)
+            verifyIdentity(issued)
+            return issued
+        } catch (error: AuthHttpFailure) {
+            throw NativeSignInException(
+                when (error.status) {
+                    400, 401, 403 -> "账号或密码不正确，请检查后重试"
+                    429 -> "登录请求较多，请稍后重试"
+                    404, 405 -> "服务器暂不支持账号密码登录"
+                    else -> "Hermes 登录服务暂时不可用"
+                },
+            )
+        } finally {
+            ephemeralCookies.clear()
+            password.fill('\u0000')
+        }
+    }
+
+    suspend fun signIn(openBrowser: (HttpUrl) -> Unit): NativeCredentials {
+        val caller = currentCoroutineContext().minusKey(Job)
+        try {
+            if (!supportsNativeLogin()) {
+                throw NativeSignInException("服务器尚未启用 Nous 原生登录")
+            }
+            val verifier = randomString()
+            val state = randomString()
+            val challenge = encoder.encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.encodeToByteArray()))
+            val code =
+                withContext(Dispatchers.IO) {
+                    NativeLoginCallback().use { callback ->
+                        val authorize =
+                            origin
+                                .resolve("/auth/native/authorize")!!
+                                .newBuilder()
+                                .addQueryParameter("provider", "nous")
+                                .addQueryParameter("redirect_uri", callback.url.toString())
+                                .addQueryParameter("code_challenge_method", "S256")
+                                .addQueryParameter("code_challenge", challenge)
+                                .addQueryParameter("state", state)
+                                .build()
+                        withContext(caller) { openBrowser(authorize) }
+                        withTimeoutOrNull(10 * 60_000L) { callback.receive(state) }
+                            ?: throw NativeSignInException("本次登录已超时，请重新登录")
+                    }
+                }
+            val body = JSONObject().put("code", code).put("code_verifier", verifier)
+            val issued = credentials(post("/auth/native/token", body).awaitJson(), expectedProvider = "nous")
+            verifyIdentity(issued)
+            return issued
+        } catch (error: AuthHttpFailure) {
+            throw NativeSignInException(
+                when (error.status) {
+                    400, 401, 403 -> "本次授权未通过，请重新使用 Nous 登录"
+                    429 -> "登录请求较多，请稍后重试"
+                    404 -> "服务器尚未启用 Nous 原生登录"
+                    else -> "Hermes 登录服务暂时不可用"
+                },
+            )
+        }
+    }
+
+    private suspend fun verifyIdentity(issued: NativeCredentials) {
+        val request =
+            Request
+                .Builder()
+                .url(origin.resolve("/api/auth/me")!!)
+                .header("Authorization", "Bearer ${issued.accessToken}")
+                .build()
+        val account =
+            try {
+                http.newCall(request).awaitJson()
+            } catch (error: AuthHttpFailure) {
+                // Older Dashboards can issue verified Nous tokens without exposing the profile endpoint.
+                if (issued.provider == "nous" && (error.status == 404 || error.status == 405)) return
+                throw error
+            }
+        if (!account.matchesNativeAccount(issued.userId, issued.provider)) {
+            throw NativeSignInException("服务器返回的账号身份与本次登录不一致")
+        }
+    }
+
+    private suspend fun supportsNativeLogin(): Boolean {
+        val status =
+            try {
+                http.newCall(Request.Builder().url(origin.resolve("/api/status")!!).build()).awaitJson()
+            } catch (error: AuthHttpFailure) {
+                if (error.status in 300..399) return false
+                throw error
+            }
+        return status.opt("auth_required") == true &&
+            status.optJSONArray("auth_flows").containsValue("native_pkce") &&
+            status.optJSONArray("auth_providers").containsValue("nous")
+    }
+
+    fun refreshCall(current: NativeCredentials): Call =
+        post("/auth/native/refresh", JSONObject().put("refresh_token", current.refreshToken).put("provider", current.provider))
+
+    fun refresh(
+        call: Call,
+        expectedProvider: String = "nous",
+    ): NativeCredentials? =
+        try {
+            call.execute().use { credentials(it.readJson(), expectedProvider = expectedProvider) }
+        } catch (error: AuthHttpFailure) {
+            if (error.status != 401) throw IOException("Hermes 暂时无法续期登录")
+            null
+        }
+
+    private fun randomString(): String = encoder.encodeToString(ByteArray(32).also(random::nextBytes))
+
+    private fun post(
+        path: String,
+        body: JSONObject,
+    ): Call =
+        http.newCall(
+            Request
+                .Builder()
+                .url(origin.resolve(path)!!)
+                .post(OneShotRequestBody(body.toString().encodeToByteArray(), "application/json".toMediaType()))
+                .build(),
+        )
+
+    private fun credentials(
+        json: JSONObject,
+        expectedProvider: String = "nous",
+    ): NativeCredentials {
+        val access = json.opt("access_token") as? String
+        val refresh = if (json.isNull("refresh_token")) "" else json.opt("refresh_token") as? String
+        val user = json.opt("user_id") as? String
+        val expires = (json.opt("expires_at") as? Number)?.toLong() ?: 0L
+        if (json.opt("provider") != expectedProvider ||
+            !(json.opt("token_type") as? String).equals("Bearer", ignoreCase = true) ||
+            access.isNullOrEmpty() ||
+            !access.all { it.code in 33..126 } ||
+            refresh == null ||
+            user.isNullOrBlank() ||
+            expires <= System.currentTimeMillis() / 1000
+        ) {
+            throw NativeSignInException("Hermes 返回的登录信息无效")
+        }
+        return NativeCredentials(access, refresh.ifBlank { "" }, expires, user, provider = expectedProvider)
+    }
+
+    private fun JSONArray?.containsValue(value: String): Boolean = this != null && (0 until length()).any { opt(it) == value }
+
+    private fun Response.readJson(): JSONObject {
+        if (!isSuccessful) throw AuthHttpFailure(code)
+        val source = body.source()
+        if (source.request(256 * 1024L + 1)) throw NativeSignInException("Hermes 登录服务返回的数据过大")
+        return try {
+            JSONObject(source.readUtf8())
+        } catch (_: JSONException) {
+            throw NativeSignInException("服务器未返回有效的 Hermes 登录信息")
+        }
+    }
+
+    private suspend fun Call.awaitStrictJson(): Any =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) = continuation.resumeWith(Result.failure(IOException("无法连接 Hermes 登录服务")))
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        continuation.resumeWith(
+                            runCatching {
+                                response.use {
+                                    if (!it.isSuccessful) throw AuthHttpFailure(it.code)
+                                    val source = it.body.source()
+                                    if (source.request(256 * 1024L + 1)) throw NativeSignInException("Hermes 登录服务返回的数据过大")
+                                    StrictJsonReader(source.readUtf8()).read()
+                                }
+                            }.recoverCatching { error ->
+                                when (error) {
+                                    is AuthHttpFailure, is NativeSignInException -> throw error
+                                    is JSONException, is IllegalArgumentException ->
+                                        throw NativeSignInException("服务器未返回有效的 Hermes 登录信息")
+                                    else -> throw error
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+        }
+
+    private suspend fun Call.awaitStatusOnly(): Int =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) = continuation.resumeWith(Result.failure(IOException("无法连接 Hermes 登录服务")))
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        continuation.resumeWith(Result.success(response.use { it.code }))
+                    }
+                },
+            )
+        }
+
+    private suspend fun Call.awaitJson(): JSONObject =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) = continuation.resumeWith(Result.failure(IOException("无法连接 Hermes 登录服务")))
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        continuation.resumeWith(runCatching { response.use { it.readJson() } })
+                    }
+                },
+            )
+        }
+}

@@ -1,0 +1,2793 @@
+package app.hermes.android
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal const val SIDEBAR_SWIPE_EDGE_EXCLUSION_DP_VALUE: Float = 20f
+private val SIDEBAR_SWIPE_ARCHIVE_WIDTH = 72.dp
+private val SIDEBAR_SWIPE_DELETE_WIDTH = 72.dp
+
+internal data class SessionSidebarItem(
+    val key: String,
+    val title: String,
+    val status: String?,
+    val selected: Boolean,
+    val lastActiveAt: Long,
+    val onSelect: () -> Unit,
+    val directoryEntry: DirectorySession? = null,
+    val sessionIds: Set<String> = emptySet(),
+    val forkDepth: Int = 0,
+    val isFork: Boolean = false,
+    val profileName: String? = null,
+    val sourceChannel: String? = null,
+    val cloudPinned: Boolean = false,
+    val cloudArchived: Boolean = false,
+    val hasLocalDraft: Boolean = false,
+    val deletionBlockedReason: String? = null,
+    val hasPendingApproval: Boolean = false,
+)
+
+internal fun SessionSidebarItem.resolvedProfileName(): String? =
+    profileName?.takeIf(String::isNotBlank)
+        ?: directoryEntry?.sessionId?.sessionProfile()
+        ?: sessionIds.firstNotNullOfOrNull { it.sessionProfile() }
+
+internal fun SessionSidebarItem.matchesPendingApproval(keys: Set<String>): Boolean {
+    if (keys.isEmpty()) return false
+    if (key in keys) return true
+    val stripped =
+        when {
+            key.startsWith("session:") -> key.removePrefix("session:")
+            key.startsWith("local:") -> key.removePrefix("local:")
+            key.startsWith("archived:") -> key.removePrefix("archived:")
+            else -> null
+        }
+    if (stripped != null && stripped in keys) return true
+    if (sessionIds.any { it in keys }) return true
+    val dir = directoryEntry
+    if (dir != null) {
+        if (dir.sessionId in keys || dir.lineageRootId in keys) return true
+        val stored = dir.storedSessionId
+        if (!stored.isNullOrBlank() && stored in keys) return true
+    }
+    return false
+}
+
+internal fun applyPendingApprovalFlags(
+    items: List<SessionSidebarItem>,
+    pendingApprovalSessionKeys: Set<String>,
+): List<SessionSidebarItem> {
+    if (pendingApprovalSessionKeys.isEmpty()) return items
+    return items.map { item ->
+        if (item.hasPendingApproval || !item.matchesPendingApproval(pendingApprovalSessionKeys)) {
+            item
+        } else {
+            item.copy(hasPendingApproval = true)
+        }
+    }
+}
+
+internal data class SidebarRow(
+    val key: String,
+    val title: String,
+    val status: String?,
+    val forkDepth: Int = 0,
+    val isFork: Boolean = false,
+)
+
+@Immutable
+internal data class SidebarBotFilterOption(
+    val profile: String,
+    val label: String,
+    val avatar: Bitmap? = null,
+)
+
+@Immutable
+internal data class SidebarServerQuickOption(
+    val originKey: String,
+    val name: String,
+    val address: String = "",
+    val health: ServerHealthSnapshot? = null,
+    val isCurrent: Boolean = false,
+)
+
+@Immutable
+internal data class SessionDeleteAssessment(
+    val canDelete: Boolean,
+    val blockedReason: String?,
+    val isPinnedWarning: Boolean,
+    val hasLocalDraftWarning: Boolean,
+    val warningText: String,
+)
+
+internal fun isVerifiedDirectSource(source: String?): Boolean {
+    val clean = source?.trim()?.lowercase() ?: return false
+    return clean.isNotEmpty() && clean in directDirectorySources
+}
+
+internal fun isExternalChannelSource(source: String?): Boolean {
+    val clean = source?.trim()?.lowercase() ?: return false
+    if (clean.isEmpty()) return false
+    return clean !in directDirectorySources
+}
+
+internal fun SessionSidebarItem.isExternalChannelItem(): Boolean =
+    isExternalChannelSource(sourceChannel) || directoryEntry?.isExternalChannel == true
+
+internal fun SessionSidebarItem.hasUnknownSourceChannel(): Boolean {
+    if (key.startsWith("group:") || key.startsWith("local:")) return false
+    if (!sourceChannel.isNullOrBlank()) return false
+    val dir = directoryEntry ?: return sessionIds.isNotEmpty() || key.startsWith("session:") || key.startsWith("archived:")
+    return dir.isUnknownSource
+}
+
+internal fun externalChannelDisplayLabel(source: String?): String? {
+    if (!isExternalChannelSource(source)) return null
+    return when (val clean = source!!.trim().lowercase()) {
+        "telegram" -> "Telegram"
+        "discord" -> "Discord"
+        "slack" -> "Slack"
+        "cron" -> "Cron"
+        "whatsapp" -> "WhatsApp"
+        "feishu", "lark" -> "飞书"
+        "webhook" -> "Webhook"
+        else -> clean.replaceFirstChar { it.uppercase() }
+    }
+}
+
+internal fun isLocalOnlyShelfEntry(
+    item: SessionSidebarItem,
+    localShelf: SessionShelf?,
+): Boolean =
+    (localShelf == SessionShelf.Pinned && !item.cloudPinned) ||
+        (localShelf == SessionShelf.Archived && !item.cloudArchived)
+
+internal fun sidebarCanonicalDedupKey(item: SessionSidebarItem): String =
+    item.directoryEntry
+        ?.lineageRootId
+        ?.takeIf(String::isNotBlank)
+        ?.let { "lineage:$it" }
+        ?: when {
+            item.key.startsWith("archived:") -> "lineage:${item.key.removePrefix("archived:")}"
+            item.key.startsWith("session:") -> "lineage:${item.key.removePrefix("session:")}"
+            else -> item.key
+        }
+
+internal fun mergeSidebarAllItems(
+    recent: List<SessionSidebarItem>,
+    missing: List<SessionSidebarItem>,
+    archived: List<SessionSidebarItem>,
+): List<SessionSidebarItem> {
+    // A draft can still have its editor key or the physical tip of a compressed conversation.
+    // Only a scoped, unambiguous server identity may attach it to a different row.
+    val archivedKeys = mutableMapOf<String, String?>()
+    for (row in archived) {
+        if (!row.cloudArchived) continue
+        val key = sidebarCanonicalDedupKey(row)
+        val profile = row.resolvedProfileName() ?: continue
+        for (id in row.sessionIds) {
+            if (id.sessionProfile() != profile) continue
+            archivedKeys[id] = if (id in archivedKeys && archivedKeys[id] != key) null else key
+        }
+    }
+    val merged = LinkedHashMap<String, SessionSidebarItem>()
+    for (row in recent.asSequence() + missing.asSequence()) {
+        val archiveKey =
+            if (row.directoryEntry == null && archivedKeys.isNotEmpty()) {
+                val profile = row.resolvedProfileName()
+                row.sessionIds
+                    .mapNotNull { id ->
+                        if (id.sessionProfile() == profile) archivedKeys[id] else null
+                    }.distinct()
+                    .singleOrNull()
+            } else {
+                null
+            }
+        merged.putIfAbsent(archiveKey ?: sidebarCanonicalDedupKey(row), row)
+    }
+    for (row in archived) {
+        val canonical = sidebarCanonicalDedupKey(row)
+        val existing = merged[canonical]
+        if (existing == null) {
+            merged[canonical] = row
+        } else if (!existing.cloudArchived && row.cloudArchived) {
+            merged[canonical] =
+                row.copy(
+                    selected = row.selected || existing.selected,
+                    hasLocalDraft = row.hasLocalDraft || existing.hasLocalDraft,
+                    status = row.status ?: existing.status,
+                )
+        }
+    }
+    return merged.values.toList()
+}
+
+internal fun filterSidebarItems(
+    items: List<SessionSidebarItem>,
+    selectedBotProfile: String?,
+    includeExternalChannels: Boolean,
+    archivedView: Boolean,
+    localShelves: List<ShelvedSession>,
+): List<SessionSidebarItem> {
+    val filtered =
+        items.filter { row ->
+            val profileOk =
+                selectedBotProfile == null ||
+                    row.resolvedProfileName() == selectedBotProfile ||
+                    (row.key.startsWith("local:") && row.resolvedProfileName() == null)
+            val channelOk = includeExternalChannels || !row.isExternalChannelItem()
+            profileOk && channelOk
+        }
+    val pinned = mutableListOf<SessionSidebarItem>()
+    val normal = mutableListOf<SessionSidebarItem>()
+    val archived = mutableListOf<SessionSidebarItem>()
+    for (row in filtered) {
+        val localShelf = localShelves.firstOrNull { it.matches(row) }?.shelf
+        val isArchived = row.cloudArchived || localShelf == SessionShelf.Archived
+        val isPinned = !isArchived && (row.cloudPinned || localShelf == SessionShelf.Pinned)
+        when {
+            isArchived -> archived += row
+            isPinned -> pinned += row
+            else -> normal += row
+        }
+    }
+    return if (archivedView) archived else pinned + normal
+}
+
+internal fun assessSessionDelete(
+    item: SessionSidebarItem,
+    localShelf: SessionShelf?,
+): SessionDeleteAssessment {
+    if (item.isExternalChannelItem() || item.hasUnknownSourceChannel()) {
+        return SessionDeleteAssessment(
+            canDelete = false,
+            blockedReason = if (item.isExternalChannelItem()) "外部渠道会话仅支持查看，不可删除" else "会话来源尚未核实，暂不可删除",
+            isPinnedWarning = false,
+            hasLocalDraftWarning = false,
+            warningText = "",
+        )
+    }
+    if (item.key.startsWith("group:") || item.key.startsWith("local:")) {
+        return SessionDeleteAssessment(
+            canDelete = false,
+            blockedReason = "此条目不支持私聊删除",
+            isPinnedWarning = false,
+            hasLocalDraftWarning = false,
+            warningText = "",
+        )
+    }
+    val activeStatusBlock =
+        item.deletionBlockedReason
+            ?: when {
+                item.hasPendingApproval || item.status == "待批准" -> "请先处理待批准操作"
+                item.status == "运行中" || item.status == "待输入" -> "请先停止回复"
+                else -> null
+            }
+    val isPinned = item.cloudPinned || localShelf == SessionShelf.Pinned
+    val warning =
+        buildString {
+            append("将从服务器永久删除「${item.title}」及其对话记录（可能连带清除已压缩的历史链与关联子会话），且无法一键恢复。")
+            if (item.hasLocalDraft) {
+                append("\n本机保留的未发草稿也将一并清理。")
+            }
+        }
+    return SessionDeleteAssessment(
+        canDelete = activeStatusBlock == null && !isPinned,
+        blockedReason = activeStatusBlock ?: "请先取消置顶".takeIf { isPinned },
+        isPinnedWarning = isPinned,
+        hasLocalDraftWarning = item.hasLocalDraft,
+        warningText = warning,
+    )
+}
+
+internal data class SidebarRowActionPolicy(
+    val isExternalChannel: Boolean,
+    val canOrganize: Boolean,
+    val canPin: Boolean,
+    val canRename: Boolean,
+    val canArchive: Boolean,
+    val canDelete: Boolean,
+    val showDeleteMenuItem: Boolean,
+    val deleteAssessment: SessionDeleteAssessment?,
+)
+
+internal fun resolveSidebarRowActionPolicy(
+    item: SessionSidebarItem?,
+    hasOrganization: Boolean,
+    mutations: SidebarMutationCallbacks,
+    localShelf: SessionShelf?,
+): SidebarRowActionPolicy {
+    if (item == null) {
+        return SidebarRowActionPolicy(
+            isExternalChannel = false,
+            canOrganize = false,
+            canPin = false,
+            canRename = false,
+            canArchive = false,
+            canDelete = false,
+            showDeleteMenuItem = false,
+            deleteAssessment = null,
+        )
+    }
+    if (item.isExternalChannelItem() || item.hasUnknownSourceChannel()) {
+        return SidebarRowActionPolicy(
+            isExternalChannel = item.isExternalChannelItem(),
+            canOrganize = false,
+            canPin = false,
+            canRename = false,
+            canArchive = false,
+            canDelete = false,
+            showDeleteMenuItem = false,
+            deleteAssessment = assessSessionDelete(item, localShelf),
+        )
+    }
+    val isGroupRow = item.key.startsWith("group:")
+    val isLocalUnsent = item.key.startsWith("local:")
+    val hasTarget = item.directoryEntry != null || item.sessionIds.isNotEmpty() || isGroupRow
+    if (!hasTarget) {
+        return SidebarRowActionPolicy(
+            isExternalChannel = false,
+            canOrganize = false,
+            canPin = false,
+            canRename = false,
+            canArchive = false,
+            canDelete = false,
+            showDeleteMenuItem = false,
+            deleteAssessment = null,
+        )
+    }
+    val canPin = (!isGroupRow && mutations.onCloudPin != null) || hasOrganization
+    val canRename = !isGroupRow && !isLocalUnsent && mutations.onRename != null
+    val canArchive = (!isGroupRow && mutations.onCloudArchive != null) || hasOrganization
+    val showDelete = !isGroupRow && !isLocalUnsent && mutations.onDelete != null
+    val deleteAssess = if (showDelete) assessSessionDelete(item, localShelf) else null
+    val canDelete = deleteAssess?.canDelete == true
+    val canOrganize = canPin || canRename || canArchive || showDelete
+    return SidebarRowActionPolicy(
+        isExternalChannel = false,
+        canOrganize = canOrganize,
+        canPin = canPin,
+        canRename = canRename,
+        canArchive = canArchive,
+        canDelete = canDelete,
+        showDeleteMenuItem = showDelete,
+        deleteAssessment = deleteAssess,
+    )
+}
+
+internal fun sidebarAccessibilityActionLabels(
+    policy: SidebarRowActionPolicy,
+    isPinned: Boolean,
+    isArchived: Boolean,
+): List<String> {
+    if (!policy.canOrganize || policy.isExternalChannel) return emptyList()
+    return buildList {
+        if (policy.canPin) add(if (isPinned) "取消置顶" else "置顶")
+        if (policy.canRename) add("重命名")
+        if (policy.canArchive) add(if (isArchived) "取消归档" else "归档")
+        if (policy.canDelete) add("删除会话")
+    }
+}
+
+@Immutable
+internal data class SidebarRowSwipePolicy(
+    val canSwipe: Boolean,
+    val showArchive: Boolean,
+    val archiveLabel: String,
+    val showDelete: Boolean,
+    val canPin: Boolean,
+    val deleteAssessment: SessionDeleteAssessment?,
+)
+
+internal enum class SidebarSwipeStage {
+    CLOSED,
+    ARCHIVE_ONLY,
+    FULL_REVEAL,
+}
+
+internal fun isSidebarSwipeStartAllowed(
+    touchStartWindowX: Float,
+    edgeExclusionPx: Float,
+): Boolean = touchStartWindowX >= edgeExclusionPx
+
+internal fun resolveSidebarRowSwipePolicy(
+    item: SessionSidebarItem?,
+    hasOrganization: Boolean,
+    mutations: SidebarMutationCallbacks,
+    localShelf: SessionShelf?,
+): SidebarRowSwipePolicy {
+    if (item == null || item.isExternalChannelItem() || item.hasUnknownSourceChannel()) {
+        return SidebarRowSwipePolicy(
+            canSwipe = false,
+            showArchive = false,
+            archiveLabel = "归档",
+            showDelete = false,
+            canPin = false,
+            deleteAssessment = item?.let { assessSessionDelete(it, localShelf) },
+        )
+    }
+    val isGroupRow = item.key.startsWith("group:")
+    val isLocalUnsent = item.key.startsWith("local:")
+    val hasTarget = item.directoryEntry != null || item.sessionIds.isNotEmpty() || isGroupRow
+    if (!hasTarget || isLocalUnsent) {
+        return SidebarRowSwipePolicy(
+            canSwipe = false,
+            showArchive = false,
+            archiveLabel = "归档",
+            showDelete = false,
+            canPin = false,
+            deleteAssessment = null,
+        )
+    }
+    val isArchived = item.cloudArchived || localShelf == SessionShelf.Archived
+    val showArchive = (!isGroupRow && mutations.onCloudArchive != null) || hasOrganization
+    val archiveLabel = if (isArchived) "取消归档" else "归档"
+    val canPin = (!isGroupRow && mutations.onCloudPin != null) || hasOrganization
+    val deleteAssessment = if (!isGroupRow && mutations.onDelete != null) assessSessionDelete(item, localShelf) else null
+    // Running, pending approval, external channel, unknown source, and hosted groups NEVER reveal Delete.
+    val showDelete = !isGroupRow && mutations.onDelete != null && deleteAssessment?.canDelete == true
+    return SidebarRowSwipePolicy(
+        canSwipe = showArchive || showDelete,
+        showArchive = showArchive,
+        archiveLabel = archiveLabel,
+        showDelete = showDelete,
+        canPin = canPin,
+        deleteAssessment = deleteAssessment,
+    )
+}
+
+internal fun computeSidebarSwipeRevealBounds(
+    showArchive: Boolean,
+    showDelete: Boolean,
+    archiveWidthPx: Float,
+    deleteWidthPx: Float,
+): Pair<Float, Float> {
+    val archiveRevealPx = if (showArchive) archiveWidthPx else 0f
+    val fullRevealPx = archiveRevealPx + (if (showDelete) deleteWidthPx else 0f)
+    return archiveRevealPx to fullRevealPx
+}
+
+internal fun resolveSidebarSwipeStage(
+    offsetPx: Float,
+    velocityPxPerSec: Float,
+    archiveRevealPx: Float,
+    fullRevealPx: Float,
+    showDelete: Boolean,
+): SidebarSwipeStage {
+    if (offsetPx <= 0f || fullRevealPx <= 0f) return SidebarSwipeStage.CLOSED
+    if (velocityPxPerSec <= -450f) return SidebarSwipeStage.CLOSED
+    if (archiveRevealPx <= 0f) {
+        return if (showDelete && (velocityPxPerSec >= 450f || offsetPx >= fullRevealPx * 0.45f)) {
+            SidebarSwipeStage.FULL_REVEAL
+        } else {
+            SidebarSwipeStage.CLOSED
+        }
+    }
+    if (!showDelete) {
+        return if (velocityPxPerSec >= 450f || offsetPx >= archiveRevealPx * 0.45f) {
+            SidebarSwipeStage.ARCHIVE_ONLY
+        } else {
+            SidebarSwipeStage.CLOSED
+        }
+    }
+    if (velocityPxPerSec >= 450f) {
+        return if (offsetPx >= archiveRevealPx * 0.6f) {
+            SidebarSwipeStage.FULL_REVEAL
+        } else {
+            SidebarSwipeStage.ARCHIVE_ONLY
+        }
+    }
+    return when {
+        offsetPx < archiveRevealPx * 0.45f -> SidebarSwipeStage.CLOSED
+        offsetPx < (archiveRevealPx + fullRevealPx) * 0.5f -> SidebarSwipeStage.ARCHIVE_ONLY
+        else -> SidebarSwipeStage.FULL_REVEAL
+    }
+}
+
+internal fun sidebarSwipeAccessibilityActionLabels(
+    policy: SidebarRowSwipePolicy,
+    isPinned: Boolean,
+    isArchived: Boolean,
+): List<String> =
+    buildList {
+        if (policy.showArchive) add(if (isArchived) "取消归档" else "归档会话")
+        if (policy.showDelete) add("删除会话")
+        if (policy.canPin) add(if (isPinned) "取消置顶" else "置顶")
+    }
+
+internal fun formatSidebarServerHealthSubtitle(health: ServerHealthSnapshot?): String =
+    when (health?.state) {
+        ServerHealthState.HEALTHY ->
+            health.latencyMs?.let { "在线 · ${it}ms" } ?: "在线正常"
+        ServerHealthState.UNKNOWN -> "状态未知"
+        ServerHealthState.CHECKING -> "检测中…"
+        ServerHealthState.GATEWAY_STOPPED -> "网关未运行"
+        ServerHealthState.UNREACHABLE -> "无法连接"
+        null -> "已保存"
+    }
+
+internal fun resolveSidebarRowDisplayStatus(
+    row: SidebarRow,
+    item: SessionSidebarItem?,
+    pendingApprovalSessionKeys: Set<String> = emptySet(),
+): String? {
+    if (item?.hasPendingApproval == true ||
+        item?.matchesPendingApproval(pendingApprovalSessionKeys) == true ||
+        row.status == "待批准"
+    ) {
+        return "待批准"
+    }
+    return row.status
+}
+
+internal data class SidebarMutationCallbacks(
+    val onRename: (suspend (SessionSidebarItem, String) -> Result<Unit>)? = null,
+    val onDelete: (suspend (SessionSidebarItem) -> Result<Unit>)? = null,
+    val onCloudPin: ((SessionSidebarItem, Boolean) -> Unit)? = null,
+    val onCloudArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
+)
+
+private val LocalSessionOrganization = staticCompositionLocalOf<SessionOrganization?> { null }
+private val LocalSidebarMutations = staticCompositionLocalOf<SidebarMutationCallbacks> { SidebarMutationCallbacks() }
+
+internal fun sidebarSessionKey(
+    sessionId: String,
+    local: SessionState?,
+): String = if (local?.key?.startsWith("editor-") == true) "local:${local.key}" else "session:$sessionId"
+
+internal fun sessionSidebarItems(
+    state: ChatState,
+    onLocal: (String) -> Unit,
+    onRemote: (DirectorySession) -> Unit,
+    forkLinks: List<SessionForkLink> = emptyList(),
+    extraItems: List<SessionSidebarItem> = emptyList(),
+    externalSelection: Boolean = false,
+    canDisplayProfile: (String?) -> Boolean = { true },
+    includeCached: Boolean = false,
+): List<SessionSidebarItem> {
+    val matched = mutableSetOf<String>()
+    val remote =
+        state.directory.sessions().mapNotNull { entry ->
+            if (entry.title.isBlank() || !canDisplayProfile(entry.sessionId.sessionProfile())) return@mapNotNull null
+            val local = entry.findLocal(state.sessions.values)
+            if (local != null && !matched.add(local.key)) return@mapNotNull null
+            val inFlight = local?.takeIf { it.isSidebarNativeActivity(state.directory.checkedThrough) }
+            val activity = entry.activityIn(state.directory.activities) ?: NativeSessionActivity.Working.takeIf { entry.running }
+            SessionSidebarItem(
+                key = sidebarSessionKey(entry.lineageRootId, local),
+                title = entry.title,
+                status = local?.directoryStatus(activity) ?: activity.directoryStatus(),
+                selected = !externalSelection && local?.key == state.currentKey,
+                lastActiveAt = maxOf(entry.lastActiveAt, inFlight?.localMessageActivityAt ?: 0L),
+                onSelect = { onRemote(entry) },
+                directoryEntry = entry,
+                sessionIds = entry.sidebarIds(),
+                profileName = entry.sessionId.sessionProfile(),
+                sourceChannel = entry.source,
+                cloudPinned = entry.pinned,
+                cloudArchived = entry.archived,
+                hasLocalDraft = local?.hasComposerDraft == true,
+            )
+        }
+    val local =
+        state.sessions.values.mapNotNull { session ->
+            if (!canDisplayProfile(session.botProfile)) return@mapNotNull null
+            if (session.placeholderSid) {
+                val id = session.sessionId ?: return@mapNotNull null
+                if (session.input.isBlank() &&
+                    session.pendingText.isBlank() &&
+                    session.draftAttachments.isEmpty() &&
+                    session.queue.entries.isEmpty()
+                ) {
+                    return@mapNotNull null
+                }
+                return@mapNotNull SessionSidebarItem(
+                    key = localSessionSlot(session.botProfile, id, true),
+                    title = session.title?.takeIf(String::isNotBlank) ?: "旧会话草稿",
+                    status = "本机原稿待核对",
+                    selected = !externalSelection && session.key == state.currentKey,
+                    lastActiveAt = session.updatedAt,
+                    onSelect = { onLocal(session.key) },
+                    profileName = session.botProfile,
+                    hasLocalDraft = session.hasComposerDraft,
+                )
+            }
+            val cached =
+                includeCached &&
+                    !session.previewUnavailable &&
+                    !session.stale &&
+                    (!state.directory.hasResult || session.hasComposerDraft || session.live != null) &&
+                    (session.sessionId != null || session.hasComposerDraft)
+            if (session.hostedRoomKey != null ||
+                session.key in matched ||
+                !cached &&
+                !session.isSidebarNativeActivity(state.directory.checkedThrough)
+            ) {
+                return@mapNotNull null
+            }
+            SessionSidebarItem(
+                key =
+                    session.sessionId?.let { sidebarSessionKey(profileSessionKey(session.botProfile, it), session) }
+                        ?: "local:${session.key}",
+                title = session.activeSidebarTitle(),
+                status = session.directoryStatus(),
+                selected = !externalSelection && session.key == state.currentKey,
+                lastActiveAt = session.localMessageActivityAt,
+                onSelect = { onLocal(session.key) },
+                sessionIds = session.sidebarIds(),
+                profileName = session.botProfile,
+                sourceChannel = session.sourceChannel,
+                hasLocalDraft = session.hasComposerDraft,
+            )
+        }
+    val remoteKeys = remote.mapTo(mutableSetOf()) { it.key }
+    val rank = compareByDescending<SessionSidebarItem> { it.lastActiveAt }.thenBy { it.key }
+    val recent = (local.filterNot { it.key in remoteKeys } + remote).distinctBy { it.key }.sortedWith(rank)
+    val composer = state.composer
+    val editorSelected = !externalSelection && composer.key == state.currentKey
+    val combined = if (extraItems.isEmpty()) recent else (recent + extraItems).distinctBy { it.key }.sortedWith(rank)
+    val withForks =
+        sidebarForkTree(combined, forkLinks) { id, fallback ->
+            val entry = DirectorySession(id, setOf(id), fallback, 0L, false)
+            val localSession = entry.findLocal(state.sessions.values)
+            SessionSidebarItem(
+                key = sidebarSessionKey(id, localSession),
+                title = localSession?.title?.takeIf(String::isNotBlank) ?: fallback,
+                status = localSession?.directoryStatus(),
+                selected = !externalSelection && localSession?.key == state.currentKey,
+                lastActiveAt = localSession?.localMessageActivityAt ?: 0L,
+                onSelect = { onRemote(entry) },
+                sessionIds = localSession?.sidebarIds().orEmpty() + id,
+                profileName = id.sessionProfile(),
+            )
+        }
+    if (composer.hostedRoomKey != null ||
+        composer.key in state.sessions ||
+        (!editorSelected && !composer.hasComposerDraft)
+    ) {
+        return withForks
+    }
+    return listOf(
+        SessionSidebarItem(
+            key = "local:${composer.key}",
+            title = "新会话",
+            status = null,
+            selected = editorSelected,
+            lastActiveAt = 0L,
+            onSelect = { onLocal(composer.key) },
+            profileName = composer.botProfile,
+            hasLocalDraft = composer.hasComposerDraft,
+        ),
+    ) + withForks
+}
+
+private fun SessionState.isSidebarNativeActivity(checkedThrough: Long): Boolean {
+    if (placeholderSid) return false
+    if (nativePending != null || observedNative != null) return true
+    val turn = live
+    return (turn?.native != null && !turn.finished) || (!sessionId.isNullOrBlank() && localMessageActivityAt > checkedThrough)
+}
+
+private fun SessionState.sidebarIds(): Set<String> =
+    setOfNotNull(sessionId, storedSessionId).mapTo(mutableSetOf()) { profileSessionKey(botProfile, it) }
+
+private fun SessionState.activeSidebarTitle(): String {
+    val submitted = live?.native?.userMessage?.plainText ?: pendingText.takeIf { nativePending != null }
+    val fallback = submitted?.let(::nativeOpeningTitle) ?: if (localMessageActivityAt > 0L) localTitle else ""
+    return title?.takeIf { it.isNotBlank() } ?: fallback.ifBlank { "未命名会话" }
+}
+
+@Composable
+internal fun SessionDrawer(
+    palette: Palette,
+    state: ChatState,
+    onLocal: (String) -> Unit,
+    onRemote: (DirectorySession) -> Unit,
+    onNewChat: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenChanged: (Boolean) -> Unit = {},
+    onVisibleSessionsChanged: (List<DirectorySession>) -> Unit = {},
+    onScheduledTasks: (() -> Unit)? = null,
+    onOpenInbox: (() -> Unit)? = null,
+    inboxLabel: String = "待我处理",
+    coveredByWorkspace: Boolean = false,
+    drawer: DrawerState = rememberDrawerState(DrawerValue.Closed),
+    localSearch: LocalSessionSearchSource? = null,
+    onSearchHit: ((LocalSessionSearchHit) -> Unit)? = null,
+    forkLinks: List<SessionForkLink> = emptyList(),
+    extraItems: List<SessionSidebarItem> = emptyList(),
+    externalSelection: Boolean = false,
+    footer: (@Composable (open: Boolean, close: () -> Unit) -> Unit)? = null,
+    organization: SessionOrganization? = null,
+    canDisplayProfile: (String?) -> Boolean = { true },
+    pendingShelfAccess: Set<String> = emptySet(),
+    drawerCounts: DrawerCounts = DrawerCounts(),
+    onOpenResults: (() -> Unit)? = null,
+    onOpenBranchesLibrary: (() -> Unit)? = null,
+    routinesInboxSupported: Boolean = false,
+    routinesUnreadCount: Int = 0,
+    onOpenRoutinesInbox: (() -> Unit)? = null,
+    botFilterOptions: List<SidebarBotFilterOption> = emptyList(),
+    selectedBotFilter: String? = null,
+    onSelectBotFilter: ((String?) -> Unit)? = null,
+    supportsExternalChannelsToggle: Boolean = false,
+    includeExternalChannels: Boolean = false,
+    onToggleExternalChannels: ((Boolean) -> Unit)? = null,
+    remoteSearch: (suspend (query: String, profile: String?) -> Result<List<RemoteSessionSearchHit>>)? = null,
+    onRemoteSearchHit: ((RemoteSessionSearchHit) -> Unit)? = null,
+    isOffline: Boolean = false,
+    supportsCloudArchive: Boolean = false,
+    cloudArchivedItems: List<SessionSidebarItem> = emptyList(),
+    cloudArchivedLoading: Boolean = false,
+    onLoadArchivedSessions: (() -> Unit)? = null,
+    mutations: SidebarMutationCallbacks = SidebarMutationCallbacks(),
+    serverName: String? = null,
+    serverHealth: ServerHealthSnapshot? = null,
+    savedServers: List<SidebarServerQuickOption> = emptyList(),
+    onQuickSwitchServer: ((String) -> Unit)? = null,
+    onOpenServerSettings: (() -> Unit)? = null,
+    kanbanAvailable: Boolean = false,
+    onOpenKanban: (() -> Unit)? = null,
+    onOpenLibrary: (() -> Unit)? = null,
+    analyticsAvailable: Boolean = false,
+    onOpenAnalytics: (() -> Unit)? = null,
+    multiSelectDeleteMode: Boolean = false,
+    onExitMultiSelectDelete: (() -> Unit)? = null,
+    onBulkDeleteSessions: (suspend (List<SessionSidebarItem>) -> Result<Int>)? = null,
+    pendingApprovalSessionKeys: Set<String> = emptySet(),
+    minimalHistory: (() -> Unit)? = null,
+    content: @Composable (() -> Unit) -> Unit,
+) {
+    if (minimalHistory != null) {
+        content(minimalHistory)
+        return
+    }
+    // Keep signature compatibility for frozen MainActivity while intentionally removing sidebar "待我处理" approval entry.
+    check(onOpenInbox == null || inboxLabel.length >= 0)
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var query by remember(state, localSearch) { mutableStateOf("") }
+    var editingSearch by remember(state, localSearch) { mutableStateOf(false) }
+    var sheetWidth by remember { mutableIntStateOf(0) }
+    var preparedForOpen by remember { mutableStateOf(false) }
+    var localBotFilter by remember(state) { mutableStateOf<String?>(null) }
+    var localIncludeExternal by remember(state) { mutableStateOf(false) }
+    val activeBotFilter = if (onSelectBotFilter != null) selectedBotFilter else localBotFilter
+    val activeIncludeExternal = if (onToggleExternalChannels != null) includeExternalChannels else localIncludeExternal
+
+    fun leaveTextInput() {
+        keyboard?.hide()
+        focus.clearFocus(force = true)
+    }
+
+    fun prepareToOpen() {
+        if (!preparedForOpen) {
+            preparedForOpen = true
+            leaveTextInput()
+        }
+    }
+
+    fun finishEditing() {
+        if (editingSearch) {
+            editingSearch = false
+            leaveTextInput()
+        }
+    }
+
+    LaunchedEffect(coveredByWorkspace) {
+        if (coveredByWorkspace) {
+            editingSearch = false
+            leaveTextInput()
+        }
+    }
+
+    LaunchedEffect(drawer, keyboard, focus) {
+        snapshotFlow { sheetWidth > 0 && drawer.currentOffset > -sheetWidth }
+            .collect { revealed ->
+                if (revealed) prepareToOpen() else preparedForOpen = false
+            }
+    }
+    val reportOpen by rememberUpdatedState(onOpenChanged)
+    val drawerVisible = drawer.isOpen && !coveredByWorkspace
+    LaunchedEffect(drawerVisible) {
+        reportOpen(drawerVisible)
+    }
+    DisposableEffect(Unit) {
+        onDispose { reportOpen(false) }
+    }
+
+    fun close() {
+        finishEditing()
+        scope.launch { drawer.close() }
+    }
+    LaunchedEffect(drawer.currentValue, drawer.targetValue) {
+        if (drawer.targetValue == DrawerValue.Closed) {
+            finishEditing()
+            if (drawer.isClosed) query = ""
+        }
+    }
+    val drawerAccess =
+        if (coveredByWorkspace) {
+            Modifier
+                .clearAndSetSemantics {}
+                .focusProperties { onEnter = { cancelFocusChange() } }
+                .focusGroup()
+        } else {
+            Modifier
+        }
+    ModalNavigationDrawer(
+        modifier = drawerAccess,
+        drawerState = drawer,
+        gesturesEnabled = !coveredByWorkspace,
+        drawerContent = {
+            val recent =
+                sessionSidebarItems(
+                    state,
+                    onLocal = {
+                        close()
+                        onLocal(it)
+                    },
+                    onRemote = {
+                        close()
+                        onRemote(it)
+                    },
+                    forkLinks = forkLinks,
+                    extraItems =
+                        extraItems.map { row ->
+                            row.copy(onSelect = {
+                                close()
+                                row.onSelect()
+                            })
+                        },
+                    externalSelection = externalSelection,
+                    canDisplayProfile = canDisplayProfile,
+                )
+            val confirmed = organization?.entries.orEmpty().filterNot { it.entry?.storedSessionId in pendingShelfAccess }
+            val missing =
+                confirmed.missingRows(recent, canDisplayProfile) {
+                    close()
+                    onRemote(it)
+                }
+            val archivedWithClose =
+                cloudArchivedItems.map { row ->
+                    row.copy(
+                        cloudArchived = true,
+                        onSelect = {
+                            close()
+                            row.onSelect()
+                        },
+                    )
+                }
+            val allItems =
+                applyPendingApprovalFlags(
+                    mergeSidebarAllItems(recent, missing, archivedWithClose),
+                    pendingApprovalSessionKeys,
+                )
+            CompositionLocalProvider(
+                LocalAvatarPageVisible provides drawerVisible,
+                LocalSessionOrganization provides organization,
+                LocalSidebarMutations provides mutations,
+            ) {
+                SessionSidebar(
+                    palette = palette,
+                    drawer = drawer,
+                    drawerVisible = drawerVisible,
+                    onSheetWidth = { sheetWidth = it },
+                    items = allItems,
+                    directory = state.directory,
+                    onClose = ::close,
+                    onNewChat = {
+                        close()
+                        onNewChat()
+                    },
+                    onRefresh = onRefresh,
+                    onScheduledTasks = onScheduledTasks,
+                    routinesInboxSupported = routinesInboxSupported,
+                    routinesUnreadCount = routinesUnreadCount,
+                    onOpenRoutinesInbox =
+                        onOpenRoutinesInbox?.let { open ->
+                            {
+                                close()
+                                open()
+                            }
+                        },
+                    kanbanAvailable = kanbanAvailable,
+                    onOpenKanban =
+                        onOpenKanban?.let { open ->
+                            {
+                                close()
+                                open()
+                            }
+                        },
+                    onOpenLibrary =
+                        onOpenLibrary?.let { open ->
+                            {
+                                close()
+                                open()
+                            }
+                        },
+                    analyticsAvailable = analyticsAvailable,
+                    onOpenAnalytics =
+                        onOpenAnalytics?.let { open ->
+                            {
+                                close()
+                                open()
+                            }
+                        },
+                    onOpenResults =
+                        onOpenResults?.let { open ->
+                            {
+                                close()
+                                open()
+                            }
+                        },
+                    onOpenBranchesLibrary =
+                        onOpenBranchesLibrary?.let { open ->
+                            {
+                                close()
+                                open()
+                            }
+                        },
+                    drawerCounts = drawerCounts,
+                    localSearch = localSearch,
+                    remoteSearch = remoteSearch,
+                    onRemoteSearchHit =
+                        onRemoteSearchHit?.let { open ->
+                            { hit ->
+                                close()
+                                open(hit)
+                            }
+                        },
+                    isOffline = isOffline,
+                    query = query,
+                    onQuery = { query = it },
+                    editingSearch = editingSearch,
+                    onStartSearch = { if (drawer.targetValue == DrawerValue.Open) editingSearch = true },
+                    onFinishEditing = ::finishEditing,
+                    onSearchHit = { hit ->
+                        close()
+                        if (onSearchHit != null) onSearchHit(hit) else onRemote(hit.entry)
+                    },
+                    onVisibleSessionsChanged = onVisibleSessionsChanged,
+                    botFilterOptions = botFilterOptions,
+                    selectedBotFilter = activeBotFilter,
+                    onSelectBotFilter = { next ->
+                        if (onSelectBotFilter != null) onSelectBotFilter(next) else localBotFilter = next
+                    },
+                    supportsExternalChannelsToggle = supportsExternalChannelsToggle,
+                    includeExternalChannels = activeIncludeExternal,
+                    onToggleExternalChannels = { next ->
+                        if (onToggleExternalChannels != null) onToggleExternalChannels(next) else localIncludeExternal = next
+                    },
+                    supportsCloudArchive = supportsCloudArchive,
+                    cloudArchivedLoading = cloudArchivedLoading,
+                    onLoadArchivedSessions = onLoadArchivedSessions,
+                    serverName = serverName,
+                    serverHealth = serverHealth,
+                    savedServers = savedServers,
+                    onQuickSwitchServer = onQuickSwitchServer,
+                    onOpenServerSettings =
+                        onOpenServerSettings?.let { open ->
+                            {
+                                close()
+                                open()
+                            }
+                        },
+                    multiSelectDeleteMode = multiSelectDeleteMode,
+                    onExitMultiSelectDelete = onExitMultiSelectDelete,
+                    onBulkDeleteSessions = onBulkDeleteSessions,
+                    pendingApprovalSessionKeys = pendingApprovalSessionKeys,
+                    footer = footer,
+                )
+            }
+        },
+    ) {
+        val contentSemantics = if (drawer.isOpen) Modifier.clearAndSetSemantics {} else Modifier
+        val backdrop = if (coveredByWorkspace) Modifier.drawWithContent { drawRect(palette.bg) } else Modifier
+        Box(Modifier.fillMaxSize().then(contentSemantics).then(backdrop)) {
+            CompositionLocalProvider(LocalAvatarPageVisible provides (!coveredByWorkspace && !drawer.isOpen)) {
+                content {
+                    prepareToOpen()
+                    scope.launch { drawer.open() }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SessionSidebar(
+    palette: Palette,
+    drawer: DrawerState,
+    drawerVisible: Boolean,
+    onSheetWidth: (Int) -> Unit,
+    items: List<SessionSidebarItem>,
+    directory: SessionDirectory,
+    onClose: () -> Unit,
+    onNewChat: () -> Unit,
+    onRefresh: () -> Unit,
+    onScheduledTasks: (() -> Unit)?,
+    routinesInboxSupported: Boolean,
+    routinesUnreadCount: Int,
+    onOpenRoutinesInbox: (() -> Unit)?,
+    kanbanAvailable: Boolean,
+    onOpenKanban: (() -> Unit)?,
+    onOpenLibrary: (() -> Unit)?,
+    analyticsAvailable: Boolean,
+    onOpenAnalytics: (() -> Unit)?,
+    onOpenResults: (() -> Unit)?,
+    onOpenBranchesLibrary: (() -> Unit)?,
+    drawerCounts: DrawerCounts,
+    localSearch: LocalSessionSearchSource?,
+    remoteSearch: (suspend (query: String, profile: String?) -> Result<List<RemoteSessionSearchHit>>)?,
+    onRemoteSearchHit: ((RemoteSessionSearchHit) -> Unit)?,
+    isOffline: Boolean,
+    query: String,
+    onQuery: (String) -> Unit,
+    editingSearch: Boolean,
+    onStartSearch: () -> Unit,
+    onFinishEditing: () -> Unit,
+    onSearchHit: (LocalSessionSearchHit) -> Unit,
+    onVisibleSessionsChanged: (List<DirectorySession>) -> Unit,
+    botFilterOptions: List<SidebarBotFilterOption>,
+    selectedBotFilter: String?,
+    onSelectBotFilter: (String?) -> Unit,
+    supportsExternalChannelsToggle: Boolean,
+    includeExternalChannels: Boolean,
+    onToggleExternalChannels: (Boolean) -> Unit,
+    supportsCloudArchive: Boolean,
+    cloudArchivedLoading: Boolean,
+    onLoadArchivedSessions: (() -> Unit)?,
+    serverName: String?,
+    serverHealth: ServerHealthSnapshot?,
+    savedServers: List<SidebarServerQuickOption>,
+    onQuickSwitchServer: ((String) -> Unit)?,
+    onOpenServerSettings: (() -> Unit)?,
+    multiSelectDeleteMode: Boolean,
+    onExitMultiSelectDelete: (() -> Unit)?,
+    onBulkDeleteSessions: (suspend (List<SessionSidebarItem>) -> Result<Int>)?,
+    pendingApprovalSessionKeys: Set<String>,
+    footer: (@Composable (Boolean, () -> Unit) -> Unit)?,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotion()
+    val historyList = rememberLazyListState()
+    val shelves = LocalSessionOrganization.current?.entries.orEmpty()
+    var showArchived by remember { mutableStateOf(false) }
+    var serverSwitcherOpen by remember { mutableStateOf(false) }
+    var revealedRowKey by remember { mutableStateOf<String?>(null) }
+    var selectedDeleteKeys by remember(multiSelectDeleteMode) { mutableStateOf(emptySet<String>()) }
+    var bulkDeleteConfirmOpen by remember { mutableStateOf(false) }
+    var bulkDeleteBusy by remember { mutableStateOf(false) }
+    var bulkDeleteError by remember { mutableStateOf<String?>(null) }
+    var blockedHintText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(drawerVisible) {
+        if (!drawerVisible) {
+            serverSwitcherOpen = false
+            revealedRowKey = null
+        }
+    }
+    LaunchedEffect(blockedHintText) {
+        if (blockedHintText != null) {
+            delay(2_200L)
+            blockedHintText = null
+        }
+    }
+
+    val activeItems =
+        remember(items, selectedBotFilter, includeExternalChannels, shelves) {
+            filterSidebarItems(items, selectedBotFilter, includeExternalChannels, archivedView = false, localShelves = shelves)
+        }
+    val archivedItems =
+        remember(items, selectedBotFilter, includeExternalChannels, shelves) {
+            filterSidebarItems(items, selectedBotFilter, includeExternalChannels, archivedView = true, localShelves = shelves)
+        }
+    LaunchedEffect(archivedItems.isEmpty(), supportsCloudArchive) {
+        if (!supportsCloudArchive && archivedItems.isEmpty()) showArchived = false
+    }
+    LaunchedEffect(showArchived) {
+        if (showArchived && supportsCloudArchive) onLoadArchivedSessions?.invoke()
+    }
+
+    val displayedItems = if (showArchived) archivedItems else activeItems
+    val selectedDeleteItems =
+        remember(displayedItems, selectedDeleteKeys, shelves) {
+            displayedItems.filter { item ->
+                item.key in selectedDeleteKeys &&
+                    assessBulkDeleteEligibility(item, shelves.firstOrNull { it.matches(item) }?.shelf).selectable
+            }
+        }
+    val botLabels = remember(botFilterOptions) { botFilterOptions.associate { it.profile to it.label } }
+    val showInlineBotBadge = selectedBotFilter == null && botFilterOptions.size >= 2
+    val closed = drawer.currentValue == DrawerValue.Closed && drawer.targetValue == DrawerValue.Closed
+    val effectiveServers =
+        remember(savedServers, serverName, serverHealth) {
+            if (savedServers.isNotEmpty()) {
+                savedServers
+            } else if (!serverName.isNullOrBlank()) {
+                listOf(
+                    SidebarServerQuickOption(
+                        originKey = serverName,
+                        name = serverName,
+                        health = serverHealth,
+                        isCurrent = true,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+        }
+    val currentServer = effectiveServers.firstOrNull { it.isCurrent } ?: effectiveServers.firstOrNull()
+    val headerServerName = currentServer?.name?.ifBlank { null } ?: serverName?.ifBlank { null } ?: "Hermes"
+    val headerHealth = currentServer?.health ?: serverHealth
+    val canExpandServers = effectiveServers.isNotEmpty() || onOpenServerSettings != null
+
+    ModalDrawerSheet(
+        drawerState = drawer,
+        modifier =
+            Modifier
+                .widthIn(max = 336.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .onSizeChanged { onSheetWidth(it.width) }
+                .then(if (closed) Modifier.clearAndSetSemantics {} else Modifier),
+        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+        drawerContainerColor = scheme.surfaceContainerLow,
+        drawerContentColor = scheme.onSurface,
+    ) {
+        if (multiSelectDeleteMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HermesButton(
+                    text = "取消",
+                    onClick = {
+                        selectedDeleteKeys = emptySet()
+                        onExitMultiSelectDelete?.invoke()
+                    },
+                    style = HermesButtonStyle.Text,
+                    enabled = !bulkDeleteBusy,
+                )
+                Text(
+                    text = "已选 ${selectedDeleteItems.size} 项",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmallEmphasized.tabular(),
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                )
+                HermesButton(
+                    text = "全选可删",
+                    onClick = {
+                        selectedDeleteKeys = selectAllBulkDeleteKeys(displayedItems, shelves)
+                    },
+                    style = HermesButtonStyle.Text,
+                    enabled = !bulkDeleteBusy,
+                )
+            }
+            if (!blockedHintText.isNullOrBlank()) {
+                Text(
+                    text = blockedHintText.orEmpty(),
+                    fontSize = 11.sp,
+                    color = scheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+        } else {
+            SidebarServerHeader(
+                serverName = headerServerName,
+                health = headerHealth,
+                expanded = serverSwitcherOpen,
+                canExpand = canExpandServers,
+                onToggleExpand = {
+                    if (canExpandServers) {
+                        revealedRowKey = null
+                        serverSwitcherOpen = !serverSwitcherOpen
+                    }
+                },
+                onNewChat = onNewChat,
+                onClose = onClose,
+            )
+            AnimatedVisibility(
+                visible = serverSwitcherOpen && canExpandServers,
+                enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(160)),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140)) + shrinkVertically(tween(140)),
+            ) {
+                SidebarServerQuickSwitcherPanel(
+                    servers = effectiveServers,
+                    onSelectServer = { originKey ->
+                        serverSwitcherOpen = false
+                        onQuickSwitchServer?.invoke(originKey)
+                    },
+                    onOpenServerSettings =
+                        onOpenServerSettings?.let { open ->
+                            {
+                                serverSwitcherOpen = false
+                                open()
+                            }
+                        },
+                )
+            }
+        }
+
+        if (!multiSelectDeleteMode) {
+            SidebarSearchField(
+                palette = palette,
+                query = query,
+                onQuery = onQuery,
+                editing = editingSearch,
+                onActivate = onStartSearch,
+                onFinishEditing = onFinishEditing,
+                cloudSearchEnabled = remoteSearch != null && !isOffline,
+            )
+        }
+
+        if (botFilterOptions.size >= 2 || supportsExternalChannelsToggle) {
+            SidebarFilterBar(
+                bots = botFilterOptions,
+                selectedProfile = selectedBotFilter,
+                onSelectProfile = onSelectBotFilter,
+                showExternalToggle = supportsExternalChannelsToggle,
+                includeExternal = includeExternalChannels,
+                onToggleExternal = onToggleExternalChannels,
+            )
+        }
+
+        BackHandler(enabled = drawerVisible && serverSwitcherOpen) {
+            serverSwitcherOpen = false
+        }
+        BackHandler(enabled = drawerVisible && multiSelectDeleteMode && !bulkDeleteBusy) {
+            selectedDeleteKeys = emptySet()
+            onExitMultiSelectDelete?.invoke()
+        }
+        BackHandler(enabled = drawerVisible && (editingSearch || query.isNotEmpty())) {
+            onFinishEditing()
+            onQuery("")
+        }
+        BackHandler(enabled = drawerVisible && showArchived && query.isEmpty()) {
+            showArchived = false
+        }
+
+        val listArea =
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(
+                    if (footer == null && !multiSelectDeleteMode) {
+                        Modifier.imePadding()
+                    } else {
+                        Modifier
+                    },
+                )
+        if (!multiSelectDeleteMode && query.isNotBlank()) {
+            SidebarSearchResults(
+                palette = palette,
+                query = query.trim(),
+                visible = items,
+                source = localSearch,
+                onHit = onSearchHit,
+                modifier = listArea,
+                remoteSearch = remoteSearch,
+                onRemoteHit = onRemoteSearchHit,
+                selectedBotProfile = selectedBotFilter,
+                onClearBotFilter = if (selectedBotFilter != null) ({ onSelectBotFilter(null) }) else null,
+                includeExternalChannels = includeExternalChannels,
+                isOffline = isOffline,
+                botLabels = botLabels,
+                showInlineBotBadge = showInlineBotBadge,
+            )
+        } else {
+            if (showArchived) {
+                ArchivedViewHeader(
+                    supportsCloudArchive = supportsCloudArchive,
+                    loading = cloudArchivedLoading,
+                    onBack = { showArchived = false },
+                )
+            }
+            val shortcuts =
+                if (showArchived || multiSelectDeleteMode) {
+                    emptyList()
+                } else {
+                    buildList {
+                        // Approval inbox ("待我处理") is intentionally removed from sidebar; approvals live inline in sessions.
+                        if (routinesInboxSupported && onOpenRoutinesInbox != null) {
+                            add(
+                                SidebarWorkspaceNavItem(
+                                    key = "sidebar:nav:routines-inbox",
+                                    icon = AppIconName.Inbox,
+                                    label = "定时收件箱",
+                                    count = routinesUnreadCount,
+                                    showDot = routinesUnreadCount > 0,
+                                    onClick = onOpenRoutinesInbox,
+                                ),
+                            )
+                        }
+                        if (kanbanAvailable && onOpenKanban != null) {
+                            add(
+                                SidebarWorkspaceNavItem(
+                                    key = "sidebar:nav:kanban",
+                                    icon = AppIconName.Kanban,
+                                    label = "任务看板",
+                                    count = 0,
+                                    showDot = false,
+                                    onClick = onOpenKanban,
+                                ),
+                            )
+                        }
+                        if (onScheduledTasks != null) {
+                            add(
+                                SidebarWorkspaceNavItem(
+                                    key = "sidebar:nav:cron",
+                                    icon = AppIconName.Cron,
+                                    label = "定时任务",
+                                    count = drawerCounts.activeScheduleCount,
+                                    showDot = false,
+                                    onClick = onScheduledTasks,
+                                ),
+                            )
+                        }
+                        if (onOpenLibrary != null) {
+                            add(
+                                SidebarWorkspaceNavItem(
+                                    key = "sidebar:nav:library",
+                                    icon = AppIconName.Library,
+                                    label = "产出物总库",
+                                    count = 0,
+                                    showDot = false,
+                                    onClick = onOpenLibrary,
+                                ),
+                            )
+                        }
+                        if (analyticsAvailable && onOpenAnalytics != null) {
+                            add(
+                                SidebarWorkspaceNavItem(
+                                    key = "sidebar:nav:analytics",
+                                    icon = AppIconName.Analytics,
+                                    label = "用量统计",
+                                    count = 0,
+                                    showDot = false,
+                                    onClick = onOpenAnalytics,
+                                ),
+                            )
+                        }
+                        if (onOpenResults != null && drawerCounts.unreadResultCount > 0) {
+                            add(
+                                SidebarWorkspaceNavItem(
+                                    key = "sidebar:nav:results",
+                                    icon = AppIconName.Sparkle,
+                                    label = "新结果",
+                                    count = drawerCounts.unreadResultCount,
+                                    showDot = false,
+                                    onClick = onOpenResults,
+                                ),
+                            )
+                        }
+                        if (onOpenBranchesLibrary != null && drawerCounts.branchCount > 0) {
+                            add(
+                                SidebarWorkspaceNavItem(
+                                    key = "sidebar:nav:branches",
+                                    icon = AppIconName.Doc,
+                                    label = "已有分支",
+                                    count = drawerCounts.branchCount,
+                                    showDot = false,
+                                    onClick = onOpenBranchesLibrary,
+                                ),
+                            )
+                        }
+                    }
+                }
+            SessionHistoryList(
+                palette = palette,
+                shortcuts = shortcuts,
+                items = displayedItems,
+                directory = directory,
+                drawerOpen = drawerVisible,
+                reportViewport = drawerVisible && !editingSearch,
+                onRefresh = onRefresh,
+                onVisibleSessionsChanged = onVisibleSessionsChanged,
+                list = historyList,
+                showInlineBotBadge = showInlineBotBadge,
+                botLabels = botLabels,
+                emptyMessage = if (showArchived) "暂无已归档会话" else null,
+                revealedRowKey = revealedRowKey,
+                onRevealedRowKeyChange = { revealedRowKey = it },
+                pendingApprovalSessionKeys = pendingApprovalSessionKeys,
+                multiSelectMode = multiSelectDeleteMode,
+                selectedKeysForDelete = selectedDeleteKeys,
+                onToggleSelectForDelete = { item ->
+                    val shelf = shelves.firstOrNull { it.matches(item) }?.shelf
+                    val eligibility = assessBulkDeleteEligibility(item, shelf)
+                    if (!eligibility.selectable) {
+                        blockedHintText = eligibility.shortBlockedHint ?: "不可删除"
+                    } else if (item.key in selectedDeleteKeys) {
+                        selectedDeleteKeys = selectedDeleteKeys - item.key
+                    } else if (selectedDeleteKeys.size < MAX_BULK_DELETE_BATCH) {
+                        selectedDeleteKeys = selectedDeleteKeys + item.key
+                    } else {
+                        blockedHintText = "单次最多选 $MAX_BULK_DELETE_BATCH 条"
+                    }
+                },
+                modifier = listArea,
+            )
+            if (!multiSelectDeleteMode && !showArchived && (archivedItems.isNotEmpty() || supportsCloudArchive)) {
+                SidebarArchiveToggle(
+                    archivedCount = archivedItems.size,
+                    supportsCloudArchive = supportsCloudArchive,
+                    expanded = false,
+                    onToggle = { showArchived = true },
+                )
+            }
+        }
+        if (multiSelectDeleteMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HermesButton(
+                    text = if (selectedDeleteItems.isEmpty()) "选择会话删除" else "删除已选 (${selectedDeleteItems.size})",
+                    onClick = {
+                        bulkDeleteError = null
+                        bulkDeleteConfirmOpen = true
+                    },
+                    style = HermesButtonStyle.Danger,
+                    enabled = selectedDeleteItems.isNotEmpty() && !bulkDeleteBusy && onBulkDeleteSessions != null,
+                    leadingIcon = AppIconName.Trash,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else if (footer != null) {
+            Box(Modifier.fillMaxWidth().imePadding()) { footer(drawerVisible, onClose) }
+        }
+    }
+
+    if (bulkDeleteConfirmOpen && selectedDeleteItems.isNotEmpty() && onBulkDeleteSessions != null) {
+        SessionBulkDeleteConfirmDialog(
+            selectedItems = selectedDeleteItems,
+            busy = bulkDeleteBusy,
+            errorText = bulkDeleteError,
+            onConfirm = {
+                bulkDeleteBusy = true
+                bulkDeleteError = null
+                scope.launch {
+                    val res = onBulkDeleteSessions(selectedDeleteItems)
+                    bulkDeleteBusy = false
+                    val error = res.exceptionOrNull()
+                    if (error == null || error is ApiException && error.maybeAccepted) {
+                        bulkDeleteConfirmOpen = false
+                        selectedDeleteKeys = emptySet()
+                        onExitMultiSelectDelete?.invoke()
+                    } else {
+                        bulkDeleteError = error.message?.takeIf(String::isNotBlank) ?: "批量删除失败"
+                    }
+                }
+            },
+            onDismiss = { bulkDeleteConfirmOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun SidebarServerHeader(
+    serverName: String,
+    health: ServerHealthSnapshot?,
+    expanded: Boolean,
+    canExpand: Boolean,
+    onToggleExpand: () -> Unit,
+    onNewChat: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val statusDotColor =
+        when (health?.state) {
+            ServerHealthState.HEALTHY -> semantic.success
+            ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED -> semantic.warning
+            ServerHealthState.UNREACHABLE -> semantic.danger
+            null -> semantic.success
+        }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(enabled = canExpand, role = Role.Button, onClick = onToggleExpand)
+                    .semantics {
+                        contentDescription = "切换服务器：$serverName"
+                        stateDescription = if (expanded) "已展开" else "已收起"
+                    }.padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SmallAvatar(botKey = "main", size = 28.dp)
+            Box(
+                modifier =
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor, CircleShape)
+                        .clearAndSetSemantics {},
+            )
+            Text(
+                text = serverName,
+                modifier = Modifier.weight(1f, fill = false),
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (canExpand) {
+                AppIcon(
+                    name = AppIconName.ChevronDown,
+                    size = 16.dp,
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.hermesChevron(open = expanded, closedDegrees = 0f, openDegrees = 180f),
+                )
+            }
+        }
+        HermesIconButton(
+            icon = AppIconName.NewChat,
+            contentDescription = "新建会话",
+            onClick = onNewChat,
+        )
+        HermesIconButton(
+            icon = AppIconName.Close,
+            contentDescription = "收起会话栏",
+            onClick = onClose,
+        )
+    }
+}
+
+@Composable
+internal fun SidebarServerQuickSwitcherPanel(
+    servers: List<SidebarServerQuickOption>,
+    onSelectServer: (String) -> Unit,
+    onOpenServerSettings: (() -> Unit)?,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(scheme.surfaceContainer, RoundedCornerShape(16.dp))
+                .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        servers.forEach { server ->
+            val dotColor =
+                when (server.health?.state) {
+                    ServerHealthState.HEALTHY -> semantic.success
+                    ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED -> semantic.warning
+                    ServerHealthState.UNREACHABLE -> semantic.danger
+                    null -> scheme.onSurfaceVariant
+                }
+            val rowShape = RoundedCornerShape(16.dp)
+            val titleColor = if (server.isCurrent) scheme.onPrimaryContainer else scheme.onSurface
+            val subtitleColor =
+                if (server.isCurrent) {
+                    scheme.onPrimaryContainer.copy(alpha = 0.78f)
+                } else {
+                    scheme.onSurfaceVariant
+                }
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(rowShape)
+                        .background(if (server.isCurrent) scheme.primaryContainer else Color.Transparent, rowShape)
+                        .clickable(role = Role.Button) {
+                            if (!server.isCurrent) {
+                                onSelectServer(server.originKey)
+                            }
+                        }.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(dotColor, CircleShape),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = server.name.ifBlank { server.address.ifBlank { server.originKey } },
+                        color = titleColor,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = if (server.isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text =
+                            if (server.address.isNotBlank() && server.name != server.address.removePrefix("https://")) {
+                                server.address
+                            } else {
+                                formatSidebarServerHealthSubtitle(server.health)
+                            },
+                        color = subtitleColor,
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (server.isCurrent) {
+                    AppIcon(
+                        name = AppIconName.Check,
+                        size = 18.dp,
+                        tint = scheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+        if (onOpenServerSettings != null) {
+            if (servers.isNotEmpty()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = scheme.outlineVariant.copy(alpha = 0.6f),
+                )
+            }
+            HermesListRow(
+                title = "服务器设置",
+                icon = AppIconName.Settings,
+                trailingContent = {
+                    AppIcon(
+                        name = AppIconName.ChevronRight,
+                        size = 16.dp,
+                        tint = scheme.onSurfaceVariant,
+                    )
+                },
+                onClick = onOpenServerSettings,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarFilterBar(
+    bots: List<SidebarBotFilterOption>,
+    selectedProfile: String?,
+    onSelectProfile: (String?) -> Unit,
+    showExternalToggle: Boolean,
+    includeExternal: Boolean,
+    onToggleExternal: (Boolean) -> Unit,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (bots.size >= 2) {
+            item(key = "filter:all") {
+                HermesFilterChip(
+                    label = "全部",
+                    selected = selectedProfile == null,
+                    onClick = { onSelectProfile(null) },
+                )
+            }
+            items(bots, key = { "filter:${it.profile}" }) { bot ->
+                HermesFilterChip(
+                    label = bot.label.ifBlank { bot.profile },
+                    selected = selectedProfile == bot.profile,
+                    onClick = { onSelectProfile(bot.profile) },
+                    leadingContent = {
+                        BotAvatar(botKey = bot.profile, size = 18.dp)
+                    },
+                )
+            }
+        }
+        if (showExternalToggle) {
+            item(key = "filter:external") {
+                HermesFilterChip(
+                    label = if (includeExternal) "含其他渠道" else "其他渠道",
+                    selected = includeExternal,
+                    onClick = { onToggleExternal(!includeExternal) },
+                    modifier =
+                        Modifier.semantics {
+                            contentDescription = "显示其他渠道会话"
+                            stateDescription = if (includeExternal) "已开启" else "已关闭"
+                        },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchivedViewHeader(
+    supportsCloudArchive: Boolean,
+    loading: Boolean,
+    onBack: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(scheme.primaryContainer, RoundedCornerShape(16.dp))
+                .clickable(role = Role.Button, onClick = onBack)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AppIcon(
+            name = AppIconName.Back,
+            size = 18.dp,
+            tint = scheme.onPrimaryContainer,
+            contentDescription = "返回常用会话",
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "返回常用会话",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onPrimaryContainer,
+            )
+            Text(
+                text =
+                    when {
+                        loading -> "正在读取云端已归档会话…"
+                        supportsCloudArchive -> "云端与本机已归档"
+                        else -> "仅本机已归档"
+                    },
+                fontSize = 11.sp,
+                color = scheme.onPrimaryContainer.copy(alpha = 0.78f),
+            )
+        }
+    }
+}
+
+private data class SidebarWorkspaceNavItem(
+    val key: String,
+    val icon: AppIconName,
+    val label: String,
+    val count: Int,
+    val showDot: Boolean,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun SidebarWorkspaceNavRow(
+    item: SidebarWorkspaceNavItem,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val actionAccent = LocalActionAccent.current
+    HermesListRow(
+        title = item.label,
+        modifier =
+            modifier.semantics {
+                contentDescription = item.label
+                if (item.count > 0) stateDescription = "${item.count} 条"
+            },
+        leadingContent = {
+            Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                AppIcon(
+                    name = item.icon,
+                    size = 20.dp,
+                    tint = scheme.onSurface,
+                )
+                if (item.showDot) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(actionAccent, CircleShape)
+                                .clearAndSetSemantics {},
+                    )
+                }
+            }
+        },
+        trailingContent =
+            if (item.count > 0) {
+                {
+                    HermesCountBadge(count = item.count, urgent = false, modifier = Modifier.clearAndSetSemantics {})
+                }
+            } else {
+                {
+                    AppIcon(
+                        name = AppIconName.ChevronRight,
+                        size = 16.dp,
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+            },
+        onClick = item.onClick,
+    )
+}
+
+@Composable
+private fun SidebarArchiveToggle(
+    archivedCount: Int,
+    supportsCloudArchive: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val label =
+        when {
+            expanded -> "返回常用会话"
+            supportsCloudArchive && archivedCount > 0 -> "已归档会话（$archivedCount）"
+            supportsCloudArchive -> "查看已归档会话"
+            else -> "本机归档（$archivedCount）"
+        }
+    HermesListRow(
+        title = label,
+        icon = AppIconName.Archive,
+        trailingContent = {
+            AppIcon(
+                name = AppIconName.ChevronRight,
+                size = 16.dp,
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.hermesChevron(open = expanded, closedDegrees = 0f, openDegrees = 90f),
+            )
+        },
+        onClick = onToggle,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SessionHistoryList(
+    palette: Palette,
+    shortcuts: List<SidebarWorkspaceNavItem>,
+    items: List<SessionSidebarItem>,
+    directory: SessionDirectory,
+    drawerOpen: Boolean,
+    reportViewport: Boolean,
+    onRefresh: () -> Unit,
+    onVisibleSessionsChanged: (List<DirectorySession>) -> Unit,
+    list: LazyListState,
+    showInlineBotBadge: Boolean = false,
+    botLabels: Map<String, String> = emptyMap(),
+    emptyMessage: String? = null,
+    revealedRowKey: String? = null,
+    onRevealedRowKeyChange: (String?) -> Unit = {},
+    pendingApprovalSessionKeys: Set<String> = emptySet(),
+    multiSelectMode: Boolean = false,
+    selectedKeysForDelete: Set<String> = emptySet(),
+    onToggleSelectForDelete: (SessionSidebarItem) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val pull = rememberPullToRefreshState()
+    val rows = rememberSidebarRows(items, list, drawerOpen, headerCount = shortcuts.size)
+    val current = items.associateBy { it.key }
+    val drawerVisible by rememberUpdatedState(reportViewport)
+    val reportVisibleSessions by rememberUpdatedState(onVisibleSessionsChanged)
+    val directoryByKey by rememberUpdatedState(items.mapNotNull { item -> item.directoryEntry?.let { item.key to it } }.toMap())
+    LaunchedEffect(list) {
+        snapshotFlow {
+            if (!drawerVisible) {
+                emptyList()
+            } else {
+                list.layoutInfo.visibleItemsInfo
+                    .mapNotNull { row -> (row.key as? String)?.let(directoryByKey::get) }
+                    .distinctBy { it.storedSessionId }
+            }
+        }.collect { reportVisibleSessions(it) }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            reportVisibleSessions(emptyList())
+        }
+    }
+    var minimumRefreshVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(minimumRefreshVisible) {
+        if (minimumRefreshVisible) {
+            delay(180L)
+            minimumRefreshVisible = false
+        }
+    }
+
+    fun refreshManually(): Boolean {
+        if (minimumRefreshVisible || directory.manualRefreshing) return false
+        minimumRefreshVisible = true
+        onRefresh()
+        return true
+    }
+
+    val refreshing = minimumRefreshVisible || directory.manualRefreshing
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = { refreshManually() },
+        state = pull,
+        modifier = modifier.clipToBounds(),
+        indicator = {
+            SessionSidebarRefresh(pull, refreshing, palette, Modifier.align(Alignment.TopCenter))
+        },
+    ) {
+        LazyColumn(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .offset {
+                        IntOffset(0, (sidebarPullReveal.toPx() * pull.distanceFraction).roundToInt())
+                    }.padding(horizontal = 12.dp)
+                    .testTag("session-history-list")
+                    .semantics {
+                        customActions = listOf(CustomAccessibilityAction("刷新会话列表", ::refreshManually))
+                    },
+            state = list,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (shortcuts.isNotEmpty()) {
+                val lastKey = shortcuts.last().key
+                items(shortcuts, key = { it.key }) { shortcut ->
+                    SidebarWorkspaceNavRow(
+                        item = shortcut,
+                        modifier = Modifier.padding(bottom = if (shortcut.key == lastKey) 4.dp else 0.dp),
+                    )
+                }
+                item(key = "sidebar:nav:divider") {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    )
+                }
+            }
+            items(rows, key = { it.key }) { row ->
+                val item = current[row.key]
+                SidebarSessionRow(
+                    palette = palette,
+                    row = row,
+                    item = item,
+                    modifier = Modifier.animateItem(),
+                    showInlineBotBadge = showInlineBotBadge,
+                    botLabels = botLabels,
+                    revealed = !multiSelectMode && revealedRowKey == row.key,
+                    onRevealChanged = { open ->
+                        if (open) {
+                            onRevealedRowKeyChange(row.key)
+                        } else if (revealedRowKey == row.key) {
+                            onRevealedRowKeyChange(null)
+                        }
+                    },
+                    pendingApprovalSessionKeys = pendingApprovalSessionKeys,
+                    multiSelectMode = multiSelectMode,
+                    selectedForDelete = item?.key in selectedKeysForDelete,
+                    onToggleSelectForDelete = { if (item != null) onToggleSelectForDelete(item) },
+                )
+            }
+            val feedback =
+                directory.error ?: when {
+                    items.isNotEmpty() || rows.isNotEmpty() -> null
+                    emptyMessage != null -> emptyMessage
+                    directory.hasResult -> "还没有对话，点右上角开始聊吧"
+                    directory.loading -> "正在加载会话…"
+                    else -> null
+                }
+            if (feedback != null) {
+                item(key = "directory:feedback") {
+                    if (directory.error == null && !directory.loading) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            EmptyStateArt(size = 112.dp)
+                            Text(
+                                text = feedback,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = feedback,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SidebarSessionRow(
+    palette: Palette,
+    row: SidebarRow,
+    item: SessionSidebarItem?,
+    modifier: Modifier = Modifier,
+    snippet: String? = null,
+    annotatedSnippet: AnnotatedString? = null,
+    showInlineBotBadge: Boolean = false,
+    botLabels: Map<String, String> = emptyMap(),
+    showArchivedTag: Boolean = false,
+    revealed: Boolean = false,
+    onRevealChanged: (Boolean) -> Unit = {},
+    pendingApprovalSessionKeys: Set<String> = emptySet(),
+    multiSelectMode: Boolean = false,
+    selectedForDelete: Boolean = false,
+    onToggleSelectForDelete: () -> Unit = {},
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotion()
+    val organization = LocalSessionOrganization.current
+    val mutations = LocalSidebarMutations.current
+    val effectiveItem =
+        remember(item, pendingApprovalSessionKeys) {
+            if (item != null && !item.hasPendingApproval && item.matchesPendingApproval(pendingApprovalSessionKeys)) {
+                item.copy(hasPendingApproval = true)
+            } else {
+                item
+            }
+        }
+    val selected = effectiveItem?.selected == true
+    val displayStatus = resolveSidebarRowDisplayStatus(row, effectiveItem, pendingApprovalSessionKeys)
+    val isPendingApproval = displayStatus == "待批准"
+    val waitingForInput = displayStatus != null && displayStatus == NativeSessionActivity.Waiting.directoryStatus()
+    val isGroupRow = effectiveItem?.key?.startsWith("group:") == true
+    val localShelf = if (effectiveItem != null) organization?.entries?.firstOrNull { it.matches(effectiveItem) }?.shelf else null
+    val swipePolicy = resolveSidebarRowSwipePolicy(effectiveItem, organization != null, mutations, localShelf)
+    val isPinned = effectiveItem != null && (effectiveItem.cloudPinned || localShelf == SessionShelf.Pinned)
+    val isArchived = effectiveItem != null && (effectiveItem.cloudArchived || localShelf == SessionShelf.Archived)
+    val showLocalOnlyPill = effectiveItem != null && isLocalOnlyShelfEntry(effectiveItem, localShelf)
+    val externalLabel =
+        (
+            effectiveItem?.sourceChannel?.takeIf(::isExternalChannelSource)
+                ?: effectiveItem?.directoryEntry?.takeIf { it.isExternalChannel }?.source
+        )?.let(::externalChannelDisplayLabel)
+    val botDisplay =
+        if (showInlineBotBadge && effectiveItem != null) {
+            effectiveItem.resolvedProfileName()?.let { pName -> botLabels[pName]?.ifBlank { pName } ?: pName }
+        } else {
+            null
+        }
+    val multiDeleteEligibility =
+        remember(effectiveItem, localShelf, multiSelectMode) {
+            if (multiSelectMode && effectiveItem != null) assessBulkDeleteEligibility(effectiveItem, localShelf) else null
+        }
+
+    var deleteDialogOpen by remember(row.key) { mutableStateOf(false) }
+    var mutationBusy by remember(row.key) { mutableStateOf(false) }
+    var mutationError by remember(row.key) { mutableStateOf<String?>(null) }
+
+    val archiveWidthPx = with(density) { SIDEBAR_SWIPE_ARCHIVE_WIDTH.toPx() }
+    val deleteWidthPx = with(density) { SIDEBAR_SWIPE_DELETE_WIDTH.toPx() }
+    val (archiveRevealPx, fullRevealPx) =
+        computeSidebarSwipeRevealBounds(
+            showArchive = swipePolicy.showArchive,
+            showDelete = swipePolicy.showDelete,
+            archiveWidthPx = archiveWidthPx,
+            deleteWidthPx = deleteWidthPx,
+        )
+    val edgeExclusionPx = with(density) { SIDEBAR_SWIPE_EDGE_EXCLUSION_DP_VALUE.dp.toPx() }
+    val swipeOffset = remember(row.key) { Animatable(0f) }
+    var activeDragOffsetPx by remember(row.key) { mutableFloatStateOf(0f) }
+    var isDraggingSwipe by remember(row.key) { mutableStateOf(false) }
+    val displayedOffsetPx = if (isDraggingSwipe) activeDragOffsetPx else swipeOffset.value
+    var rowWindowLeftPx by remember(row.key) { mutableFloatStateOf(0f) }
+    val latestOnRevealChanged by rememberUpdatedState(onRevealChanged)
+
+    fun animateSwipeTo(target: Float) {
+        scope.launch {
+            if (reducedMotion) {
+                swipeOffset.snapTo(target)
+            } else {
+                swipeOffset.animateTo(target, tween(160))
+            }
+        }
+    }
+
+    LaunchedEffect(revealed, multiSelectMode, swipePolicy.canSwipe, fullRevealPx) {
+        if ((!revealed || multiSelectMode || !swipePolicy.canSwipe || fullRevealPx <= 0f) && !isDraggingSwipe && swipeOffset.value > 0f) {
+            if (reducedMotion) {
+                swipeOffset.snapTo(0f)
+            } else {
+                swipeOffset.animateTo(0f, tween(150))
+            }
+        }
+    }
+
+    fun performArchiveAction() {
+        val targetItem = effectiveItem ?: return
+        animateSwipeTo(0f)
+        latestOnRevealChanged(false)
+        if (!isGroupRow && mutations.onCloudArchive != null) {
+            mutations.onCloudArchive.invoke(targetItem, !isArchived)
+        } else {
+            organization?.change(targetItem, if (isArchived) null else SessionShelf.Archived)
+        }
+    }
+
+    fun performPinAction() {
+        val targetItem = effectiveItem ?: return
+        if (!isGroupRow && mutations.onCloudPin != null) {
+            mutations.onCloudPin.invoke(targetItem, !isPinned)
+        } else {
+            organization?.change(targetItem, if (isPinned) null else SessionShelf.Pinned)
+        }
+    }
+
+    val accessibilityActions =
+        if (!multiSelectMode && effectiveItem != null) {
+            buildList {
+                if (swipePolicy.showArchive) {
+                    add(
+                        CustomAccessibilityAction(if (isArchived) "取消归档" else "归档会话") {
+                            performArchiveAction()
+                            true
+                        },
+                    )
+                }
+                if (swipePolicy.showDelete) {
+                    add(
+                        CustomAccessibilityAction("删除会话") {
+                            mutationError = null
+                            deleteDialogOpen = true
+                            true
+                        },
+                    )
+                }
+                if (swipePolicy.canPin) {
+                    add(
+                        CustomAccessibilityAction(if (isPinned) "取消置顶" else "置顶") {
+                            performPinAction()
+                            true
+                        },
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+    val rowShape = RoundedCornerShape(16.dp)
+    val foregroundBg =
+        when {
+            multiSelectMode && selectedForDelete -> scheme.primaryContainer
+            !multiSelectMode && selected -> scheme.primaryContainer
+            displayedOffsetPx > 0.5f -> scheme.surfaceContainerLow
+            else -> Color.Transparent
+        }
+    val contentColor =
+        when {
+            (multiSelectMode && selectedForDelete) || (!multiSelectMode && selected) -> scheme.onPrimaryContainer
+            multiSelectMode && multiDeleteEligibility?.selectable == false -> scheme.onSurfaceVariant.copy(alpha = 0.52f)
+            else -> scheme.onSurface
+        }
+
+    val swipeGestureModifier =
+        if (!multiSelectMode && swipePolicy.canSwipe && fullRevealPx > 0f) {
+            Modifier
+                .onGloballyPositioned { coords ->
+                    rowWindowLeftPx = coords.positionInWindow().x
+                }.pointerInput(
+                    row.key,
+                    swipePolicy.showArchive,
+                    swipePolicy.showDelete,
+                    archiveRevealPx,
+                    fullRevealPx,
+                    edgeExclusionPx,
+                    reducedMotion,
+                ) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    while (currentCoroutineContext().isActive) {
+                        var completedDrag: Pair<Float, Float>? = null
+                        try {
+                            awaitPointerEventScope {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val startWindowX = rowWindowLeftPx + down.position.x
+                                // Ignore leftmost 20dp curved screen edge so ColorOS edge-back never conflicts.
+                                if (!isSidebarSwipeStartAllowed(startWindowX, edgeExclusionPx)) {
+                                    return@awaitPointerEventScope
+                                }
+                                val velocityTracker = VelocityTracker()
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var horizontalLocked = false
+                                var dragOffset = swipeOffset.value
+                                val pointerId = down.id
+                                while (true) {
+                                    val pass = if (horizontalLocked) PointerEventPass.Initial else PointerEventPass.Main
+                                    val event = awaitPointerEvent(pass)
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (!change.pressed) {
+                                        if (horizontalLocked) change.consume()
+                                        break
+                                    }
+                                    val delta = change.positionChange()
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+                                    if (!horizontalLocked) {
+                                        if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                            // Vertical scroll wins.
+                                            return@awaitPointerEventScope
+                                        }
+                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
+                                            // Only claim left->right drag OR closing an already revealed row; never steal drawer-close swipe.
+                                            if (totalDx > 0f || dragOffset > 0f) {
+                                                horizontalLocked = true
+                                                activeDragOffsetPx = dragOffset
+                                                isDraggingSwipe = true
+                                            } else {
+                                                return@awaitPointerEventScope
+                                            }
+                                        }
+                                    }
+                                    if (horizontalLocked) {
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        dragOffset = (dragOffset + delta.x).coerceIn(0f, fullRevealPx)
+                                        activeDragOffsetPx = dragOffset
+                                    }
+                                }
+                                if (horizontalLocked) {
+                                    completedDrag = dragOffset to velocityTracker.calculateVelocity().x
+                                }
+                            }
+                            val finished = completedDrag
+                            if (finished != null) {
+                                val (finalOffset, vx) = finished
+                                swipeOffset.snapTo(finalOffset)
+                                isDraggingSwipe = false
+                                val stage =
+                                    resolveSidebarSwipeStage(
+                                        offsetPx = finalOffset,
+                                        velocityPxPerSec = vx,
+                                        archiveRevealPx = archiveRevealPx,
+                                        fullRevealPx = fullRevealPx,
+                                        showDelete = swipePolicy.showDelete,
+                                    )
+                                val targetPx =
+                                    when (stage) {
+                                        SidebarSwipeStage.CLOSED -> 0f
+                                        SidebarSwipeStage.ARCHIVE_ONLY -> archiveRevealPx
+                                        SidebarSwipeStage.FULL_REVEAL -> fullRevealPx
+                                    }
+                                latestOnRevealChanged(stage != SidebarSwipeStage.CLOSED)
+                                animateSwipeTo(targetPx)
+                            } else if (isDraggingSwipe) {
+                                isDraggingSwipe = false
+                            }
+                        } finally {
+                            if (isDraggingSwipe) {
+                                isDraggingSwipe = false
+                            }
+                        }
+                    }
+                }
+        } else {
+            Modifier
+        }
+
+    Box(
+        modifier =
+            modifier
+                .padding(start = (row.forkDepth.coerceIn(0, 3) * 10).dp)
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(rowShape)
+                .then(swipeGestureModifier),
+    ) {
+        // Underlying left-side swipe action rail (Archive tonal + optional Delete danger)
+        if (!multiSelectMode && swipePolicy.canSwipe && displayedOffsetPx > 0.5f) {
+            Row(
+                modifier =
+                    Modifier
+                        .matchParentSize()
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start),
+            ) {
+                if (swipePolicy.showArchive) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .width(SIDEBAR_SWIPE_ARCHIVE_WIDTH - 4.dp)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(scheme.surfaceContainerHigh, RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button) { performArchiveAction() }
+                                .semantics { contentDescription = swipePolicy.archiveLabel },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            AppIcon(
+                                name = AppIconName.Archive,
+                                size = 16.dp,
+                                tint = scheme.onSurface,
+                            )
+                            Text(
+                                text = if (isArchived) "还原" else "归档",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (swipePolicy.showDelete) {
+                    val dangerFg = ensureMinimumContrast(semantic.danger, semantic.dangerContainer, 4.5)
+                    Box(
+                        modifier =
+                            Modifier
+                                .width(SIDEBAR_SWIPE_DELETE_WIDTH - 4.dp)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(semantic.dangerContainer, RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button) {
+                                    animateSwipeTo(0f)
+                                    latestOnRevealChanged(false)
+                                    mutationError = null
+                                    deleteDialogOpen = true
+                                }.semantics { contentDescription = "删除会话" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            AppIcon(
+                                name = AppIconName.Trash,
+                                size = 16.dp,
+                                tint = dangerFg,
+                            )
+                            Text(
+                                text = "删除",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = dangerFg,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .graphicsLayer { translationX = displayedOffsetPx }
+                    .clip(rowShape)
+                    .background(foregroundBg, rowShape)
+                    .semantics(mergeDescendants = true) {
+                        role = if (multiSelectMode) Role.Checkbox else Role.Tab
+                        this.selected = if (multiSelectMode) selectedForDelete else selected
+                        if (row.isFork) stateDescription = "分支会话"
+                        if (accessibilityActions.isNotEmpty()) {
+                            customActions = accessibilityActions
+                        }
+                    }.combinedClickable(
+                        onClick = {
+                            when {
+                                multiSelectMode -> onToggleSelectForDelete()
+                                displayedOffsetPx > 1f -> {
+                                    animateSwipeTo(0f)
+                                    latestOnRevealChanged(false)
+                                }
+                                else -> effectiveItem?.onSelect?.invoke()
+                            }
+                        },
+                        onLongClick =
+                            if (!multiSelectMode && swipePolicy.canPin) {
+                                {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    performPinAction()
+                                }
+                            } else {
+                                null
+                            },
+                        onLongClickLabel = if (!multiSelectMode && swipePolicy.canPin) (if (isPinned) "取消置顶" else "置顶") else null,
+                    ).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (multiSelectMode) {
+                val canPick = multiDeleteEligibility?.selectable == true
+                Box(
+                    modifier =
+                        Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    selectedForDelete -> scheme.primary
+                                    !canPick -> scheme.surfaceContainerHigh
+                                    else -> Color.Transparent
+                                },
+                                CircleShape,
+                            ).border(
+                                width = 1.5.dp,
+                                color =
+                                    when {
+                                        selectedForDelete -> scheme.primary
+                                        canPick -> scheme.outline
+                                        else -> scheme.outlineVariant
+                                    },
+                                shape = CircleShape,
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selectedForDelete) {
+                        AppIcon(name = AppIconName.Check, size = 14.dp, tint = scheme.onPrimary)
+                    }
+                }
+            } else {
+                when {
+                    isGroupRow -> {
+                        AppIcon(
+                            name = AppIconName.Group,
+                            size = 20.dp,
+                            tint = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                        )
+                    }
+                    isPinned -> {
+                        AppIcon(
+                            name = AppIconName.Pin,
+                            size = 20.dp,
+                            tint = if (selected) scheme.onPrimaryContainer else LocalActionAccent.current,
+                        )
+                    }
+                    else -> {
+                        BotAvatar(
+                            botKey = effectiveItem?.resolvedProfileName(),
+                            size = 22.dp,
+                            working = displayStatus == RUNNING_LABEL,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Crossfade(
+                    targetState = row.title,
+                    label = "会话标题",
+                ) { title ->
+                    Text(
+                        text = title,
+                        modifier =
+                            if (title == row.title) {
+                                Modifier
+                            } else {
+                                Modifier.clearAndSetSemantics {}
+                            },
+                        color = contentColor,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = if (selected && !multiSelectMode) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (botDisplay != null || externalLabel != null || showLocalOnlyPill || showArchivedTag) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        val subLabel =
+                            listOfNotNull(botDisplay, externalLabel).joinToString(" · ")
+                        if (subLabel.isNotEmpty()) {
+                            Text(
+                                text = subLabel,
+                                color = scheme.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (showLocalOnlyPill) {
+                            HermesTonalBadge(text = "仅本机", tone = HermesBadgeTone.Neutral, tabular = false)
+                        }
+                        if (showArchivedTag) {
+                            HermesTonalBadge(text = "已归档", tone = HermesBadgeTone.Neutral, tabular = false)
+                        }
+                    }
+                }
+                if (annotatedSnippet != null) {
+                    Text(
+                        text = annotatedSnippet,
+                        color = scheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (!snippet.isNullOrBlank()) {
+                    Text(
+                        text = snippet,
+                        color = scheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (displayStatus != null) {
+                SidebarSessionStatusLabel(
+                    status = displayStatus,
+                    isPendingApproval = isPendingApproval,
+                    waitingForInput = waitingForInput,
+                    selected = selected && !multiSelectMode,
+                    palette = palette,
+                )
+            }
+        }
+    }
+
+    if (deleteDialogOpen && effectiveItem != null && swipePolicy.showDelete && mutations.onDelete != null) {
+        val assess = remember(effectiveItem, localShelf) { assessSessionDelete(effectiveItem, localShelf) }
+        AlertDialog(
+            onDismissRequest = { if (!mutationBusy) deleteDialogOpen = false },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text(
+                    text = "删除这条会话？",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = assess.warningText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    if (!mutationError.isNullOrBlank()) {
+                        SettingsNoticeCard(text = mutationError.orEmpty(), tone = HermesBadgeTone.Danger)
+                    }
+                }
+            },
+            confirmButton = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "取消",
+                        onClick = { deleteDialogOpen = false },
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !mutationBusy,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HermesButton(
+                        text = if (mutationBusy) "删除中…" else "确认删除",
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            mutationBusy = true
+                            mutationError = null
+                            scope.launch {
+                                val res = mutations.onDelete.invoke(effectiveItem)
+                                mutationBusy = false
+                                res
+                                    .onSuccess { deleteDialogOpen = false }
+                                    .onFailure { err ->
+                                        mutationError = err.message?.takeIf(String::isNotBlank) ?: "删除失败"
+                                    }
+                            }
+                        },
+                        style = HermesButtonStyle.Danger,
+                        enabled = !mutationBusy,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SidebarSessionStatusLabel(
+    status: String,
+    isPendingApproval: Boolean,
+    waitingForInput: Boolean,
+    selected: Boolean,
+    palette: Palette,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val reducedMotion = rememberReducedMotion()
+    val isRunning = status == RUNNING_LABEL
+    val pulseAlpha =
+        if (isRunning && !reducedMotion) {
+            val transition = rememberInfiniteTransition(label = "runningDotPulse")
+            val animated by transition.animateFloat(
+                initialValue = 0.4f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(animation = tween(750), repeatMode = RepeatMode.Reverse),
+                label = "runningDotAlpha",
+            )
+            animated
+        } else {
+            1f
+        }
+    val textColor =
+        when {
+            isPendingApproval -> semantic.warning
+            waitingForInput -> palette.waitingInput
+            isRunning -> LocalActionAccent.current
+            selected -> scheme.onPrimaryContainer
+            else -> scheme.onSurfaceVariant
+        }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (isRunning) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(6.dp)
+                        .graphicsLayer { alpha = pulseAlpha }
+                        .clip(CircleShape)
+                        .background(LocalActionAccent.current, CircleShape)
+                        .clearAndSetSemantics {},
+            )
+        }
+        Text(
+            text = status,
+            color = textColor,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = if (isPendingApproval || isRunning) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}

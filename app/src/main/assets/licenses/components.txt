@@ -1,0 +1,50 @@
+Hermes Android
+个人自用 · AI 辅助创作 · 非官方 Android 客户端
+https://github.com/505406227/hermes-android/blob/v1.0.1/THIRD_PARTY_NOTICES.md
+
+以下声明只适用于相应第三方组件。Hermes Agent 由 Nous Research 开发。
+本客户端独立维护，与 Nous Research 及 Hermes Agent 团队没有隶属关系，未获官方背书。
+https://nousresearch.com/
+https://github.com/NousResearch/hermes-agent
+
+界面图形
+
+Google Material Design Icons（Apache License 2.0）
+add、arrow_upward、chevron_right、settings 的图形路径适配为 Android 矢量资源。
+https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src
+
+Tabler Icons（MIT License）
+steering-wheel 转为 Android 矢量资源。
+https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9231c/icons/outline/steering-wheel.svg
+
+运行组件
+
+以下组件适用 Apache License 2.0，许可全文见 apache-2.0。
+AndroidX 与 Jetpack Compose · Android Open Source Project
+https://developer.android.com/jetpack/androidx
+Kotlin 及其协程、序列化、atomicfu 和注解组件 · JetBrains 与各项目贡献者
+https://github.com/JetBrains/kotlin
+OkHttp 5.5.1 / Okio 3.18.1 · Square 与各项目贡献者
+https://github.com/lysine-dev/okhttp/tree/parent-5.5.1
+https://github.com/lysine-dev/okio/tree/parent-3.18.1
+AndroidSVG 1.4 · Paul LeBeau
+https://github.com/BigBadaboom/androidsvg/tree/Release_1.4
+Reorderable 3.1.0 · Calvin-LL 与项目贡献者
+https://github.com/Calvin-LL/Reorderable/tree/v3.1.0
+Guava ListenableFuture 与 JSpecify
+https://github.com/google/guava
+https://github.com/jspecify/jspecify
+
+CommonMark Java 0.33.0 及其扩展（BSD-2-Clause）
+保留所用 JAR 与上游源码中的两份声明，见 commonmark 和 commonmark-source。
+https://github.com/commonmark/commonmark-java/tree/commonmark-parent-0.33.0
+
+Public Suffix List（MPL 2.0）
+OkHttp 所含的域名后缀表按原样随包提供。许可全文见 public-suffix-list-mpl-2.0。
+https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat
+
+Note that public_suffix_list.dat is compiled from The Public Suffix List:
+https://publicsuffix.org/list/public_suffix_list.dat
+
+It is subject to the terms of the Mozilla Public License, v. 2.0:
+https://mozilla.org/MPL/2.0/

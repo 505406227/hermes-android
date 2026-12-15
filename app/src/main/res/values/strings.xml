@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name" translatable="false">Hermes Android</string>
+    <string name="navigate_back">返回</string>
+</resources>

@@ -1,0 +1,1030 @@
+package app.hermes.android
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+private data class ScheduledWriteCheck(
+    val accepted: ScheduledTask,
+    val expectedEnabled: Boolean?,
+    val run: Boolean,
+    val success: String,
+    val ownerProfile: String? = null,
+) {
+    fun feedback(current: ScheduledTask?): String =
+        when {
+            current == null -> "已重新读取任务列表，服务器暂未列出此任务。"
+            expectedEnabled != null && current.scheduleEnabled != expectedEnabled -> "重新核对后，服务器显示「${current.stateLabel}」"
+            !run &&
+                expectedEnabled == null &&
+                (
+                    accepted.name != current.name ||
+                        accepted.prompt != current.prompt ||
+                        accepted.schedule.kind != current.schedule.kind ||
+                        accepted.schedule.value != current.schedule.value ||
+                        accepted.timezone != current.timezone ||
+                        accepted.deliver != current.deliver
+                ) ->
+                "任务内容已发生变化，已显示服务器上的最新内容。"
+            else -> success
+        }
+}
+
+internal fun findConfirmedCronTaskForWriteCheck(
+    taskId: String,
+    ownerProfile: String?,
+    allBotsOverview: Boolean,
+    jobs: List<ScheduledTask>,
+    multiBotJobs: List<MultiBotCronJobItem>,
+): ScheduledTask? {
+    val cleanOwner = ownerProfile?.trim()?.takeIf(String::isNotEmpty)
+    if (allBotsOverview) {
+        val exactMulti =
+            multiBotJobs
+                .firstOrNull { item ->
+                    item.task.id == taskId && (cleanOwner == null || item.ownerProfile == cleanOwner)
+                }?.task
+        if (exactMulti != null) return exactMulti
+    }
+    return jobs.firstOrNull { it.id == taskId && (cleanOwner == null || it.profile == cleanOwner) }
+        ?: multiBotJobs
+            .firstOrNull { item ->
+                item.task.id == taskId && (cleanOwner == null || item.ownerProfile == cleanOwner)
+            }?.task
+}
+
+internal fun canCancelScheduledRun(
+    job: ScheduledTask,
+    allowItemWrites: Boolean,
+    supportsCancelRun: Boolean,
+    hasCancelHandler: Boolean,
+): Boolean = allowItemWrites && supportsCancelRun && hasCancelHandler && job.isRunning
+
+internal fun mergeScheduledTaskDetail(
+    existing: ScheduledTask?,
+    incoming: ScheduledTask,
+): ScheduledTask =
+    if (incoming.liveRunning == null && existing?.liveRunning != null) {
+        incoming.copy(liveRunning = existing.liveRunning)
+    } else {
+        incoming
+    }
+
+internal fun shouldShowMultiBotCronToggle(authorizedBotCount: Int): Boolean = authorizedBotCount >= 2
+
+internal fun resolveOwnerClientForCronTask(
+    ownerProfile: String?,
+    defaultClient: ScheduledTaskClient,
+    clientForProfile: ((String) -> ScheduledTaskClient)?,
+): ScheduledTaskClient? {
+    val cleanOwner = ownerProfile?.trim()?.takeIf(String::isNotEmpty) ?: return defaultClient
+    if (cleanOwner == defaultClient.profile) return defaultClient
+    return clientForProfile?.invoke(cleanOwner)?.takeIf { it.profile == cleanOwner }
+}
+
+internal fun sortMultiBotCronJobs(items: List<MultiBotCronJobItem>): List<MultiBotCronJobItem> =
+    items.sortedWith(
+        compareByDescending<MultiBotCronJobItem> { it.task.isRunning }
+            .thenByDescending { it.task.scheduleEnabled }
+            .thenBy { it.ownerLabel.lowercase() }
+            .thenBy { it.task.name.lowercase() },
+    )
+
+internal data class CronCancelFeedback(
+    val message: String,
+    val markUnsupported: Boolean = false,
+    val markUncertain: Boolean = false,
+    val shouldRefresh: Boolean = false,
+)
+
+internal fun cronCancelFeedback(outcome: CronCancelOutcome): CronCancelFeedback =
+    when (outcome) {
+        CronCancelOutcome.Cancelled ->
+            CronCancelFeedback(
+                message = "已请求取消本次运行，正在核对最新状态…",
+                shouldRefresh = true,
+            )
+        CronCancelOutcome.NotRunning ->
+            CronCancelFeedback(
+                message = "该次运行已结束或未在运行",
+                shouldRefresh = true,
+            )
+        CronCancelOutcome.Unsupported ->
+            CronCancelFeedback(
+                message = "当前服务端暂不支持取消运行",
+                markUnsupported = true,
+            )
+        is CronCancelOutcome.Uncertain ->
+            CronCancelFeedback(
+                message = outcome.reason.ifBlank { "未能确认是否取消，请刷新核对" },
+                markUncertain = true,
+                shouldRefresh = true,
+            )
+        is CronCancelOutcome.Rejected ->
+            CronCancelFeedback(
+                message = outcome.reason.ifBlank { "无法取消本次运行" },
+            )
+    }
+
+private class ScheduledEditorOptions {
+    var targets by mutableStateOf<List<CronDeliveryTargetOption>>(emptyList())
+    var blueprints by mutableStateOf<List<SafeCronBlueprintPrefill>>(emptyList())
+}
+
+/** Only the mounted editor needs these suggestions. Changing owner cancels both reads. */
+@Composable
+private fun rememberScheduledEditorOptions(
+    client: ScheduledTaskClient?,
+    creating: Boolean,
+    onLoadCatalog: (String) -> Unit,
+    onUnauthorized: () -> Unit,
+): ScheduledEditorOptions {
+    val choices = remember(client, creating) { ScheduledEditorOptions() }
+    LaunchedEffect(choices) {
+        if (client == null) return@LaunchedEffect
+        onLoadCatalog(client.profile)
+
+        suspend fun read(block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiException) {
+                if (error.httpCode == 401) onUnauthorized()
+            } catch (_: Exception) {
+                // A missing or malformed suggestion must not block a local-only job.
+            }
+        }
+        launch { read { choices.targets = client.deliveryTargets() } }
+        if (creating) launch { read { choices.blueprints = client.safeBlueprintPrefills() } }
+    }
+    return choices
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun ScheduledTasksScreen(
+    client: ScheduledTaskClient,
+    onBack: () -> Unit,
+    onUnauthorized: () -> Unit,
+    modifier: Modifier = Modifier,
+    cache: WorkspaceReadCache? = null,
+    drafts: ScheduledDraftStore? = null,
+    initialPrompt: String? = null,
+    executionBot: String? = null,
+    allowItemWrites: Boolean = false,
+    onInquiry: (ScheduledInquiry) -> Boolean = { false },
+    cacheForProfile: ((String) -> WorkspaceReadCache)? = null,
+    onDeleteTask: ((ScheduledTask) -> Unit)? = null,
+    deletedTaskIds: Set<String> = emptySet(),
+    avatars: Map<String, Bitmap> = emptyMap(),
+    supportsCancelRun: Boolean = false,
+    onCancelRun: (suspend (ScheduledTask) -> CronCancelOutcome)? = null,
+    authorizedBots: List<Pair<String, String>> = emptyList(),
+    multiBotJobs: List<MultiBotCronJobItem> = emptyList(),
+    onLoadMultiBotJobs: (suspend () -> Result<MultiBotCronOverviewResult>)? = null,
+    clientForProfile: ((String) -> ScheduledTaskClient)? = null,
+    hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
+    onLoadCatalog: (String) -> Unit = {},
+    catalogForProfile: (String) -> ModelCatalogSnapshot? = { null },
+    isSplitSecondary: Boolean = false,
+    initialTaskId: String? = null,
+    inWorkbench: Boolean = false,
+    refreshVersion: Int = 0,
+) {
+    val scope = rememberCoroutineScope()
+    val owner = LocalActivity.current as? LifecycleOwner
+    val reducedMotion = rememberReducedMotion()
+    var selected by rememberSaveable(initialTaskId, client.profile) { mutableStateOf(initialTaskId) }
+    var selectedOwnerProfile by rememberSaveable(initialTaskId, client.profile) {
+        mutableStateOf(client.profile.takeIf { initialTaskId != null })
+    }
+    var managing by rememberSaveable(client.profile) { mutableStateOf(false) }
+    val savedPanels = rememberSaveableStateHolder()
+    val owners =
+        if (clientForProfile == null && authorizedBots.isEmpty()) {
+            setOf(client.profile)
+        } else {
+            authorizedBots.mapTo(mutableSetOf()) { it.first }
+        }
+    var allBotsOverview by rememberSaveable(client.profile) { mutableStateOf(false) }
+    var editorPrompt by rememberSaveable(client.profile, initialPrompt) { mutableStateOf(initialPrompt) }
+    val store = remember(drafts) { drafts ?: ScheduledDraftStore() }
+    var draftRevision by remember(client) { mutableIntStateOf(0) }
+    val slot =
+        remember(store, client.profile, allBotsOverview, editorPrompt, draftRevision) {
+            store.open(client.profile, allBotsOverview, editorPrompt)
+        }
+    var editing by rememberSaveable(client.profile, initialPrompt) {
+        mutableStateOf(initialPrompt != null && !slot.submitted)
+    }
+    var createTargetProfile by remember(slot, editing) { mutableStateOf(slot.draft?.target) }
+    var partialReceipt by remember(client, allBotsOverview) { mutableStateOf<Pair<String, String>?>(null) }
+    val lostDraftOwner = slot.draft?.target?.let { it !in owners } == true
+    LaunchedEffect(slot) {
+        if (slot.submitted && selected == null) editing = false
+    }
+    val saved = remember(client, cache) { cache?.cachedJobs() }
+    var jobs by remember(client, cache) { mutableStateOf(saved.orEmpty()) }
+    var fetchedMultiBotJobs by remember(client, authorizedBots) { mutableStateOf(multiBotJobs) }
+    var failedProfiles by remember(client, authorizedBots) { mutableStateOf(emptySet<String>()) }
+    var loaded by remember(client, cache) { mutableStateOf(saved != null) }
+    var detail by remember(client, cache, selected, selectedOwnerProfile) {
+        mutableStateOf(
+            if (selected != null && (selectedOwnerProfile == null || selectedOwnerProfile == client.profile)) {
+                cache?.cachedJob(selected!!)
+            } else {
+                null
+            },
+        )
+    }
+    var verified by remember(client, selected, selectedOwnerProfile, allBotsOverview, authorizedBots) { mutableStateOf(false) }
+    var reading by remember { mutableStateOf(false) }
+    var writing by remember { mutableStateOf(false) }
+    var uncertain by rememberSaveable { mutableStateOf(false) }
+    var missing by remember { mutableStateOf(false) }
+    var revision by remember { mutableIntStateOf(0) }
+    var recheckList by remember { mutableStateOf(false) }
+    var writeCheck by remember(client, cache) { mutableStateOf<ScheduledWriteCheck?>(null) }
+    var notice by rememberSaveable { mutableStateOf("") }
+    var readError by remember(client, cache, selected, allBotsOverview) { mutableStateOf("") }
+    val waitingForRun = remember { mutableStateMapOf<String, String>() }
+    var cancelUnsupported by remember(client, selectedOwnerProfile) { mutableStateOf(false) }
+
+    val scopedClient =
+        remember(selectedOwnerProfile, client, authorizedBots) {
+            resolveOwnerClientForCronTask(selectedOwnerProfile, client, clientForProfile)
+        }
+    val ownerAvailable = scopedClient != null && scopedClient.profile in owners
+    val activeClient = scopedClient ?: client
+    val activeCache = if (activeClient.profile == client.profile) cache else cacheForProfile?.invoke(activeClient.profile)
+    // #153 double-lock: BOTH UI gate AND owner-bound client gate must be true.
+    val itemWritesAllowed = ownerAvailable && allowItemWrites && activeClient.allowItemWrites
+    val effectiveBotCount =
+        maxOf(
+            authorizedBots.size,
+            multiBotJobs.map { it.ownerProfile }.distinct().size,
+        )
+    val showMultiBotToggle =
+        shouldShowMultiBotCronToggle(
+            authorizedBotCount = effectiveBotCount,
+        )
+    LaunchedEffect(multiBotJobs) {
+        if (multiBotJobs.isNotEmpty()) fetchedMultiBotJobs = multiBotJobs
+    }
+    LaunchedEffect(showMultiBotToggle, ownerAvailable, authorizedBots, editing, slot) {
+        if (!showMultiBotToggle && !editing && !slot.submitted) allBotsOverview = false
+        if (!ownerAvailable && selected != null) {
+            editing = false
+            selected = null
+            selectedOwnerProfile = null
+            notice = "目标 Bot 已不可用，请重新选择。"
+        }
+    }
+    LaunchedEffect(itemWritesAllowed, selected) {
+        if (!itemWritesAllowed && selected != null) editing = false
+    }
+
+    val sortedMultiBot = remember(fetchedMultiBotJobs) { sortMultiBotCronJobs(fetchedMultiBotJobs) }
+    val botLabels = remember(authorizedBots) { authorizedBots.toMap() }
+    val listRow =
+        if (selectedOwnerProfile != null && selectedOwnerProfile != client.profile) {
+            sortedMultiBot.firstOrNull { it.task.id == selected && it.ownerProfile == selectedOwnerProfile }?.task
+        } else {
+            jobs.firstOrNull { it.id == selected }
+        }
+    val active =
+        if (!ownerAvailable || missing) {
+            null
+        } else {
+            detail?.let { mergeScheduledTaskDetail(listRow, it) } ?: listRow
+        }
+
+    fun merge(
+        row: ScheduledTask,
+        targetOwner: String? = null,
+    ) {
+        val ownerProf = targetOwner ?: selectedOwnerProfile ?: activeClient.profile
+        val existing =
+            fetchedMultiBotJobs.firstOrNull { it.task.id == row.id && it.ownerProfile == ownerProf }?.task
+                ?: jobs.takeIf { ownerProf == client.profile }?.firstOrNull { it.id == row.id }
+                ?: detail?.takeIf { it.id == row.id && it.profile == ownerProf }
+        val merged = mergeScheduledTaskDetail(existing, row)
+        if (merged.id == selected && merged.profile == selectedOwnerProfile) detail = merged
+        if (ownerProf == client.profile) {
+            jobs = if (jobs.any { it.id == merged.id }) jobs.map { if (it.id == merged.id) merged else it } else listOf(merged) + jobs
+        }
+        val ownerLabel = botLabels[ownerProf] ?: ownerProf
+        fetchedMultiBotJobs =
+            if (fetchedMultiBotJobs.any { it.task.id == merged.id && it.ownerProfile == ownerProf }) {
+                fetchedMultiBotJobs.map { item ->
+                    if (item.task.id == merged.id && item.ownerProfile == ownerProf) item.copy(task = merged) else item
+                }
+            } else if (allBotsOverview) {
+                listOf(MultiBotCronJobItem(ownerProf, ownerLabel, merged)) + fetchedMultiBotJobs
+            } else {
+                fetchedMultiBotJobs
+            }
+        if (waitingForRun[merged.id] != merged.last) waitingForRun.remove(merged.id)
+    }
+
+    fun back() {
+        if (writing) return
+        notice = ""
+        when {
+            initialPrompt != null && (!editing || selected == null) -> onBack()
+            editing -> editing = false
+            initialTaskId != null && selected == initialTaskId -> onBack()
+            selected != null -> {
+                selected = null
+                selectedOwnerProfile = null
+            }
+            managing -> managing = false
+            else -> onBack()
+        }
+    }
+    BackHandler(enabled = !isSplitSecondary || selected != null || editing || managing, onBack = ::back)
+
+    LaunchedEffect(deletedTaskIds) {
+        if (deletedTaskIds.isEmpty()) return@LaunchedEffect
+        jobs = jobs.filterNot { it.id in deletedTaskIds }
+        fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == client.profile && it.task.id in deletedTaskIds }
+        if (selectedOwnerProfile != null && selectedOwnerProfile != client.profile) return@LaunchedEffect
+        deletedTaskIds.forEach(waitingForRun::remove)
+        if (writeCheck?.accepted?.id?.let { it in deletedTaskIds } == true) writeCheck = null
+        val currentSelected = selected
+        if (currentSelected != null && currentSelected in deletedTaskIds) {
+            editing = false
+            selected = null
+            selectedOwnerProfile = null
+            detail = null
+            missing = false
+            notice = ""
+        }
+    }
+
+    LaunchedEffect(cache, selected, selectedOwnerProfile) {
+        if (cache == null || activeClient.profile != client.profile) return@LaunchedEffect
+        cache.accessRevision.collect {
+            if (cache.cannotReadJob(selected)) {
+                if (cache.cannotReadJob(null)) {
+                    jobs = emptyList()
+                    loaded = false
+                    fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == client.profile }
+                } else {
+                    jobs = jobs.filterNot { it.id == selected }
+                }
+                detail = null
+                verified = false
+                readError = "当前无法访问这些定时任务。"
+            }
+        }
+    }
+    LaunchedEffect(
+        activeClient,
+        activeCache,
+        selected,
+        ownerAvailable,
+        allBotsOverview,
+        authorizedBots,
+        revision,
+        owner,
+        refreshVersion,
+        slot,
+    ) {
+        if (!ownerAvailable) return@LaunchedEffect
+        missing = false
+        val id = selected
+
+        suspend fun check(force: Boolean) {
+            try {
+                if (id == null) {
+                    if (allBotsOverview && onLoadMultiBotJobs != null) {
+                        val res = onLoadMultiBotJobs()
+                        currentCoroutineContext().ensureActive()
+                        val report =
+                            res.getOrElse { error ->
+                                if (error is CancellationException || error is ApiException) throw error
+                                throw ApiException("读取全部 Bot 定时任务失败")
+                            }
+                        fetchedMultiBotJobs = report.items
+                        failedProfiles = report.failedProfiles.keys
+                        loaded = true
+                    } else {
+                        val fresh = client.jobs(cache, force)
+                        currentCoroutineContext().ensureActive()
+                        jobs = fresh
+                        loaded = true
+                    }
+                } else {
+                    if (recheckList) {
+                        val refreshed = activeClient.jobs(activeCache, true)
+                        if (activeClient.profile == client.profile) jobs = refreshed
+                        loaded = true
+                        recheckList = false
+                        if (refreshed.none { it.id == id }) {
+                            val triggered = writeCheck?.takeIf { it.accepted.id == id }?.run == true
+                            waitingForRun.remove(id)
+                            writeCheck = null
+                            uncertain = false
+                            missing = true
+                            verified = false
+                            detail = null
+                            notice = if (triggered) "已核对，此任务触发后已从列表移除。" else "已核对，当前 Bot 的列表中已没有此任务。"
+                            readError = ""
+                            return
+                        }
+                    }
+                    merge(activeClient.jobDetail(id, activeCache, force))
+                }
+                currentCoroutineContext().ensureActive()
+                verified = true
+                if (id == null && slot.submitted) {
+                    val target = slot.draft?.target
+                    val saved = slot.savedId
+                    if (target != null && saved != null && target in owners && target !in failedProfiles) {
+                        val found =
+                            if (allBotsOverview) {
+                                onLoadMultiBotJobs != null &&
+                                    fetchedMultiBotJobs.any { it.ownerProfile == target && it.task.id == saved }
+                            } else {
+                                target == client.profile && jobs.any { it.id == saved && it.profile == target }
+                            }
+                        if (found && slot.closeReview(target)) {
+                            partialReceipt = target to saved
+                            draftRevision++
+                        }
+                    }
+                }
+                readError = ""
+                writeCheck?.takeIf { id == null || it.accepted.id == id }?.let { receipt ->
+                    val confirmed =
+                        if (id == null) {
+                            findConfirmedCronTaskForWriteCheck(
+                                taskId = receipt.accepted.id,
+                                ownerProfile = receipt.ownerProfile,
+                                allBotsOverview = allBotsOverview,
+                                jobs = jobs,
+                                multiBotJobs = fetchedMultiBotJobs,
+                            )
+                        } else {
+                            detail
+                        }
+                    notice = receipt.feedback(confirmed)
+                    writeCheck = null
+                }
+                if (uncertain) {
+                    if (id == null) editing = false
+                    notice = "已刷新，请核对任务和最近执行时间"
+                    uncertain = false
+                }
+            } catch (error: ApiException) {
+                verified = false
+                if (error.httpCode == 401) onUnauthorized()
+                if (error.httpCode == 401 || error.httpCode == 403 && id == null) {
+                    fetchedMultiBotJobs = emptyList()
+                    jobs = emptyList()
+                    loaded = false
+                    detail = null
+                }
+                missing = id != null && error.httpCode in listOf(403, 404)
+                if (missing) {
+                    if (activeClient.profile == client.profile) jobs = jobs.filterNot { it.id == id }
+                    fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == activeClient.profile && it.task.id == id }
+                    detail = null
+                }
+                readError =
+                    when {
+                        id != null && error.httpCode == 404 -> "服务器上已找不到此任务"
+                        cache != null && id == null && !loaded && error.httpCode in listOf(0, 408, 429, 502, 503, 504) ->
+                            "本机尚无定时任务记录。连接后可刷新。"
+                        else -> error.message.orEmpty()
+                    }
+            }
+        }
+
+        suspend fun visibleReads() {
+            reading = true
+            try {
+                check(revision > 0 || refreshVersion > 0 || slot.submitted || editing)
+            } finally {
+                reading = false
+            }
+            if (cache == null) return
+            while (true) {
+                delay(if (id != null && waitingForRun.containsKey(id)) 4_000L else 30_000L)
+                if (!writing && !editing && !missing) check(true)
+            }
+        }
+        if (owner == null) visibleReads() else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { visibleReads() }
+    }
+
+    fun change(
+        success: String,
+        run: Boolean = false,
+        expectedEnabled: Boolean? = null,
+        targetOwnerProfile: String? = null,
+        action: suspend () -> ScheduledTask,
+    ) {
+        if (!verified || writing || reading || uncertain || missing || (selected != null && !itemWritesAllowed)) return
+        if (run && active != null && waitingForRun.containsKey(active.id)) return
+        val effectiveOwner = targetOwnerProfile?.trim()?.takeIf(String::isNotEmpty) ?: selectedOwnerProfile ?: activeClient.profile
+        val effectiveCache = if (effectiveOwner == client.profile) cache else cacheForProfile?.invoke(effectiveOwner)
+        val creation = slot.takeIf { targetOwnerProfile != null && selected == null }
+        if (creation != null && !creation.reserve(effectiveOwner)) {
+            notice = "草稿已变化或保存失败，请返回后核对。尚未发送请求。"
+            return
+        }
+        writing = true
+        notice = ""
+        scope.launch {
+            try {
+                val row = action()
+                currentCoroutineContext().ensureActive()
+                if (creation?.closeReview(effectiveOwner) == true) draftRevision++
+                effectiveCache?.expireJob(row.id)
+                recheckList = true
+                verified = false
+                if (targetOwnerProfile != null) {
+                    selectedOwnerProfile = effectiveOwner
+                }
+                merge(row, targetOwner = effectiveOwner)
+                if (run && row.last == active?.last && !row.terminal) waitingForRun[row.id] = row.last
+                selected = row.id
+                editing = false
+                writeCheck = ScheduledWriteCheck(row, expectedEnabled, run, success, ownerProfile = effectiveOwner)
+                notice = "正在核对服务器上的任务状态…"
+                revision++
+            } catch (error: ScheduledCreateRetryForbidden) {
+                currentCoroutineContext().ensureActive()
+                error.savedId?.let { creation?.partial(it) }
+                editing = false
+                verified = false
+                notice = error.message.orEmpty()
+                effectiveCache?.expireJob(null)
+                revision++
+            } catch (error: ApiException) {
+                currentCoroutineContext().ensureActive()
+                if (error.httpCode == 401) onUnauthorized()
+                effectiveCache?.handleJobError(error, selected)
+                if (error.httpCode in listOf(401, 403, 404)) {
+                    verified = false
+                    if (selected != null && effectiveOwner == client.profile) jobs = jobs.filterNot { it.id == selected }
+                    detail = null
+                }
+                val unresolved = error.maybeAccepted || error.httpCode == 409
+                if (creation != null) {
+                    if (unresolved || !creation.reject()) {
+                        editing = false
+                        verified = false
+                    }
+                }
+                uncertain = creation == null && error.maybeAccepted
+                if (unresolved || creation?.submitted == true) {
+                    effectiveCache?.expireJob(selected)
+                    recheckList = selected != null
+                    revision++
+                }
+                if ((uncertain || error.httpCode == 409) && run && active != null) waitingForRun[active.id] = active.last
+                missing = error.httpCode == 404 && selected != null
+                notice =
+                    when {
+                        missing -> "服务器上已找不到此任务"
+                        creation?.submitted == true -> ""
+                        else -> error.message.orEmpty()
+                    }
+            } finally {
+                writing = false
+            }
+        }
+    }
+
+    fun cancelActiveRun(job: ScheduledTask) {
+        if (!itemWritesAllowed || !supportsCancelRun || cancelUnsupported || !verified || writing || reading || uncertain || missing) return
+        writing = true
+        notice = ""
+        scope.launch {
+            try {
+                val outcome =
+                    if (activeClient.profile != client.profile) {
+                        activeClient.cancelRun(job.id)
+                    } else {
+                        val handler = onCancelRun ?: return@launch
+                        handler(job)
+                    }
+                val feedback = cronCancelFeedback(outcome)
+                if (feedback.markUnsupported) cancelUnsupported = true
+                if (feedback.markUncertain) uncertain = true
+                notice = feedback.message
+                if (feedback.shouldRefresh) {
+                    activeCache?.expireJob(job.id)
+                    recheckList = true
+                    verified = false
+                    revision++
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiException) {
+                if (error.httpCode == 401) onUnauthorized()
+                notice = error.message.orEmpty().ifBlank { "取消运行失败" }
+            } finally {
+                writing = false
+            }
+        }
+    }
+
+    fun deleteActiveJob(job: ScheduledTask) {
+        if (!itemWritesAllowed || !verified || writing || reading || uncertain || missing) return
+        writing = true
+        notice = ""
+        scope.launch {
+            try {
+                activeClient.deleteJob(job.id)
+                activeCache?.removeCachedJob(job.id)
+                activeCache?.expireJob(null)
+                jobs = jobs.filterNot { it.id == job.id }
+                fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.task.id == job.id && it.ownerProfile == activeClient.profile }
+                waitingForRun.remove(job.id)
+                if (writeCheck?.accepted?.id == job.id) writeCheck = null
+                selected = null
+                selectedOwnerProfile = null
+                detail = null
+                editing = false
+                missing = false
+                onDeleteTask?.invoke(job)
+                notice = "任务已删除"
+                revision++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiException) {
+                if (error.httpCode == 401) onUnauthorized()
+                activeCache?.handleJobError(error, job.id)
+                if (error.httpCode in listOf(401, 403, 404)) {
+                    verified = false
+                    jobs = jobs.filterNot { it.id == job.id }
+                    detail = null
+                }
+                uncertain = error.maybeAccepted
+                if (uncertain || error.httpCode == 404) {
+                    activeCache?.expireJob(job.id)
+                    recheckList = error.httpCode != 404
+                    revision++
+                }
+                missing = error.httpCode == 404
+                notice = if (missing) "服务器上已找不到此任务" else error.message.orEmpty()
+            } finally {
+                writing = false
+            }
+        }
+    }
+
+    val enabled = ownerAvailable && verified && !reading && !writing && !uncertain && !missing
+    val title =
+        when {
+            editing && selected == null -> "新建定时任务"
+            editing -> "编辑定时任务"
+            selected != null -> "任务详情"
+            else -> "定时任务"
+        }
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .readingWallpaper(WallArea.Workbench)
+            .imePadding(),
+    ) {
+        if (!isSplitSecondary && (!inWorkbench || selected != null || editing)) {
+            HermesPageTopBar(title, ::back, backEnabled = !writing) {
+                if (editing && selected == null && !slot.submitted) {
+                    DiscardScheduledDraft(enabled = !writing) {
+                        if (slot.discard()) {
+                            draftRevision++
+                            editing = false
+                            notice = ""
+                            if (initialPrompt != null) onBack()
+                        } else {
+                            notice = "草稿已变化或清除失败，请返回后重新打开。"
+                        }
+                    }
+                }
+                if (!editing || uncertain || !verified) {
+                    TextButton(onClick = { revision++ }, enabled = !reading && !writing) { Text("刷新") }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.Center) {
+            if ((reading && !loaded && active == null) || writing) {
+                if (reducedMotion) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+        }
+        val incomplete =
+            if (allBotsOverview && selected == null && failedProfiles.isNotEmpty()) {
+                "暂时无法读取 " + failedProfiles.joinToString("、") { botLabels[it] ?: it }
+            } else {
+                ""
+            }
+        val feedback = listOf(notice, readError, incomplete).filter(String::isNotBlank).joinToString("\n")
+        if (feedback.isNotBlank()) {
+            SettingsNoticeCard(
+                text = feedback,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                tone = if (readError.isNotBlank()) HermesBadgeTone.Danger else HermesBadgeTone.Secondary,
+            )
+        }
+        if (showMultiBotToggle && selected == null && !editing) {
+            HermesSegmentedControl(
+                options = listOf("当前 Bot", "全部 Bot 总览"),
+                selectedIndex = if (allBotsOverview) 1 else 0,
+                enabled = !reading && !writing,
+                onSelect = { idx ->
+                    val nextOverview = idx == 1
+                    if (allBotsOverview != nextOverview) {
+                        allBotsOverview = nextOverview
+                        revision++
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+        if (!editing && selected == null && !isSplitSecondary) {
+            val pendingOwner = slot.draft?.target
+            if (slot.submitted) {
+                val canReview =
+                    enabled &&
+                        pendingOwner != null &&
+                        pendingOwner in owners &&
+                        pendingOwner !in failedProfiles &&
+                        (if (allBotsOverview) onLoadMultiBotJobs != null else client.profile == pendingOwner)
+                ScheduledDraftReview(slot, canReview) {
+                    if (canReview && slot.closeReview(pendingOwner)) {
+                        draftRevision++
+                        notice = ""
+                    } else {
+                        notice = "未能清除本次记录，请刷新后核对。"
+                    }
+                }
+            } else {
+                partialReceipt?.let { (profile, jobId) ->
+                    if (enabled && profile in owners && profile !in failedProfiles) {
+                        TextButton(onClick = {
+                            selectedOwnerProfile = profile
+                            selected = jobId
+                            partialReceipt = null
+                        }) { Text("已保存，调度未注册 · 查看计划") }
+                    }
+                }
+            }
+        }
+        when {
+            editing && selected == null && (slot.invalid || lostDraftOwner || slot.submitted && !writing) -> {
+                val message =
+                    when {
+                        slot.invalid -> "无法恢复这份草稿，原记录已保留。"
+                        lostDraftOwner -> "草稿所属 Bot 暂不可用，已保留原稿。"
+                        else -> "提交结果待核实"
+                    }
+                SettingsNoticeCard(message, tone = HermesBadgeTone.Warning)
+            }
+            editing && selected == null -> {
+                val chosenCreateProfile =
+                    createTargetProfile ?: if (allBotsOverview) owners.singleOrNull() else client.profile
+                val showTargetBotPicker = initialPrompt == null && allBotsOverview
+                val target = scheduledCreateTarget(client.profile, chosenCreateProfile, owners, failedProfiles, allBotsOverview)
+                val createClient =
+                    remember(target, client, authorizedBots) {
+                        target?.let { resolveOwnerClientForCronTask(it, client, clientForProfile) }
+                    }
+                val canCreate = createClient != null
+                val options = rememberScheduledEditorOptions(createClient, true, onLoadCatalog, onUnauthorized)
+                if (!canCreate && chosenCreateProfile != null) {
+                    SettingsNoticeCard("目标 Bot 暂不可用，请确认权限或重新选择。", tone = HermesBadgeTone.Warning)
+                }
+                ScheduledTaskEditor(
+                    original = null,
+                    enabled = enabled && canCreate,
+                    initialPrompt = editorPrompt,
+                    executionBot = if (showTargetBotPicker) chosenCreateProfile.orEmpty() else (executionBot ?: client.profile),
+                    editable = !writing && !uncertain,
+                    avatars = avatars,
+                    deliveryTargets = options.targets,
+                    safeBlueprints = options.blueprints,
+                    hostedGroupTargets = if (createClient?.profile == client.profile) hostedGroupTargets else emptyList(),
+                    modelCatalog = createClient?.profile?.let(catalogForProfile),
+                    targetBotOptions = if (showTargetBotPicker) authorizedBots else emptyList(),
+                    selectedTargetBot = chosenCreateProfile,
+                    draftSlot = slot,
+                    onSelectTargetBot =
+                        if (showTargetBotPicker) {
+                            { picked -> if (picked in owners) createTargetProfile = picked }
+                        } else {
+                            null
+                        },
+                ) { payload ->
+                    if (payload.length() == 0) {
+                        editing = false
+                    } else if (enabled && createClient != null) {
+                        change("任务已创建", targetOwnerProfile = createClient.profile) {
+                            createClient.create(payload)
+                        }
+                    }
+                }
+            }
+            editing && selected != null && active != null && itemWritesAllowed -> {
+                val options = rememberScheduledEditorOptions(activeClient, false, onLoadCatalog, onUnauthorized)
+                ScheduledTaskEditor(
+                    original = active,
+                    enabled = enabled,
+                    executionBot = selectedOwnerProfile ?: executionBot ?: activeClient.profile,
+                    allowEdit = true,
+                    avatars = avatars,
+                    deliveryTargets = options.targets,
+                    hostedGroupTargets = if (activeClient.profile == client.profile) hostedGroupTargets else emptyList(),
+                    modelCatalog = catalogForProfile(activeClient.profile),
+                ) { payload ->
+                    if (payload.length() == 0) {
+                        editing = false
+                    } else {
+                        change("任务修改已保存") {
+                            activeClient.edit(active.id, payload)
+                        }
+                    }
+                }
+            }
+            selected == null -> {
+                val visibleRows =
+                    remember(allBotsOverview, jobs, sortedMultiBot) {
+                        buildScheduledTaskRowItems(
+                            allBotsOverview = allBotsOverview,
+                            singleBotJobs = jobs,
+                            multiBotJobs = sortedMultiBot,
+                        )
+                    }
+                val create: () -> Unit = {
+                    editorPrompt = null
+                    selectedOwnerProfile = null
+                    partialReceipt = null
+                    editing = true
+                    notice = ""
+                }
+                val open: (ScheduledTask, String?) -> Unit = { opened, ownerProfile ->
+                    selected = opened.id
+                    selectedOwnerProfile = ownerProfile ?: client.profile
+                    notice = ""
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val current = if (allBotsOverview) "全部 Bot" else botLabels[client.profile] ?: client.profile
+                    Text(current, modifier = Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = { managing = !managing }) { Text(if (managing) "回到时间线" else "全部计划") }
+                    if (!isSplitSecondary) {
+                        TextButton(onClick = create, enabled = !slot.submitted && loaded && enabled) { Text("＋ 新建") }
+                    }
+                }
+                if (!managing) {
+                    val sources =
+                        remember(client, cache, owners, allBotsOverview) {
+                            buildMap {
+                                for (profile in owners) {
+                                    if (!allBotsOverview && profile != client.profile) continue
+                                    val bot = resolveOwnerClientForCronTask(profile, client, clientForProfile) ?: continue
+                                    val storage = if (profile == client.profile) cache else cacheForProfile?.invoke(profile)
+                                    put(profile, TimelineSource(bot, storage))
+                                }
+                            }
+                        }
+                    savedPanels.SaveableStateProvider("timeline:$allBotsOverview") {
+                        ScheduledTimeline(
+                            rows = visibleRows,
+                            sources = sources,
+                            revision = revision + refreshVersion,
+                            loaded = loaded,
+                            onOpen = open,
+                            onInquiry = onInquiry,
+                            onUnauthorized = onUnauthorized,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    savedPanels.SaveableStateProvider("plans:$allBotsOverview") {
+                        ScheduledTaskList(
+                            rows = visibleRows.filter { (it.ownerProfile ?: client.profile) in owners },
+                            avatars = avatars,
+                            loaded = loaded,
+                            onOpen = open,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+            active != null -> {
+                val canCancel =
+                    canCancelScheduledRun(
+                        job = active,
+                        allowItemWrites = itemWritesAllowed,
+                        supportsCancelRun = supportsCancelRun && !cancelUnsupported,
+                        hasCancelHandler = onCancelRun != null || activeClient.profile != client.profile,
+                    )
+                val ownerProfile = selectedOwnerProfile ?: active.profile ?: activeClient.profile
+                val ownerLabel =
+                    botLabels[ownerProfile]
+                        ?: sortedMultiBot.firstOrNull { it.ownerProfile == ownerProfile }?.ownerLabel
+                        ?: ownerProfile
+                ScheduledTaskDetail(
+                    client = activeClient,
+                    avatars = avatars,
+                    job = active,
+                    enabled = enabled,
+                    waiting = waitingForRun.containsKey(active.id),
+                    onEdit = {
+                        if (itemWritesAllowed) {
+                            editing = true
+                            notice = ""
+                        }
+                    },
+                    onAction = { action ->
+                        if (itemWritesAllowed) {
+                            val label =
+                                when (action) {
+                                    TaskAction.PAUSE -> "任务已暂停"
+                                    TaskAction.RESUME -> "任务已启用"
+                                    TaskAction.TRIGGER -> "已请求立即执行"
+                                }
+                            val expectedEnabled =
+                                when (action) {
+                                    TaskAction.PAUSE -> false
+                                    TaskAction.RESUME -> true
+                                    TaskAction.TRIGGER -> null
+                                }
+                            change(
+                                success = label,
+                                run = action == TaskAction.TRIGGER,
+                                expectedEnabled = expectedEnabled,
+                            ) {
+                                activeClient.act(active.id, action)
+                            }
+                        }
+                    },
+                    onDelete = if (itemWritesAllowed) ::deleteActiveJob else null,
+                    canCancelRun = canCancel,
+                    onCancelRun = if (canCancel) ::cancelActiveRun else null,
+                    allowItemWrites = itemWritesAllowed,
+                    ownerBotProfile = ownerProfile,
+                    ownerBotLabel = ownerLabel,
+                    isSplitSecondary = isSplitSecondary,
+                    onBackToList = ::back,
+                )
+            }
+            isSplitSecondary && selected != null -> {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    HermesButton(
+                        text = "返回列表",
+                        onClick = ::back,
+                        style = HermesButtonStyle.Text,
+                        leadingIcon = AppIconName.Back,
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+}

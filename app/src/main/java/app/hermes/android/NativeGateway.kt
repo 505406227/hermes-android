@@ -1,0 +1,635 @@
+package app.hermes.android
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Authenticator
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.CookieJar
+import okhttp3.EventListener
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+internal const val GATEWAY_PROTOCOL = "hermes-gateway-v1"
+private const val TICKET_PROTOCOL_PREFIX = "hermes-gateway-ticket."
+internal const val WS_PROTOCOL_HEADER = "Sec-WebSocket-Protocol"
+private const val MAX_TICKET_BYTES = 4096L
+private val ticketFormat = Regex("[a-zA-Z0-9_-]+")
+
+// Only documented machine reasons cross the boundary; diagnostics can echo request data.
+
+private class GatewayFamily(
+    transport: OkHttpClient,
+    val accountIdentity: () -> String?,
+) {
+    // Preserve the host's TLS/DNS configuration, without inheriting HTTP credentials or header loggers.
+    val upgradeClient =
+        transport
+            .newBuilder()
+            .apply {
+                interceptors().clear()
+                networkInterceptors().clear()
+            }.authenticator(Authenticator.NONE)
+            .proxyAuthenticator(Authenticator.NONE)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .eventListener(EventListener.NONE)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+    var generation = 0L
+    var connectionGeneration = 0L
+    var directory: NativeProfileDirectory? = null
+    val discovery = Mutex()
+    lateinit var primary: NativeGateway
+    val routes = mutableMapOf<String, NativeGateway>()
+}
+
+/** Callers share sockets only inside the same authenticated profile. */
+internal class NativeGateway private constructor(
+    private val base: HttpUrl,
+    private val client: OkHttpClient,
+    private val openTimeoutMillis: Long,
+    private val rpcTimeoutMillis: Long,
+    private val family: GatewayFamily,
+    internal val routeProfile: String?,
+) {
+    constructor(
+        base: HttpUrl,
+        client: OkHttpClient,
+        openTimeoutMillis: Long = 15_000L,
+        rpcTimeoutMillis: Long = 45_000L,
+        socketTransport: OkHttpClient = client,
+        accountIdentity: () -> String?,
+    ) : this(base, client, openTimeoutMillis, rpcTimeoutMillis, GatewayFamily(socketTransport, accountIdentity), null)
+
+    init {
+        require(base.isHttps && base.encodedPath == "/" && base.query == null && base.fragment == null)
+        require(base.username.isEmpty() && base.password.isEmpty())
+        if (routeProfile == null) family.primary = this
+    }
+
+    private val ticketUrl = requireNotNull(base.resolve("/api/auth/ws-ticket"))
+    private val socketUrl = requireNotNull(base.resolve("/api/ws"))
+    private val poolLock = family
+    private val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pooled: SocketSlot? = null
+    private val liveAudio = mutableSetOf<NativeVoiceSocket>()
+    private var reverseRequests = NativeGatewayReverseRequests()
+    private var replayEpochs = NativeGatewayReplayEpochs()
+    private val mutableDirectoryChanges =
+        MutableSharedFlow<DirectoryHint>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val directoryChanges: SharedFlow<DirectoryHint> = mutableDirectoryChanges.asSharedFlow()
+    private val mutableGroupChanges =
+        MutableSharedFlow<GroupChangeHint>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val groupChanges: SharedFlow<GroupChangeHint> = mutableGroupChanges.asSharedFlow()
+    private val mutableBtwEvents =
+        MutableSharedFlow<BtwCompleteSignal>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val btwEvents: SharedFlow<BtwCompleteSignal> = mutableBtwEvents.asSharedFlow()
+    private val mutableBackgroundEvents =
+        MutableSharedFlow<BackgroundCompleteSignal>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val backgroundEvents: SharedFlow<BackgroundCompleteSignal> = mutableBackgroundEvents.asSharedFlow()
+    private val mutableMoaEvents =
+        MutableSharedFlow<MoaEventSignal>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val moaEvents: SharedFlow<MoaEventSignal> = mutableMoaEvents.asSharedFlow()
+    private val mutableReactionEvents =
+        MutableSharedFlow<MessageReactionSignal>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val reactionEvents: SharedFlow<MessageReactionSignal> = mutableReactionEvents.asSharedFlow()
+    internal val origin: HttpUrl get() = base
+    internal val currentConnectionGeneration: Long
+        get() = synchronized(poolLock) { pooled?.connection?.connectionGeneration ?: 0L }
+    private val http =
+        client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+
+    // The directory can recover a stale pooled socket. Ticket issuance is a one-shot POST.
+    private val directoryHttp = http.newBuilder().retryOnConnectionFailure(true).build()
+
+    private class SocketSlot(
+        val connection: NativeGatewaySocket,
+        val dial: Deferred<Unit>,
+        var waiting: Int = 0,
+    )
+
+    val authenticationGeneration: Long get() = synchronized(poolLock) { family.generation }
+    internal val currentProfile: String?
+        get() = synchronized(poolLock) { family.directory?.let { it.defaultProfile.takeIf(it.profiles::contains) } }
+
+    fun withProfile(profile: String): NativeGateway {
+        require(nativeProfileName.matches(profile))
+        return synchronized(poolLock) {
+            family.routes.getOrPut(profile) { NativeGateway(base, client, openTimeoutMillis, rpcTimeoutMillis, family, profile) }
+        }
+    }
+
+    fun invalidateAuthentication() {
+        val audio = mutableListOf<NativeVoiceSocket>()
+        val revoked =
+            synchronized(poolLock) {
+                family.generation++
+                family.directory = null
+                (listOf(family.primary) + family.routes.values).mapNotNull { gateway ->
+                    audio.addAll(gateway.liveAudio)
+                    gateway.liveAudio.clear()
+                    gateway.reverseRequests = NativeGatewayReverseRequests()
+                    gateway.replayEpochs = NativeGatewayReplayEpochs()
+                    gateway.pooled.also { gateway.pooled = null }
+                }
+            }
+        audio.forEach { it.revoke() }
+        revoked.forEach { slot ->
+            slot.connection.revoke()
+            slot.dial.cancel()
+        }
+    }
+
+    suspend fun open(
+        expectedAuthentication: Long = authenticationGeneration,
+        receivePrompts: Boolean = true,
+        allowBranch: Boolean = false,
+        allowSessionControl: Boolean = false,
+    ): NativeGatewayConnection = openScoped(expectedAuthentication, receivePrompts, allowBranch, null, allowSessionControl)
+
+    private suspend fun openScoped(
+        expectedAuthentication: Long,
+        receivePrompts: Boolean,
+        allowBranch: Boolean,
+        workspace: NativeWorkspaceAccess?,
+        allowSessionControl: Boolean = false,
+    ): NativeGatewayConnection {
+        val gateway =
+            if (routeProfile == null) {
+                val directory = synchronized(poolLock) { family.directory } ?: profileDirectory()
+                withProfile(directory.defaultProfile)
+            } else {
+                this
+            }
+        return gateway.openPooled(expectedAuthentication, receivePrompts, allowBranch, workspace, allowSessionControl)
+    }
+
+    private suspend fun openPooled(
+        expectedAuthentication: Long,
+        receivePrompts: Boolean,
+        allowBranch: Boolean,
+        workspace: NativeWorkspaceAccess?,
+        allowSessionControl: Boolean = false,
+    ): NativeGatewayConnection {
+        val context = currentCoroutineContext()
+        // The auth lock can revoke the pool. Read its identity before taking the pool lock and fence it by generation below.
+        val account = family.accountIdentity() ?: throw ApiException("请先登录 Hermes", httpCode = 401)
+        val slot =
+            synchronized(poolLock) {
+                context.ensureActive()
+                requireAuthentication(expectedAuthentication)
+                val current = pooled?.takeUnless { it.connection.isClosed } ?: newSocketSlot(account).also { pooled = it }
+                current.waiting++
+                current
+            }
+        try {
+            slot.dial.await()
+            context.ensureActive()
+            val handle = slot.connection.acquire(receivePrompts, allowBranch, workspace, allowSessionControl)
+            try {
+                synchronized(poolLock) {
+                    context.ensureActive()
+                    requireAuthentication(expectedAuthentication)
+                }
+                return handle
+            } catch (failure: Exception) {
+                handle.close()
+                throw failure
+            }
+        } finally {
+            synchronized(poolLock) { slot.waiting-- }
+            retireIfUnused(slot.connection)
+        }
+    }
+
+    private fun requireAuthentication(expected: Long) {
+        if (expected != family.generation) throw nativeAuthenticationChanged()
+        val profiles = family.directory?.profiles
+        if (routeProfile != null && profiles != null && routeProfile !in profiles) {
+            throw NativeGatewayRpcException(4003, "profile_not_found")
+        }
+    }
+
+    suspend fun profileDirectory(): NativeProfileDirectory {
+        val generation = authenticationGeneration
+        return family.discovery.withLock {
+            synchronized(poolLock) { requireAuthentication(generation) }
+            fetchDirectory(generation)
+        }
+    }
+
+    private suspend fun fetchDirectory(generation: Long): NativeProfileDirectory {
+        val roster = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles"))).build(), 2_097_152)
+        val active = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles/active"))).build(), 4096)
+        val directory = roster.profileDirectory(active)
+        val audio = mutableListOf<NativeVoiceSocket>()
+        val revoked =
+            synchronized(poolLock) {
+                requireAuthentication(generation)
+                family.directory = directory
+                family.routes.values.filter { it.routeProfile !in directory.profiles }.mapNotNull { route ->
+                    audio.addAll(route.liveAudio)
+                    route.liveAudio.clear()
+                    route.reverseRequests = NativeGatewayReverseRequests()
+                    route.replayEpochs = NativeGatewayReplayEpochs()
+                    route.pooled.also { route.pooled = null }
+                }
+            }
+        audio.forEach { it.revoke() }
+        revoked.forEach { slot ->
+            slot.connection.revoke()
+            slot.dial.cancel()
+        }
+        return directory
+    }
+
+    suspend fun callProfile(
+        profile: String,
+        method: String,
+        params: JSONObject = JSONObject(),
+    ): JSONObject {
+        val copy = boundRpcInput(method, params, profile)
+        val access = NativeWorkspaceAccess.Profile(profile)
+        if (!access.allows(method, copy)) throw NativeGatewayRpcException(4003, "permission_denied")
+        val handle = withProfile(profile).openScoped(authenticationGeneration, false, false, access)
+        return try {
+            val result = handle.call(method, copy)
+            if (method == "profiles.list") result.onlyProfile(profile) else result
+        } finally {
+            handle.close()
+        }
+    }
+
+    internal suspend fun <T> withProfileWorkspace(
+        profile: String,
+        expectedAuthentication: Long = authenticationGeneration,
+        block: suspend (NativeGatewayConnection, Long) -> T,
+    ): T {
+        val route = withProfile(profile)
+        val access = NativeWorkspaceAccess.Profile(profile)
+        val handle = route.openScoped(expectedAuthentication, false, false, access)
+        val connGen = route.currentConnectionGeneration
+        return try {
+            block(handle, connGen)
+        } finally {
+            handle.close()
+        }
+    }
+
+    internal suspend fun writeProject(
+        change: ProjectChange,
+        expectedAuthentication: Long,
+        beforeSend: () -> Unit,
+    ): JSONObject {
+        val access = NativeWorkspaceAccess.ProjectWrite(change)
+        val handle = withProfile(change.profile).openScoped(expectedAuthentication, false, false, access)
+        return try {
+            handle.call(change.method, change.params(), beforeSend)
+        } finally {
+            handle.close()
+        }
+    }
+
+    internal suspend fun callInboxRead(
+        profile: String,
+        sessionId: String,
+        read: Boolean,
+        expectedAuthentication: Long = authenticationGeneration,
+        beforeSend: () -> Unit = {},
+    ): JSONObject {
+        if (!nativeProfileName.matches(profile) || sessionId.isBlank()) {
+            throw NativeGatewayRpcException(4003, "permission_denied")
+        }
+        val params = JSONObject().put("session_id", sessionId).put("read", read)
+        val access = NativeWorkspaceAccess.InboxRead(profile, sessionId)
+        if (!access.allows("inbox.read", params)) throw NativeGatewayRpcException(4003, "permission_denied")
+        val handle = withProfile(profile).openScoped(expectedAuthentication, false, false, access)
+        return try {
+            if (handle.contract != NativeChatContract.SessionAuthority) {
+                throw NativeGatewayRpcException(-32601, "method_not_found")
+            }
+            handle.call("inbox.read", params, beforeSend = beforeSend)
+        } finally {
+            handle.close()
+        }
+    }
+
+    suspend fun describeRuntime(
+        expectedAuthentication: Long = authenticationGeneration,
+        onContract: (NativeChatContract) -> Unit = {},
+    ): RuntimeSummary {
+        val handle = open(expectedAuthentication = expectedAuthentication, receivePrompts = false)
+        onContract(handle.contract)
+        return try {
+            handle.call("runtime.describe", JSONObject()).toRuntimeSummary()
+        } finally {
+            handle.close()
+        }
+    }
+
+    suspend fun callGroup(
+        method: String,
+        params: JSONObject = JSONObject(),
+    ): JSONObject = withGroupConnection { call -> call(method, params) }
+
+    suspend fun <T> withGroupConnection(block: suspend (suspend (String, JSONObject) -> JSONObject) -> T): T =
+        withGroupConnection({}, block)
+
+    suspend fun <T> withGroupConnection(
+        beforeSend: () -> Unit,
+        block: suspend (suspend (String, JSONObject) -> JSONObject) -> T,
+    ): T {
+        val handle = openScoped(authenticationGeneration, false, false, NativeWorkspaceAccess.Groups)
+        return try {
+            if (handle.contract != NativeChatContract.SessionAuthority) throw NativeGatewayRpcException(-32601, "method_not_found")
+            block { method, params -> handle.call(method, JSONObject(params.toString()), beforeSend = beforeSend) }
+        } finally {
+            handle.close()
+        }
+    }
+
+    private fun newSocketSlot(account: String): SocketSlot {
+        val connGen = ++family.connectionGeneration
+        val connection =
+            NativeGatewaySocket(
+                rpcTimeoutMillis,
+                reverseRequests,
+                replayEpochs,
+                ::notifyDirectoryChanged,
+                ::retireIfUnused,
+                checkNotNull(routeProfile),
+                account,
+                ::notifyGroupsChanged,
+                ::notifyBtwEvent,
+                connGen,
+                ::notifyBackgroundEvent,
+                ::notifyMoaEvent,
+                ::notifyReactionEvent,
+            )
+        return SocketSlot(connection, poolScope.async(start = CoroutineStart.LAZY) { dial(connection) })
+    }
+
+    private fun notifyGroupsChanged(
+        connection: NativeGatewaySocket,
+        hint: GroupChangeHint,
+    ) {
+        synchronized(poolLock) {
+            if (pooled?.connection === connection && !connection.isClosed) {
+                mutableGroupChanges.tryEmit(hint)
+                val default = family.routes[family.directory?.defaultProfile]
+                if (this === family.primary) default?.mutableGroupChanges?.tryEmit(hint)
+                if (this === default) family.primary.mutableGroupChanges.tryEmit(hint)
+            }
+        }
+    }
+
+    private fun notifyBtwEvent(
+        connection: NativeGatewaySocket,
+        signal: BtwCompleteSignal,
+    ) {
+        synchronized(poolLock) {
+            if (pooled?.connection === connection && !connection.isClosed) {
+                mutableBtwEvents.tryEmit(signal)
+            }
+        }
+    }
+
+    private fun notifyBackgroundEvent(
+        connection: NativeGatewaySocket,
+        signal: BackgroundCompleteSignal,
+    ) {
+        synchronized(poolLock) {
+            if (pooled?.connection === connection && !connection.isClosed) {
+                mutableBackgroundEvents.tryEmit(signal)
+            }
+        }
+    }
+
+    private fun notifyMoaEvent(
+        connection: NativeGatewaySocket,
+        signal: MoaEventSignal,
+    ) {
+        synchronized(poolLock) {
+            if (pooled?.connection === connection && !connection.isClosed) {
+                mutableMoaEvents.tryEmit(signal)
+            }
+        }
+    }
+
+    private fun notifyReactionEvent(
+        connection: NativeGatewaySocket,
+        signal: MessageReactionSignal,
+    ) {
+        synchronized(poolLock) {
+            if (pooled?.connection === connection && !connection.isClosed) {
+                mutableReactionEvents.tryEmit(signal)
+            }
+        }
+    }
+
+    private fun notifyDirectoryChanged(
+        connection: NativeGatewaySocket,
+        hint: DirectoryHint,
+    ) {
+        synchronized(poolLock) {
+            if (pooled?.connection === connection && !connection.isClosed) {
+                mutableDirectoryChanges.tryEmit(hint)
+                val default = family.routes[family.directory?.defaultProfile]
+                if (this === family.primary) default?.mutableDirectoryChanges?.tryEmit(hint)
+                if (this === default) family.primary.mutableDirectoryChanges.tryEmit(hint)
+            }
+        }
+    }
+
+    private fun retireIfUnused(connection: NativeGatewaySocket) {
+        val retired =
+            synchronized(poolLock) {
+                val slot = pooled ?: return
+                if (slot.connection !== connection || slot.waiting != 0 || connection.hasConsumers()) return
+                pooled = null
+                slot
+            }
+        retired.connection.close()
+        retired.dial.cancel()
+    }
+
+    private suspend fun ticketedRequest(endpoint: HttpUrl): Request {
+        val mint =
+            Request
+                .Builder()
+                .url(ticketUrl)
+                .post(OneShotRequestBody())
+                .build()
+        val metadata = dashboardJson(mint, MAX_TICKET_BYTES)
+        val ticket = metadata.opt("ticket") as? String
+        val lifetime = metadata.nativeInteger("ttl_seconds")
+        if (ticket == null || !ticketFormat.matches(ticket) || lifetime == null || lifetime <= 0) {
+            throw ApiException("原生网关票据格式无效")
+        }
+        currentCoroutineContext().ensureActive()
+        return Request
+            .Builder()
+            .url(endpoint)
+            .header(WS_PROTOCOL_HEADER, "$GATEWAY_PROTOCOL, $TICKET_PROTOCOL_PREFIX$ticket")
+            .build()
+    }
+
+    /** One foreground recording or speech paragraph, one fresh grant, no chat frames or replay. */
+    internal suspend fun <T> withVoiceSocket(
+        stream: VoiceStreamPath,
+        permitted: () -> Boolean,
+        block: suspend (NativeVoiceSocket) -> T,
+    ): T {
+        val profile = routeProfile ?: throw ApiException("请选择语音 Bot")
+        val generation = authenticationGeneration
+        val account = family.accountIdentity() ?: throw nativeAuthenticationChanged()
+
+        fun checkScope() {
+            if (!permitted() || family.accountIdentity() != account) throw nativeAuthenticationChanged()
+            synchronized(poolLock) {
+                requireAuthentication(generation)
+                val directory = family.directory ?: throw nativeAuthenticationChanged()
+                if (profile == "all" || profile == "current" && directory.defaultProfile != profile) {
+                    throw ApiException("无法确认语音 Bot")
+                }
+            }
+        }
+        if (!permitted()) throw nativeAuthenticationChanged()
+        if (synchronized(poolLock) { family.directory == null }) profileDirectory()
+        checkScope()
+        val url = requireNotNull(base.resolve(stream.path)).newBuilder().addQueryParameter("profile", profile).build()
+        val request = ticketedRequest(url)
+        checkScope()
+        val channel = NativeVoiceSocket(stream, ::checkScope)
+        try {
+            synchronized(poolLock) {
+                requireAuthentication(generation)
+                liveAudio.add(channel)
+                channel.dial(family.upgradeClient, request)
+            }
+            withTimeoutOrNull(openTimeoutMillis) { channel.awaitReady() } ?: throw ApiException("语音连接超时")
+            checkScope()
+            return block(channel)
+        } finally {
+            channel.close()
+            synchronized(poolLock) { liveAudio.remove(channel) }
+        }
+    }
+
+    private suspend fun dial(connection: NativeGatewaySocket) {
+        var socket: WebSocket? = null
+        try {
+            val request = ticketedRequest(socketUrl)
+            socket = family.upgradeClient.newWebSocket(request, connection)
+            withTimeoutOrNull(openTimeoutMillis) { connection.awaitReady() }
+                ?: throw ApiException("等待原生网关就绪超时", retryable = true)
+        } catch (failure: Exception) {
+            connection.close()
+            socket?.cancel()
+            throw failure
+        }
+    }
+
+    private suspend fun dashboardJson(
+        request: Request,
+        limit: Long,
+    ): JSONObject {
+        val result = CompletableDeferred<JSONObject>()
+        val call = (if (request.method == "GET") directoryHttp else http).newCall(request)
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(
+                    call: Call,
+                    e: IOException,
+                ) {
+                    result.completeExceptionally(ApiException("无法连接原生网关", retryable = true))
+                }
+
+                override fun onResponse(
+                    call: Call,
+                    response: Response,
+                ) {
+                    try {
+                        result.complete(
+                            response.use {
+                                readJson(it, limit)
+                            },
+                        )
+                    } catch (failure: ApiException) {
+                        result.completeExceptionally(failure)
+                    } catch (_: IOException) {
+                        result.completeExceptionally(ApiException("读取原生网关响应失败", retryable = true))
+                    } catch (_: JSONException) {
+                        result.completeExceptionally(ApiException("原生网关响应无效"))
+                    }
+                }
+            },
+        )
+        return try {
+            withTimeoutOrNull(openTimeoutMillis) { result.await() }
+                ?: throw ApiException("等待原生网关响应超时", retryable = true)
+        } finally {
+            if (!result.isCompleted) {
+                call.cancel()
+                result.cancel()
+            }
+        }
+    }
+
+    private fun readJson(
+        response: Response,
+        limit: Long,
+    ): JSONObject {
+        if (!response.isSuccessful) throw gatewayHttpError(response.code)
+        val body = response.body.source()
+        if (body.request(limit + 1)) throw ApiException("原生网关响应过长")
+        return JSONObject(body.readUtf8())
+    }
+}
+
+/** A verified JSON-RPC rejection, as opposed to a request whose response was lost. */
+internal class NativeGatewayRpcException(
+    val code: Int,
+    val reason: String,
+) : Exception("原生网关拒绝请求（$code）")
+
+internal fun gatewayHttpError(
+    code: Int,
+    upgrading: Boolean = false,
+) = ApiException(
+    "HTTP $code：无法连接原生网关",
+    httpCode = code,
+    retryable = code >= 500 || code in setOf(408, 429) || (upgrading && code == 403),
+)
+
+internal fun nativeAuthenticationChanged() = ApiException("原生登录状态已变化")

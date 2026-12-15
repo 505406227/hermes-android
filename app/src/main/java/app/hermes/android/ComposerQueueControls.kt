@@ -1,0 +1,271 @@
+package app.hermes.android
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+private val refusedSteerReasons = setOf("not_found", "invalid_params", "permission_denied", "stale_generation", "unknown_method")
+
+/** A rejected correction can still have been delivered. Only an explicit refusal can release the waiting card. */
+internal fun JSONObject.steerDelivery(
+    sessionId: String,
+    generation: Long,
+    text: String,
+): SteerDelivery {
+    val returned = nativeInteger("execution_generation")
+    if (has("error") ||
+        (has("session_id") && opt("session_id") != sessionId) ||
+        (has("text") && opt("text") != text) ||
+        (has("execution_generation") && returned != generation)
+    ) {
+        return SteerDelivery.Unknown
+    }
+    return when (nativeText("status")) {
+        "queued" ->
+            if (returned == generation &&
+                (!has("delivered") || opt("delivered") == true)
+            ) {
+                SteerDelivery.Accepted
+            } else {
+                SteerDelivery.Unknown
+            }
+        "rejected" -> if (opt("delivered") == false) SteerDelivery.Rejected else SteerDelivery.Unknown
+        else -> SteerDelivery.Unknown
+    }
+}
+
+internal data class QueueDispatch(
+    val session: SessionState,
+    val head: QueuedPrompt,
+    val verifyIdle: Boolean,
+)
+
+internal enum class PhotoDropDelivery { Send, Queue, Unavailable }
+
+internal fun SessionState.photoDropDelivery(): PhotoDropDelivery {
+    val turn = live
+    return when {
+        directoryViewOnly || placeholderSid || (turn?.finished == false && turn.native == null) ->
+            PhotoDropDelivery.Unavailable
+        turn?.finished == false ||
+            nativePending != null ||
+            observedNative != null ||
+            queue.paused ||
+            queue.entries.isNotEmpty() ||
+            queue.steering != null -> PhotoDropDelivery.Queue
+        !canSubmitInDirectory() -> PhotoDropDelivery.Unavailable
+        runJob?.isActive == true && sessionId != null -> PhotoDropDelivery.Queue
+        else -> PhotoDropDelivery.Send
+    }
+}
+
+internal fun SessionState.queueDispatch(
+    activityKnown: Boolean,
+    activity: NativeSessionActivity?,
+): QueueDispatch? {
+    val first = queue.entries.firstOrNull() ?: return null
+    if (desktopUnconfirmed ||
+        queue.paused ||
+        holdingQueue ||
+        queue.steering != null ||
+        sessionId.isNullOrBlank() ||
+        directoryViewOnly ||
+        directoryOpening ||
+        runJob?.isActive == true ||
+        live?.finished == false ||
+        nativePending != null ||
+        observedNative != null ||
+        placeholderSid
+    ) {
+        return null
+    }
+    val busy = activity != null && activity != NativeSessionActivity.Idle
+    if (busy && !queueIdleConfirmed) return null
+    return QueueDispatch(this, first, directoryNeedsAttach || (!queueIdleConfirmed && !activityKnown))
+}
+
+internal fun SessionState.queueTurnId(): String? = lastCreateKey.ifBlank { live?.native?.admissionId.orEmpty() }.ifBlank { null }
+
+internal fun SessionState.enqueuePrompt(
+    text: String,
+    previousTurn: LiveTurn? = live,
+    attachments: List<ComposerAttachment> = draftAttachments,
+    consumeDraft: Boolean = true,
+): Boolean {
+    if ((text.isBlank() && attachments.isEmpty()) || directoryViewOnly) return false
+    val entries = queue.entries.toMutableList()
+    val sources = if (consumeDraft) queue.draftReferences else null
+    entries += QueuedPrompt(Api.newIdempotencyKey(), text, attachments, sources)
+    val next =
+        queue.copy(
+            entries = entries,
+            draftReferences = if (consumeDraft) null else queue.draftReferences,
+            paused = queue.paused || (previousTurn?.finished == true && previousTurn.endedStatus != "completed"),
+        )
+    val remainingText = if (consumeDraft) draftWithoutQueuedText(input, text) else input
+    return saveComposer(next, remainingText, if (consumeDraft) draftAttachments - attachments.toSet() else draftAttachments)
+}
+
+private fun SessionState.resumeQueue(id: String): Boolean {
+    if (!queue.paused || queue.entries.firstOrNull()?.id != id) return false
+    val runningId = queueTurnId()?.takeIf { live?.finished == false }
+    return saveComposer(queue.copy(paused = false, resumedTurn = runningId)).also { if (it) desktopUnconfirmed = false }
+}
+
+private fun SessionState.returnPrompt(id: String) {
+    val item = queue.entries.firstOrNull { it.id == id } ?: return
+    val merged = (draftAttachments + item.attachments).distinctBy { it.id }
+    if (!fitsComposerAttachments(merged)) return
+    if (queue.draftReferences != item.references && queue.separateSources(item.references, input, draftAttachments)) {
+        queueNotice = "请先处理当前草稿，避免混用会话引用"
+        return
+    }
+    val restored = queue.remove(id).copy(draftReferences = item.references ?: queue.draftReferences)
+    saveComposer(restored, appendQueuedText(input, item.text), merged)
+}
+
+internal fun composerQueueActions(
+    state: ChatState,
+    session: SessionState,
+    onResumeComposer: (QueuedPrompt) -> Unit = {},
+    allowSend: () -> Boolean = { true },
+): ComposerQueueActions {
+    fun ownsSession() = state.logged && (state.sessions[session.key] === session || state.composer === session)
+
+    fun canSubmit(): Boolean {
+        if (!ownsSession()) return false
+        if (!allowSend()) {
+            state.hint = REVOKED_BOT_HISTORY_ERROR
+            return false
+        }
+        return true
+    }
+
+    return ComposerQueueActions(
+        enqueue = { if (canSubmit()) session.enqueuePrompt(it) },
+        steerInput = { text, turn -> if (canSubmit()) steerPrompt(state, session, turn, text, allowSend = allowSend) },
+        resume = { id ->
+            if (canSubmit()) {
+                val first = session.queue.entries.firstOrNull()
+                val head = first?.takeIf { it.id == id }
+                if (state.composer === session && session.sessionId.isNullOrBlank()) {
+                    // 常驻新建页先保持盘上 paused=true，交由 startNative 在写盘瞬间原子出队并解除暂停，
+                    // 避免采集手机上下文期间切 Bot 或进程退出后留下无 SID 且未暂停的死锁队列
+                    if (session.queue.paused && head != null) onResumeComposer(head)
+                } else {
+                    session.resumeQueue(id)
+                }
+            }
+        },
+        move = { id, target -> if (ownsSession()) session.moveQueuedPrompt(id, target) },
+        edit = { id, text -> if (ownsSession()) session.saveComposer(session.queue.edit(id, text)) },
+        remove = { if (ownsSession()) session.saveComposer(session.queue.remove(it)) },
+        toComposer = { if (ownsSession()) session.returnPrompt(it) },
+        steerCard = { id, turn ->
+            val item = session.queue.entries.firstOrNull { it.id == id }
+            if (canSubmit() &&
+                item != null &&
+                item.attachments.isEmpty() &&
+                item.references == null &&
+                turn != null
+            ) {
+                steerPrompt(state, session, turn, item.text, id, allowSend = allowSend)
+            }
+        },
+        dragging = { if (ownsSession()) session.holdQueue(it) },
+    )
+}
+
+/** Stage locally before touching the socket so process death cannot turn an uncertain steer into a new turn. */
+internal fun steerPrompt(
+    state: ChatState,
+    session: SessionState,
+    turn: LiveTurn,
+    raw: String,
+    cardId: String? = null,
+    allowSend: () -> Boolean = { true },
+) {
+    if (!allowSend()) {
+        state.hint = REVOKED_BOT_HISTORY_ERROR
+        return
+    }
+    val native = turn.native ?: return
+    if (session.live !== turn || turn.finished) {
+        if (cardId != null && session.queue.entries.any { it.id == cardId }) {
+            session.saveComposer(session.queue.copy(paused = true))
+            session.queueNotice = "原回合已结束，消息仍在待发列表"
+        }
+        return
+    }
+    if (native.stopping || native.steering || session.queue.steering != null) return
+    if (turn.parts.any { it.pendingQuestionOrApproval() }) return
+    val connection = native.connection ?: return
+    val generation = native.generation ?: return
+    val sessionId = session.sessionId ?: return
+    val previous = session.queue
+    val index = cardId?.let { id -> previous.entries.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return }
+    val item = index?.let(previous.entries::get) ?: QueuedPrompt(Api.newIdempotencyKey(), raw)
+    if (item.references != null || (cardId == null && previous.draftReferences != null)) return
+    if (item.text.isBlank() || item.attachments.isNotEmpty() || (cardId == null && session.draftAttachments.isNotEmpty())) return
+    val staged = SteeringPrompt(item, index)
+    val remaining = if (index == null) previous else previous.remove(item.id)
+    val draft = if (index == null) draftWithoutQueuedText(session.input, raw) else session.input
+    if (!session.saveComposer(remaining.copy(steering = staged), draft)) return
+    native.steering = true
+    state.appScope.launch {
+        try {
+            val delivery =
+                try {
+                    val reply =
+                        connection.call(
+                            "session.steer",
+                            JSONObject().put("session_id", sessionId).put("execution_generation", generation).put("text", item.text.trim()),
+                        )
+                    reply.steerDelivery(sessionId, generation, item.text.trim())
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    val refused =
+                        when (error) {
+                            is NativeGatewayRpcException -> error.code in setOf(-32601, -32602) || error.reason in refusedSteerReasons
+                            is ApiException -> !error.maybeAccepted
+                            else -> false
+                        }
+                    if (refused) SteerDelivery.Rejected else SteerDelivery.Unknown
+                }
+            if (state.sessions[session.key] !== session ||
+                session.queue.steering
+                    ?.prompt
+                    ?.id != item.id
+            ) {
+                return@launch
+            }
+            val result = session.queue.settleSteer(delivery, session.input)
+            val interrupted =
+                session.queue.steering?.originalIndex != null &&
+                    delivery == SteerDelivery.Rejected &&
+                    (turn.finished || session.live !== turn)
+            val next = if (interrupted) result.queue.copy(paused = true) else result.queue
+            if (!session.saveComposer(next, result.draft)) return@launch
+            when (delivery) {
+                SteerDelivery.Rejected -> session.queueNotice = "网关未接收插话，原文已保留"
+                SteerDelivery.Accepted, SteerDelivery.Unknown -> {
+                    val now = System.currentTimeMillis()
+                    val confirmed = delivery == SteerDelivery.Accepted
+                    if (confirmed) session.localMessageActivityAt = now else session.queueNotice = "插话结果未确认，已保留原文"
+                    val label = if (confirmed) INTERJECT_LABEL else "插话结果未确认"
+                    session.messages =
+                        session.messages +
+                        ChatMsg(
+                            "user",
+                            listOf(Part.Text(item.text), Part.Note(label)),
+                            sentAt = now,
+                            localInterjectionOf = native.admissionId.ifBlank { null },
+                        )
+                }
+            }
+        } finally {
+            native.steering = false
+        }
+    }
+}

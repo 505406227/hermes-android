@@ -1,0 +1,1086 @@
+package app.hermes.android
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 丢失进程后从提交前的位置重播，因为流式内容只存在于内存。 */
+internal data class NativeCheckpoint(
+    val epoch: String = "",
+    val firstSequence: Long = 0L,
+    val admissionId: String = "",
+    val maybeAccepted: Boolean = false,
+    val clarifyBatch: Boolean? = null,
+    val fromQueue: Boolean = false,
+    val attachments: List<ComposerAttachment> = emptyList(),
+    val uploads: NativeUploadState = NativeUploadState(),
+    val phonePrompt: String = "",
+    val plainDesktop: Boolean = false,
+    val locationUse: PhoneLocationPrecision? = null,
+    val references: ReferenceSelection? = null,
+    val placement: ProjectPlacement? = null,
+    val firstTurn: FirstTurnModel? = null,
+) {
+    fun encode(): JSONObject =
+        JSONObject()
+            .put("epoch", epoch)
+            .put("seq", firstSequence)
+            .put("admission", admissionId)
+            .put("maybeAccepted", maybeAccepted)
+            .put("clarifyBatch", clarifyBatch)
+            .apply {
+                if (plainDesktop) put("plainDesktop", true)
+                if (fromQueue) put("fromQueue", true)
+                if (attachments.isNotEmpty()) {
+                    put("attachments", attachments.toAttachmentJson())
+                    put("attachmentCount", attachments.size)
+                }
+                if (uploads != NativeUploadState()) put("uploads", uploads.encode())
+                writePhoneSnapshot(phonePrompt, locationUse)
+                writeReferences(references)
+                placement?.let { put("placement", it.encode()) }
+                writeFirstTurn(firstTurn)
+            }
+
+    companion object {
+        fun decode(value: JSONObject): NativeCheckpoint {
+            var uploads = NativeUploadState.decode(value)
+            val attachments =
+                try {
+                    decodeComposerAttachments(if (value.has("attachments")) value.getJSONArray("attachments") else null)
+                } catch (_: Exception) {
+                    uploads = uploads.copy(damaged = true)
+                    val rows = value.optJSONArray("attachments") ?: JSONArray()
+                    (0 until rows.length()).mapNotNull { index ->
+                        val row = rows.optJSONObject(index) ?: return@mapNotNull null
+                        try {
+                            decodeComposerAttachments(JSONArray().put(row)).single()
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        }
+                    }
+                }
+            if (value.has("attachmentCount") && value.nativeInteger("attachmentCount") != attachments.size.toLong()) {
+                uploads = uploads.copy(damaged = true)
+            }
+            return NativeCheckpoint(
+                epoch = value.clean("epoch"),
+                firstSequence = value.optLong("seq", 0L),
+                admissionId = value.clean("admission"),
+                maybeAccepted = value.optBoolean("maybeAccepted", value.clean("epoch").isNotBlank()),
+                clarifyBatch = value.opt("clarifyBatch") as? Boolean,
+                fromQueue = value.optBoolean("fromQueue"),
+                plainDesktop = value.optBoolean("plainDesktop"),
+                attachments = attachments,
+                uploads = uploads,
+                phonePrompt = value.optString("phonePrompt", ""),
+                locationUse = value.readPhoneLocationUse(),
+                references = value.readReferences(),
+                placement = ProjectPlacement.decode(value),
+                firstTurn = value.readFirstTurn(),
+            )
+        }
+    }
+}
+
+internal data class NativeCompletion(
+    val status: String,
+    val error: String = "",
+    val userRowId: Long? = null,
+    val assistantRowId: Long? = null,
+    val delegated: List<NativeSubagentDispatch> = emptyList(),
+    val persistedRowIds: List<Long> = emptyList(),
+)
+
+internal fun nativeOutcome(outcome: String): String? =
+    when (outcome) {
+        "completed", "complete" -> "completed"
+        "cancelled" -> "cancelled"
+        "interrupted" -> "interrupted"
+        "failed", "error", "abandoned", "rejected" -> "failed"
+        else -> null
+    }
+
+internal class NativeReconnectNeeded : Exception()
+
+internal class NativeTurnUnconfirmed : Exception()
+
+internal const val DESKTOP_DELIVERY_NOTICE = "发送结果待核对。原稿已保留，待发队列已暂停，请先查看会话历史。"
+
+internal fun recoverDesktopDraft(
+    pending: NativeCheckpoint,
+    key: String,
+    text: String,
+    queue: ComposerQueue,
+    draft: String,
+    files: List<ComposerAttachment>,
+): UnsubmittedNativeRecovery {
+    val keepSeparate = draft.isNotBlank() || files.isNotEmpty()
+    val held = recoverUnsubmittedNativeTurn(pending.copy(fromQueue = pending.fromQueue || keepSeparate), key, text, queue, draft, files)
+    return held.copy(
+        queue = held.queue.copy(paused = held.queue.entries.isNotEmpty(), resumedTurn = null),
+        notice = DESKTOP_DELIVERY_NOTICE,
+    )
+}
+
+internal class DesktopDeliveryUnknown : Exception(DESKTOP_DELIVERY_NOTICE)
+
+internal class NativeSubmissionUnconfirmed(
+    message: String = "网关还未确认是否收到这条消息",
+) : Exception(message)
+
+internal enum class NativeRecoveryAction { Reconnect, RetryMessage }
+
+/** 用户的一次重试仅允许重发一次结果未知的上传或消息提交。 */
+internal class NativeSubmissionRetry {
+    var available = true
+        private set
+
+    fun consume() {
+        check(available)
+        available = false
+    }
+}
+
+internal data class NativeAttachment(
+    val sessionId: String,
+    val storedSessionId: String,
+    val snapshot: JSONObject,
+    val contract: NativeChatContract = NativeChatContract.SessionAuthority,
+) {
+    // Desktop events and live controls use sessionId. A later session.resume takes the stored id.
+    val resumeSessionId: String get() = if (contract == NativeChatContract.PlainDesktop) storedSessionId else sessionId
+    val supportsHoldQueue: Boolean
+        get() = contract == NativeChatContract.SessionAuthority && snapshot.opt("queue_held") is Boolean
+    val queueHeld: Boolean
+        get() = contract == NativeChatContract.SessionAuthority && snapshot.opt("queue_held") == true
+
+    fun matches(
+        requested: String,
+        aliases: Set<String>,
+    ): Boolean =
+        requested == resumeSessionId ||
+            requested == storedSessionId ||
+            (requested in aliases && resumeSessionId in aliases)
+}
+
+internal data class NativeAdmission(
+    val id: String,
+    val generation: Long,
+)
+
+internal fun JSONObject.nativeInteger(key: String): Long? =
+    when (val value = opt(key)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }
+
+internal fun JSONObject.nativeAdmission(): NativeAdmission? {
+    val id = nativeText("admission_id").takeIf(String::isNotBlank) ?: return null
+    val generation = nativeInteger("execution_generation")?.takeIf { it >= 0L } ?: return null
+    return NativeAdmission(id, generation)
+}
+
+internal fun JSONObject.activeAdmission(
+    sessionId: String,
+    allowMissingOwner: Boolean = false,
+): NativeAdmission? {
+    if (opt("running") != true) return null
+    val generation = nativeInteger("execution_generation") ?: return null
+    val pending = optJSONArray("pending") ?: return null
+    return (0 until pending.length())
+        .mapNotNull { index ->
+            val row = pending.optJSONObject(index) ?: return@mapNotNull null
+            val owner = row.optJSONObject("ref")?.nativeText("session_id")
+            row.nativeAdmission()?.takeIf {
+                it.generation == generation &&
+                    row.opt("status") == "started" &&
+                    !row.optBoolean("steering") &&
+                    (owner == sessionId || (allowMissingOwner && owner == null))
+            }
+        }.singleOrNull()
+}
+
+internal fun ordinaryCreateParams(
+    contract: NativeChatContract,
+    requestId: String,
+): JSONObject =
+    when (contract) {
+        NativeChatContract.SessionAuthority -> JSONObject().put("source", "cli").put("request_id", requestId)
+        NativeChatContract.PlainDesktop -> JSONObject().put("idempotency_key", requestId)
+    }
+
+internal suspend fun attachNative(
+    connection: NativeGatewayConnection,
+    sessionId: String?,
+    requestId: String,
+    allowResolvedSession: Boolean = false,
+    aliases: Set<String> = emptySet(),
+    project: ProjectOpening? = null,
+    firstTurn: FirstTurnModel? = null,
+    beforeSend: () -> Unit = {},
+): NativeAttachment {
+    val reply =
+        if (sessionId.isNullOrBlank()) {
+            val params = project?.createParams(connection.contract, requestId) ?: ordinaryCreateParams(connection.contract, requestId)
+            if (firstTurn != null) {
+                firstTurn.checkForCreate(connection.profile, connection.contract) { method, input ->
+                    connection.call(method, input, beforeSend)
+                }
+                firstTurn.writeTo(params)
+            }
+            connection.call("session.create", params, beforeSend)
+        } else {
+            connection.call("session.resume", JSONObject().put("session_id", sessionId), beforeSend)
+        }
+    val canonical = reply.clean("session_id")
+    val stored =
+        if (connection.contract == NativeChatContract.PlainDesktop) {
+            reply
+                .nativeText("session_key")
+                .ifBlank { reply.nativeText("stored_session_id") }
+                .ifBlank { reply.optJSONObject("info")?.nativeText("stored_session_id").orEmpty() }
+                .ifBlank { reply.nativeText("resumed") }
+                .ifBlank { sessionId?.takeIf { it == canonical }.orEmpty() }
+        } else {
+            reply.clean("stored_session_id").ifBlank { canonical }
+        }
+    val attachment = NativeAttachment(canonical, stored, reply, connection.contract)
+    check(canonical.isNotBlank() && stored.isNotBlank())
+    val mayResolveOwner = allowResolvedSession && connection.contract == NativeChatContract.SessionAuthority
+    check(sessionId.isNullOrBlank() || attachment.matches(sessionId, aliases) || mayResolveOwner)
+    if (connection.contract == NativeChatContract.SessionAuthority) {
+        check(reply.clean("replay_epoch").isNotBlank() && reply.optLong("last_sequence", -1L) >= 0L)
+    }
+    return attachment
+}
+
+private fun pendingAdmission(
+    snapshot: JSONObject,
+    submissionId: String,
+): JSONObject? {
+    val pending = snapshot.optJSONArray("pending") ?: return null
+    return (0 until pending.length())
+        .asSequence()
+        .mapNotNull { pending.optJSONObject(it) }
+        .firstOrNull { it.clean("input_id") == submissionId && it.clean("admission_id").isNotBlank() }
+}
+
+/** An unacknowledged submit may have completed and disappeared from session.resume.pending. */
+internal fun replayAdmissionId(
+    replay: JSONObject,
+    sessionId: String,
+    checkpoint: NativeCheckpoint,
+    submissionId: String,
+): String? {
+    val events = replay.optJSONArray("events") ?: return null
+    for (index in 0 until events.length()) {
+        val event = events.optJSONObject(index)?.let(NativeEvent::read) ?: continue
+        if (event.type != "session.info" ||
+            event.sessionId != sessionId ||
+            event.epoch != checkpoint.epoch ||
+            event.seq <= checkpoint.firstSequence
+        ) {
+            continue
+        }
+        val row = pendingAdmission(event.payload, submissionId) ?: continue
+        if (row.optJSONObject("ref")?.clean("session_id") == sessionId) return row.clean("admission_id")
+    }
+    return null
+}
+
+private fun JSONObject.executionGeneration(): Long? = optLong("execution_generation", -1L).takeIf { it >= 0L }
+
+private val positiveAuthorityReceiptStatuses =
+    setOf(
+        "admitted",
+        "queued",
+        "running",
+        "started",
+        "accepted",
+        "terminal",
+    )
+
+private fun JSONObject.matchesExpectedSubmissionId(
+    key: String,
+    submissionId: String,
+): Boolean {
+    if (!has(key) || isNull(key)) return true
+    val value = (opt(key) as? String)?.trim() ?: return false
+    return value.isEmpty() || value == submissionId
+}
+
+private fun JSONObject.hasReceiptError(): Boolean {
+    if (has("ok") && opt("ok") != true) return true
+    if (!has("error") || isNull("error")) return false
+    return when (val raw = opt("error")) {
+        is Boolean -> raw
+        is String -> raw.isNotBlank()
+        else -> true
+    }
+}
+
+internal fun retryableNativeFailure(error: Exception): Boolean =
+    error is NativeReconnectNeeded ||
+        (error is ApiException && error.retryable) ||
+        (error is NativeGatewayRpcException && error.code == 5001)
+
+internal class NativeTurnStream(
+    initial: NativeCheckpoint,
+) {
+    var userMessage: ChatMsg? = null
+    val referenceReads = initial.references?.let(::ReferenceReads)
+    var completion: NativeCompletion? = null
+    var delegationNotice by mutableStateOf<Part.DelegationNotice?>(null)
+        private set
+    var epoch by mutableStateOf(initial.epoch)
+        private set
+    var sequence: Long = initial.firstSequence
+        private set
+    var admissionId by mutableStateOf(initial.admissionId)
+        private set
+    var generation by mutableStateOf<Long?>(null)
+        private set
+    var connection by mutableStateOf<NativeGatewayConnection?>(null)
+    var notice by mutableStateOf<String?>(null)
+    var recoveryAction by mutableStateOf<NativeRecoveryAction?>(null)
+    val canControl: Boolean
+        get() = connection?.let { it.contract == NativeChatContract.PlainDesktop || generation != null } == true
+    var stopping by mutableStateOf(false)
+    var steering by mutableStateOf(false)
+    var supportsHoldQueue by mutableStateOf(false)
+        private set
+    var queueHeld by mutableStateOf(false)
+        private set
+    var replayIncomplete = false
+        private set
+    private var bodyBoundary = false
+    private val replySegments = NativeReplySegments()
+    private var promptClaim: Pair<String, Long>? = null
+    private var promptClaimGeneration = -1L
+    private val checkReceipt = Channel<Unit>(Channel.CONFLATED)
+    private var lastReceiptCheck = 0L
+
+    fun checkAfterSilence(
+        turn: LiveTurn,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (turn.finished || connection == null || admissionId.isBlank()) return
+        if (now - maxOf(turn.lastEventAt, turn.startedAt, lastReceiptCheck) < 45_000L) return
+        lastReceiptCheck = now
+        checkReceipt.trySend(Unit)
+    }
+
+    fun inputMissingFromHistory(messages: List<ChatMsg>): String {
+        val user = userMessage ?: return ""
+        val rowId = completion?.userRowId
+        val alreadyVisible = messages.any { it === user || (rowId != null && it.serverId == rowId && it.role == "user") }
+        return if (alreadyVisible) "" else user.plainText
+    }
+
+    fun beginAt(
+        replayEpoch: String,
+        lastSequence: Long,
+    ) {
+        epoch = replayEpoch
+        sequence = lastSequence
+    }
+
+    fun bind(
+        admission: String,
+        execution: Long?,
+    ) {
+        check(admission.isNotBlank() && (admissionId.isBlank() || admissionId == admission))
+        admissionId = admission
+        if (generation == null) generation = execution
+    }
+
+    fun markGap(turn: LiveTurn) {
+        if (replayIncomplete) return
+        replayIncomplete = true
+        turn.sealReasoning(System.currentTimeMillis())
+        bodyBoundary = true
+    }
+
+    suspend fun read(
+        connection: NativeGatewayConnection,
+        attached: NativeAttachment,
+        turn: LiveTurn,
+        text: String,
+        submissionId: String,
+        recovery: Boolean,
+        checkpoint: NativeCheckpoint,
+        retry: NativeSubmissionRetry? = null,
+        onSubagentEvent: (NativeEvent) -> Unit = {},
+        readAttachment: (ComposerAttachment) -> ByteArray = { throw NativeAttachmentInvalid("无法读取附件，请重新选择") },
+        allowSubmit: () -> Boolean = { true },
+        uploadOwner: NativeUploadOwner? = null,
+        onSubmitAccepted: () -> Unit = {},
+        checkReferences: suspend (ReferenceSelection) -> Unit = { throw ReferenceUnavailable() },
+        checkPlacement: suspend (ProjectPlacement, Boolean) -> Unit = { _, _ -> throw ProjectOpeningError("项目归属未确认") },
+        save: (NativeCheckpoint) -> Boolean,
+    ): NativeCompletion {
+        if (checkpoint.references != null && connection.contract != NativeChatContract.SessionAuthority) throw ReferenceUnavailable()
+        if (checkpoint.plainDesktop && checkpoint.maybeAccepted) throw DesktopDeliveryUnknown()
+        if (connection.contract == NativeChatContract.PlainDesktop) {
+            if (checkpoint.maybeAccepted || checkpoint.epoch.isNotBlank() || checkpoint.admissionId.isNotBlank()) {
+                throw NativeTurnUnconfirmed()
+            }
+            supportsHoldQueue = false
+            queueHeld = false
+            checkpoint.placement?.let { checkPlacement(it, false) }
+            return readDesktop(connection, attached, turn, text, checkpoint, allowSubmit, onSubmitAccepted, save)
+        }
+        supportsHoldQueue = attached.supportsHoldQueue
+        queueHeld = attached.queueHeld
+        if (checkpoint.attachments.isNotEmpty() || checkpoint.uploads != NativeUploadState()) {
+            connection.verifyUploadOwner(uploadOwner)
+            checkpoint.verifyUploadOwner(uploadOwner)
+        }
+
+        fun sessionParams(): JSONObject = JSONObject().put("session_id", attached.sessionId)
+
+        suspend fun getReceipt(includeResult: Boolean = false): JSONObject =
+            connection.call(
+                "prompt.receipt",
+                sessionParams().put("admission_id", admissionId).apply { if (includeResult) put("include_result", true) },
+            )
+        // Replay may stream before the RPC response. The reader buffers live events until we have
+        // the matching admission and have applied the replay cursor.
+        var submitCheckpoint = checkpoint
+        val pending = if (admissionId.isBlank()) pendingAdmission(attached.snapshot, submissionId) else null
+        if (admissionId.isBlank() &&
+            pending == null &&
+            checkpoint.maybeAccepted &&
+            checkpoint.epoch.isNotBlank() &&
+            attached.snapshot.clean("replay_epoch") == checkpoint.epoch &&
+            attached.snapshot.optLong("last_sequence") > checkpoint.firstSequence
+        ) {
+            val events =
+                connection.call(
+                    "session.events.since",
+                    sessionParams().put("replay_epoch", checkpoint.epoch).put("last_sequence", checkpoint.firstSequence),
+                )
+            replayAdmissionId(events, attached.sessionId, checkpoint, submissionId)?.let { bind(it, null) }
+        }
+        val receipt =
+            when {
+                admissionId.isNotBlank() -> getReceipt()
+                pending != null -> pending
+                else -> {
+                    val uncertain = checkpoint.maybeAccepted
+                    if (uncertain && retry?.available != true) {
+                        checkpoint.verifyUploads(attached.sessionId)
+                        throw NativeSubmissionUnconfirmed()
+                    }
+
+                    suspend fun verifyReferences() {
+                        val selection = checkpoint.references ?: return
+                        if (!selection.valid || selection.target.session != attached.storedSessionId) throw ReferenceUnavailable()
+                        try {
+                            checkReferences(selection)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            if (error is ApiException && error.httpCode == 401) throw error
+                            throw ReferenceUnavailable()
+                        }
+                    }
+                    checkpoint.placement?.let { checkPlacement(it, false) }
+                    verifyReferences()
+
+                    fun ensureSubmitAllowed() {
+                        if (!allowSubmit()) {
+                            throw ApiException(REVOKED_BOT_HISTORY_ERROR, httpCode = 403, retryable = false, maybeAccepted = false)
+                        }
+                    }
+                    ensureSubmitAllowed()
+                    connection.call(
+                        "config.set",
+                        sessionParams().put("key", "show_reasoning").put("value", true),
+                        beforeSend = ::ensureSubmitAllowed,
+                    )
+                    val batch = checkpoint.clarifyBatch ?: !checkpoint.maybeAccepted
+                    ensureSubmitAllowed()
+                    val prepared =
+                        checkpoint
+                            .copy(
+                                uploads = checkpoint.uploads.copy(owner = uploadOwner.takeIf { checkpoint.attachments.isNotEmpty() }),
+                            ).stageAttachments(
+                                sessionId = attached.sessionId,
+                                rpc = { method, params -> connection.uploadAttachment(uploadOwner, method, params, ::ensureSubmitAllowed) },
+                                read = readAttachment,
+                                retry = retry,
+                                save = save,
+                                allowUpload = allowSubmit,
+                            )
+                    ensureSubmitAllowed()
+                    if (prepared.attachments.isNotEmpty() && (prepared.references != null || prepared.placement != null)) {
+                        verifyReferences()
+                        prepared.placement?.let { checkPlacement(it, true) }
+                        ensureSubmitAllowed()
+                    }
+                    submitCheckpoint = prepared.copy(maybeAccepted = true, clarifyBatch = batch)
+                    if (!save(submitCheckpoint)) throw ApiException("发送记录未能保存")
+                    if (uncertain) checkNotNull(retry).consume()
+                    try {
+                        withContext(Dispatchers.IO) {
+                            connection.submitPrompt(
+                                prepared,
+                                uploadOwner,
+                                attached.sessionId,
+                                text,
+                                submissionId,
+                                batch,
+                                ::ensureSubmitAllowed,
+                            )
+                        }
+                    } catch (error: Exception) {
+                        if (error is NativeGatewayRpcException || (error is ApiException && !error.maybeAccepted)) {
+                            save(prepared)
+                        }
+                        throw error
+                    }
+                }
+            }
+        val ref = receipt.optJSONObject("ref")
+        val target = (ref?.opt("session_id") as? String)?.trim().orEmpty()
+        val receiptStatus = (receipt.opt("status") as? String)?.trim()?.lowercase().orEmpty()
+        val receiptAdmissionId = (receipt.opt("admission_id") as? String)?.trim().orEmpty()
+        val receiptIdsValid =
+            submissionId.isBlank() ||
+                (
+                    receipt.matchesExpectedSubmissionId("input_id", submissionId) &&
+                        receipt.matchesExpectedSubmissionId("submission_id", submissionId) &&
+                        (ref == null || ref.matchesExpectedSubmissionId("input_id", submissionId)) &&
+                        (ref == null || ref.matchesExpectedSubmissionId("submission_id", submissionId))
+                )
+        if (target.isEmpty() ||
+            target != attached.sessionId ||
+            receipt.hasReceiptError() ||
+            receiptStatus !in positiveAuthorityReceiptStatuses ||
+            !receiptIdsValid ||
+            receiptAdmissionId.isBlank() ||
+            (admissionId.isNotBlank() && admissionId != receiptAdmissionId)
+        ) {
+            throw NativeTurnUnconfirmed()
+        }
+        bind(receiptAdmissionId, receipt.executionGeneration())
+        save(submitCheckpoint.copy(admissionId = admissionId, maybeAccepted = true))
+        onSubmitAccepted()
+        restorePrompts(turn, attached)
+        restoreBatches(connection, attached.sessionId, turn, attached.snapshot)
+        if (recovery || receiptStatus == "terminal") {
+            replay(connection, attached, turn, onSubagentEvent)?.let { return it }
+        }
+        if (receiptStatus == "terminal") {
+            markGap(turn)
+            return completeFromReceipt(turn, attached.sessionId, getReceipt(includeResult = true))
+        }
+        bindKnownClarifications(connection, attached.sessionId, turn)
+        this.connection = connection
+        notice = if (replayIncomplete) "部分过程超出网关重播范围" else null
+        while (true) {
+            val params =
+                select {
+                    connection.events.onReceiveCatching { it.getOrNull() ?: throw NativeReconnectNeeded() }
+                    checkReceipt.onReceive { null }
+                }
+            if (params == null) {
+                // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
+                val confirmed = getReceipt(includeResult = true)
+                if (confirmed.clean("status") == "terminal" &&
+                    confirmed.clean("admission_id") == admissionId &&
+                    confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId
+                ) {
+                    replay(connection, attached, turn, onSubagentEvent)?.let { return it }
+                    markGap(turn)
+                    return completeFromReceipt(turn, attached.sessionId, confirmed)
+                }
+                continue
+            }
+            if (params.opt("method") == "clarify") {
+                params.nativeReverseClarification()?.let { acceptClarification(connection, attached.sessionId, turn, it) }
+                continue
+            }
+            val event = NativeEvent.read(params)
+            if (event.sessionId == attached.sessionId &&
+                (event.type == "session.replay_gap" || (event.seq >= 0L && event.epoch != epoch))
+            ) {
+                throw NativeReconnectNeeded()
+            }
+            apply(turn, attached.sessionId, event, onSubagentEvent)?.let { return it }
+        }
+    }
+
+    private suspend fun readDesktop(
+        link: NativeGatewayConnection,
+        attached: NativeAttachment,
+        turn: LiveTurn,
+        text: String,
+        checkpoint: NativeCheckpoint,
+        allowSubmit: () -> Boolean,
+        onSubmitAccepted: () -> Unit,
+        save: (NativeCheckpoint) -> Boolean,
+    ): NativeCompletion {
+        if (checkpoint.attachments.isNotEmpty() || checkpoint.uploads != NativeUploadState()) {
+            throw NativeAttachmentInvalid("此聊天连接不支持附件上传，原稿已保留")
+        }
+        if (attached.snapshot.optBoolean("running")) throw NativeAttachmentInvalid("此会话正在运行，请稍后发送")
+
+        fun verifyTarget() {
+            if (!allowSubmit()) throw ApiException(REVOKED_BOT_HISTORY_ERROR, httpCode = 403, maybeAccepted = false)
+        }
+        verifyTarget()
+        if (!save(checkpoint.copy(plainDesktop = true, maybeAccepted = true))) throw ApiException("发送记录未能保存")
+        val reply =
+            try {
+                link.call(
+                    "prompt.submit",
+                    JSONObject().put("session_id", attached.sessionId).put("text", text),
+                    beforeSend = ::verifyTarget,
+                )
+            } catch (error: Exception) {
+                if (error is NativeGatewayRpcException || (error is ApiException && !error.maybeAccepted)) {
+                    save(checkpoint)
+                    throw error
+                }
+                if (error is CancellationException) throw error
+                throw DesktopDeliveryUnknown()
+            }
+        if (reply.nativeText("status") != "streaming") throw DesktopDeliveryUnknown()
+        onSubmitAccepted()
+        connection = link
+        notice = null
+        return coroutineScope {
+            val polling = launch { link.pollDesktopApprovals(attached.sessionId, turn) }
+            try {
+                readDesktopEvents(link, attached, turn)
+            } finally {
+                polling.cancel()
+            }
+        }
+    }
+
+    private suspend fun readDesktopEvents(
+        link: NativeGatewayConnection,
+        attached: NativeAttachment,
+        turn: LiveTurn,
+    ): NativeCompletion {
+        while (true) {
+            val frame = link.events.receiveCatching().getOrNull() ?: throw DesktopDeliveryUnknown()
+            if (frame.optString("method") == "approval") {
+                val params = frame.optJSONObject("params") ?: continue
+                if (params.nativeText("session_id") == attached.sessionId) {
+                    desktopApproval(params)?.let(turn::addApproval)
+                }
+                continue
+            }
+            val event = NativeEvent.read(frame)
+            if (event.sessionId != attached.sessionId) continue
+            when (event.type) {
+                "approval.request" -> desktopApproval(event.payload)?.let(turn::addApproval)
+                "error" -> throw DesktopDeliveryUnknown()
+                "message.delta", "message.interim", "reasoning.delta", "tool.start", "tool.complete", "tool.progress", "message.complete" ->
+                    renderEvent(turn, event) {}?.let { return it }
+            }
+        }
+    }
+
+    suspend fun observeAttached(
+        connection: NativeGatewayConnection,
+        attached: NativeAttachment,
+        turn: LiveTurn,
+        onSubagentEvent: (NativeEvent) -> Unit = {},
+        save: (NativeCheckpoint) -> Boolean,
+    ): NativeCompletion {
+        check(admissionId.isNotBlank() && epoch.isNotBlank())
+        val checkpoint = NativeCheckpoint(epoch, sequence, admissionId, maybeAccepted = true)
+        return read(connection, attached, turn, "", "", true, checkpoint, onSubagentEvent = onSubagentEvent, save = save)
+    }
+
+    private suspend fun replay(
+        connection: NativeGatewayConnection,
+        attached: NativeAttachment,
+        turn: LiveTurn,
+        onSubagentEvent: (NativeEvent) -> Unit,
+    ): NativeCompletion? {
+        val reply =
+            connection.call(
+                "session.events.since",
+                JSONObject()
+                    .put("session_id", attached.sessionId)
+                    .put("last_sequence", sequence)
+                    .put("replay_epoch", epoch),
+            )
+        if (reply.optBoolean("snapshot_required") || reply.optBoolean("truncated")) {
+            markGap(turn)
+            // The new socket was already attached and its replay watermark is atomic with the snapshot.
+            // Keep buffered events after that watermark, including a completion that lands during replay.
+            val snapshot = attached.snapshot
+            beginAt(snapshot.clean("replay_epoch"), snapshot.optLong("last_sequence"))
+            return null
+        }
+        val events = reply.optJSONArray("events") ?: return null
+        for (index in 0 until events.length()) {
+            val params = events.optJSONObject(index) ?: continue
+            apply(turn, attached.sessionId, NativeEvent.read(params), onSubagentEvent)?.let { return it }
+        }
+        restoreBatches(connection, attached.sessionId, turn, reply)
+        return null
+    }
+
+    fun apply(
+        turn: LiveTurn,
+        sessionId: String,
+        event: NativeEvent,
+        onSubagentEvent: (NativeEvent) -> Unit = {},
+    ): NativeCompletion? {
+        if (event.sessionId != sessionId || event.epoch != epoch || event.seq <= sequence) return null
+        sequence = event.seq
+        if (event.type == "session.info" && event.payload.opt("queue_held") is Boolean) {
+            supportsHoldQueue = true
+            queueHeld = event.payload.opt("queue_held") == true
+        }
+        updatePromptClaim(turn, event)
+        if (event.type == "request.cancel") {
+            cancelBatchPrompt(turn, event.payload)
+            return null
+        }
+        if (admissionId.isBlank()) return null
+        if (event.type in nativePromptEventTypes) {
+            val execution = generation ?: return null
+            if (event.payload.executionGeneration() == execution &&
+                (event.admissionId.isBlank() || event.admissionId == admissionId) &&
+                (event.generation == null || event.generation == execution)
+            ) {
+                val oldSize = turn.parts.size
+                applyPrompt(turn, event.type, event.payload)
+                if (turn.parts.size > oldSize) {
+                    turn.sealReasoning(System.currentTimeMillis())
+                    bodyBoundary = true
+                }
+            }
+            return null
+        }
+        if (event.admissionId != admissionId) return null
+        if (event.generation == null &&
+            generation == null &&
+            event.type == "message.complete" &&
+            event.payload.clean("outcome") == "cancelled"
+        ) {
+            return complete(turn, event.payload, System.currentTimeMillis())
+        }
+        val execution = event.generation ?: return null
+        if (generation != null && generation != execution) return null
+        generation = execution
+        when (event.type) {
+            "tool.start" -> referenceReads?.start(event.payload)
+            "tool.complete" -> referenceReads?.complete(event.payload)
+        }
+        return renderEvent(turn, event, onSubagentEvent)
+    }
+
+    private fun renderEvent(
+        turn: LiveTurn,
+        event: NativeEvent,
+        onSubagentEvent: (NativeEvent) -> Unit,
+    ): NativeCompletion? {
+        val payload = event.payload
+        val now = System.currentTimeMillis()
+        turn.lastEventAt = now
+        when (event.type) {
+            "message.start" -> payload.startDelegationNotice()?.let { delegationNotice = it }
+            "reasoning.delta" -> {
+                bodyBoundary = true
+                turn.appendReasoningDelta(payload.nativeText("text"), now)
+            }
+            "agent.step", "tool.generating" -> turn.sealReasoning(now)
+            "message.delta" -> {
+                val text = if (payload.isNull("text")) null else replySegments.delta(payload) { markGap(turn) } ?: return null
+                turn.sealReasoning(now)
+                if (text == null) {
+                    bodyBoundary = true
+                } else if (text.isNotEmpty()) {
+                    turn.appendText(text, newSegment = bodyBoundary)
+                    bodyBoundary = false
+                }
+            }
+            "message.interim" -> {
+                if (!replySegments.seal(payload)) return null
+                turn.sealReasoning(now)
+                if (payload.nativeText("text").isNotBlank()) bodyBoundary = true
+                turn.addInterim(payload.nativeText("text"), payload.optBoolean("already_streamed"))
+            }
+            "tool.start" -> {
+                bodyBoundary = true
+                turn.sealReasoning(now)
+                val preview =
+                    payload
+                        .nativeText("preview")
+                        .ifBlank { payload.nativeText("args_text") }
+                        .ifBlank { payload.optJSONObject("args")?.toString().orEmpty() }
+                turn.toolStarted(payload.clean("tool_id"), payload.clean("name"), preview)
+            }
+            "tool.complete" -> {
+                turn.sealReasoning(now)
+                val result = payload.nativeToolResult()
+                val name = payload.clean("name")
+                val failed = nativeToolFailed(name, payload.opt("result"), payload.opt("is_error") as? Boolean)
+                turn.toolCompleted(payload.clean("tool_id"), name, payload.optDouble("duration_s", 0.0), failed, result)
+                if (event.nativeSubagentDispatch().isNotEmpty()) onSubagentEvent(event)
+            }
+            "tool.progress" -> {
+                val percent = payload.optInt("percent", -1).takeIf { it in 0..100 }?.let { "$it%" }
+                val message = payload.nativeText("message").takeIf { it.isNotBlank() }
+                turn.updateNativeToolProgress(payload.clean("tool_id"), listOfNotNull(percent, message).joinToString(" · "))
+            }
+            "subagent.spawn_requested", "subagent.start", "subagent.progress", "subagent.tool",
+            "subagent.thinking", "subagent.complete",
+            -> {
+                turn.updateNativeSubagent(event.type, payload)
+                onSubagentEvent(event)
+            }
+            "message.complete" -> return complete(turn, payload, now)
+        }
+        return null
+    }
+
+    private fun applyPrompt(
+        turn: LiveTurn,
+        type: String,
+        payload: JSONObject,
+    ) {
+        when (type) {
+            "approval.request" -> showApproval(turn, payload)
+            "approval.settled" -> {
+                val promptId = payload.clean("prompt_id")
+                if (turn.parts.any { it is Part.Approval && it.requestId == promptId && it.resolved == null }) {
+                    turn.resolveApproval(promptId, "已处理")
+                }
+            }
+            "clarify.request" -> nativeSingleClarification(payload)?.let(turn::showClarification)
+            "clarify.settled" -> turn.resolveClarification(payload.clean("prompt_id"), "resolved")
+        }
+    }
+
+    private fun ownedPromptGeneration(): Long? = generation?.takeIf { admissionId.isNotBlank() && promptClaim == (admissionId to it) }
+
+    private fun updatePromptClaim(
+        turn: LiveTurn,
+        event: NativeEvent,
+    ) {
+        if (event.type != "message.start" && event.type != "message.complete") return
+        val execution = event.generation ?: return
+        if (event.admissionId.isBlank() || execution < promptClaimGeneration) return
+        val claim = event.admissionId to execution
+        if (event.type == "message.start") {
+            promptClaimGeneration = execution
+            promptClaim = claim
+            if (event.admissionId != admissionId || (generation != null && execution != generation)) expireBatchPrompts(turn)
+        } else if (promptClaim == claim) {
+            promptClaim = null
+            expireBatchPrompts(turn)
+        }
+    }
+
+    internal fun acceptClarification(
+        connection: NativeGatewayConnection,
+        sessionId: String,
+        turn: LiveTurn,
+        request: NativeReverseClarification,
+    ) {
+        val execution = ownedPromptGeneration() ?: return
+        if (request.sessionId != sessionId) return
+        turn.showClarification(request.prompt)
+        if (turn.parts.filterIsInstance<Part.Clarify>().any { it.requestId == request.prompt.requestId && it.resolved == null }) {
+            connection.bindClarificationBatch(request.prompt.requestId, sessionId, execution)
+        }
+    }
+
+    private fun restoreBatches(
+        connection: NativeGatewayConnection,
+        sessionId: String,
+        turn: LiveTurn,
+        snapshot: JSONObject,
+    ) {
+        val execution = NativeAdmission(admissionId, ownedPromptGeneration() ?: return)
+        val open = connection.recoverClarifications(sessionId, execution, snapshot) ?: return
+        for (part in turn.parts.filterIsInstance<Part.Clarify>()) {
+            if (part.batch && part.resolved == null && open.none { it.requestId == part.requestId }) {
+                // No longer present does not tell us which viewer (if any) supplied the last answer.
+                connection.forgetClarificationBatch(part.requestId)
+                turn.resolveClarification(part.requestId, "expired")
+            }
+        }
+        for (prompt in open) {
+            turn.showClarification(prompt)
+            turn.awaitingClarify.remove(prompt.requestId)
+            turn.promptFeedback.remove(prompt.requestId)
+        }
+    }
+
+    private fun bindKnownClarifications(
+        connection: NativeGatewayConnection,
+        sessionId: String,
+        turn: LiveTurn,
+    ) {
+        val execution = ownedPromptGeneration() ?: return
+        turn.parts.filterIsInstance<Part.Clarify>().filter { it.batch && it.resolved == null }.forEach {
+            connection.bindClarificationBatch(it.requestId, sessionId, execution)
+        }
+    }
+
+    private fun cancelBatchPrompt(
+        turn: LiveTurn,
+        payload: JSONObject,
+    ) {
+        if (payload.clean("method") != "clarify") return
+        val id = payload.clean("id")
+        if (turn.parts.filterIsInstance<Part.Clarify>().none { it.batch && it.requestId == id }) return
+        val reason = payload.clean("reason").takeIf { it == "timeout" || it == "interrupted" || it == "resolved" } ?: "expired"
+        connection?.forgetClarificationBatch(id)
+        turn.resolveClarification(id, reason)
+    }
+
+    private fun expireBatchPrompts(turn: LiveTurn) {
+        for (part in turn.parts.filterIsInstance<Part.Clarify>().filter { it.batch && it.resolved == null }) {
+            connection?.forgetClarificationBatch(part.requestId)
+            turn.resolveClarification(part.requestId, "expired")
+        }
+    }
+
+    private fun restorePrompts(
+        turn: LiveTurn,
+        attached: NativeAttachment,
+    ) {
+        val snapshot = attached.snapshot
+        val fromSnapshot = snapshot.executionGeneration()
+        promptClaimGeneration = fromSnapshot ?: -1L
+        promptClaim = snapshot.activeAdmission(attached.sessionId, allowMissingOwner = true)?.let { it.id to it.generation }
+        if (fromSnapshot != null && (fromSnapshot != generation || snapshot.opt("running") == false)) expireBatchPrompts(turn)
+        val execution = generation ?: return
+        if (fromSnapshot != execution) return
+        val array = snapshot.optJSONArray("prompts") ?: return
+        val prompts = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter { it.executionGeneration() == execution }
+        val openIds = prompts.map { it.clean("prompt_id") }.toSet()
+        for (part in turn.parts) {
+            when {
+                part is Part.Approval && part.resolved == null && part.requestId !in openIds -> turn.resolveApproval(part.requestId, "已处理")
+                part is Part.Clarify && !part.batch && part.resolved == null && part.requestId !in openIds ->
+                    turn.resolveClarification(part.requestId, "resolved")
+            }
+        }
+        for (payload in prompts) {
+            when (payload.clean("kind")) {
+                "approval" -> showApproval(turn, payload)
+                "clarify" -> nativeSingleClarification(payload)?.let(turn::showClarification)
+            }
+        }
+    }
+
+    private fun showApproval(
+        turn: LiveTurn,
+        payload: JSONObject,
+    ) {
+        if (payload.executionGeneration() != generation) return
+        nativeApproval(payload)?.let(turn::addApproval)
+        turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
+    }
+
+    private fun complete(
+        turn: LiveTurn,
+        payload: JSONObject,
+        now: Long,
+    ): NativeCompletion? {
+        val status = nativeOutcome(payload.clean("status")) ?: nativeOutcome(payload.clean("outcome")) ?: return null
+        turn.sealReasoning(now)
+        turn.completeMissingReasoning(payload.nativeText("reasoning"), beforeLastBody = !bodyBoundary)
+        val finalText = payload.nativeText("text").ifEmpty { payload.nativeText("content") }
+        val lastText = turn.parts.lastOrNull { it is Part.Text } as? Part.Text
+        if (lastText == null || !payload.optBoolean("response_reused")) {
+            when (val output = finalOutputAction(lastText?.text.orEmpty(), finalText)) {
+                is FinalOutputAction.Append ->
+                    if (lastText != null && bodyBoundary && !replayIncomplete) {
+                        turn.appendText(output.text, newSegment = true)
+                    } else {
+                        turn.setNativeFinalText(finalText, newSegment = false)
+                    }
+                FinalOutputAction.Incomplete -> {
+                    // Some receipts contain all body fragments joined across tool calls, others only the final fragment.
+                    when (val cumulative = finalOutputAction(turn.streamedText, finalText)) {
+                        FinalOutputAction.None -> Unit
+                        is FinalOutputAction.Append -> turn.appendText(cumulative.text, newSegment = bodyBoundary && !replayIncomplete)
+                        FinalOutputAction.Incomplete -> turn.setNativeFinalText(finalText, newSegment = bodyBoundary && !replayIncomplete)
+                    }
+                }
+                FinalOutputAction.None -> Unit
+            }
+        }
+        val rows = payload.optJSONObject("persisted_turn")
+        val answerId = rows?.optLong("final_assistant_row_id", 0L)?.takeIf { it > 0L }
+        if (status == "completed" && answerId != null && !replayIncomplete && !payload.optBoolean("response_reused")) {
+            // A tool can leave a separator in the first delta after it. Preserve the stored indentation exactly.
+            if (lastText != null && finalText.isNotBlank() && lastText.text != finalText && lastText.text.trim() == finalText.trim()) {
+                turn.setNativeFinalText(finalText, newSegment = false)
+            }
+            turn.separateToolCommentary(finalText)
+        }
+        val ids = rows?.optJSONArray("row_ids")
+        val persisted = ids?.let { (0 until it.length()).map(it::optLong).filter { id -> id > 0L } }.orEmpty()
+        return NativeCompletion(
+            status = status,
+            error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") },
+            userRowId = rows?.optLong("user_row_id", 0L)?.takeIf { it > 0L },
+            assistantRowId = answerId,
+            persistedRowIds = persisted,
+        )
+    }
+
+    // Some native routes only seal the pre-tool segment with a null delta. The stored answer
+    // must agree with the entire post-tool body before any earlier text is reclassified.
+    private fun LiveTurn.separateToolCommentary(finalText: String) {
+        val lastTool = parts.indexOfLast { it is Part.Tool }
+        if (lastTool <= 0 || finalText.isBlank() || parts.take(lastTool).none { it is Part.Text }) return
+        val tail = parts.drop(lastTool + 1).filterIsInstance<Part.Text>().joinToString("\n\n") { it.text }
+        if (tail.trim() != finalText.trim()) return
+        parts =
+            parts.mapIndexed { index, part ->
+                if (index < lastTool && part is Part.Text) Part.Interim(part.text) else part
+            }
+    }
+
+    fun completeFromReceipt(
+        turn: LiveTurn,
+        sessionId: String,
+        receipt: JSONObject,
+    ): NativeCompletion {
+        if (admissionId.isBlank() ||
+            receipt.clean("admission_id") != admissionId ||
+            receipt.clean("status") != "terminal" ||
+            receipt.optJSONObject("ref")?.clean("session_id") != sessionId
+        ) {
+            throw NativeTurnUnconfirmed()
+        }
+        val result = receipt.optJSONObject("result") ?: JSONObject()
+        val payload =
+            JSONObject()
+                .put("outcome", receipt.clean("outcome"))
+                .put("text", result.nativeText("final_response"))
+                .put("reasoning", result.nativeText("reasoning_content").ifBlank { result.nativeText("reasoning") })
+                .put("error", result.nativeText("error"))
+                .put("persisted_turn", result.optJSONObject("persisted_turn"))
+        val completion = complete(turn, payload, System.currentTimeMillis()) ?: throw NativeTurnUnconfirmed()
+        return completion.copy(delegated = result.nativeRecoveredSubagentDispatch())
+    }
+}

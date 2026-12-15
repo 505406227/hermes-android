@@ -1,0 +1,196 @@
+package app.hermes.android
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class QueuedPrompt(
+    val id: String,
+    val text: String,
+    val attachments: List<ComposerAttachment> = emptyList(),
+    val references: ReferenceSelection? = null,
+) {
+    fun encode(): JSONObject =
+        JSONObject().put("id", id).put("text", text).apply {
+            if (attachments.isNotEmpty()) put("attachments", attachments.toAttachmentJson())
+            writeReferences(references)
+        }
+}
+
+/** A steer may have reached its original turn even when the reply was lost. It must never auto-drain. */
+internal data class SteeringPrompt(
+    val prompt: QueuedPrompt,
+    val originalIndex: Int?,
+)
+
+internal enum class SteerDelivery { Accepted, Rejected, Unknown }
+
+internal data class QueueEdit(
+    val queue: ComposerQueue,
+    val draft: String,
+)
+
+internal data class ComposerQueue(
+    val entries: List<QueuedPrompt> = emptyList(),
+    val paused: Boolean = false,
+    val steering: SteeringPrompt? = null,
+    val resumedTurn: String? = null,
+    val draftReferences: ReferenceSelection? = null,
+    val firstTurn: FirstTurnModel? = null,
+) {
+    fun afterTurn(
+        status: String,
+        turnId: String?,
+    ): ComposerQueue {
+        val alreadyResumed = resumedTurn != null && resumedTurn == turnId
+        val needsReview = entries.isNotEmpty() && status != "completed" && !alreadyResumed
+        return copy(paused = paused || needsReview, resumedTurn = null)
+    }
+
+    fun discardWaiting(): ComposerQueue =
+        ComposerQueue(steering = steering?.copy(originalIndex = null), draftReferences = draftReferences, firstTurn = firstTurn)
+
+    fun remove(id: String): ComposerQueue {
+        val remaining = entries.filterNot { it.id == id }
+        return copy(
+            entries = remaining,
+            paused = paused && remaining.isNotEmpty(),
+            resumedTurn = resumedTurn.takeIf { remaining.isNotEmpty() },
+        )
+    }
+
+    fun move(
+        id: String,
+        target: String,
+    ): ComposerQueue {
+        val from = entries.indexOfFirst { it.id == id }
+        val to = entries.indexOfFirst { it.id == target }
+        if (from < 0 || to < 0 || from == to) return this
+        val updated = entries.toMutableList()
+        updated.add(to, updated.removeAt(from))
+        return copy(entries = updated)
+    }
+
+    fun edit(
+        id: String,
+        text: String,
+    ): ComposerQueue =
+        copy(entries = entries.map { if (it.id == id && (text.isNotBlank() || it.attachments.isNotEmpty())) it.copy(text = text) else it })
+
+    fun settleSteer(
+        delivery: SteerDelivery,
+        draft: String,
+    ): QueueEdit {
+        val staged = steering ?: return QueueEdit(this, draft)
+        val cleared = copy(steering = null)
+        if (delivery == SteerDelivery.Accepted) return QueueEdit(cleared, draft)
+        if (delivery == SteerDelivery.Rejected && staged.originalIndex != null) {
+            val restored = entries.toMutableList()
+            restored.add(staged.originalIndex.coerceIn(0, restored.size), staged.prompt)
+            return QueueEdit(cleared.copy(entries = restored), draft)
+        }
+        if (cleared.draftReferences != null) {
+            return QueueEdit(cleared.holdForReview(staged.prompt), draft)
+        }
+        return QueueEdit(cleared, appendQueuedText(draft, staged.prompt.text))
+    }
+
+    /** Automatic recovery cannot let a previous message borrow the current draft's sources, or vice versa. */
+    fun separateSources(
+        incoming: ReferenceSelection?,
+        text: String,
+        files: List<ComposerAttachment>,
+    ): Boolean = draftReferences != null || (incoming != null && (text.isNotEmpty() || files.isNotEmpty()))
+
+    fun holdForReview(item: QueuedPrompt): ComposerQueue =
+        copy(
+            entries = listOf(item) + entries.filterNot { it.id == item.id },
+            paused = true,
+            resumedTurn = null,
+        )
+
+    fun merge(source: ComposerQueue): ComposerQueue =
+        copy(
+            entries = (entries + source.entries).distinctBy { it.id },
+            paused = paused || source.paused,
+            steering = steering ?: source.steering,
+            resumedTurn = resumedTurn ?: source.resumedTurn,
+            draftReferences = draftReferences ?: source.draftReferences,
+            firstTurn = firstTurn ?: source.firstTurn,
+        )
+
+    fun encode(): String {
+        val json = JSONObject().put("entries", JSONArray().also { array -> entries.forEach { array.put(it.encode()) } })
+        if (paused) json.put("paused", true)
+        steering?.let { json.put("steer", it.prompt.encode().put("index", it.originalIndex)) }
+        resumedTurn?.let { json.put("resumedTurn", it) }
+        json.writeReferences(draftReferences)
+        json.writeFirstTurn(firstTurn)
+        return json.toString()
+    }
+
+    companion object {
+        fun decode(raw: String?): ComposerQueue {
+            val json = raw?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return ComposerQueue()
+            val array = json.optJSONArray("entries") ?: JSONArray()
+            val rows = (0 until array.length()).mapNotNull { promptFrom(array.optJSONObject(it)) }.distinctBy { it.id }
+            val transfer =
+                json.optJSONObject("steer")?.let { obj ->
+                    promptFrom(obj)?.let { SteeringPrompt(it, obj.optInt("index", -1).takeIf { index -> index >= 0 }) }
+                }
+            return ComposerQueue(
+                rows,
+                json.optBoolean("paused") && rows.isNotEmpty(),
+                transfer,
+                json.clean("resumedTurn").ifBlank { null },
+                json.readReferences(),
+                json.readFirstTurn(),
+            )
+        }
+
+        private fun promptFrom(json: JSONObject?): QueuedPrompt? {
+            if (json == null) return null
+            val id = json.optString("id")
+            val text = json.optString("text")
+            val attachments = json.editableAttachments()
+            return if (id.isBlank() ||
+                (text.isBlank() && attachments.isEmpty())
+            ) {
+                null
+            } else {
+                QueuedPrompt(id, text, attachments, json.readReferences())
+            }
+        }
+    }
+}
+
+internal class ComposerQueueActions(
+    val enqueue: (String) -> Unit,
+    val steerInput: (String, LiveTurn) -> Unit,
+    val resume: (String) -> Unit,
+    val move: (String, String) -> Unit,
+    val edit: (String, String) -> Unit,
+    val remove: (String) -> Unit,
+    val toComposer: (String) -> Unit,
+    val steerCard: (String, LiveTurn?) -> Unit,
+    val dragging: (Boolean) -> Unit,
+)
+
+internal fun draftWithoutQueuedText(
+    draft: String,
+    captured: String,
+): String =
+    when {
+        draft == captured -> ""
+        draft.startsWith(captured) -> draft.removePrefix(captured)
+        else -> draft
+    }
+
+internal fun appendQueuedText(
+    draft: String,
+    text: String,
+): String =
+    when {
+        text.isEmpty() -> draft
+        draft.isEmpty() -> text
+        else -> "$draft\n$text"
+    }

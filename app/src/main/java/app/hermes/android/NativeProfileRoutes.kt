@@ -1,0 +1,832 @@
+package app.hermes.android
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class NativeProfileDirectory(
+    val defaultProfile: String,
+    val profiles: List<String>,
+    val activeProfile: String = defaultProfile,
+    val summaries: Map<String, BotProfileSummary> = emptyMap(),
+)
+
+internal val nativeProfileName = Regex("[a-z0-9][a-z0-9_-]{0,63}")
+
+internal val allowedReasoningEfforts =
+    setOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+internal val allowedServiceTiers =
+    setOf("normal", "fast", "auto", "cold", "ultrafast")
+
+internal val groupApprovalChoices = setOf("once", "deny")
+
+internal val SAFE_WORKFLOW_COMMAND_NAMES = setOf("goal", "loop", "plan", "refine", "moa")
+
+internal val FORBIDDEN_WORKFLOW_COMMAND_NAMES =
+    setOf(
+        "yolo",
+        "voice",
+        "approvals",
+        "cron",
+        "skills",
+        "memory",
+        "login",
+        "debug",
+        "autoprune",
+        "pause",
+        "blueprint",
+        "curator",
+        "kanban",
+        "shell",
+        "cmd",
+    )
+
+internal val FOREIGN_SESSION_SOURCES = setOf("claude", "codex")
+
+internal const val MAX_REACTION_EMOJI_CODE_POINTS = 16
+internal const val MAX_SUBAGENT_TAIL_BYTES = 16_384
+
+private val sha256HexPattern = Regex("[0-9a-fA-F]{64}")
+
+internal fun isValidMessageReactionEmoji(value: String): Boolean {
+    if (value.isEmpty() || value != value.trim()) return false
+    val count = value.codePointCount(0, value.length)
+    if (count !in 1..MAX_REACTION_EMOJI_CODE_POINTS) return false
+    val hasKeycap = '\u20E3' in value
+    var hasEmojiSymbol = false
+    var i = 0
+    while (i < value.length) {
+        val cp = value.codePointAt(i)
+        i += Character.charCount(cp)
+        if (Character.isISOControl(cp) || Character.isWhitespace(cp)) return false
+        if (cp == '<'.code || cp == '>'.code || cp == '"'.code || cp == '\''.code || cp == '/'.code || cp == '\\'.code || cp == ';'.code) {
+            return false
+        }
+        val isAsciiLetter = cp in 'a'.code..'z'.code || cp in 'A'.code..'Z'.code
+        val isAsciiDigit = cp in '0'.code..'9'.code
+        if (isAsciiLetter) return false
+        if (isAsciiDigit && !hasKeycap) return false
+        if (cp in 0x2600..0x27BF ||
+            cp in 0x1F000..0x1FAFF ||
+            cp in 0x2300..0x23FF ||
+            cp in 0x2B00..0x2BFF ||
+            cp == 0x203C ||
+            cp == 0x2049 ||
+            cp == 0x2122 ||
+            cp == 0x2139 ||
+            cp == 0x00A9 ||
+            cp == 0x00AE ||
+            cp == 0x20E3
+        ) {
+            hasEmojiSymbol = true
+        }
+    }
+    return hasEmojiSymbol
+}
+
+internal fun isSafeOpaqueForeignSessionId(value: String): Boolean {
+    if (value.isBlank() || value != value.trim() || value.length > 256) return false
+    if (value == "." || value == ".." || ".." in value) return false
+    if (value.any { it == '/' || it == '\\' || it == '?' || it == '#' || it.isWhitespace() || it.isISOControl() }) {
+        return false
+    }
+    val lower = value.lowercase()
+    if ("://" in lower ||
+        lower.startsWith("file:") ||
+        lower.startsWith("http:") ||
+        lower.startsWith("https:") ||
+        lower.startsWith("data:")
+    ) {
+        return false
+    }
+    if (value.length >= 2 && value[0].isLetter() && value[1] == ':') return false
+    return true
+}
+
+internal fun isSafePeerHttpsTargetUrl(value: String): Boolean =
+    value.isNotBlank() && parseDashboardServer(value) is DashboardServerInput.Valid
+
+private fun foreignListParamsAllowed(params: JSONObject): Boolean =
+    params.keysAre("source", "offset", "limit") &&
+        (!params.has("source") || params.isNull("source") || params.opt("source") in FOREIGN_SESSION_SOURCES) &&
+        (!params.has("offset") || params.strictNonNegInt("offset")) &&
+        (!params.has("limit") || params.strictIntIn("limit", 1..50))
+
+private fun foreignIdParamsAllowed(params: JSONObject): Boolean =
+    params.keysAre("id") &&
+        params.strictNonBlankString("id", 256) &&
+        (params.opt("id") as? String)?.let(::isSafeOpaqueForeignSessionId) == true
+
+internal fun JSONObject.profileDirectory(selection: JSONObject): NativeProfileDirectory {
+    fun profile(key: String): String =
+        (selection.opt(key) as? String)?.takeIf(nativeProfileName::matches) ?: throw invalidProfileDirectory()
+
+    val rows = optJSONArray("profiles") ?: throw invalidProfileDirectory()
+    val names =
+        List(rows.length()) { index ->
+            (rows.optJSONObject(index)?.opt("name") as? String)?.takeIf(nativeProfileName::matches) ?: throw invalidProfileDirectory()
+        }
+    if (names.toSet().size != names.size) throw invalidProfileDirectory()
+    val summaries =
+        names
+            .mapIndexedNotNull { index, name ->
+                val row = rows.getJSONObject(index)
+                if (row.has("display_name") || row.has("bot_title")) {
+                    name to
+                        BotProfileSummary(
+                            name,
+                            row.opt("display_name") as? String ?: "",
+                            row.opt("bot_title") as? String ?: "",
+                            false,
+                            null,
+                            null,
+                        )
+                } else {
+                    null
+                }
+            }.toMap()
+    return NativeProfileDirectory(profile("current"), names, profile("active"), summaries)
+}
+
+internal fun JSONObject.toRuntimeSummary(): RuntimeSummary {
+    fun JSONObject.nonBlankString(key: String): String? = (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun JSONObject.nonBlankScalar(key: String): String? =
+        when (val value = opt(key)) {
+            is String -> value.trim().takeIf { it.isNotEmpty() }
+            is Int, is Long -> value.toString()
+            else -> null
+        }
+
+    val instanceId = nonBlankString("instance_id")
+    val authorityEpoch = nonBlankScalar("authority_epoch")
+    // P0-2 redline: never retain non-canonical host paths in RuntimeSummary.profileId.
+    val profileId = (opt("profile_id") as? String)?.takeIf(nativeProfileName::matches)
+    val modelObj = optJSONObject("model")
+    val model =
+        nonBlankString("model")
+            ?: modelObj?.let { it.nonBlankString("default") ?: it.nonBlankString("name") ?: it.nonBlankString("id") }
+    val provider =
+        nonBlankString("provider")
+            ?: modelObj?.nonBlankString("provider")
+    val capabilities =
+        when (val raw = opt("capabilities")) {
+            is JSONArray ->
+                List(raw.length()) { index -> (raw.opt(index) as? String)?.trim() }
+                    .filterNotNull()
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+            is JSONObject ->
+                raw
+                    .keys()
+                    .asSequence()
+                    .filter { key -> key.isNotBlank() && raw.opt(key) == true }
+                    .map { it.trim() }
+                    .distinct()
+                    .sorted()
+                    .toList()
+            else -> emptyList()
+        }
+    return RuntimeSummary(
+        instanceId = instanceId,
+        authorityEpoch = authorityEpoch,
+        profileId = profileId,
+        model = model,
+        provider = provider,
+        capabilities = capabilities,
+        firstTurn = firstTurnCapabilities(),
+    )
+}
+
+internal fun JSONObject.onlyProfile(name: String): JSONObject {
+    val rows = optJSONArray("profiles") ?: throw invalidProfileDirectory()
+    val row =
+        (0 until rows.length()).mapNotNull(rows::optJSONObject).singleOrNull { it.opt("name") == name }
+            ?: throw NativeGatewayRpcException(4003, "profile_mismatch")
+    return JSONObject().put("profiles", JSONArray().put(row))
+}
+
+private fun invalidProfileDirectory() = ApiException("网关返回的 Bot 名单无效")
+
+internal sealed interface NativeWorkspaceAccess {
+    data object Groups : NativeWorkspaceAccess
+
+    data class Profile(
+        val name: String,
+    ) : NativeWorkspaceAccess
+
+    class ProjectWrite(
+        val change: ProjectChange,
+    ) : NativeWorkspaceAccess
+
+    data class InboxRead(
+        val profile: String,
+        val sessionId: String,
+    ) : NativeWorkspaceAccess
+}
+
+internal fun NativeWorkspaceAccess.allows(
+    method: String,
+    params: JSONObject,
+): Boolean {
+    if (this is NativeWorkspaceAccess.InboxRead) {
+        return inboxReadCallAllowed(sessionId, method, params)
+    }
+    // Master gate: non-InboxRead workspace leases must never carry session_id.
+    if (params.has("session_id")) return false
+    return when (this) {
+        NativeWorkspaceAccess.Groups -> groupCallAllowed(method, params)
+        is NativeWorkspaceAccess.Profile -> profileCallAllowed(name, method, params)
+        is NativeWorkspaceAccess.ProjectWrite -> change.accepts(method, params)
+    }
+}
+
+private fun JSONObject.keysAre(vararg fields: String): Boolean = keys().asSequence().all { it in fields }
+
+private fun JSONObject.strictNonBlankString(
+    key: String,
+    maxCodePoints: Int = Int.MAX_VALUE,
+): Boolean {
+    val value = opt(key) as? String ?: return false
+    return value.isNotBlank() && value.codePointCount(0, value.length) <= maxCodePoints
+}
+
+private fun JSONObject.strictString(
+    key: String,
+    maxCodePoints: Int = Int.MAX_VALUE,
+): Boolean {
+    val value = opt(key) as? String ?: return false
+    return value.codePointCount(0, value.length) <= maxCodePoints
+}
+
+private fun JSONObject.strictUtf8String(
+    key: String,
+    maxBytes: Int,
+): Boolean {
+    val value = opt(key) as? String ?: return false
+    return value.toByteArray(Charsets.UTF_8).size <= maxBytes
+}
+
+private fun JSONObject.strictNonNegInt(key: String): Boolean = nativeInteger(key)?.let { it >= 0L } == true
+
+private fun JSONObject.strictPosInt(key: String): Boolean = nativeInteger(key)?.let { it > 0L } == true
+
+private fun JSONObject.strictIntIn(
+    key: String,
+    range: IntRange,
+): Boolean = nativeInteger(key)?.let { it in range.first.toLong()..range.last.toLong() } == true
+
+private fun JSONObject.strictBool(key: String): Boolean = opt(key) is Boolean
+
+private fun String.usesProfileSelector(): Boolean = !startsWith("profiles.") && this != "ping" && this != "runtime.describe"
+
+internal fun boundRpcInput(
+    method: String,
+    input: JSONObject,
+    profile: String,
+): JSONObject {
+    if (input.has("profile") && (input.opt("profile") != profile || !method.usesProfileSelector())) {
+        throw NativeGatewayRpcException(4003, "permission_denied")
+    }
+    val params = JSONObject()
+    input.keys().forEach { key -> if (key != "profile") params.put(key, input.get(key)) }
+    if (method == "profiles.list" && !params.has("include_sessions")) params.put("include_sessions", false)
+    if (method.startsWith("profiles.") && method != "profiles.list" && !params.has("name")) params.put("name", profile)
+    return params
+}
+
+/** The caller selects a local target once. Only the routing layer writes the wire selector. */
+internal fun nativeRoutedParams(
+    method: String,
+    params: JSONObject,
+    profile: String,
+): JSONObject {
+    val wire = JSONObject()
+    params.keys().forEach { key -> wire.put(key, params.get(key)) }
+    if (method.usesProfileSelector()) {
+        wire.put("profile", profile)
+    }
+    return wire
+}
+
+private fun modelOptionsParamsAllowed(
+    params: JSONObject,
+    allowSessionId: Boolean,
+): Boolean {
+    val allowed =
+        if (allowSessionId) {
+            arrayOf("session_id", "include_unconfigured", "refresh", "explicit_only")
+        } else {
+            arrayOf("include_unconfigured", "refresh", "explicit_only")
+        }
+    if (!params.keysAre(*allowed)) return false
+    if (params.has("session_id") && (!allowSessionId || !params.strictNonBlankString("session_id"))) return false
+    if (params.has("include_unconfigured") && params.opt("include_unconfigured") != false) return false
+    if (params.has("refresh") && !params.strictBool("refresh")) return false
+    if (params.has("explicit_only") && !params.strictBool("explicit_only")) return false
+    return true
+}
+
+private fun inboxReadCallAllowed(
+    boundSessionId: String,
+    method: String,
+    params: JSONObject,
+): Boolean =
+    method == "inbox.read" &&
+        boundSessionId.isNotBlank() &&
+        params.keysAre("session_id", "read") &&
+        params.opt("session_id") == boundSessionId &&
+        params.strictBool("read")
+
+private fun sessionCreateAllowed(
+    authority: Boolean,
+    params: JSONObject,
+    createId: String,
+): Boolean {
+    val fields = setOf("model", "provider", "reasoning")
+    if (fields.none(params::has)) return projectCreateAllowed(authority, params, createId)
+    if (!authority || params.opt("source") != "cli" || !FirstTurnModel.decode(params).validFields) return false
+    val base = JSONObject()
+    params.keys().forEach { if (it !in fields) base.put(it, params.get(it)) }
+    return projectCreateAllowed(true, base, createId)
+}
+
+private fun projectCreateAllowed(
+    authority: Boolean,
+    params: JSONObject,
+    createId: String,
+): Boolean {
+    if (!params.strictNonBlankString(createId)) return false
+    if (params.keysAre("source", createId)) {
+        return !params.has("source") || params.opt("source") in setOf("cli", "desktop", "tui")
+    }
+    if (authority) {
+        if (!params.keysAre("source", createId, "project_id", "cwd", "cwd_explicit") || params.opt("source") != "cli") return false
+        val project = params.opt("project_id") as? String ?: return false
+        if (!ProjectMembership.validId(project) || project == "__no_project__") return false
+        if (!params.has("cwd") && !params.has("cwd_explicit")) return true
+    } else if (!params.keysAre(createId, "cwd", "cwd_explicit")) {
+        return false
+    }
+    return params.opt("cwd_explicit") == true && projectDirectoryPath(params.opt("cwd") as? String ?: return false)
+}
+
+internal fun chatCallAllowed(
+    contract: NativeChatContract,
+    method: String,
+    params: JSONObject,
+): Boolean {
+    val authority = contract == NativeChatContract.SessionAuthority
+
+    fun session(vararg fields: String): Boolean = params.keysAre("session_id", *fields) && params.strictNonBlankString("session_id")
+
+    fun text(key: String): Boolean = params.strictNonBlankString(key)
+
+    fun number(key: String): Boolean = params.strictNonNegInt(key)
+
+    val createId = if (authority) "request_id" else "idempotency_key"
+    return when (method) {
+        "ping", "runtime.describe" -> params.length() == 0
+        "session.create" -> sessionCreateAllowed(authority, params, createId)
+        "session.resume", "session.info" -> session()
+        "approval.pending" -> !authority && session()
+        "approval.received" -> !authority && session("request_id") && text("request_id")
+        "prompt.submit" ->
+            if (authority) {
+                session("submission_id", "text", "api_text", "attachments", "clarify_batch", "queued") &&
+                    text("submission_id") &&
+                    text("text") &&
+                    (!params.has("api_text") || params.opt("api_text") is String) &&
+                    (!params.has("attachments") || params.validPromptSubmitAttachments("attachments")) &&
+                    listOf("queued", "clarify_batch").all { !params.has(it) || params.strictBool(it) }
+            } else {
+                session("text") && text("text")
+            }
+        "session.interrupt" ->
+            if (authority) {
+                session("execution_generation", "hold_queue") &&
+                    number("execution_generation") &&
+                    (!params.has("hold_queue") || params.strictBool("hold_queue"))
+            } else {
+                session()
+            }
+        "approval.respond" ->
+            params.opt("choice") in setOf("once", "session", "always", "deny") &&
+                if (authority) {
+                    session("prompt_id", "execution_generation", "choice") && text("prompt_id") && number("execution_generation")
+                } else {
+                    session("request_id", "choice") && text("request_id")
+                }
+        "session.active_list" -> authority && params.length() == 0
+        "session.list" ->
+            authority &&
+                params.keysAre("scope", "limit") &&
+                (!params.has("scope") || params.strictNonBlankString("scope")) &&
+                (!params.has("limit") || params.strictIntIn("limit", 1..200))
+        "session.events.since" -> authority && session("last_sequence", "replay_epoch") && number("last_sequence") && text("replay_epoch")
+        "prompt.receipt" ->
+            authority &&
+                session("admission_id", "include_result") &&
+                text("admission_id") &&
+                (!params.has("include_result") || params.strictBool("include_result"))
+        "session.steer" -> authority && session("execution_generation", "text") && number("execution_generation") && text("text")
+        "subagent.list" -> authority && session()
+        "clarify.respond" ->
+            authority &&
+                session("prompt_id", "execution_generation", "answer") &&
+                text("prompt_id") &&
+                number("execution_generation") &&
+                params.opt("answer") is String
+        "clarify.lock" ->
+            authority &&
+                params.keysAre("request_id", "question_id", "answer") &&
+                text("request_id") &&
+                text("question_id") &&
+                params.has("answer") &&
+                (params.isNull("answer") || params.opt("answer") is String)
+        "session.mutate" -> authority && sessionMutateAllowed(params)
+        "model.options" -> modelOptionsParamsAllowed(params, allowSessionId = true)
+        "config.get" ->
+            authority &&
+                session("key") &&
+                params.opt("key") in setOf("show_reasoning", "reasoning", "service_tier")
+        "config.set" ->
+            authority &&
+                session("key", "value") &&
+                params.has("value") &&
+                when (params.opt("key")) {
+                    "show_reasoning" -> params.strictBool("value")
+                    "service_tier" -> params.opt("value") in allowedServiceTiers
+                    else -> false
+                }
+        "prompt.btw" -> authority && session("text") && params.strictNonBlankString("text", 4000)
+        "prompt.background" -> authority && session("text") && params.strictNonBlankString("text", 4000)
+        "command.dispatch" ->
+            authority &&
+                session("name", "arg") &&
+                (params.opt("name") as? String)?.let {
+                    it in SAFE_WORKFLOW_COMMAND_NAMES && it !in FORBIDDEN_WORKFLOW_COMMAND_NAMES
+                } == true &&
+                (!params.has("arg") || params.isNull("arg") || params.strictString("arg", 2000))
+        "handoff.request" ->
+            authority &&
+                session("platform") &&
+                params.strictNonBlankString("platform", 64) &&
+                (params.opt("platform") as? String)?.none {
+                    it == '/' || it == '\\' || it.isWhitespace() || it.isISOControl()
+                } == true
+        "handoff.state" -> authority && session()
+        "handoff.fail" ->
+            authority &&
+                session("error") &&
+                (!params.has("error") || params.isNull("error") || params.strictString("error", 500))
+        "session.redirect" ->
+            authority &&
+                session("execution_generation", "text") &&
+                number("execution_generation") &&
+                params.strictNonBlankString("text", 4000)
+        "message.react" ->
+            authority &&
+                session("row_id", "emoji", "author") &&
+                params.strictPosInt("row_id") &&
+                params.opt("author") == "user" &&
+                params.has("emoji") &&
+                (params.isNull("emoji") || (params.opt("emoji") as? String)?.let(::isValidMessageReactionEmoji) == true)
+        "subagent.tail" ->
+            authority &&
+                session("subagent_id", "tail_bytes") &&
+                params.strictNonBlankString("subagent_id", 128) &&
+                (!params.has("tail_bytes") || params.strictIntIn("tail_bytes", 1..MAX_SUBAGENT_TAIL_BYTES))
+        "subagent.interrupt" ->
+            authority &&
+                session("subagent_id") &&
+                params.strictNonBlankString("subagent_id", 128)
+        "subagent.steer" ->
+            authority &&
+                session("subagent_id", "text") &&
+                params.strictNonBlankString("subagent_id", 128) &&
+                params.strictNonBlankString("text", 4000)
+        "session.foreign.list" -> authority && foreignListParamsAllowed(params)
+        "session.foreign.preview",
+        "session.foreign.import",
+        -> authority && foreignIdParamsAllowed(params)
+        "session.context_breakdown",
+        "session.stats",
+        "prompt.resume_queue",
+        "session.worktrees",
+        -> authority && session()
+        "subagent.roster",
+        "bot_delivery.list",
+        -> authority && params.length() == 0
+        "file.attach" ->
+            authority &&
+                session("name", "data_url") &&
+                uploadName(params.opt("name")) &&
+                (params.opt("data_url") as? String)?.let { url ->
+                    val comma = url.indexOf(',')
+                    comma in 6..200 && uploadDataHeader.matches(url.substring(0, comma)) && uploadBytes(url, comma + 1)
+                } == true
+        "image.attach_bytes" ->
+            authority &&
+                session("filename", "content_base64") &&
+                uploadName(params.opt("filename")) &&
+                (params.opt("content_base64") as? String)?.let { uploadBytes(it, 0) } == true
+        else -> false
+    }
+}
+
+private fun sessionMutateAllowed(params: JSONObject): Boolean {
+    if (!params.keysAre("session_id", "request_id", "expected_revision", "expected_generation", "operation", "payload")) return false
+    if (!params.strictNonBlankString("session_id")) return false
+    if (!params.strictNonBlankString("request_id")) return false
+    if (!params.strictNonNegInt("expected_revision")) return false
+    if (!params.strictNonNegInt("expected_generation")) return false
+    val payload = params.optJSONObject("payload") ?: return false
+    return when (params.opt("operation")) {
+        "branch" ->
+            payload.keysAre("through_message_id") &&
+                payload.strictPosInt("through_message_id")
+        "rewind" ->
+            payload.keysAre("target_message_id") &&
+                payload.strictPosInt("target_message_id")
+        "compress" ->
+            payload.length() == 0 ||
+                (payload.keysAre("focus") && payload.strictNonBlankString("focus", 500))
+        "model" ->
+            payload.keysAre("model", "provider", "confirm") &&
+                payload.strictNonBlankString("model", 200) &&
+                (!payload.has("provider") || payload.strictNonBlankString("provider", 100)) &&
+                (!payload.has("confirm") || (payload.opt("confirm") as? String)?.let(sha256HexPattern::matches) == true)
+        "reasoning" ->
+            payload.keysAre("effort") &&
+                payload.has("effort") &&
+                (payload.isNull("effort") || payload.opt("effort") in allowedReasoningEfforts)
+        else -> false
+    }
+}
+
+private const val MAX_PROMPT_ATTACHMENT_PATH_CHARS = 1024
+
+private fun JSONObject.validPromptSubmitAttachments(key: String): Boolean {
+    val array = optJSONArray(key) ?: return false
+    if (array.length() !in 1..MAX_COMPOSER_IMAGES) return false
+    for (index in 0 until array.length()) {
+        val item = array.optJSONObject(index) ?: return false
+        if (!item.keysAre("path", "mime")) return false
+        if (item.opt("mime") !in composerImageMimes) return false
+        val path = item.opt("path") as? String ?: return false
+        if (!validPromptAttachmentPath(path)) return false
+    }
+    return true
+}
+
+private fun validPromptAttachmentPath(path: String): Boolean {
+    if (path.isBlank() || path != path.trim()) return false
+    if (path.codePointCount(0, path.length) > MAX_PROMPT_ATTACHMENT_PATH_CHARS) return false
+    if (path.any { it.isISOControl() || it == '?' || it == '#' }) return false
+    if ("://" in path) return false
+    val lower = path.lowercase()
+    if (lower.startsWith("file:") || lower.startsWith("http:") || lower.startsWith("https:") || lower.startsWith("data:")) return false
+    val segments = path.split('/', '\\')
+    if (segments.any { it == ".." }) return false
+    return true
+}
+
+private val uploadDataHeader = Regex("data:[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+;base64")
+
+private fun uploadName(value: Any?): Boolean =
+    value is String &&
+        value.isNotBlank() &&
+        value !in setOf(".", "..") &&
+        value.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() }
+
+private fun uploadBytes(
+    data: String,
+    start: Int,
+): Boolean {
+    val size = data.length - start
+    if (size < 4 || size % 4 != 0 || size > ((MAX_COMPOSER_ATTACHMENT_BYTES + 2) / 3) * 4) return false
+    val end =
+        if (data.endsWith("==")) {
+            data.length - 2
+        } else if (data.endsWith('=')) {
+            data.length - 1
+        } else {
+            data.length
+        }
+    return (start until end).all {
+        data[it] in 'A'..'Z' ||
+            data[it] in 'a'..'z' ||
+            data[it] in '0'..'9' ||
+            data[it] == '+' ||
+            data[it] == '/'
+    }
+}
+
+private fun profileCallAllowed(
+    name: String,
+    method: String,
+    params: JSONObject,
+): Boolean {
+    if (method == "projects.list") return params.length() == 0
+    if (method == "projects.for_cwd") return params.keysAre("cwd") && projectDirectoryPath(params.opt("cwd") as? String ?: return false)
+    if (method == "projects.tree") {
+        return params.keysAre("per_project_limit", "session_limit") &&
+            params.strictIntIn("per_project_limit", 1..6) &&
+            params.strictIntIn("session_limit", 1..2000)
+    }
+    if (method == "projects.project_sessions") {
+        return params.keysAre("project_id", "limit", "cursor") &&
+            params.strictNonBlankString("project_id", 4096) &&
+            params.strictIntIn("limit", 1..100) &&
+            (!params.has("cursor") || params.strictNonBlankString("cursor", 4096))
+    }
+    if (method == "profiles.list") return params.keysAre("include_sessions") && params.opt("include_sessions") == false
+    if (method == "model.options") return modelOptionsParamsAllowed(params, allowSessionId = false)
+    if (method == "inbox.list") return params.keysAre("limit") && params.strictIntIn("limit", 1..200)
+    if (method == "session.foreign.list") return foreignListParamsAllowed(params)
+    if (method == "session.foreign.preview" || method == "session.foreign.import") return foreignIdParamsAllowed(params)
+    if (method == "subagent.roster" || method == "bot_delivery.list") return params.length() == 0
+    if (method == "config.get") return params.keysAre("key") && params.opt("key") == "approvals.mode"
+    if (method == "config.set") {
+        return params.keysAre("key", "value") &&
+            params.opt("key") == "approvals.mode" &&
+            BotApprovalMode.entries.any { it.wire == params.opt("value") }
+    }
+    if (params.opt("name") != name) return false
+    return when (method) {
+        "profiles.describe" -> params.keysAre("name")
+        "profiles.get_asset" -> params.keysAre("name", "asset") && params.opt("asset") == "avatar"
+        "profiles.configure" ->
+            when {
+                params.has("model") ->
+                    params.keysAre("name", "provider", "model", "confirm_expensive_model") &&
+                        listOf("model", "provider").all { params.strictNonBlankString(it) } &&
+                        (!params.has("confirm_expensive_model") || params.opt("confirm_expensive_model") == true)
+                params.has("description") -> params.keysAre("name", "description") && params.opt("description") is String
+                params.has("soul") -> params.keysAre("name", "soul") && params.opt("soul") is String
+                else ->
+                    params.keysAre("name", "ui_meta", "ui_meta_expected_revisions") &&
+                        params.optJSONObject("ui_meta")?.let { it.keysAre("hermes-bots") && it.optJSONObject("hermes-bots") != null } ==
+                        true &&
+                        params.optJSONObject("ui_meta_expected_revisions")?.let {
+                            it.keysAre("hermes-bots") &&
+                                it.strictNonNegInt("hermes-bots")
+                        } ==
+                        true
+            }
+        else -> false
+    }
+}
+
+private fun groupCallAllowed(
+    method: String,
+    params: JSONObject,
+): Boolean {
+    if (method == "groups.capabilities") return params.length() == 0
+    if (method == "groups.list") {
+        return params.keysAre("limit", "offset", "include_disbanded") &&
+            (!params.has("limit") || params.strictIntIn("limit", 1..200)) &&
+            (!params.has("offset") || params.strictNonNegInt("offset")) &&
+            (!params.has("include_disbanded") || params.strictBool("include_disbanded"))
+    }
+    if (!params.strictNonBlankString("room_id")) return false
+    return when (method) {
+        "groups.create" ->
+            params.keysAre("room_id", "name", "members") &&
+                params.strictNonBlankString("name", 200) &&
+                params.validGroupMembers("members")
+        "groups.state" ->
+            params.keysAre("room_id", "include_disbanded") &&
+                (!params.has("include_disbanded") || params.strictBool("include_disbanded"))
+        "groups.log" ->
+            params.keysAre("room_id", "since_seq", "limit", "include_disbanded") &&
+                (!params.has("since_seq") || params.strictNonNegInt("since_seq")) &&
+                (!params.has("limit") || params.strictIntIn("limit", 1..200)) &&
+                (!params.has("include_disbanded") || params.strictBool("include_disbanded"))
+        "groups.send" ->
+            params.keysAre("room_id", "event_id", "payload") &&
+                params.strictNonBlankString("event_id") &&
+                params.validGroupSendPayload("payload")
+        "groups.attachment.upload" ->
+            params.keysAre("room_id", "upload_id", "kind", "name", "mime", "data_base64") &&
+                params.strictNonBlankString("upload_id") &&
+                params.opt("kind") in setOf("image", "pdf", "file") &&
+                uploadName(params.opt("name")) &&
+                params.strictNonBlankString("mime", 200) &&
+                (params.opt("data_base64") as? String)?.let { uploadBytes(it, 0) } == true
+        "groups.attachment.download" ->
+            params.keysAre("room_id", "event_id", "attachment_id") &&
+                params.strictNonBlankString("event_id") &&
+                params.strictNonBlankString("attachment_id")
+        "groups.stop", "groups.disband" ->
+            params.keysAre("room_id", "cancel_id") &&
+                params.strictNonBlankString("cancel_id")
+        "groups.retry", "groups.discard" ->
+            params.keysAre("room_id", "member_id", "task_id", "execution_generation") &&
+                params.strictNonBlankString("member_id") &&
+                params.strictNonBlankString("task_id") &&
+                params.strictPosInt("execution_generation")
+        "groups.approve" ->
+            params.keysAre("room_id", "member_id", "task_id", "execution_generation", "choice", "request_id") &&
+                params.strictNonBlankString("member_id") &&
+                params.strictNonBlankString("task_id") &&
+                params.strictPosInt("execution_generation") &&
+                params.opt("choice") in groupApprovalChoices &&
+                params.strictNonBlankString("request_id")
+        "groups.rename" ->
+            params.keysAre("room_id", "event_id", "name") &&
+                params.strictNonBlankString("event_id") &&
+                params.strictNonBlankString("name", 200)
+        "groups.members.update" ->
+            params.keysAre("room_id", "event_id", "expected_revision", "members") &&
+                params.strictNonBlankString("event_id") &&
+                params.strictNonNegInt("expected_revision") &&
+                params.validGroupMembers("members")
+        "groups.context" ->
+            params.keysAre("room_id", "event_id", "purpose", "notes", "routing", "lead_member_id") &&
+                params.strictNonBlankString("event_id") &&
+                params.has("purpose") &&
+                params.strictString("purpose", 500) &&
+                params.has("notes") &&
+                params.strictUtf8String("notes", 4096) &&
+                (!params.has("routing") || params.strictNonBlankString("routing", 64)) &&
+                (!params.has("lead_member_id") || params.strictNonBlankString("lead_member_id", 128))
+        "groups.continue" ->
+            params.keysAre("room_id", "discussion_event_id") &&
+                params.strictNonBlankString("discussion_event_id", 200)
+        "groups.peer.invite" ->
+            params.keysAre("room_id", "member_id", "target_profile", "handle", "display_name", "expires_in_seconds") &&
+                (!params.has("member_id") || params.strictNonBlankString("member_id", 128)) &&
+                (!params.has("target_profile") || (params.opt("target_profile") as? String)?.let(nativeProfileName::matches) == true) &&
+                (!params.has("handle") || params.strictNonBlankString("handle", 128)) &&
+                (!params.has("display_name") || params.strictNonBlankString("display_name", 200)) &&
+                (!params.has("expires_in_seconds") || params.strictIntIn("expires_in_seconds", 10..3600))
+        "groups.peer.register" ->
+            params.keysAre("room_id", "target_url", "grant", "member_id", "profile", "handle", "display_name") &&
+                (params.opt("target_url") as? String)?.let(::isSafePeerHttpsTargetUrl) == true &&
+                params.strictNonBlankString("grant", 4096) &&
+                (!params.has("member_id") || params.strictNonBlankString("member_id", 128)) &&
+                (!params.has("profile") || (params.opt("profile") as? String)?.let(nativeProfileName::matches) == true) &&
+                (!params.has("handle") || params.strictNonBlankString("handle", 128)) &&
+                (!params.has("display_name") || params.strictNonBlankString("display_name", 200))
+        "groups.peer.revoke" ->
+            params.keysAre("room_id", "member_id", "grant_id", "peer_id") &&
+                (params.has("member_id") || params.has("grant_id") || params.has("peer_id")) &&
+                (!params.has("member_id") || params.strictNonBlankString("member_id", 128)) &&
+                (!params.has("grant_id") || params.strictNonBlankString("grant_id", 128)) &&
+                (!params.has("peer_id") || params.strictNonBlankString("peer_id", 128))
+        else -> false
+    }
+}
+
+private fun JSONObject.validGroupMembers(key: String): Boolean {
+    val array = optJSONArray(key) ?: return false
+    if (array.length() !in 2..6) return false
+    val profiles = HashSet<String>(array.length())
+    val memberIds = HashSet<String>(array.length())
+    val handles = HashSet<String>(array.length())
+    for (index in 0 until array.length()) {
+        val row = array.optJSONObject(index) ?: return false
+        if (!row.keysAre("member_id", "profile", "handle", "display_name", "target")) return false
+        val memberId = (row.opt("member_id") as? String)?.takeIf(String::isNotBlank) ?: return false
+        val profile = (row.opt("profile") as? String)?.takeIf(nativeProfileName::matches) ?: return false
+        val handle = (row.opt("handle") as? String)?.takeIf(String::isNotBlank) ?: return false
+        if (!row.strictNonBlankString("display_name", 200)) return false
+        val target = row.optJSONObject("target") ?: return false
+        if (!target.keysAre("kind", "profile")) return false
+        if (target.opt("kind") != "local" || target.opt("profile") != profile) return false
+        if (!profiles.add(profile) || !memberIds.add(memberId) || !handles.add(handle.lowercase())) return false
+    }
+    return true
+}
+
+private fun JSONObject.validGroupSendPayload(key: String): Boolean {
+    val payload = optJSONObject(key) ?: return false
+    if (!payload.keysAre("text", "thread_id", "attachments")) return false
+    val text = payload.opt("text") as? String ?: return false
+    if (text.toByteArray(Charsets.UTF_8).size > 65536) return false
+    if (!payload.strictNonBlankString("thread_id")) return false
+    val attachments =
+        if (payload.has("attachments")) {
+            val array = payload.optJSONArray("attachments") ?: return false
+            if (array.length() > 8) return false
+            var totalBytes = 0L
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: return false
+                if (!item.keysAre("attachment_id", "kind", "name", "mime", "size")) return false
+                if (!item.strictNonBlankString("attachment_id")) return false
+                if (item.opt("kind") !in setOf("image", "pdf", "file")) return false
+                if (!uploadName(item.opt("name"))) return false
+                if (!item.strictNonBlankString("mime", 200)) return false
+                val size = item.nativeInteger("size") ?: return false
+                if (size !in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()) return false
+                totalBytes += size
+            }
+            if (totalBytes > 25_000_000L) return false
+            array.length()
+        } else {
+            0
+        }
+    return text.isNotBlank() || attachments > 0
+}

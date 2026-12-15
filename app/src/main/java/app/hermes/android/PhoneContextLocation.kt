@@ -1,0 +1,153 @@
+package app.hermes.android
+
+import android.Manifest.permission.ACCESS_COARSE_LOCATION
+import android.Manifest.permission.ACCESS_FINE_LOCATION
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager.PERMISSION_GRANTED
+import android.location.Location
+import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.SystemClock
+import androidx.annotation.RequiresPermission
+import androidx.core.location.LocationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.ZoneId
+import kotlin.coroutines.resume
+
+internal fun Context.allowsPhoneLocation(
+    settings: PhonePrompts,
+    required: PhoneLocationPrecision,
+): Boolean {
+    val manager = getSystemService(LocationManager::class.java) ?: return false
+    return runCatching {
+        LocationManagerCompat.isLocationEnabled(manager) &&
+            settings.permitsSnapshot(
+                required,
+                coarse = checkSelfPermission(ACCESS_COARSE_LOCATION) == PERMISSION_GRANTED,
+                fine = checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED,
+            )
+    }.getOrDefault(false)
+}
+
+internal suspend fun readPhoneLocation(
+    context: Context,
+    precision: PhoneLocationPrecision,
+    zone: ZoneId,
+    preview: Boolean = false,
+): String? =
+    withContext(Dispatchers.Main.immediate) {
+        val lifecycle =
+            generateSequence(context) { (it as? ContextWrapper)?.baseContext?.takeUnless { base -> it === base } }
+                .filterIsInstance<LifecycleOwner>()
+                .firstOrNull()
+                ?.lifecycle ?: return@withContext null
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withContext null
+        val reading =
+            async(Dispatchers.IO) {
+                withTimeoutOrNull(if (preview) 6_000L else 1_500L) {
+                    try {
+                        locationText(context, precision, zone)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                }
+            }
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) reading.cancel()
+            }
+        lifecycle.addObserver(observer)
+        try {
+            reading.await()
+        } catch (_: CancellationException) {
+            // Leaving this screen may stop the sample while the chat itself remains live.
+            currentCoroutineContext().ensureActive()
+            null
+        } finally {
+            lifecycle.removeObserver(observer)
+        }
+    }
+
+private suspend fun locationText(
+    context: Context,
+    precision: PhoneLocationPrecision,
+    zone: ZoneId,
+): String? {
+    val wantFine = precision == PhoneLocationPrecision.PRECISE && context.checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED
+    val sample = context.phoneLocationFix(wantFine) ?: return null
+    if (wantFine && context.checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED) {
+        return sample.coordinates(zone)
+    }
+    val city = lookupPhoneCity(context, sample) ?: return null
+    return if (context.checkSelfPermission(ACCESS_COARSE_LOCATION) == PERMISSION_GRANTED) "手机近似位置 $city" else null
+}
+
+/** The caller controls foreground lifetime and decides whether a coarser result is allowed. */
+internal suspend fun Context.phoneLocationFix(fine: Boolean): PhoneLocationFix? {
+    if (checkSelfPermission(ACCESS_FINE_LOCATION) != PERMISSION_GRANTED &&
+        (fine || checkSelfPermission(ACCESS_COARSE_LOCATION) != PERMISSION_GRANTED)
+    ) {
+        return null
+    }
+    val manager = getSystemService(LocationManager::class.java) ?: return null
+    if (!LocationManagerCompat.isLocationEnabled(manager)) return null
+    return findLocationFix(manager, fine)
+}
+
+@RequiresPermission(anyOf = [ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION])
+private suspend fun findLocationFix(
+    manager: LocationManager,
+    fine: Boolean,
+): PhoneLocationFix? {
+    val providers =
+        buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+            if (fine) add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+        }.filter { provider -> runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false) }
+
+    fun usable(location: Location?): PhoneLocationFix? {
+        if (location == null || (fine && !location.hasAccuracy())) return null
+        val fix =
+            PhoneLocationFix(
+                latitude = location.latitude,
+                longitude = location.longitude,
+                accuracyMeters = location.accuracy.takeIf { location.hasAccuracy() },
+                elapsedNanos = location.elapsedRealtimeNanos,
+                timestampMillis = location.time,
+            )
+        return fix.takeIf { it.isRecent(SystemClock.elapsedRealtimeNanos()) }
+    }
+    val recent =
+        (providers + LocationManager.PASSIVE_PROVIDER)
+            .mapNotNull { provider -> usable(runCatching { manager.getLastKnownLocation(provider) }.getOrNull()) }
+            .maxByOrNull { it.elapsedNanos }
+    return recent ?: providers.firstOrNull()?.let { usable(currentFix(manager, it)) }
+}
+
+@RequiresPermission(anyOf = [ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION])
+private suspend fun currentFix(
+    manager: LocationManager,
+    provider: String,
+): Location? =
+    suspendCancellableCoroutine { continuation ->
+        val cancellation = CancellationSignal()
+        continuation.invokeOnCancellation { cancellation.cancel() }
+        LocationManagerCompat.getCurrentLocation(manager, provider, cancellation, { it.run() }) { location ->
+            continuation.resume(location)
+        }
+    }

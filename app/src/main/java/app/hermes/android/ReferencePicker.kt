@@ -1,0 +1,385 @@
+package app.hermes.android
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+/** Entry points are scoped to the active conversation. Selecting a source only changes the draft. */
+internal class ConversationReferences(
+    val session: SessionState,
+    val target: ReferenceTarget?,
+    private val access: ReferenceAccess,
+    private val current: () -> Boolean,
+    private val unauthorized: () -> Unit,
+    private val openSource: (String, String) -> Unit,
+) {
+    var picker by mutableStateOf(false)
+    var initial by mutableStateOf<String?>(null)
+    var preview by mutableStateOf<SessionReference?>(null)
+
+    class Opening(
+        val selection: ReferenceSelection,
+        val item: SessionReference,
+    )
+
+    var opening by mutableStateOf<Opening?>(null)
+        private set
+    val visible: Boolean get() = picker || preview != null || opening != null
+
+    fun show(id: String? = null) {
+        if (target == null || !current()) return
+        initial = id
+        picker = true
+    }
+
+    fun readable(
+        selection: ReferenceSelection,
+        item: SessionReference,
+    ): Boolean = selection.target == target && access.allowed(selection.copy(items = listOf(item)))
+
+    fun remove(id: String?) {
+        if (!current() || session.preparingPhonePrompt) return
+        val queue = session.queue
+        val next = if (id == null) null else queue.draftReferences?.without(id)
+        session.saveComposer(queue.copy(draftReferences = next))
+    }
+
+    fun onError(error: Exception) {
+        if (error is ApiException && error.httpCode == 401) unauthorized()
+    }
+
+    fun open(
+        selection: ReferenceSelection,
+        item: SessionReference,
+    ) {
+        if (current() && opening == null && readable(selection, item)) opening = Opening(selection, item)
+    }
+
+    suspend fun resolve(request: Opening) {
+        val item = request.item
+        try {
+            val destination = target ?: return
+            if (opening !== request || !current()) return
+            access.check(request.selection.copy(items = listOf(item)), destination, opening = true)
+            currentCoroutineContext().ensureActive()
+            if (opening !== request || !current()) return
+            if (item.excerpt == null) openSource(destination.profile, item.id) else preview = item
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            onError(error)
+            if (current()) session.queueNotice = "原会话暂不可访问"
+        } finally {
+            if (opening === request) opening = null
+        }
+    }
+
+    suspend fun insert(
+        selection: ReferenceSelection,
+        original: ReferenceSelection?,
+    ): Boolean {
+        val destination = target ?: return false
+        access.check(selection, destination)
+        currentCoroutineContext().ensureActive()
+        if (!current() ||
+            !picker ||
+            session.preparingPhonePrompt ||
+            session.queue.draftReferences != original
+        ) {
+            return false
+        }
+        return session.saveComposer(session.queue.copy(draftReferences = selection))
+    }
+}
+
+@Composable
+internal fun ReferenceDialogs(
+    controls: ConversationReferences,
+    access: ReferenceAccess,
+) {
+    // The row can be replaced when a turn settles or an older page arrives. Keep the check with its conversation.
+    controls.opening?.let { request ->
+        LaunchedEffect(controls, request) { controls.resolve(request) }
+    }
+    val preview = controls.preview
+    if (preview?.excerpt != null) {
+        AlertDialog(
+            onDismissRequest = { controls.preview = null },
+            title = { Text(preview.title) },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 384.dp)) {
+                    item { Text(preview.excerpt.question) }
+                    item { Text(preview.excerpt.answer, Modifier.padding(top = 12.dp)) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { controls.preview = null }) { Text("关闭") } },
+        )
+    }
+    if (controls.picker && controls.target != null) {
+        key(controls, controls.target) { ReferencePicker(controls, access, controls.target) }
+    }
+}
+
+@Composable
+private fun ReferencePicker(
+    controls: ConversationReferences,
+    access: ReferenceAccess,
+    target: ReferenceTarget,
+) {
+    val original = remember { controls.session.queue.draftReferences }
+    var items by remember { mutableStateOf(original?.items.orEmpty()) }
+    var choosing by remember { mutableStateOf(controls.initial) }
+    var options by remember { mutableStateOf<ReferenceOptions?>(null) }
+    var turns by remember(choosing) { mutableStateOf<List<ReferenceExcerpt>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val rows =
+        access.rows(target).filter {
+            it.storedSessionId != target.key(target.session) &&
+                it.storedSessionId in options?.keys.orEmpty()
+        }
+    val chosen = rows.singleOrNull { it.storedSessionId.rawSessionId() == choosing }
+    val close = { controls.picker = false }
+    val focus = choosing
+    LaunchedEffect(target, focus, retry) {
+        error = null
+        turns = null
+        try {
+            if (options == null || focus == null) options = access.options(target)
+            if (focus != null) turns = access.excerpts(target, focus).asReversed()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (problem: Exception) {
+            controls.onError(problem)
+            error = "暂时无法核实项目或会话内容"
+        }
+    }
+
+    fun select(
+        row: DirectorySession,
+        excerpt: ReferenceExcerpt?,
+    ) {
+        val id = row.storedSessionId.rawSessionId()
+        val next = SessionReference(id, row.title, excerpt)
+        items = if (items.any { it.id == id }) items.map { if (it.id == id) next else it } else items + next
+        choosing = null
+        error = null
+    }
+
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(if (focus == null) "引用会话" else "摘录问答") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val catalog = options
+                if (error != null) {
+                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { retry++ }) { Text("重试") }
+                }
+                if (catalog == null || focus != null && turns == null) {
+                    if (error == null) Text("正在核实来源…")
+                } else if (focus != null) {
+                    if (chosen == null) {
+                        Text("该会话已不在当前项目中")
+                    } else {
+                        Text(chosen.title, style = MaterialTheme.typography.titleSmall)
+                        if (catalog.search) {
+                            TextButton(onClick = { select(chosen, null) }, enabled = !saving) { Text("改为引用会话") }
+                        }
+                        if (turns.orEmpty().isEmpty()) Text("最近消息中没有可摘录的完整问答")
+                        LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(turns.orEmpty(), key = { it.questionId }) { turn ->
+                                Surface(
+                                    onClick = { select(chosen, turn) },
+                                    enabled = !saving,
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                        Text(turn.question, style = MaterialTheme.typography.titleSmall)
+                                        Text(turn.answer, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        if (catalog.search) {
+                            "引用会请模型查阅来源。摘录会把选中的问答原文一起发送。"
+                        } else {
+                            "未确认此会话可用检索工具，可以摘录问答。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (rows.isEmpty()) Text("同一项目下没有其他可读私聊")
+                    LazyColumn(Modifier.heightIn(max = 348.dp)) {
+                        items(rows, key = { it.storedSessionId }) { row ->
+                            val id = row.storedSessionId.rawSessionId()
+                            val saved = items.singleOrNull { it.id == id }
+                            Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                                Text(row.title, style = MaterialTheme.typography.titleSmall)
+                                Text(id, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (saved != null) {
+                                        TextButton(onClick = { items = items.filterNot { it.id == id } }, enabled = !saving) {
+                                            Text(if (saved.excerpt == null) "移除引用" else "移除摘录")
+                                        }
+                                    } else if (catalog.search) {
+                                        TextButton(onClick = { select(row, null) }, enabled = !saving) { Text("引用") }
+                                    }
+                                    TextButton(onClick = { choosing = id }, enabled = !saving) { Text("摘录问答") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (focus == null) {
+                TextButton(
+                    enabled = !saving && options != null && items.isNotEmpty() && items != original?.items,
+                    onClick = {
+                        saving = true
+                        val selection = ReferenceSelection(target, items)
+                        scope.launch {
+                            try {
+                                if (controls.insert(selection, original)) close() else error = "草稿已变化，请重新选择"
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (problem: Exception) {
+                                controls.onError(problem)
+                                error = "未加入草稿，请核实来源和权限"
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        if (saving) {
+                            "正在核实…"
+                        } else if (items.isEmpty()) {
+                            "加入草稿"
+                        } else {
+                            "加入草稿（${items.size}）"
+                        },
+                    )
+                }
+            } else {
+                TextButton(onClick = { choosing = null }) { Text("返回列表") }
+            }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("取消") } },
+    )
+}
+
+@Composable
+internal fun ReferenceDraftBar(controls: ConversationReferences) {
+    val selection = controls.session.queue.draftReferences ?: return
+    val editable = !controls.session.preparingPhonePrompt
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (selection.valid) {
+            items(selection.items, key = { it.id }) { source ->
+                val allowed = controls.readable(selection, source)
+                val label = if (source.excerpt == null) "引用" else "摘录"
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (allowed) "$label · ${source.title}" else "来源待核实",
+                            Modifier
+                                .widthIn(max = 224.dp)
+                                .clickable(enabled = editable && allowed) { controls.show(source.id) }
+                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        TextButton(
+                            onClick = { controls.remove(source.id) },
+                            modifier = Modifier.semantics { contentDescription = if (allowed) "移除${source.title}" else "移除引用" },
+                            enabled = editable,
+                        ) { Text("×") }
+                    }
+                }
+            }
+        } else {
+            item { TextButton(enabled = editable, onClick = { controls.remove(null) }) { Text("引用已损坏，点此移除") } }
+        }
+    }
+}
+
+@Composable
+internal fun SentReferenceRows(
+    sent: SentReferences,
+    controls: ConversationReferences,
+) {
+    val selection = sent.evidence.selection
+    selection.items.forEach { item ->
+        val available = controls.readable(selection, item)
+        val via = if (item.excerpt == null) "引用" else "摘录"
+        val label = if (available) "$via · ${item.title}" else "原会话暂不可用"
+        Row(
+            modifier =
+                Modifier
+                    .clickable(enabled = available && controls.opening == null) { controls.open(selection, item) }
+                    .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label,
+                Modifier.weight(1f, fill = false),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            if (available && item.excerpt == null && item.id in sent.evidence.read) {
+                Text(
+                    "已查阅",
+                    Modifier.padding(start = 10.dp),
+                    color = LocalPalette.current.success,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+}
