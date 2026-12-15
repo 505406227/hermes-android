@@ -119,6 +119,5 @@ internal fun rememberFirstTurnChoices(
                 { select(null) }
             },
         retry = { refresh(true) },
-        openDetails = {},
     )
 }

@@ -19,7 +19,26 @@ private val archivedBatchIntro =
         """^A background fan-out unit you dispatched earlier (?:—|--) (?:([1-9]\d*) subagent\(s\)|group '.+' \(([1-9]\d*) subagent\(s\)\)) (?:—|--) has finished; its consolidated results are below\.(?: |$)""",
     )
 private val archivedTaskHeader =
-    Regex("""--- [✓✗⚠] TASK ([1-9]\d*)/([1-9]\d*)(?:: .+)? {2}\(status=[\w?-]+(?:, .+)?\) ---""")
+    Regex("""--- [✓✗⚠] TASK ([1-9]\d*)/([1-9]\d*)(?:: (.+))? {2}\(status=([\w?-]+)(?:, .+)?\) ---""")
+
+// REST often omits display_metadata. Use only structured task headers for display,
+// never a line of free-form output or a task label as the identity of a child session.
+internal data class ReportCaption(val title: String?, val failed: Boolean)
+
+internal fun Part.DelegationNotice.caption(): ReportCaption {
+    var failed = (failedCount ?: 0) > 0 || rawText.startsWith("[ASYNC DELEGATION TASK FAILED", ignoreCase = true)
+    var label: String? = null
+    if (rawText.hasDelegationBatchHeader()) {
+        val headers = rawText.lineSequence().filter { it.startsWith("--- ") && it.endsWith(") ---") }
+            .mapNotNull { archivedTaskHeader.matchEntire(it) }
+        for (match in headers) {
+            if (taskCount == 1 && label == null) label = match.groups[3]?.value?.trim()?.takeIf(String::isNotEmpty)
+            if (failedCount == null && (match.value.startsWith("--- ✗") || subStateOf(match.groupValues[4]) == SubState.FAILED)) failed = true
+        }
+        if (failedCount == null && rawText.contains("\nThe batch did not complete successfully: ")) failed = true
+    }
+    return ReportCaption(label, failed)
+}
 
 internal fun String.hasDelegationBatchHeader(): Boolean = startsWith("[ASYNC DELEGATION BATCH COMPLETE ", ignoreCase = true)
 

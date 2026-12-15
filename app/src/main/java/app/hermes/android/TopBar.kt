@@ -97,7 +97,7 @@ internal fun TopBar(
         Modifier
             .fillMaxWidth()
             .zIndex(1f)
-            .background(containerColor),
+            .background(containerColor).foldedHeader(),
     ) {
         Spacer(Modifier.height(cutoutTopDp.coerceAtLeast(0.dp)))
 
@@ -114,7 +114,7 @@ internal fun TopBar(
                     splitAllowed = splitAllowed,
                     barWidthDp = maxWidth.value,
                 )
-            val symmetricSideWidth = if (showSplitButton || overflow != null) 84.dp else 44.dp
+            val symmetricSideWidth = if (showSplitButton || overflow != null) HandTarget * 2 else HandTarget
 
             Row(
                 modifier = Modifier.fillMaxWidth().heightIn(min = barHeight),
@@ -219,7 +219,7 @@ internal fun TopBar(
                 // 右区与左区等宽，菜单以最右侧按钮为锚点。
                 Row(
                     modifier = Modifier.width(symmetricSideWidth),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showSplitButton && onToggleSplit != null) {

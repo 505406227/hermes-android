@@ -1,5 +1,13 @@
 package app.hermes.android
 
+import androidx.compose.ui.text.style.TextOverflow
+
+import androidx.compose.ui.platform.testTag
+
+import androidx.compose.ui.semantics.semantics
+
+import androidx.compose.ui.semantics.stateDescription
+
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -772,21 +780,6 @@ internal fun ScheduledTasksScreen(
                 tone = if (readError.isNotBlank()) HermesBadgeTone.Danger else HermesBadgeTone.Secondary,
             )
         }
-        if (showMultiBotToggle && selected == null && !editing) {
-            HermesSegmentedControl(
-                options = listOf("当前 Bot", "全部 Bot 总览"),
-                selectedIndex = if (allBotsOverview) 1 else 0,
-                enabled = !reading && !writing,
-                onSelect = { idx ->
-                    val nextOverview = idx == 1
-                    if (allBotsOverview != nextOverview) {
-                        allBotsOverview = nextOverview
-                        revision++
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-        }
         if (!editing && selected == null && !isSplitSecondary) {
             val pendingOwner = slot.draft?.target
             if (slot.submitted) {
@@ -914,10 +907,34 @@ internal fun ScheduledTasksScreen(
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     val current = if (allBotsOverview) "全部 Bot" else botLabels[client.profile] ?: client.profile
-                    Text(current, modifier = Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { managing = !managing }) { Text(if (managing) "回到时间线" else "全部计划") }
+                    Box(Modifier.weight(1f)) {
+                        if (showMultiBotToggle) {
+                            val other = if (allBotsOverview) botLabels[client.profile] ?: client.profile else "全部 Bot"
+                            TextButton(
+                                onClick = {
+                                    allBotsOverview = !allBotsOverview
+                                    revision++
+                                },
+                                enabled = !reading && !writing,
+                                modifier = Modifier.testTag("schedule-scope").semantics { stateDescription = "切换到$other" },
+                            ) {
+                                Text(current, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("  ⇄")
+                            }
+                        } else {
+                            Text(current, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    TextButton(onClick = { managing = !managing }) {
+                        AppIcon(if (managing) AppIconName.Cron else AppIconName.Kanban, size = 18.dp)
+                        Text(if (managing) "回到时间线" else "全部计划", Modifier.padding(start = 4.dp))
+                    }
                     if (!isSplitSecondary) {
-                        TextButton(onClick = create, enabled = !slot.submitted && loaded && enabled) { Text("＋ 新建") }
+                        TextButton(onClick = create, enabled = !slot.submitted && loaded && enabled) {
+                            AppIcon(AppIconName.Add, size = 18.dp)
+                            Text("新建", Modifier.padding(start = 4.dp))
+                        }
                     }
                 }
                 if (!managing) {

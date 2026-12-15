@@ -1,9 +1,9 @@
 package app.hermes.android
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -107,21 +107,10 @@ internal fun GroupRequestReading(
 internal fun GroupResultReading(
     store: ResultInboxStore,
     room: HostedGroupRoom,
-    list: LazyListState,
-    events: List<HostedGroupEvent>,
 ) {
     val state by store.state.collectAsState()
-    val unread =
-        state.entries.filter {
-            it.unread && it.source.kind == ResultKind.Group && it.source.owner == room.key && it.source.profile == room.profile
-        }
-    if (unread.isEmpty()) return
-    WhileReaderFocused(store, unread, events, list) {
-        val bySequence = events.associateBy { it.seq }
-        snapshotFlow {
-            list.layoutInfo.visibleItemsInfo.mapNotNullTo(hashSetOf()) { visible ->
-                (visible.key as? Long)?.let { bySequence[it]?.id }
-            }
-        }.collect { ids -> unread.filter { it.eventId in ids }.forEach { store.read(it.key) } }
-    }
+    val keys = state.entries.asSequence().filter {
+        it.unread && it.source.kind == ResultKind.Group && it.source.owner == room.key && it.source.profile == room.profile
+    }.map { it.key }.toSet()
+    if (keys.isNotEmpty()) WhileReaderFocused(store, room.key, keys) { store.readAll(keys) }
 }

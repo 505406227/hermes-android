@@ -26,6 +26,12 @@ internal class MessageReadState(
 
     fun marked(key: String): Boolean = key in marked
 
+    fun clearMarks(keys: Set<String>) {
+        if (keys.none(marked::contains)) return
+        marked = marked - keys
+        prefs.edit { putStringSet(prefix + "marked", marked) }
+    }
+
     fun mark(
         key: String,
         value: Boolean,

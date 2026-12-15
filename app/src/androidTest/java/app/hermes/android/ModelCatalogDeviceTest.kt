@@ -50,7 +50,6 @@ class ModelCatalogDeviceTest {
                             dismiss = { menu.value = null },
                             selectModel = { _, model -> selections += model },
                             selectEffort = {},
-                            openDetails = {},
                             retry = { reads.value++ },
                         ),
                     )

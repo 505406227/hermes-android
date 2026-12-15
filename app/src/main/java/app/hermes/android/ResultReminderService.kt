@@ -134,7 +134,7 @@ internal object ResultReminders {
         val notification =
             Notification
                 .Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.ic_notification)
+                .setSmallIcon(R.drawable.hermes_foreground)
                 .setContentTitle("${context.getString(R.string.app_name)} 有新的任务结果")
                 .setContentText("点开查看已订阅任务的结果")
                 .setVisibility(Notification.VISIBILITY_PUBLIC)

@@ -43,8 +43,8 @@ internal fun ComposerInputRows(
         val leadLimit = if (inline) (remaining - 88.dp.roundToPx()).coerceAtLeast(0) else remaining
         val start = slots[1].measure(free.copy(maxWidth = leadLimit))
         val bar = maxOf(start.height, end.height)
-        val pad = if (inline) 4.dp.roundToPx() else 2.dp.roundToPx()
-        val bottom = if (inline) pad else 8.dp.roundToPx()
+        val pad = if (inline) 3.dp.roundToPx() else 0
+        val bottom = if (inline) pad else 4.dp.roundToPx()
         val field =
             slots[0].measure(
                 if (inline) {

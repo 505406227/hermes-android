@@ -78,7 +78,7 @@ internal fun messageRowHeight(
 ): Dp {
     if (available < minimum * 2 || count * minimum.value <= available.value) return minimum
     val whole = floor(available.value / minimum.value - 0.4f).toInt().coerceAtLeast(1)
-    return (available.value / (whole + 0.4f)).dp.coerceIn(minimum, minimum * 1.24f)
+    return (available.value / (whole + 0.4f)).dp.coerceIn(minimum, minimum * 1.12f)
 }
 
 internal fun botMenuListHeight(

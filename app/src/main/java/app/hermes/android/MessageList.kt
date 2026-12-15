@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -30,7 +31,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 internal class HomeConversationActions(
+    val reads: ConversationReads,
     val open: (MessageFeedRow) -> Unit,
     val stop: (SessionState, LiveTurn) -> Unit,
     val settings: (HostedGroupRoom) -> Unit,
@@ -119,7 +120,7 @@ internal fun MessageList(
     }
     val ambiguous = remember(rows) { rows.ambiguousTitles() }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
-        val minHeight = 78.dp + 52.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
+        val minHeight = 66.dp + 48.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
         val height = messageRowHeight(maxHeight, minHeight, rows.size)
         LazyColumn(Modifier.fillMaxSize().testTag("messages-list"), state = state) {
             items(rows, key = { it.key }) { row ->
@@ -166,6 +167,7 @@ internal fun MessageList(
                     showProfile = row.title in ambiguous,
                     showMenu = !minimal,
                     marked = marked,
+                    clear = actions.reads::mark,
                     expanded = row.key in swiped,
                     reveal = { show ->
                         if (show) swiped[row.key] = Unit else swiped.remove(row.key)
@@ -221,7 +223,11 @@ internal fun MessageList(
                         HorizontalDivider()
                     }
                     if (pin != null) action(if (row.pinned) "取消置顶" else "置顶", pin)
-                    action(if (marked) "取消未读标记" else "标为未读") { markers.mark(row.key, !marked) }
+                    if (marked || row.summary.unread > 0) {
+                        action("标为已读") { actions.reads.mark(row.unreadSnapshot(marked)) }
+                    } else {
+                        action("标为未读") { markers.mark(row.key, true) }
+                    }
                     if (row.room != null && !row.archived) action("群聊设置") { actions.settings(row.room) }
                     if (editable && physical != null && policy.canRename) action("重命名") { edit = physical to ChatEdit.Rename }
                     if (editable &&
@@ -264,6 +270,7 @@ private fun SwipeConversation(
     showProfile: Boolean,
     showMenu: Boolean,
     marked: Boolean,
+    clear: (UnreadSnapshot) -> Unit,
     expanded: Boolean,
     reveal: (Boolean) -> Unit,
     delete: (() -> Unit)?,
@@ -370,7 +377,7 @@ private fun SwipeConversation(
                         },
                     role = Role.Button,
                 )
-        MessageLine(row, profiles, showProfile, marked, interactive)
+        MessageLine(row, profiles, showProfile, marked, clear, interactive)
         if (showMenu && openMenu) {
             DropdownMenu(expanded = true, onDismissRequest = { openMenu = false }) {
                 menu { openMenu = false }
@@ -405,6 +412,7 @@ private fun MessageLine(
     profiles: BotProfileStore,
     showProfile: Boolean,
     marked: Boolean,
+    clear: (UnreadSnapshot) -> Unit,
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -420,8 +428,8 @@ private fun MessageLine(
         }
     Box(modifier) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(13.dp),
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
@@ -429,27 +437,27 @@ private fun MessageLine(
                     row.profile,
                     row.profile?.let(profiles.avatars::get),
                     row.room != null,
-                    52.dp,
+                    44.dp,
                     working = summary.status == MessageStatus.Working,
                 )
                 if (indicator != Color.Unspecified) {
                     Box(
                         Modifier
                             .align(Alignment.BottomEnd)
-                            .size(15.dp)
+                            .size(13.dp)
                             .background(colors.surface, CircleShape)
                             .padding(2.dp)
                             .background(indicator, CircleShape),
                     )
                 }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         row.title,
                         Modifier.weight(1f),
                         style = type.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
                         overflow = TextOverflow.Ellipsis,
                         maxLines = 1,
@@ -486,35 +494,17 @@ private fun MessageLine(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (summary.unread > 0 || marked) {
-                        val badge =
-                            if (summary.unread > 0) {
-                                Modifier.widthIn(min = 22.dp).heightIn(min = 22.dp)
-                            } else {
-                                Modifier.size(10.dp)
-                            }
-                        Box(
-                            badge
-                                .background(colors.primary, CircleShape)
-                                .semantics { stateDescription = if (summary.unread > 0) "${summary.unread} 项未读" else "已标为未读" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (summary.unread > 0) {
-                                Text(
-                                    if (summary.unread > 99) "99+" else summary.unread.toString(),
-                                    Modifier.padding(horizontal = 5.dp),
-                                    style = type.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.onPrimary,
-                                )
-                            }
-                        }
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(32.dp, 1.dp))
                     }
                 }
             }
         }
-        HorizontalDivider(
-            Modifier.align(Alignment.BottomCenter).padding(start = 85.dp, end = 18.dp),
-            color = colors.outlineVariant.copy(alpha = 0.52f),
+        UnreadBadge(
+            row.unreadSnapshot(marked),
+            "unread-${row.tag}",
+            clear,
+            Modifier.align(Alignment.BottomEnd).padding(end = 6.dp),
+            dot = summary.unread == 0,
         )
     }
 }

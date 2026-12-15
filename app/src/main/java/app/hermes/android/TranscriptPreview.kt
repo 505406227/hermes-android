@@ -3,7 +3,7 @@ package app.hermes.android
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,14 +12,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -95,7 +94,7 @@ private fun PictureChoice(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Checkbox(selected, onCheckedChange = null, enabled = enabled)
+                        ShareCheck(selected, enabled)
                         val local = option.source.thumbnailUri
                         if (available && local != null) {
                             val bitmap = rememberLocalPhotoPreview(local, 256)
@@ -146,39 +145,42 @@ internal fun ColumnScope.TranscriptPreview(
     var selected by remember(selection) { mutableStateOf(emptySet<TranscriptSlot>()) }
     var picking by remember { mutableStateOf(false) }
     val images = remember(options, selected) { options.filter { it.slot in selected }.associate { it.slot to it.source } }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(onClick = flow::back) { Text("返回勾选") }
-        Row(
-            Modifier.weight(1f, fill = false).toggleable(hide, role = Role.Checkbox) { flow.hideNames = it }.padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Checkbox(hide, onCheckedChange = null)
-            Text("隐藏标题和名称", fontSize = 14.sp, color = LocalPalette.current.ink)
+    // Keep the preview above the thumb controls, even while changing format or preparing a new image.
+    val controls: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = flow::back) { Text("返回勾选") }
+            Row(
+                Modifier.weight(1f, fill = false).heightIn(min = HandTarget)
+                    .clip(CircleShape)
+                    .toggleable(hide, role = Role.Checkbox) { flow.hideNames = it }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ShareCheck(hide)
+                Text("隐藏标题和名称", fontSize = 14.sp, color = LocalPalette.current.ink)
+            }
         }
-    }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TranscriptFormat.entries.forEach { mode ->
-            HermesFilterChip(mode.label, mode == format, { flow.format = mode })
-        }
+        HermesSegmentedControl(
+            TranscriptFormat.entries.map { it.label },
+            format.ordinal,
+            { flow.format = TranscriptFormat.entries[it] },
+            Modifier.fillMaxWidth(),
+        )
         if (options.isNotEmpty()) {
             TextButton(onClick = { picking = true }) { Text("选择图片") }
         }
-    }
-    if (hide) Hint("正文与文件名保持原样，请检查其中的个人信息")
-    if (excerpt.hasFiles && !pictures) Hint("仅分享文件名，不含原文件")
-    if (pictures && excerpt.hasFiles) {
-        Hint(
-            when {
-                images.isNotEmpty() -> "已选 ${images.size} 张图片，其余附件仅列文件名"
-                options.isEmpty() -> "当前附件只能列出文件名"
-                else -> "未选择的图片仅列文件名"
-            },
-        )
+        if (hide) Hint("正文与文件名保持原样，请检查其中的个人信息")
+        if (excerpt.hasFiles && !pictures) Hint("仅分享文件名，不含原文件")
+        if (pictures && excerpt.hasFiles) {
+            Hint(
+                when {
+                    images.isNotEmpty() -> "已选 ${images.size} 张图片，其余附件仅列文件名"
+                    options.isEmpty() -> "当前附件只能列出文件名"
+                    else -> "未选择的图片仅列文件名"
+                },
+            )
+        }
     }
     if (pictures && picking) {
         PictureChoice(options, selected, onPick = {
@@ -187,12 +189,13 @@ internal fun ColumnScope.TranscriptPreview(
         }, close = { picking = false })
     }
     if (pictures && (selected.size != images.size || images.values.any { !it.available() })) {
+        controls()
         Text("图片已不可用，请重新选择", color = MaterialTheme.colorScheme.error)
         TextButton(onClick = { selected = emptySet() }) { Text("只保留文件名") }
         return
     }
     key(excerpt, format, images) {
-        PreparePreview(excerpt, format, images, allowed)
+        PreparePreview(excerpt, format, images, allowed, controls)
     }
 }
 
@@ -207,6 +210,7 @@ private fun ColumnScope.PreparePreview(
     format: TranscriptFormat,
     images: Map<TranscriptSlot, TranscriptImage>,
     allowed: () -> Boolean,
+    controls: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     var ready by remember { mutableStateOf<PreparedTranscript?>(null) }
@@ -242,10 +246,15 @@ private fun ColumnScope.PreparePreview(
                 CircularProgressIndicator()
             }
         }
+        controls()
         return
     }
     if (result.text != null) {
-        TranscriptTextReader(result.text, Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp))
+        TranscriptTextReader(
+            result.text,
+            Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)
+                .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface.copy(.88f)).padding(14.dp),
+        )
         if (result.asFile) Hint("内容超过 64 KiB，将分享 .${format.extension} 文件")
     } else {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -255,6 +264,7 @@ private fun ColumnScope.PreparePreview(
         }
         if (result.pages.size > 1) Hint("共 ${result.pages.size} 张长图，分享多张图片，保存为 ZIP")
     }
+    controls()
     TranscriptExportActions(result, allowed)
 }
 

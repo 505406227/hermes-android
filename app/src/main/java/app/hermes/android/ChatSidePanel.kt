@@ -1,150 +1,248 @@
 package app.hermes.android
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
-/** Only unclaimed leftward drags on the transcript reach this modifier. A rightward
- * drag belongs to the existing sessions drawer. A vertical scroll or selection wins. */
-@Composable
-internal fun Modifier.openChatSidePanel(open: (() -> Unit)?): Modifier {
-    if (open == null) return this
-    val launch by rememberUpdatedState(open)
-    return semantics {
-        customActions = listOf(CustomAccessibilityAction("查看会话活动与产出") { launch(); true })
-    }.pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            var travel = 0f
-            val start =
-                awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                    if (over < 0 && change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
-                        travel = -over
-                        change.consume()
-                    }
-                } ?: return@awaitEachGesture
-            val released =
-                horizontalDrag(start.id) {
-                    travel -= it.positionChange().x
-                    it.consume()
-                }
-            if (released && travel > minOf(64.dp.toPx(), size.width * .18f)) launch()
+/** One physical right edge. Only the settling motion uses animation; the pointer
+ * updates the position synchronously. The transcript stays mounted during a drag. */
+internal class ChatPanelMotion(
+    private val scope: CoroutineScope,
+    val widthPx: Float,
+    private val reduceMotion: Boolean,
+    private val onReveal: () -> Unit,
+) {
+    var revealed by mutableFloatStateOf(0f)
+        private set
+    val covering by derivedStateOf { revealed > 0f }
+    private var animation: Job? = null
+    private var committed = false
+
+    fun reset() {
+        animation?.cancel()
+        committed = false
+        revealed = 0f
+    }
+
+    fun begin() {
+        animation?.cancel()
+        if (!covering) onReveal()
+    }
+
+    fun dragBy(dx: Float) {
+        revealed = (revealed - dx).coerceIn(0f, widthPx)
+    }
+
+    fun settle(open: Boolean) {
+        animation?.cancel()
+        if (open && !covering) onReveal()
+        committed = open
+        val target = if (open) widthPx else 0f
+        val distance = abs(target - revealed)
+        if (reduceMotion || distance < 1f) {
+            revealed = target
+            return
         }
+        animation = scope.launch {
+            val duration = (100f + 130f * distance / widthPx).roundToInt()
+            animate(revealed, target, animationSpec = tween(duration, easing = FastOutSlowInEasing)) { position, _ ->
+                revealed = position
+            }
+        }
+    }
+
+    fun finish(released: Boolean, velocityPx: Float, thresholdPx: Float) {
+        val open = when {
+            !released -> committed
+            revealed <= 0f -> false
+            revealed >= widthPx -> true
+            abs(velocityPx) >= thresholdPx -> velocityPx < 0f
+            else -> revealed >= widthPx * .5f
+        }
+        settle(open)
     }
 }
 
-/** A temporary right-hand drawer, independent of persistent split mode. The chat
- * remains composed and the secondary controls are not mounted until requested. */
+private fun Modifier.panelDrag(motion: ChatPanelMotion, opening: Boolean): Modifier =
+    pointerInput(motion, opening) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val tracker = VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            val start =
+                awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                    if ((!opening || over < 0) &&
+                        change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
+                    ) {
+                        change.consume()
+                        motion.begin()
+                        motion.dragBy(over)
+                    }
+                } ?: return@awaitEachGesture
+            tracker.addPosition(start.uptimeMillis, start.position)
+            var released = false
+            try {
+                released = horizontalDrag(start.id) { change ->
+                    motion.dragBy(change.positionChange().x)
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    change.consume()
+                }
+            } finally {
+                // A pause before lifting must not turn an old fast move into a fling.
+                val up = currentEvent.changes.firstOrNull { it.id == start.id }
+                if (up != null) tracker.addPosition(up.uptimeMillis, up.position)
+                motion.finish(released, tracker.calculateVelocity().x, 400.dp.toPx())
+            }
+        }
+    }
+
+internal fun Modifier.openChatSidePanel(motion: ChatPanelMotion?): Modifier {
+    if (motion == null) return this
+    return semantics {
+        customActions = listOf(
+            CustomAccessibilityAction("查看会话活动与产出") {
+                motion.settle(true)
+                true
+            },
+        )
+    }.panelDrag(motion, opening = true)
+}
+
 @Composable
 internal fun ChatSidePanel(
     owner: String,
     enabled: Boolean,
     panes: Set<SplitSecondaryPane>,
     secondary: @Composable (SplitSecondaryPane, () -> Unit) -> Unit,
-    content: @Composable (open: (() -> Unit)?, covering: Boolean) -> Unit,
+    content: @Composable (motion: ChatPanelMotion?, covering: Boolean) -> Unit,
 ) {
-    val drawer = key(owner) { rememberDrawerState(DrawerValue.Closed) }
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val reduced = rememberReducedMotion()
     val pageOrder = listOf(SplitSecondaryPane.SUBAGENT, SplitSecondaryPane.LIBRARY, SplitSecondaryPane.CRON).filter { it in panes }
-    val available = enabled && pageOrder.isNotEmpty()
-    val covering = drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed || drawer.isAnimationRunning
     var chosen by remember(owner) { mutableStateOf<SplitSecondaryPane?>(null) }
     val active = chosen?.takeIf { it in pageOrder } ?: pageOrder.firstOrNull()
-    val close: () -> Unit = { scope.launch { drawer.close() } }
-    LaunchedEffect(drawer, available) { if (!available) drawer.snapTo(DrawerValue.Closed) }
-    val open: (() -> Unit)? =
-        if (available && !covering) {
-            {
+    val available = enabled && active != null
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+        val panelWidth = minOf(420.dp, maxWidth - 32.dp).coerceAtLeast(1.dp)
+        val widthPx = with(LocalDensity.current) { panelWidth.roundToPx().coerceAtLeast(1).toFloat() }
+        val motion = remember(owner, widthPx, reduced, available) {
+            ChatPanelMotion(scope, widthPx, reduced) {
                 keyboard?.hide()
-                scope.launch { drawer.open() }
+                focus.clearFocus(force = true)
             }
-        } else {
-            null
         }
-    val original = LocalLayoutDirection.current
-    BoxWithConstraints {
-        val panelWidth = minOf(420.dp, maxWidth - 30.dp).coerceAtLeast(1.dp)
-        // Material's drawer is start-aligned. Mirror its host only, never the text or focus order.
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            ModalNavigationDrawer(
-                drawerState = drawer,
-                gesturesEnabled = covering,
-                drawerContent = {
-                    CompositionLocalProvider(LocalLayoutDirection provides original) {
-                        ModalDrawerSheet(
-                            modifier = Modifier.width(panelWidth).fillMaxHeight(),
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            drawerShape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp),
-                        ) {
-                            if (covering && available && active != null) {
-                                Column(Modifier.testTag("chat-side-panel")) {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp, top = 8.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        HermesSegmentedControl(
-                                            options = pageOrder.map { if (it == SplitSecondaryPane.SUBAGENT) "子代理" else it.label },
-                                            selectedIndex = pageOrder.indexOf(active),
-                                            onSelect = { chosen = pageOrder[it] },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        HermesIconButton(AppIconName.Close, "收起右侧栏", onClick = close)
-                                    }
-                                    Box(Modifier.weight(1f)) { key(owner, active) { secondary(active, close) } }
-                                }
+        DisposableEffect(motion) { onDispose { motion.reset() } }
+        val covering = available && motion.covering
+        val close: () -> Unit = { motion.settle(false) }
+        Box(if (covering) Modifier.clearAndSetSemantics {} else Modifier) {
+            content(motion.takeIf { available }, covering)
+        }
+        if (covering) {
+            BackHandler { close() }
+            // Track the closing gesture in the fixed viewport, not on the moving sheet.
+            Box(Modifier.matchParentSize().panelDrag(motion, opening = false)) {
+                Box(
+                    Modifier.matchParentSize()
+                        .graphicsLayer { alpha = .32f * motion.revealed / widthPx }
+                        .background(MaterialTheme.colorScheme.scrim)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClickLabel = "收起右侧栏",
+                            onClick = close,
+                        ),
+                )
+                Surface(
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                        .offset { IntOffset((widthPx - motion.revealed).roundToInt(), 0) }
+                        .width(panelWidth).fillMaxHeight()
+                        .testTag("chat-side-panel")
+                        .semantics {
+                            paneTitle = "会话活动与产出"
+                            dismiss {
+                                close()
+                                true
                             }
+                        },
+                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Column {
+                        Box(Modifier.weight(1f)) { key(owner, active) { secondary(active, close) } }
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp, top = 8.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            HermesSegmentedControl(
+                                options = pageOrder.map { if (it == SplitSecondaryPane.SUBAGENT) "子代理" else it.label },
+                                selectedIndex = pageOrder.indexOf(active),
+                                onSelect = { chosen = pageOrder[it] },
+                                modifier = Modifier.weight(1f),
+                            )
+                            HermesIconButton(AppIconName.Close, "收起右侧栏", onClick = close)
                         }
                     }
-                },
-            ) {
-                CompositionLocalProvider(LocalLayoutDirection provides original) {
-                    Box(if (covering) Modifier.clearAndSetSemantics {} else Modifier) { content(open, covering) }
                 }
             }
         }
-        BackHandler(enabled = covering) { close() }
     }
 }

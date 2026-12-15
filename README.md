@@ -15,7 +15,7 @@
 ## 安装
 
 1. 使用 **Android 8.0 或以上**的设备，前往[发布页](https://github.com/505406227/hermes-android/releases/latest)，下载文件名以 `.apk` 结尾的安装包。源码 ZIP 用于阅读与自行构建。
-2. 可将文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 比对。Windows PowerShell 使用 `Get-FileHash .\Hermes-Android-1.0.4-29.apk`，Linux 使用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
+2. 可将文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 比对。Windows PowerShell 使用 `Get-FileHash .\Hermes-Android-1.0.4-30.apk`，Linux 使用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
 3. 安装后从桌面打开 **Hermes Android**。更新时请保留原应用及本机数据，在「关于 Hermes → 查看更新」手动打开发布页。遇到签名冲突，先核对安装来源。卸载或清除数据会移除本机草稿、头像等内容。
 
 公开版应用 ID 为 `app.hermes.android`。签名证书的 SHA-256 指纹如下，可用 Android SDK 的 `apksigner verify --print-certs` 检查。证书指纹用于识别签名，APK 文件摘要随版本变化。
@@ -28,7 +28,7 @@
 
 准备自己的 Hermes 网关 Webapp **HTTPS 根地址**和有访问权限的账号。在客户端输入地址，按站点提供的方式选择 Nous 授权或账号密码登录，再选择已有的 Bot 开始会话。没有可用 Bot 或推理服务时，先在自己的站点完成配置。客户端不包含服务器、模型、示例账号、服务商密钥或站点补丁。
 
-Android 1.0.4 对照 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623)。打开模型列表时先显示当前 Bot 的缓存，再读取站点目录。站点支持变化通知时，打开的列表会跟进更新。功能范围取决于网关配置和账号权限。详见[连接方式、兼容范围和排查步骤](./docs/compatibility.md)。
+Android 1.0.4 对照 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623)。打开模型列表时先显示当前 Bot 的缓存，再读取站点目录。站点支持变化通知时，打开的列表会跟进更新。功能范围取决于网关配置和账号权限。详见[连接方式、兼容范围和排查步骤](./docs/compatibility.md)以及[界面与交互规范](./docs/mobile-interface.md)。
 
 | 功能 | 在自己的站点核对 |
 |---|---|

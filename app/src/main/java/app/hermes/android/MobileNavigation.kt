@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -46,11 +47,10 @@ internal enum class HomePage { Messages, Chat, Search, CreateBot, CreateGroup, T
 
 internal enum class HomeTab(
     val label: String,
-    val icon: Int,
 ) {
-    Messages("消息", R.drawable.ic_inbox),
-    Workbench("工作台", R.drawable.ic_workgroup),
-    Settings("设置", R.drawable.ic_settings),
+    Messages("消息"),
+    Workbench("工作台"),
+    Settings("设置"),
 }
 
 internal class MobileNavigation(
@@ -58,7 +58,6 @@ internal class MobileNavigation(
 ) {
     var page by mutableStateOf(initial)
     var groups by mutableStateOf(false)
-    var library by mutableStateOf(false)
     var projectFilter by mutableStateOf<String?>(null)
     var backTo by mutableStateOf<HomePage?>(null)
     var standardPage by mutableStateOf<HomePage?>(null)
@@ -91,7 +90,7 @@ internal class MobileNavigation(
                     listOf(
                         it.page.name,
                         it.groups.toString(),
-                        it.library.toString(),
+                        "", // Previously the selected workbench tab.
                         it.backTo?.name.orEmpty(),
                         it.standardPage?.name.orEmpty(),
                         it.standardSession.orEmpty(),
@@ -106,7 +105,6 @@ internal class MobileNavigation(
                     fun page(index: Int) = HomePage.entries.firstOrNull { it.name == fields.getOrNull(index) }
                     MobileNavigation(page(0) ?: HomePage.Messages).apply {
                         groups = fields.getOrNull(1).toBoolean()
-                        library = fields.getOrNull(2).toBoolean()
                         backTo = page(3)
                         standardPage = page(4)
                         standardSession = fields.getOrNull(5)?.takeIf(String::isNotBlank)
@@ -124,12 +122,10 @@ internal fun rememberMobileNavigation(
     initial: HomePage,
     mode: UsageMode,
     groups: Boolean,
-    library: Boolean,
 ): MobileNavigation =
     rememberSaveable(owner, saver = MobileNavigation.saver(owner)) {
         MobileNavigation(if (mode == UsageMode.Minimal) HomePage.Chat else initial).also {
             it.groups = groups
-            it.library = library
         }
     }
 
@@ -150,7 +146,7 @@ internal fun HomeTitle(
     refresh: (() -> Unit)? = null,
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 21.dp, end = 10.dp),
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 20.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -165,33 +161,34 @@ internal fun HomeTitle(
 }
 
 @Composable
-internal fun HomeNavigationBar(
-    tab: HomeTab,
-    select: (HomeTab) -> Unit,
+internal fun WorkbenchHeader(
+    artifacts: Boolean,
+    choose: (Boolean) -> Unit,
+    refresh: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
-    Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup()) {
-        for (entry in HomeTab.entries) {
-            val active = entry == tab
-            val tint = if (active) colors.primary else colors.onSurfaceVariant
-            Column(
-                Modifier
-                    .weight(1f)
-                    .selectable(active, role = Role.Tab, onClick = { select(entry) })
-                    .heightIn(min = 64.dp)
-                    .padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (library in listOf(true, false)) {
+            val selected = library == artifacts
+            Box(
+                Modifier.clip(CircleShape).selectable(selected, role = Role.Tab) { if (!selected) choose(library) }
+                    .heightIn(min = HandTarget).padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(painterResource(entry.icon), null, Modifier.size(24.dp), tint = tint)
                 Text(
-                    text = entry.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = tint,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    if (library) "产出物" else "定时安排",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 )
             }
+        }
+        Box(Modifier.weight(1f))
+        IconButton(onClick = refresh) {
+            Icon(painterResource(R.drawable.ic_refresh), "刷新", Modifier.size(22.dp), tint = colors.primary)
         }
     }
 }
@@ -206,62 +203,61 @@ internal fun HomePageTabs(
     onSwitch: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().selectableGroup()) {
+    Row(
+        Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth()
+            .background(colors.surfaceContainerHigh.copy(.82f), CircleShape).padding(3.dp).selectableGroup(),
+    ) {
         for ((index, label) in listOf(first, second).withIndex()) {
             val active = secondSelected == (index == 1)
             Box(
-                Modifier
-                    .weight(1f)
+                Modifier.weight(1f)
+                    .then(if (active) Modifier.glassSurface(CircleShape, 3.dp) else Modifier)
+                    .clip(CircleShape)
                     .selectable(active, role = Role.Tab, onClick = { onSwitch(index == 1) })
-                    .heightIn(min = 48.dp),
+                    .heightIn(min = HandTarget),
                 contentAlignment = Alignment.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(
                         label,
-                        Modifier.weight(1f, fill = false).padding(vertical = 11.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
+                        Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         color = if (active) colors.primary else colors.onSurfaceVariant,
                     )
                     if (firstMenu != null && index == 0) {
                         Icon(
                             painterResource(R.drawable.ic_chevron_down),
-                        "筛选私聊",
-                        Modifier.size(19.dp).rotate(if (menuExpanded) 180f else 0f),
-                        tint = if (active) colors.primary else colors.onSurfaceVariant,
+                            "筛选私聊",
+                            Modifier.size(18.dp).rotate(if (menuExpanded) 180f else 0f),
+                            tint = if (active) colors.primary else colors.onSurfaceVariant,
                         )
                     }
                 }
-            if (index == 0 && menuExpanded) firstMenu?.invoke()
-            if (active) {
-                Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .width(56.dp)
-                            .heightIn(min = 3.dp)
-                            .background(colors.primary, CircleShape),
-                    )
-                }
+                if (index == 0 && menuExpanded) firstMenu?.invoke()
             }
         }
     }
-    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
 }
 
 @Composable
 internal fun HomeFrame(
     tab: HomeTab,
     select: (HomeTab) -> Unit,
+    reads: ConversationReads? = null,
     header: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        header()
+        Column(Modifier.fillMaxWidth().foldedHeader()) { header() }
         val wallpaper = if (tab == HomeTab.Messages) Modifier.readingWallpaper(WallArea.Messages) else Modifier
         Box(Modifier.fillMaxWidth().weight(1f).then(wallpaper)) { content() }
-        HomeNavigationBar(tab, select)
+        HomeNavigationBar(tab, select, reads)
     }
 }

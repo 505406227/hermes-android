@@ -307,21 +307,23 @@ internal class ResultInboxStore private constructor(
         data.value = data.value.copy(entries = next)
     }
 
+    fun read(key: String) = readAll(setOf(key))
+
+    /** One snapshot and one disk edit, even when dismissing the whole account's badge. */
     @Synchronized
-    fun read(key: String) {
-        if (detached) return
-        val result = data.value.entries.firstOrNull { it.key == key && it.unread } ?: return
-        replace(result.copy(unread = false))
-        ResultReminders.cancel(context, storageKey, result)
-        val expired =
-            data.value.entries
-                .filterNot { it.unread }
-                .drop(100)
-        if (expired.isNotEmpty()) {
-            val expiredKeys = expired.mapTo(hashSetOf()) { it.key }
-            prefs.edit { expiredKeys.forEach { key -> remove("item:$key").putBoolean("read:$key", true) } }
-            data.value = data.value.copy(entries = data.value.entries.filterNot { it.key in expiredKeys })
+    fun readAll(keys: Set<String>) {
+        if (detached || keys.isEmpty()) return
+        val before = data.value
+        val changed = before.entries.filter { it.unread && it.key in keys }
+        if (changed.isEmpty()) return
+        val next = before.entries.map { if (it.unread && it.key in keys) it.copy(unread = false) else it }
+        val expired = next.asSequence().filterNot { it.unread }.drop(100).map { it.key }.toSet()
+        prefs.edit {
+            next.filter { it.key in keys && it.key !in expired }.forEach { putString("item:${it.key}", it.json()) }
+            expired.forEach { key -> remove("item:$key").putBoolean("read:$key", true) }
         }
+        data.value = before.copy(entries = next.filterNot { it.key in expired })
+        changed.forEach { ResultReminders.cancel(context, storageKey, it) }
     }
 
     @Synchronized

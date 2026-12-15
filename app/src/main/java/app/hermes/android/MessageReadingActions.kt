@@ -70,7 +70,7 @@ internal fun OwnMessageActions(
     if (text.isBlank()) return
     DisableSelection {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.testTag("own-message-actions"),
         ) {

@@ -79,7 +79,9 @@ internal fun visibleResultEntries(
     val rooms = groups.rooms
     return accessible.filter { item ->
         item.key !in denied &&
-            (item.source.kind != ResultKind.Group || rooms.any { it.key == item.source.owner && it.members.isNotEmpty() })
+            (item.source.kind != ResultKind.Group || rooms.any {
+                it.key == item.source.owner && it.profile == item.source.profile && it.members.isNotEmpty() && groups.canReadRoom(it)
+            })
     }
 }
 

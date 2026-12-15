@@ -1624,7 +1624,7 @@ private fun SidebarServerHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SmallAvatar(botKey = "main", size = 28.dp)
+            AppIcon(name = AppIconName.Server, size = 24.dp, tint = scheme.primary)
             Box(
                 modifier =
                     Modifier
@@ -1710,7 +1710,7 @@ internal fun SidebarServerQuickSwitcherPanel(
                             if (!server.isCurrent) {
                                 onSelectServer(server.originKey)
                             }
-                        }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        }.padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2529,7 +2529,7 @@ internal fun SidebarSessionRow(
                                 null
                             },
                         onLongClickLabel = if (!multiSelectMode && swipePolicy.canPin) (if (isPinned) "取消置顶" else "置顶") else null,
-                    ).padding(horizontal = 12.dp, vertical = 10.dp),
+                    ).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {

@@ -556,7 +556,6 @@ internal fun GroupMessageList(
     onKeep: ((HostedGroupEvent, HostedGroupFile?) -> Unit)? = null,
     onShare: ((ShareAnchor) -> Unit)? = null,
 ) {
-    val pick = LocalGroupPick.current
     val before = LocalGroupRewrite.current.before
     val events = remember(history.events, before) { if (before == null) history.events else history.events.filter { it.seq < before } }
     val rows = remember(events) { events.filterNot { it.silent } }
@@ -565,7 +564,7 @@ internal fun GroupMessageList(
     val original = rememberLazyListState()
     val list = if (before == null) original else rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
-    if (canMarkRead && before == null && pick == null) GroupResultReading(groups.resultInbox, room, list, rows)
+    if (canMarkRead && before == null && groups.canReadRoom(room)) GroupResultReading(groups.resultInbox, room)
     val latestRequestedEvent by rememberUpdatedState(requestedEvent)
     val cancelLocation by rememberUpdatedState(onCancelLocation)
     LaunchedEffect(list) {
@@ -648,7 +647,7 @@ internal fun GroupMessageList(
         state = list,
         reverseLayout = true,
         contentPadding = PaddingValues(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(rows.asReversed(), key = { it.seq }) { event ->
             val member = room.members.takeUnless { event.scheduled }?.find { it.id == event.memberId }
@@ -662,26 +661,24 @@ internal fun GroupMessageList(
                     Modifier
                 }
             Column(Modifier.fillMaxWidth().then(highlight), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ShareableRow(pick, pick?.event(event.id)) {
-                    GroupEventRow(
-                        p,
-                        event,
-                        member,
-                        avatar,
-                        onMention,
-                        memberApproval,
-                        download,
-                        onWorkgroupProposal,
-                        decisionLabel = if (event.id in decisionIds) "已记决定" else "记为决定",
-                        onDecision = onDecision?.takeUnless { event.notice || event.scheduled }?.let { record -> { record(event.id) } },
-                        onKeep = onKeep,
-                        onShare = onShare,
-                        room = room,
-                        onFollowUp = onFollowUp?.takeIf { event.canFollowUp }?.let { choose -> { choose(event) } },
-                        topic = topics[event.threadId]?.takeIf { event.id != it.id && event.seq > it.seq },
-                        onOpenTopic = onOpenTopic,
-                    )
-                }
+                GroupEventRow(
+                    p,
+                    event,
+                    member,
+                    avatar,
+                    onMention,
+                    memberApproval,
+                    download,
+                    onWorkgroupProposal,
+                    decisionLabel = if (event.id in decisionIds) "已记决定" else "记为决定",
+                    onDecision = onDecision?.takeUnless { event.notice || event.scheduled }?.let { record -> { record(event.id) } },
+                    onKeep = onKeep,
+                    onShare = onShare,
+                    room = room,
+                    onFollowUp = onFollowUp?.takeIf { event.canFollowUp }?.let { choose -> { choose(event) } },
+                    topic = topics[event.threadId]?.takeIf { event.id != it.id && event.seq > it.seq },
+                    onOpenTopic = onOpenTopic,
+                )
                 handoffs[event.seq]?.let { GroupActivityLine(it) }
             }
         }

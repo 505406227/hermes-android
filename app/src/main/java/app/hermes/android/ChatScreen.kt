@@ -6,10 +6,6 @@ import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +40,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -55,25 +50,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -86,7 +71,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 
 /** 打字机节奏：16ms 一帧，基础 1 字 / 32ms ≈ 31 字/秒 */
 private const val TICK_MS = 16L
@@ -105,10 +89,10 @@ private const val FLUSH_FRAMES = 12
 private const val MAX_RESTORE_PAGES = 6
 
 // Use the same first line for the completed reply and its actions so the transcript stays put during persistence.
-private fun Modifier.replyActionLine(): Modifier = padding(top = 2.dp).heightIn(min = 32.dp)
+private fun Modifier.replyActionLine(): Modifier = heightIn(min = HandTarget)
 
 // ============================================================================
-// 聊天页：极简消息流 + 底部子代理两级就地展开 + 最底无标题审批卡 + 输入区
+// 聊天页：极简消息流 + 本轮子代理单行状态 + 最底无标题审批卡 + 输入区
 // ============================================================================
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -119,7 +103,7 @@ internal fun ChatScreen(
     hint: String?,
     allowHistory: Boolean = true,
     allowChat: Boolean = true,
-    onOpenSidePanel: (() -> Unit)? = null,
+    sidePanel: ChatPanelMotion? = null,
     allowAttachments: Boolean = true,
     modifier: Modifier = Modifier,
     loadScope: CoroutineScope,
@@ -163,17 +147,9 @@ internal fun ChatScreen(
     readState: MessageReadState? = null,
     phoneAssistAccount: DashboardAccount? = null,
     minimal: Boolean = false,
-    subagentThreads: Map<String, SubagentThreadUiState> = emptyMap(),
-    onToggleSubagentThread: ((Part.Subagent) -> Unit)? = null,
-    onRetrySubagentThread: ((Part.Subagent) -> Unit)? = null,
-    onRefreshSubagentThread: ((Part.Subagent) -> Unit)? = null,
-    onLoadEarlierSubagentThread: ((Part.Subagent) -> Unit)? = null,
-    subagentScrollAnchor: ((Part.Subagent) -> Pair<String?, Int>)? = null,
-    onSubagentScrollAnchorChanged: ((Part.Subagent, String?, Int) -> Unit)? = null,
     toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
     subagentRoster: List<SubagentRosterItem> = emptyList(),
-    worktrees: List<SafeWorktreeItem> = emptyList(),
     teammateWaits: List<TeammateDeliveryWait> = emptyList(),
     onOpenTeammateTarget: ((TeammateDeliveryWait) -> Unit)? = null,
     messageAttachments: (ChatMsg) -> List<UserBubbleAttachment> = { msg -> userBubbleAttachmentsFromNames(msg.attachmentNames) },
@@ -186,8 +162,6 @@ internal fun ChatScreen(
     onRegenerateLast: ((ChatMsg) -> Unit)? = null,
     contextSummary: SessionContextSummary? = null,
     onOpenContextUsage: (() -> Unit)? = null,
-    onCompactContext: (() -> Unit)? = null,
-    compactingContext: Boolean = false,
     sessionChoices: SessionChoiceControls? = null,
     onOpenModelParameters: (() -> Unit)? = null,
     onToggleFastMode: (() -> Unit)? = null,
@@ -322,19 +296,6 @@ internal fun ChatScreen(
             else -> null
         }
 
-    val worktreeBySubagent =
-        remember(worktrees) {
-            worktrees.mapNotNull { wt -> wt.subagentId?.let { id -> id to wt.branch } }.toMap()
-        }
-
-    val latestRoundSubagentParts =
-        remember(timeline, live, live?.parts) {
-            collectLatestRoundSubagentParts(timeline, live)
-        }
-    val latestRoundSubagentPartsById =
-        remember(latestRoundSubagentParts) {
-            latestRoundSubagentParts.associateBy { it.subagentId }
-        }
     val bottomRoundSubagentState =
         remember(timeline, live, live?.parts, subagentRoster, session.historySessionId) {
             deriveSubagentBottomRoundState(timeline, live, subagentRoster, session.historySessionId)
@@ -493,31 +454,9 @@ internal fun ChatScreen(
     }
 
     suspend fun loadMore(): Boolean {
-        if (!allowHistory || session.forkPreview.isNotEmpty() || (session.showingPreview && !session.awaitingEarlierReply)) return false
-        val sid = session.historySessionId?.takeIf { it.isNotBlank() } ?: return false
-        val epoch = session.historyEpoch
-        val inserted =
-            runLoadMore(
-                host = session,
-                fetch = { offset -> loadPage(sid, offset).takeIf { session.historyEpoch == epoch && session.historySessionId == sid } },
-                merge = { older, cur -> mergeOlder(mapHistory(older), cur) },
-                stillValid = { session.historyEpoch == epoch && session.historySessionId == sid },
-                stillOwnsLock = { session.historyEpoch == epoch },
-                onEvictHidden = { evicted ->
-                    if (session.cachedPreview.isNotEmpty()) {
-                        session.cachedPreview =
-                            session.cachedPreview.filterNot { item -> item.serverId != null && item.serverId in evicted }
-                    }
-                },
-            )
-        if (session.historyEpoch != epoch) return false
-        if (inserted || session.noMore) {
-            earlierReplyUnavailable = false
-            if (session.awaitingEarlierReply && (session.noMore || session.messages.any { it.replyBodyForActions() != null })) {
-                session.awaitingEarlierReply = false
-                session.cachedPreview = emptyList()
-            }
-        }
+        if (!allowHistory) return false
+        val inserted = loadEarlierMessages(session, loadPage)
+        if (inserted || session.noMore) earlierReplyUnavailable = false
         return inserted
     }
 
@@ -803,12 +742,13 @@ internal fun ChatScreen(
                                     row.message.completedReply && row.message.nativeFailure == null
                             },
                             speaker,
+                            sharing = true,
                         )
                     } else {
-                        groupTranscript(locationSharingRoom, groupHistory?.events.orEmpty().filterNot { it.scheduled || it.excerptOnly })
+                        groupTranscript(locationSharingRoom, groupHistory?.events.orEmpty().filter { it.canShareMessage() })
                     }
                 }
-            rememberTranscriptPick(entries, transcriptRequest?.origin, sharing.allowed)
+            rememberTranscriptPick(entries, transcriptRequest.origin, sharing.allowed)
         } else {
             null
         }
@@ -859,14 +799,17 @@ internal fun ChatScreen(
                 } else {
                     groupHistory?.needsBackfill == true || groupHistory?.hasMore == true
                 }
+            val first = remember(pick.flow) { reading.capture(scrollState.value, scrollState.viewportSize)?.candidates?.firstOrNull()?.row }
+            ShareMessageList(pick, first, Modifier.weight(1f).fillMaxWidth().readingWallpaper(WallArea.Chat))
             ShareSelectionBar(pick, locationSharingRoom?.name ?: session.displayTitle, partial, sharing?.photos, onCloseTranscriptTool)
+            return@PhotoDragChatColumn
         }
         val messageArea =
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .clipToBounds()
-                .openChatSidePanel(onOpenSidePanel.takeIf { pick == null && editing == null })
+                .openChatSidePanel(sidePanel.takeIf { editing == null })
                 .photoMessageArea(photoDrag, dock)
                 .readingWallpaper(WallArea.Chat)
         val scheme = MaterialTheme.colorScheme
@@ -925,7 +868,6 @@ internal fun ChatScreen(
         } else if (groupTimeline != null) {
             Box(messageArea) {
                 CompositionLocalProvider(
-                    LocalGroupPick provides pick,
                     LocalGroupRewrite provides
                         GroupRewriteActions(
                             before = editing?.roomEvent?.seq,
@@ -1076,19 +1018,7 @@ internal fun ChatScreen(
                                     }
                                 }
                             val renderSubagents: @Composable () -> Unit = {
-                                SubagentBottomRoundSection(
-                                    p = p,
-                                    state = bottomRoundSubagentState,
-                                    partsById = latestRoundSubagentPartsById,
-                                    subagentThreads = subagentThreads,
-                                    worktreeBySubagent = worktreeBySubagent,
-                                    worktrees = worktrees,
-                                    assistantProfile = assistantProfile,
-                                    onEnsureThreadLoaded = onRetrySubagentThread ?: onRefreshSubagentThread ?: onToggleSubagentThread,
-                                    onRetryThread = onRetrySubagentThread,
-                                    onRefreshThread = onRefreshSubagentThread,
-                                    onLoadEarlierThread = onLoadEarlierSubagentThread,
-                                )
+                                SubagentLines(p, bottomRoundSubagentState)
                             }
 
                             var previousRole: String? = null
@@ -1104,7 +1034,7 @@ internal fun ChatScreen(
                                     return@forEachIndexed
                                 }
                                 if (previousRole != null) {
-                                    val gap = if (previousRole == "user" && m.role == "assistant") 8.dp else 16.dp
+                                    val gap = if (previousRole == "user" && m.role == "assistant") 5.dp else 10.dp
                                     Spacer(Modifier.height(gap))
                                 }
                                 previousRole = m.role
@@ -1152,83 +1082,81 @@ internal fun ChatScreen(
                                         val rowMoaRefs = rowId?.let(moaReferencesByRowId::get).orEmpty()
                                         val rowMoaAgg = rowId?.let(moaAggregatorByRowId::get).orEmpty()
 
-                                        ShareableRow(pick, pick?.message(position)) {
-                                            MinimalMessageContainer(
-                                                p = p,
-                                                m = m,
-                                                fold = fold,
-                                                references = references,
-                                                sent = if (references == null) null else session.referencesFor(m),
-                                                onRetry = onRetry,
-                                                onTogglePart = { partIndex -> onTogglePart(row, partIndex) },
-                                                onTapMessage = { if (dock.open) dock.close() },
-                                                attachments = if (m.role == "user") messageAttachments(m) else emptyList(),
-                                                toolFullOutputs = toolFullOutputs,
-                                                onLoadToolFullOutput = onLoadToolFullOutput,
-                                                externalPreviews = externalPreviews,
-                                                onRequestExternalPreview = onRequestExternalPreview,
-                                                onEditResendRequest =
-                                                    if (canEditThisUser) {
-                                                        {
-                                                            beginRewrite(
-                                                                InlineRewrite(
-                                                                    m.structuredSearchText ?: m.plainText,
-                                                                    message = m,
-                                                                    revision = session.appliedHistory,
-                                                                    rewind = canEditResend && onEditResend != null,
-                                                                    laterTurns = userSubsequentTurns,
-                                                                ),
-                                                            )
+                                        MinimalMessageContainer(
+                                            p = p,
+                                            m = m,
+                                            fold = fold,
+                                            references = references,
+                                            sent = if (references == null) null else session.referencesFor(m),
+                                            onRetry = onRetry,
+                                            onTogglePart = { partIndex -> onTogglePart(row, partIndex) },
+                                            onTapMessage = { if (dock.open) dock.close() },
+                                            attachments = if (m.role == "user") messageAttachments(m) else emptyList(),
+                                            toolFullOutputs = toolFullOutputs,
+                                            onLoadToolFullOutput = onLoadToolFullOutput,
+                                            externalPreviews = externalPreviews,
+                                            onRequestExternalPreview = onRequestExternalPreview,
+                                            onEditResendRequest =
+                                                if (canEditThisUser) {
+                                                    {
+                                                        beginRewrite(
+                                                            InlineRewrite(
+                                                                m.structuredSearchText ?: m.plainText,
+                                                                message = m,
+                                                                revision = session.appliedHistory,
+                                                                rewind = canEditResend && onEditResend != null,
+                                                                laterTurns = userSubsequentTurns,
+                                                            ),
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            onWorkgroupProposal = onWorkgroupProposal?.let { open -> { plan -> open(m, plan) } },
+                                            listeningSession = session.historySessionId?.let { profileSessionKey(session.botProfile, it) },
+                                            listeningProfile = assistantProfile,
+                                            onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
+                                            onFillReply =
+                                                fillReply?.takeIf {
+                                                    row.historyIndex != null &&
+                                                        m !== visibleCachedMatch &&
+                                                        !session.directoryViewOnly &&
+                                                        !session.directoryLegacy &&
+                                                        !session.showingPreview &&
+                                                        !session.previewUnavailable &&
+                                                        locationSharingRoom == null &&
+                                                        session.hostedRoomKey == null
+                                                },
+                                            onBranch = if (branchable) ({ onBranch(m) }) else null,
+                                            forkBusy = forking,
+                                            onOpenBranches = if (minimal) null else onOpenBranches,
+                                            onRegenerate = if (showRegenerate && !regenerateBusy) ({ onRegenerateLast(m) }) else null,
+                                            reactions = rowReactions,
+                                            pendingReaction = rowPendingReaction,
+                                            allowReactions =
+                                                canReactToMessage(
+                                                    rowId,
+                                                    !minimal && allowReactions && onToggleReaction != null,
+                                                ),
+                                            onToggleReaction =
+                                                if (!minimal && rowId != null && onToggleReaction != null) {
+                                                    { emoji ->
+                                                        val toggle = toggleOptimisticUserReaction(rowReactions, emoji)
+                                                        if (toggle != null) {
+                                                            onToggleReaction(rowId, toggle.wireEmoji)
                                                         }
-                                                    } else {
-                                                        null
-                                                    },
-                                                onWorkgroupProposal = onWorkgroupProposal?.let { open -> { plan -> open(m, plan) } },
-                                                listeningSession = session.historySessionId?.let { profileSessionKey(session.botProfile, it) },
-                                                listeningProfile = assistantProfile,
-                                                onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
-                                                onFillReply =
-                                                    fillReply?.takeIf {
-                                                        row.historyIndex != null &&
-                                                            m !== visibleCachedMatch &&
-                                                            !session.directoryViewOnly &&
-                                                            !session.directoryLegacy &&
-                                                            !session.showingPreview &&
-                                                            !session.previewUnavailable &&
-                                                            locationSharingRoom == null &&
-                                                            session.hostedRoomKey == null
-                                                    },
-                                                onBranch = if (branchable) ({ onBranch(m) }) else null,
-                                                forkBusy = forking,
-                                                onOpenBranches = if (minimal) null else onOpenBranches,
-                                                onRegenerate = if (showRegenerate && !regenerateBusy) ({ onRegenerateLast(m) }) else null,
-                                                reactions = rowReactions,
-                                                pendingReaction = rowPendingReaction,
-                                                allowReactions =
-                                                    canReactToMessage(
-                                                        rowId,
-                                                        !minimal && allowReactions && onToggleReaction != null,
-                                                    ),
-                                                onToggleReaction =
-                                                    if (!minimal && rowId != null && onToggleReaction != null) {
-                                                        { emoji ->
-                                                            val toggle = toggleOptimisticUserReaction(rowReactions, emoji)
-                                                            if (toggle != null) {
-                                                                onToggleReaction(rowId, toggle.wireEmoji)
-                                                            }
-                                                        }
-                                                    } else {
-                                                        null
-                                                    },
-                                                moaReferences = rowMoaRefs,
-                                                onOpenMoaReferences =
-                                                    if (rowMoaRefs.isNotEmpty()) {
-                                                        ({ moaSheetTarget = rowMoaRefs to rowMoaAgg })
-                                                    } else {
-                                                        null
-                                                    },
-                                            )
-                                        }
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            moaReferences = rowMoaRefs,
+                                            onOpenMoaReferences =
+                                                if (rowMoaRefs.isNotEmpty()) {
+                                                    ({ moaSheetTarget = rowMoaRefs to rowMoaAgg })
+                                                } else {
+                                                    null
+                                                },
+                                        )
                                         if (subagentReply != null && m.serverId == subagentReply) renderSubagents()
                                     }
                                 }
@@ -1239,7 +1167,7 @@ internal fun ChatScreen(
                                 val recovered = live.native?.inputMissingFromHistory(messages).orEmpty()
                                 val visible = fold?.isVisible() != false || recovered.isNotBlank() || live.native?.notice != null
                                 if (previousRole != null && visible) {
-                                    Spacer(Modifier.height(if (previousRole == "user") 8.dp else 16.dp))
+                                    Spacer(Modifier.height(if (previousRole == "user") 5.dp else 10.dp))
                                 }
                                 val position =
                                     ReadingRow(
@@ -1409,8 +1337,6 @@ internal fun ChatScreen(
                             session.input = ""
                             if (live != null && !live.finished) {
                                 session.queueNotice = "请等当前回答完成后再压缩"
-                            } else if (onCompactContext != null) {
-                                onCompactContext()
                             } else {
                                 onSlashCommand?.invoke(spec)
                             }
@@ -1429,7 +1355,7 @@ internal fun ChatScreen(
                 onSlashCommand
             }
 
-        if (pick == null && editing == null) {
+        if (editing == null) {
             ChatComposer(
                 p = p,
                 session = session,
@@ -1497,7 +1423,7 @@ internal fun ChatScreen(
                         null
                     },
             )
-        } else if (pick == null && editing != null) {
+        } else {
             val valid =
                 allowChat && allowHistory && !session.directoryViewOnly && !session.running && !session.groupSending &&
                     when {
@@ -1547,12 +1473,8 @@ internal fun ChatScreen(
     }
 
     if (localContextSheetOpen && contextSummary != null) {
-        ContextUsageSheet(
+        ContextUsageDialog(
             summary = contextSummary,
-            canCompact = onCompactContext != null,
-            isStreaming = live != null && !live.finished,
-            compacting = compactingContext,
-            onCompact = onCompactContext,
             onDismiss = { localContextSheetOpen = false },
         )
     }
@@ -1711,11 +1633,15 @@ private fun MinimalMessageContainer(
     if (m.role == "user") {
         val body = sent?.question ?: remember(m.parts) { m.plainText }
         val archived = remember(body) { archivedDelegationText(body) }
+        if (archived != null) {
+            DelegationNoticeBlock(p, archived)
+            return
+        }
         val interject = m.interjectionLabel
         val bubbleShape = RoundedCornerShape(16.dp)
         val hasVisualAttachments = attachments.isNotEmpty()
         val copyText = (m.structuredSearchText ?: body).trim()
-        val editCallback = onEditResendRequest?.takeIf { archived == null && sent == null && copyText.isNotBlank() }
+        val editCallback = onEditResendRequest?.takeIf { sent == null && copyText.isNotBlank() }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Column(
                 Modifier
@@ -1736,9 +1662,7 @@ private fun MinimalMessageContainer(
                     }
                 }
                 if (sent != null && references != null) SentReferenceRows(sent, references)
-                if (archived != null) {
-                    DelegationNoticeBlock(p, archived, title = "委派结果原文")
-                } else if (body.isNotBlank()) {
+                if (body.isNotBlank()) {
                     ReadableMessage(copyText, onTapMessage) {
                         Text(body, color = scheme.onPrimaryContainer, style = typography.bodyLarge)
                     }
@@ -1859,22 +1783,14 @@ private fun MinimalMessageContainer(
                         )
 
                         if (onBranch != null && (m.serverId ?: 0L) > 0L) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .testTag("reply-fork-${m.serverId}")
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .clickable(enabled = !forkBusy, role = Role.Button, onClick = onBranch),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painterResource(R.drawable.ic_branch),
-                                    contentDescription = if (forkBusy) "正在创建分支" else "从此回复创建分支",
-                                    modifier = Modifier.size(17.dp),
-                                    tint = if (forkBusy) scheme.outline else scheme.onSurfaceVariant,
-                                )
-                            }
+                            HermesIconButton(
+                                icon = AppIconName.Branch,
+                                contentDescription = if (forkBusy) "正在创建分支" else "从此回复创建分支",
+                                compact = true,
+                                enabled = !forkBusy,
+                                onClick = onBranch,
+                                modifier = Modifier.testTag("reply-fork-${m.serverId}"),
+                            )
                         }
 
                         if (reactions.isNotEmpty()) {
@@ -2135,4 +2051,35 @@ private fun NoteLine(text: String) {
         style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+internal suspend fun loadEarlierMessages(
+    session: SessionState,
+    loadPage: suspend (String, Int) -> HistoryPage?,
+): Boolean {
+    if (session.forkPreview.isNotEmpty() || (session.showingPreview && !session.awaitingEarlierReply)) return false
+    val sid = session.historySessionId?.takeIf { it.isNotBlank() } ?: return false
+    val epoch = session.historyEpoch
+    val inserted =
+        runLoadMore(
+            host = session,
+            fetch = { offset -> loadPage(sid, offset).takeIf { session.historyEpoch == epoch && session.historySessionId == sid } },
+            merge = { older, cur -> mergeOlder(mapHistory(older), cur) },
+            stillValid = { session.historyEpoch == epoch && session.historySessionId == sid },
+            stillOwnsLock = { session.historyEpoch == epoch },
+            onEvictHidden = { evicted ->
+                if (session.cachedPreview.isNotEmpty()) {
+                    session.cachedPreview =
+                        session.cachedPreview.filterNot { item -> item.serverId != null && item.serverId in evicted }
+                }
+            },
+        )
+    if (session.historyEpoch != epoch) return false
+    if (inserted || session.noMore) {
+        if (session.awaitingEarlierReply && (session.noMore || session.messages.any { it.replyBodyForActions() != null })) {
+            session.awaitingEarlierReply = false
+            session.cachedPreview = emptyList()
+        }
+    }
+    return inserted
 }

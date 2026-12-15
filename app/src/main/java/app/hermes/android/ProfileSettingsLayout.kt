@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -52,7 +53,7 @@ internal fun ProfileSettingsLayout(
             .background(MaterialTheme.colorScheme.surface)
             .imePadding(),
     ) {
-        if (bottom == null) HermesPageTopBar(title, onBack, backEnabled, action) else HomeTitle(title)
+        if (bottom == null) HermesPageTopBar(title, onBack, backEnabled, action) else Box(Modifier.fillMaxWidth().foldedHeader()) { HomeTitle(title) }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -114,17 +115,13 @@ internal fun <T> SettingsChoiceLine(
     enabled: Boolean = true,
     select: (T) -> Unit,
 ) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        items.forEachIndexed { index, choice ->
-            SegmentedButton(
-                selected = current == choice,
-                enabled = enabled,
-                onClick = { select(choice) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = items.size),
-                label = { Text(title(choice)) },
-            )
-        }
-    }
+    HermesSegmentedControl(
+        options = items.map(title),
+        selectedIndex = items.indexOf(current),
+        enabled = enabled,
+        onSelect = { select(items[it]) },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -159,6 +156,45 @@ internal fun SettingsNoticeCard(
             style = MaterialTheme.typography.bodyMedium,
         )
     }
+}
+
+/** Top-level destinations always come with the same leading slot, label and disclosure area. */
+@Composable
+internal fun SettingsHomeRow(
+    title: String,
+    @DrawableRes icon: Int,
+    index: Int = 0,
+    count: Int = 1,
+    value: String = "",
+    expanded: Boolean? = null,
+    status: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    ProfileSettingsRow(
+        title = title,
+        iconRes = icon,
+        index = index,
+        count = count,
+        showChevron = expanded == null,
+        trailing = {
+            status?.invoke()
+            if (value.isNotBlank()) {
+                Text(
+                    value, Modifier.widthIn(max = 108.dp), color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (expanded != null) {
+                Icon(
+                    painterResource(R.drawable.ic_chevron_down), null,
+                    Modifier.size(18.dp).hermesChevron(open = expanded, closedDegrees = 0f, openDegrees = 180f),
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
+        },
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -202,7 +238,7 @@ internal fun ProfileSettingsRow(
     val iconTint =
         when {
             destructive -> scheme.error
-            enabled -> scheme.onSecondaryContainer
+            enabled -> scheme.primary
             else -> scheme.onSurfaceVariant
         }
     val clickModifier =
@@ -225,7 +261,7 @@ internal fun ProfileSettingsRow(
             Box(
                 modifier =
                     Modifier
-                        .size(38.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(iconContainer),
                 contentAlignment = Alignment.Center,
@@ -233,7 +269,7 @@ internal fun ProfileSettingsRow(
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                     tint = iconTint,
                 )
             }

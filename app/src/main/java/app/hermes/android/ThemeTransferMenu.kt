@@ -197,7 +197,7 @@ internal fun ThemeTransferMenu(
                     Text(candidate.config.summary())
                     Text(candidate.config.reading.summary())
                     if (candidate.imageMissing) Text("包中未附壁纸，应用后将使用纯色背景。")
-                    if (candidate.config.effectiveColorSource() != candidate.config.colorSource) Text("此设备不支持动态色，将使用靛蓝。")
+                    if (candidate.config.effectiveColorSource() != candidate.config.colorSource) Text("此设备不支持动态色，将使用青屿。")
                 }
             },
             confirmButton = {

@@ -9,6 +9,7 @@ internal data class MessageSummary(
     val time: Long,
     val unread: Int,
     val status: MessageStatus,
+    val unreadItems: UnreadSnapshot = UnreadSnapshot(),
 )
 
 internal data class MessageRequest(
@@ -66,6 +67,7 @@ private fun composeSummary(
     status: String?,
     preview: String,
     time: Long,
+    matching: List<TaskResult>,
     deliveries: List<TaskResult>,
     requests: List<MessageRequest>,
     read: (String) -> Boolean,
@@ -89,11 +91,14 @@ private fun composeSummary(
             failed -> "任务失败"
             else -> preview
         }
+    val notices = distinct.filterNot { read(it.key) }.mapTo(linkedSetOf()) { it.key }
+    val count = deliveries.count { it.unread } + notices.size
     return MessageSummary(
         summary,
         maxOf(time, recent?.occurred ?: 0, distinct.maxOfOrNull { it.time } ?: 0),
-        deliveries.count { it.unread } + distinct.count { !read(it.key) },
+        count,
         state,
+        UnreadSnapshot(matching.filter { it.unread }.mapTo(linkedSetOf()) { it.key }, notices, count = count),
     )
 }
 
@@ -110,13 +115,14 @@ internal fun privateMessageSummary(
     cached: ChatMsg? = null,
     read: (String) -> Boolean = { false },
 ): MessageSummary {
-    val deliveries =
+    val matching =
         events
             .filter { result ->
                 result.source.kind == ResultKind.Native &&
                     result.source.profile == row.resolvedProfileName() &&
                     row.sessionIds.any(result.source::belongsToSession)
-            }.deliveries { it.source.task }
+            }
+    val deliveries = matching.deliveries { it.source.task }
     val local = session?.takeIf { !it.previewUnavailable && it.botProfile == row.resolvedProfileName() }
     val last =
         listOfNotNull(local?.messages?.lastVisibleMessage(), cached.takeUnless { session?.previewUnavailable == true })
@@ -130,7 +136,7 @@ internal fun privateMessageSummary(
             else -> ""
         }
     val status = if (row.hasPendingApproval) "等待审批" else row.status
-    return composeSummary(status, preview, maxOf(row.lastActiveAt, last?.sentAt ?: 0), deliveries, requests, read)
+    return composeSummary(status, preview, maxOf(row.lastActiveAt, last?.sentAt ?: 0), matching, deliveries, requests, read)
 }
 
 internal fun groupMessageSummary(
@@ -140,11 +146,12 @@ internal fun groupMessageSummary(
     pendingSend: Boolean = false,
     read: (String) -> Boolean = { false },
 ): MessageSummary {
-    val deliveries =
+    val matching =
         events
             .filter {
                 it.source.kind == ResultKind.Group && it.source.profile == room.profile && it.source.owner == room.key
-            }.deliveries { it.eventId }
+            }
+    val deliveries = matching.deliveries { it.eventId }
     val latest = history.events.lastOrNull { !it.notice && (it.text.isNotBlank() || it.files.isNotEmpty()) }
     val preview =
         if (latest == null) {
@@ -165,5 +172,5 @@ internal fun groupMessageSummary(
             else -> null
         }
     val requests = history.actions.mapNotNull { it.messageRequest(room) }
-    return composeSummary(status, preview, room.updatedAt, deliveries, requests, read)
+    return composeSummary(status, preview, room.updatedAt, matching, deliveries, requests, read)
 }

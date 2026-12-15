@@ -118,17 +118,12 @@ internal fun ProfileSettingsPromptPreview(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (showCompositeTabs) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        compositePreviews.forEachIndexed { index, tab ->
-                            SegmentedButton(
-                                selected = activeItem == tab,
-                                onClick = { activeItem = tab },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = compositePreviews.size),
-                                icon = {},
-                                label = { Text(tab.title, maxLines = 1) },
-                            )
-                        }
-                    }
+                    HermesSegmentedControl(
+                        options = compositePreviews.map { it.title },
+                        selectedIndex = compositePreviews.indexOf(activeItem),
+                        onSelect = { activeItem = compositePreviews[it] },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 Text(
                     text =

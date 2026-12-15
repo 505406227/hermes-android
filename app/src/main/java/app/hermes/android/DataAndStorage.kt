@@ -406,7 +406,7 @@ internal fun PersonalSettingsReview(
         if (same) SettingsNoticeCard("没有可以应用的变化")
         if (busy) SettingsNoticeCard("正在处理…")
         if (review != null && review.skipped > 0) SettingsNoticeCard("${review.skipped} 个不支持的项目将跳过")
-        if (review?.wallpaperFallback == true) SettingsNoticeCard("此设备不支持动态配色，将使用靛蓝。")
+        if (review?.wallpaperFallback == true) SettingsNoticeCard("此设备不支持动态配色，将使用青屿。")
         if (review?.imageMissing == true) SettingsNoticeCard("个人配置没有附带图片，应用后将使用纯色背景。")
         if (before == null || before.appearance != contents.appearance) {
             SettingsSectionHeader("本机外观 · 所有账号")

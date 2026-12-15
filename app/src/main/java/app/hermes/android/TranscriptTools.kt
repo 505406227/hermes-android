@@ -52,13 +52,14 @@ internal fun SubagentTimelineMessage.readingRow(): ReadingRow {
 internal fun privateTranscript(
     timeline: List<SubagentTimelineMessage>,
     assistant: String,
+    sharing: Boolean = false,
 ): List<TranscriptEntry> {
     val seen = mutableMapOf<String, Int>()
     return timeline.mapNotNull { row ->
         val message = row.message
         val mine = message.role == "user"
         if (!mine && message.role != "assistant") return@mapNotNull null
-        val body = message.structuredSearchText ?: message.plainText
+        val body = if (sharing) message.shareBody() else message.structuredSearchText ?: message.plainText
         val files = publicFileNames(message.attachmentNames)
         val text = transcriptBody(body, files)
         if (text.isBlank()) return@mapNotNull null
@@ -67,6 +68,23 @@ internal fun privateTranscript(
         seen[key] = ordinal + 1
         TranscriptEntry("$key:$ordinal", if (mine) "你" else assistant, mine, text, row.readingRow(), body = body, files = files)
     }
+}
+
+internal fun HostedGroupEvent.canShareMessage(): Boolean =
+    !notice && !scheduled && !excerptOnly && !silent && kind in setOf("", "message", "message.user", "message.member")
+
+/** Filter the same boundary for the picker, the plain text, Markdown and the image renderer. */
+internal fun ChatMsg.shareBody(): String {
+    if (role == "user") {
+        if (archivedDelegationText(plainText) != null) return ""
+        return structuredSearchText ?: plainText
+    }
+    if (role != "assistant" || !completedReply || nativeFailure != null) return ""
+    val lastProcess = parts.indexOfLast {
+        it is Part.Tool || it is Part.Reasoning || it is Part.Interim || it is Part.Subagent || it is Part.Approval || it is Part.Clarify
+    }
+    if (lastProcess < 0) return structuredSearchText ?: plainText
+    return parts.drop(lastProcess + 1).filterIsInstance<Part.Text>().joinToString("\n\n") { it.text }
 }
 
 internal fun groupTranscript(

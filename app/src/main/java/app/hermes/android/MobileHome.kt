@@ -176,6 +176,7 @@ internal fun MobileHome(
                 HomeFrame(
                     tab = HomeTab.Messages,
                     select = home.tab,
+                reads = actions.reads,
                     header = {
                         MessagesHeader(
                             navigation.groups,

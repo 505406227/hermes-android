@@ -1937,7 +1937,6 @@ internal fun Root(
             initialPage,
             usageMode,
             botPreferences.lastMessageTabIsGroups(),
-            botPreferences.lastWorkbenchTabIsLibrary(),
         )
     val homeState = key(accountKey) { rememberSaveableStateHolder() }
     val markers = remember(prefs, accountKey) { MessageReadState(prefs, accountKey) }
@@ -5752,6 +5751,10 @@ internal fun Root(
     val resultProfiles = if (profiles.directoryDenied) emptyList() else botDirectory?.profiles
     val visibleResults = if (state.logged) visibleResultEntries(resultInbox, workspaces, groups, resultProfiles) else emptyList()
     val resultEntries = visibleResults.filterNot { it.source.kind == ResultKind.Schedule }
+    val reads = remember(resultInbox, markers, state.authGeneration) {
+        val generation = state.authGeneration
+        ConversationReads(resultInbox, markers) { state.logged && state.authGeneration == generation }
+    }
     val archivedCount =
         organization.entries.count { row ->
             row.shelf == SessionShelf.Archived &&
@@ -5970,15 +5973,18 @@ internal fun Root(
         return true
     }
 
+    fun workbenchOwner(): String? =
+        state.current.takeIf { it.hostedRoomKey == null && groups.roomForDraft(it.composerSlot) == null }
+            ?.botProfile?.takeIf { it in verifiedRoutes } ?: nextRoute()
+
     fun navigateTab(tab: HomeTab) {
         workspace =
             when (tab) {
                 HomeTab.Messages -> null
                 HomeTab.Workbench ->
-                    if (navigation.library) {
-                        HermesWorkspace.Library(nextRoute())
-                    } else {
-                        HermesWorkspace.Schedule(sourceProfile = nextRoute())
+                    when (val open = workspace) {
+                        is HermesWorkspace.Library, is HermesWorkspace.Schedule -> open
+                        else -> HermesWorkspace.Library(workbenchOwner())
                     }
                 HomeTab.Settings -> HermesWorkspace.Settings(nextRoute())
             }
@@ -6122,7 +6128,6 @@ internal fun Root(
         val schedule = navigation.scheduleReturn
         navigation.backFromChat()
         if (schedule != null && schedule in verifiedRoutes) {
-            navigation.library = false
             workspace = HermesWorkspace.Schedule(sourceProfile = schedule)
         }
     }
@@ -6346,7 +6351,7 @@ internal fun Root(
                 }
                 target.onSelect()
                 if (navigation.page != HomePage.Chat) return
-                markers.mark(row.key, false)
+                reads.mark(row.unreadSnapshot(markers.marked(row.key)))
                 if (row.archived && row.room == null) state.current.directoryViewOnly = true
                 if (row.summary.status == MessageStatus.Waiting) {
                     val pending =
@@ -6408,8 +6413,11 @@ internal fun Root(
                         pendingApprovalSessionKeys,
                         runningQualifiedIds,
                     )
+                val totals = inboxUnread(feed, markers, resultEntries)
+                androidx.compose.runtime.SideEffect { reads.total = totals }
                 val conversations =
                     HomeConversationActions(
+                        reads = reads,
                         open = ::openMessage,
                         stop = { target, turn ->
                             if (target.live === turn &&
@@ -6777,7 +6785,12 @@ internal fun Root(
                                 isPrivateAuthorityContract(chatContracts[activeChatProfile])
                         val availableSplitPanes =
                             wave2.availableSplitPanes(
-                                subagentAvailable = isSessionAuthorityActive,
+                                subagentAvailable = currentRoom == null && showSessionHistory && !session.previewUnavailable &&
+                                    (isSessionAuthorityActive || session.retainedSubagents.isNotEmpty() ||
+                                        session.displayHistory.any { msg ->
+                                            msg.parts.any { it is Part.Subagent || it is Part.DelegationNotice } ||
+                                                msg.role == "user" && msg.plainText.hasDelegationBatchHeader()
+                                        }),
                             )
                         LaunchedEffect(availableSplitPanes) {
                             val currentPane = wave2.splitState.activePane
@@ -6810,6 +6823,7 @@ internal fun Root(
                             activeChatProfile
                                 ?.let(sprint.subagentRosters::get)
                                 .orEmpty()
+                                .filter { it.sessionId in setOfNotNull(session.sessionId, session.historySessionId, session.storedSessionId) }
                                 .filterNot { item ->
                                     sprint.isPhysicalSessionDenied(activeChatProfile, item.sessionId) ||
                                         sprint.isPhysicalSessionDenied(activeChatProfile, item.subagentId)
@@ -7074,8 +7088,6 @@ internal fun Root(
                                         sprint.selectSessionReasoning(session, activeChatProfile, level, uiAuth, ::handle401)
                                     },
                                     toggleFast = toggleFastMode,
-                                    openDetails = { openContextUsage?.invoke() },
-                                    compact = compactActiveSession,
                                 )
                             } else {
                                 null
@@ -7163,11 +7175,47 @@ internal fun Root(
                             when (pane) {
                                 SplitSecondaryPane.KANBAN, SplitSecondaryPane.ANALYTICS, SplitSecondaryPane.ROUTINES_INBOX -> Unit
                                 SplitSecondaryPane.SUBAGENT -> {
-                                    SubagentReadOnlySplitPane(
-                                        roster = splitSubagentRoster,
-                                        worktrees = splitWorktrees,
-                                        assistantProfile = activeChatProfile ?: primaryBot,
-                                    )
+                                    if (currentRoom == null && showSessionHistory && !session.previewUnavailable &&
+                                        activeChatProfile != null && !isSessionDenied(session)
+                                    ) {
+                                        val profile = activeChatProfile
+                                        val parent = session.sessionId ?: session.key
+                                        fun stillCurrent() = state.authGeneration == uiAuth && state.logged &&
+                                            state.current === session && canDisplayProfile(profile) && !isSessionDenied(session) &&
+                                            parent == (session.sessionId ?: session.key) && !session.previewUnavailable
+                                        SubagentHistoryPane(
+                                            session = session,
+                                            profile = profile,
+                                            roster = splitSubagentRoster,
+                                            worktrees = splitWorktrees,
+                                            controller = sprint,
+                                            load = { part, more ->
+                                                if (stillCurrent() && part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true) {
+                                                    sprint.loadSubagentThread(profile, parent, part, more, uiAuth, ::handle401)
+                                                }
+                                            },
+                                            earlier = if (!session.noMore && session.historySessionId != null &&
+                                                !session.showingPreview && session.forkPreview.isEmpty()
+                                            ) {
+                                                {
+                                                    if (stillCurrent()) {
+                                                        scope.launch {
+                                                            loadEarlierMessages(session) { sid, offset ->
+                                                                if (stillCurrent()) {
+                                                                    historyLoader.loadHistoryPage(profileSessionKey(profile, sid), offset)
+                                                                        .takeIf { stillCurrent() }
+                                                                } else {
+                                                                    null
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
                                 }
                                 SplitSecondaryPane.CRON -> {
                                     val splitCronProfile = scheduleProfile ?: primaryBot
@@ -7252,7 +7300,7 @@ internal fun Root(
                                     workspace == null,
                             panes = availableSplitPanes,
                             secondary = panelContent,
-                        ) { openPanel, panelVisible ->
+                        ) { sidePanel, panelVisible ->
                             SplitWorkspaceLayout(
                                 activePane = wave2.splitState.activePane,
                                 availablePanes = availableSplitPanes,
@@ -7486,7 +7534,7 @@ internal fun Root(
                                             }
                                         ChatScreen(
                                             p = p,
-                                            onOpenSidePanel = openPanel,
+                                            sidePanel = sidePanel,
                                             session = session,
                                             resultInbox = resultInbox,
                                             readState = markers.takeIf { mayRead },
@@ -7776,91 +7824,6 @@ internal fun Root(
                                                             )
                                                         }
                                                     },
-                                            subagentThreads =
-                                                if (currentRoom == null && showSessionHistory && !session.previewUnavailable) {
-                                                    sprint.subagentThreadsFor(activeChatProfile, session.sessionId ?: session.key)
-                                                } else {
-                                                    emptyMap()
-                                                },
-                                            onToggleSubagentThread =
-                                                activeChatProfile
-                                                    ?.takeIf { currentRoom == null && showSessionHistory && !session.previewUnavailable }
-                                                    ?.let { profile ->
-                                                        val parentKey = session.sessionId ?: session.key
-                                                        { subagent ->
-                                                            sprint.toggleSubagentThread(profile, parentKey, subagent, uiAuth, ::handle401)
-                                                        }
-                                                    },
-                                            onRetrySubagentThread =
-                                                activeChatProfile
-                                                    ?.takeIf { currentRoom == null && showSessionHistory && !session.previewUnavailable }
-                                                    ?.let { profile ->
-                                                        val parentKey = session.sessionId ?: session.key
-                                                        { subagent ->
-                                                            sprint.loadSubagentThread(
-                                                                profile,
-                                                                parentKey,
-                                                                subagent,
-                                                                loadEarlier = false,
-                                                                uiAuth,
-                                                                ::handle401,
-                                                            )
-                                                        }
-                                                    },
-                                            onRefreshSubagentThread =
-                                                activeChatProfile
-                                                    ?.takeIf { currentRoom == null && showSessionHistory && !session.previewUnavailable }
-                                                    ?.let { profile ->
-                                                        val parentKey = session.sessionId ?: session.key
-                                                        { subagent ->
-                                                            sprint.loadSubagentThread(
-                                                                profile,
-                                                                parentKey,
-                                                                subagent,
-                                                                loadEarlier = false,
-                                                                uiAuth,
-                                                                ::handle401,
-                                                            )
-                                                        }
-                                                    },
-                                            onLoadEarlierSubagentThread =
-                                                activeChatProfile
-                                                    ?.takeIf { currentRoom == null && showSessionHistory && !session.previewUnavailable }
-                                                    ?.let { profile ->
-                                                        val parentKey = session.sessionId ?: session.key
-                                                        { subagent ->
-                                                            sprint.loadSubagentThread(
-                                                                profile,
-                                                                parentKey,
-                                                                subagent,
-                                                                loadEarlier = true,
-                                                                uiAuth,
-                                                                ::handle401,
-                                                            )
-                                                        }
-                                                    },
-                                            subagentScrollAnchor =
-                                                activeChatProfile
-                                                    ?.takeIf { currentRoom == null && showSessionHistory && !session.previewUnavailable }
-                                                    ?.let { profile ->
-                                                        val parentKey = session.sessionId ?: session.key
-                                                        { subagent ->
-                                                            val childKey =
-                                                                subagent.childSessionId?.takeIf { it.isNotBlank() } ?: subagent.subagentId
-                                                            sprint.subagentScrollAnchor(profile, parentKey, childKey)
-                                                        }
-                                                    },
-                                            onSubagentScrollAnchorChanged =
-                                                activeChatProfile
-                                                    ?.takeIf { currentRoom == null && showSessionHistory && !session.previewUnavailable }
-                                                    ?.let { profile ->
-                                                        val parentKey = session.sessionId ?: session.key
-                                                        { subagent, anchorKey, offset ->
-                                                            val childKey =
-                                                                subagent.childSessionId?.takeIf { it.isNotBlank() } ?: subagent.subagentId
-                                                            sprint.saveSubagentScrollAnchor(profile, parentKey, childKey, anchorKey, offset)
-                                                        }
-                                                    },
                                             toolFullOutputs =
                                                 buildToolFullOutputMap(
                                                     session.displayHistory,
@@ -7877,12 +7840,6 @@ internal fun Root(
                                                         .let(sprint.subagentRosters::get)
                                                         .orEmpty()
                                                         .filterNot { sprint.isPhysicalSessionDenied(activeChatProfile, it.sessionId) }
-                                                } else {
-                                                    emptyList()
-                                                },
-                                            worktrees =
-                                                if (isPrivateAuthority) {
-                                                    sprint.worktrees[session.key].orEmpty()
                                                 } else {
                                                     emptyList()
                                                 },
@@ -7993,8 +7950,6 @@ internal fun Root(
                                                 },
                                             contextSummary = activeContextSummary,
                                             onOpenContextUsage = openContextUsage,
-                                            onCompactContext = compactActiveSession,
-                                            compactingContext = sprint.compactingSessionKey == session.key,
                                             sessionChoices = sessionChoices,
                                             onOpenModelParameters = openModelParameters,
                                             onToggleFastMode = toggleFastMode,
@@ -8212,12 +8167,8 @@ internal fun Root(
                                         )
                                     }
                                     if (sprint.contextSessionKey == session.key && activeContextSummary != null && !minimal) {
-                                        ContextUsageSheet(
+                                        ContextUsageDialog(
                                             summary = activeContextSummary,
-                                            canCompact = compactActiveSession != null,
-                                            isStreaming = sessionChoices?.enabled != true,
-                                            compacting = sprint.compactingSessionKey == session.key,
-                                            onCompact = compactActiveSession,
                                             onDismiss = { sprint.contextSessionKey = null },
                                         )
                                     }
@@ -8581,22 +8532,21 @@ internal fun Root(
                         HomeFrame(
                             HomeTab.Workbench,
                             ::navigateTab,
+                            reads = reads,
                             header = {
-                                HomeTitle(
-                                    "工作台",
-                                    if (library) {
-                                        null
-                                    } else {
-                                        { navigation.scheduleRefresh++ }
+                                WorkbenchHeader(
+                                    artifacts = library,
+                                    choose = { artifacts ->
+                                        val owner = when (screen) {
+                                            is HermesWorkspace.Schedule -> screen.sourceProfile
+                                            is HermesWorkspace.Library -> screen.profile ?: workbenchOwner()
+                                        }
+                                        workspace = if (artifacts) HermesWorkspace.Library(owner) else HermesWorkspace.Schedule(sourceProfile = owner)
+                                    },
+                                    refresh = {
+                                        if (library) wave2.refreshLibraryArtifacts() else navigation.scheduleRefresh++
                                     },
                                 )
-                                HomePageTabs("定时安排", "产出物", library) { next ->
-                                    if (next != library) {
-                                        navigation.library = next
-                                        botPreferences.setWorkbenchTab(next)
-                                        navigateTab(HomeTab.Workbench)
-                                    }
-                                }
                             },
                         ) {
                             val owner =
@@ -8670,7 +8620,7 @@ internal fun Root(
                             onUsageMode = { changeMode(it) },
                             bottom =
                                 if (!minimal && navigation.page == HomePage.Messages) {
-                                    { HomeNavigationBar(HomeTab.Settings, ::navigateTab) }
+                                    { HomeNavigationBar(HomeTab.Settings, ::navigateTab, reads) }
                                 } else {
                                     null
                                 },
@@ -8878,7 +8828,7 @@ internal fun Root(
                     }
                     is HermesWorkspace.Schedule ->
                         key(page.sourceProfile) {
-                            val profile = page.sourceProfile
+                            val profile = page.sourceProfile ?: workbenchOwner().takeIf { rootTab }
                             if (profile == null) {
                                 ProfileSettingsLayout("定时安排", onBack = { workspace = null }) {
                                     SettingsNoticeCard(text = "请先选择可访问的 Bot，再打开定时任务。", tone = HermesBadgeTone.Neutral)

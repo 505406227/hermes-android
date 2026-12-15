@@ -7,14 +7,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,13 +33,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -84,13 +89,6 @@ internal class TranscriptPick(
     val flow: TranscriptShareState,
     val allowed: () -> Boolean,
 ) {
-    private val messages = entries.filter { it.row != null }.groupBy { it.row }
-    private val events = entries.filter { it.groupEvent != null }.groupBy { it.groupEvent }
-
-    fun message(row: ReadingRow): TranscriptEntry? = messages[row]?.singleOrNull()
-
-    fun event(id: String): TranscriptEntry? = events[id]?.singleOrNull()
-
     fun toggle(entry: TranscriptEntry) {
         if (!allowed() || flow.preview != null || entry !in entries) return
         flow.changed = false
@@ -98,8 +96,6 @@ internal class TranscriptPick(
         flow.selected = if (selected[entry.key] == entry) selected - entry.key else selected + (entry.key to entry)
     }
 }
-
-internal val LocalGroupPick = staticCompositionLocalOf<TranscriptPick?> { null }
 
 @Composable
 internal fun rememberTranscriptPick(
@@ -130,47 +126,78 @@ internal fun rememberTranscriptPick(
     return remember(entries, flow, allowed) { TranscriptPick(entries, flow, allowed) }
 }
 
-/** An overlay lets the whole row toggle, including photos, links, name and floor.
- * It never changes the measured height or invokes the controls underneath. */
+/** The picker and export share one message model. No live turn, expandable tool or hidden action is composed here. */
 @Composable
-internal fun ShareableRow(
-    pick: TranscriptPick?,
-    entry: TranscriptEntry?,
-    content: @Composable () -> Unit,
-) {
-    if (pick == null) {
-        content()
+internal fun ShareMessageList(pick: TranscriptPick, first: ReadingRow?, modifier: Modifier) {
+    if (!pick.allowed()) return
+    val rows = pick.entries.asReversed()
+    if (rows.isEmpty()) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text("还没有可分享的消息", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         return
     }
+    val start = remember(pick.flow) {
+        val selected = rows.indexOfFirst { it.key in pick.flow.selected }
+        when {
+            selected >= 0 -> selected
+            first != null -> rows.indexOfFirst { it.row?.matches(first) == true }.coerceAtLeast(0)
+            else -> 0
+        }
+    }
+    val state = rememberLazyListState(start)
+    LazyColumn(
+        modifier = modifier.testTag("share-feed"),
+        state = state,
+        reverseLayout = true,
+        contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.Bottom),
+    ) {
+        items(rows, key = { it.key }) { entry -> ShareMessage(pick, entry) }
+    }
+}
+
+@Composable
+internal fun ShareCheck(checked: Boolean, enabled: Boolean = true) {
     val scheme = MaterialTheme.colorScheme
-    val checked = entry != null && pick.flow.selected[entry.key] == entry
-    val shape = RoundedCornerShape(16.dp)
-    Box(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().clearAndSetSemantics {}) { DisableSelection(content) }
-        val overlay =
-            if (entry == null || pick.flow.preview != null || !pick.allowed()) {
-                Modifier.toggleable(false, enabled = false, onValueChange = {})
-            } else {
-                Modifier
-                    .clip(shape)
-                    .then(
-                        if (checked) {
-                            Modifier.background(scheme.primary.copy(alpha = .15f)).border(1.5.dp, scheme.primary, shape)
-                        } else {
-                            Modifier
-                        },
-                    ).testTag("share-message")
-                    .toggleable(checked, role = Role.Checkbox) { pick.toggle(entry) }
-                    .semantics { text = AnnotatedString(entry.text.take(512)) }
-            }
-        Box(Modifier.matchParentSize().then(overlay)) {
-            if (entry != null && checked) {
-                Box(
-                    Modifier.align(Alignment.BottomStart).padding(5.dp).size(20.dp).background(scheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(painterResource(R.drawable.ic_check), null, Modifier.size(14.dp), tint = scheme.onPrimary)
-                }
+    Box(
+        Modifier.size(22.dp).then(
+            if (checked) Modifier.foldedAccent(CircleShape) else Modifier.border(1.5.dp, scheme.outline.copy(alpha = if (enabled) 1f else .45f), CircleShape),
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) AppIcon(AppIconName.Check, size = 15.dp, tint = scheme.onPrimary)
+    }
+}
+
+@Composable
+internal fun ShareMessage(pick: TranscriptPick, entry: TranscriptEntry) {
+    val scheme = MaterialTheme.colorScheme
+    val checked = pick.flow.selected[entry.key] == entry
+    val shape = MaterialTheme.shapes.large
+    val interactive = pick.flow.preview == null && pick.allowed()
+    val action = if (interactive) {
+        Modifier.testTag("share-message").toggleable(checked, role = Role.Checkbox) { pick.toggle(entry) }
+            .semantics { text = AnnotatedString(entry.text.take(512)) }
+    } else {
+        Modifier.clearAndSetSemantics {}
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(if (checked) scheme.primaryContainer.copy(.86f) else scheme.surfaceContainerLow.copy(.94f))
+            .then(if (checked) Modifier.border(1.dp, scheme.primary.copy(.65f), shape) else Modifier)
+            .then(action)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ShareCheck(checked)
+        Column(Modifier.weight(1f).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(entry.speaker, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                color = if (entry.mine) scheme.primary else scheme.tertiary)
+            val ranges = remember(entry.text) { transcriptTextRanges(entry.text) }
+            for (range in ranges) {
+                Text(entry.text.substring(range), color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -202,12 +229,15 @@ internal fun ShareSelectionBar(
             flow.selected = chosen.rounds.flatMap { it.messages }.associateBy { it.key }
         }
     }
-    Column(Modifier.fillMaxWidth().background(scheme.surface).padding(horizontal = 14.dp, vertical = 6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
         if (!valid) {
             Text("当前会话已不可用", color = scheme.onSurfaceVariant)
             return@Column
         }
-        if (shown != null) return@Column
+        if (shown != null) {
+            Box(Modifier.heightIn(min = 48.dp))
+            return@Column
+        }
         if (flow.changed) Text("会话内容有更新，请重新预览", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
         Row(
             Modifier.fillMaxWidth().testTag("share-selection"),
@@ -216,7 +246,8 @@ internal fun ShareSelectionBar(
         ) {
             TextButton(onClick = onCancel) { Text("取消") }
             Text(if (count == 0) "选择消息" else "已选 $count 条", style = MaterialTheme.typography.titleSmall)
-            TextButton(
+            HermesButton(
+                text = "分享",
                 modifier = Modifier.testTag("share-submit"),
                 enabled = count > 0 && count == flow.selected.size,
                 onClick = {
@@ -225,12 +256,18 @@ internal fun ShareSelectionBar(
                         flow.preview = chosen
                     }
                 },
-            ) { Text("分享") }
+            )
         }
     }
     if (valid && shown != null && shown == chosen && count > 0 && count == flow.selected.size) {
-        WorkspaceDialog(onClose = flow::back) {
-            Column(Modifier.fillMaxSize().testTag("transcript-tool").padding(horizontal = 16.dp)) {
+        Dialog(onDismissRequest = flow::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(
+                Modifier.padding(horizontal = 15.dp, vertical = 10.dp).widthIn(max = 480.dp).fillMaxWidth()
+                    .fillMaxHeight(.84f).testTag("transcript-tool")
+                    .glassSurface(MaterialTheme.shapes.extraLarge, 14.dp)
+                    .clip(MaterialTheme.shapes.extraLarge)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
                 TranscriptPreview(shown, flow, photos) { pick.allowed() && flow.preview === shown }
             }
         }

@@ -313,7 +313,7 @@ internal fun ChatComposer(
     val currentEntries by rememberUpdatedState(queue.entries)
     val returnToEditor by rememberUpdatedState(dock.edit)
     val scheme = MaterialTheme.colorScheme
-    val composerShape = RoundedCornerShape(24.dp)
+    val composerShape = MaterialTheme.shapes.large
     LaunchedEffect(session.key) {
         var previous = currentEntries.mapTo(mutableSetOf()) { it.id }
         snapshotFlow { currentEntries.map { it.id } }.collect { ids ->
@@ -459,7 +459,7 @@ internal fun ChatComposer(
         }
     }
 
-    Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 4.dp else 12.dp)) {
+    Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 2.dp else 4.dp)) {
         when (voiceState) {
             is VoiceDictationState.Recording -> {
                 Column(Modifier.fillMaxWidth()) {
@@ -557,7 +557,7 @@ internal fun ChatComposer(
                                         Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 8.dp)
-                                            .padding(top = if (inline) 0.dp else 12.dp, bottom = if (inline) 0.dp else 4.dp)
+                                            .padding(top = if (inline) 0.dp else 4.dp, bottom = 0.dp)
                                             .focusRequester(editorFocus)
                                             .onFocusChanged {
                                                 onComposerFocusChanged?.invoke(it.isFocused)
@@ -573,7 +573,7 @@ internal fun ChatComposer(
                                     cursorBrush = SolidColor(scheme.primary),
                                     decorator = { inner ->
                                         Box(
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = if (inline) 36.dp else 46.dp),
                                             contentAlignment = Alignment.CenterStart,
                                         ) {
                                             if (input.isEmpty()) Text(placeholder, style = inputStyle, color = p.ink2)

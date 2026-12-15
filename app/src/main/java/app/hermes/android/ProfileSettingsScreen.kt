@@ -327,7 +327,9 @@ internal fun ProfileSettingsScreen(
                     UsageMode.entries.forEachIndexed { index, mode ->
                         ProfileSettingsRow(
                             title = mode.label,
-                            value = if (mode == usageMode) "当前模式" else "",
+                            trailing = {
+                            if (mode == usageMode) AppIcon(AppIconName.Check, tint = MaterialTheme.colorScheme.primary, contentDescription = "当前模式")
+                        },
                             index = index,
                             count = UsageMode.entries.size,
                             showChevron = false,
@@ -508,6 +510,7 @@ internal fun ProfileSettingsScreen(
                 if (onClaimLegacy != null) {
                     ProfileSettingsRow(
                         title = "认领旧版本机数据",
+                        iconRes = R.drawable.ic_download,
                         value = "将旧版保留的记录归入当前账号",
                         index = 0,
                         count = 1,
@@ -611,74 +614,46 @@ internal fun ProfileSettingsScreen(
             }
         }
         else -> {
-            val scheme = MaterialTheme.colorScheme
             ProfileSettingsLayout("设置", onBack, bottom = bottom) {
                 val current = serverEntries.firstOrNull { it.isCurrent }
-                ProfileSettingsRow(
+                SettingsHomeRow(
                     title = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
-                    iconRes = R.drawable.ic_server,
-                    trailing = { ServerConnection(current?.health) },
+                    icon = R.drawable.ic_server,
+                    status = { ServerConnection(current?.health) },
                     onClick = { page = "servers" },
                 )
                 if (usageMode == UsageMode.Minimal) {
-                    ProfileSettingsRow("使用模式", usageMode.label) { page = "mode" }
+                    SettingsHomeRow("使用模式", R.drawable.ic_panels_vertical, value = usageMode.label) { page = "mode" }
                     return@ProfileSettingsLayout
                 }
 
                 SettingsSectionHeader("Bot")
                 SettingsSegmentedGroup {
-                    val count = if (showCapabilities) 3 else 2
-                    ProfileSettingsRow("Bot 管理", iconRes = R.drawable.ic_robot, index = 0, count = count) { page = "bots" }
-                    ProfileSettingsRow("Bot 资料", index = 1, count = count, value = activeProfileLabel) {
+                    val count = if (!showCapabilities) 2 else if (capabilitiesExpanded) 4 else 3
+                    SettingsHomeRow("Bot 管理", R.drawable.ic_robot, 0, count) { page = "bots" }
+                    SettingsHomeRow("Bot 资料", R.drawable.ic_account, 1, count, value = activeProfileLabel) {
                         fromManagement = false
                         page = "bot"
                     }
                     if (showCapabilities) {
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .hermesSegmentedCard(index = 2, count = count)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                        ) {
-                            HermesListRow(
-                                title = "Bot 能力",
-                                icon = AppIconName.Tool,
-                                trailingContent = {
-                                    AppIcon(
-                                        name = AppIconName.ChevronDown,
-                                        size = 16.dp,
-                                        tint = scheme.onSurfaceVariant,
-                                        modifier =
-                                            Modifier.hermesChevron(
-                                                open = capabilitiesExpanded,
-                                                closedDegrees = 0f,
-                                                openDegrees = 180f,
-                                            ),
-                                    )
-                                },
-                                onClick = { capabilitiesExpanded = !capabilitiesExpanded },
-                            )
-                            AnimatedVisibility(
-                                visible = capabilitiesExpanded,
-                                enter = expandEnter,
-                                exit = expandExit,
-                            ) {
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                    BotCapabilitiesInlineContent(
-                                        profileLabel = activeProfileLabel,
-                                        snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
-                                        targetProfile = activeProfile,
-                                        defaultProfile = primary,
-                                        showRuntimeSummary = false,
-                                        onRefresh =
-                                            if (activeProfile != null && onRefreshCapabilities != null) {
-                                                { onRefreshCapabilities(activeProfile, true) }
-                                            } else {
-                                                null
-                                            },
-                                    )
-                                }
+                        SettingsHomeRow("Bot 能力", R.drawable.ic_tool, 2, count, expanded = capabilitiesExpanded) {
+                            capabilitiesExpanded = !capabilitiesExpanded
+                        }
+                        AnimatedVisibility(visible = capabilitiesExpanded, enter = expandEnter, exit = expandExit) {
+                            Box(Modifier.fillMaxWidth().hermesSegmentedCard(index = 3, count = 4).padding(14.dp)) {
+                                BotCapabilitiesInlineContent(
+                                    profileLabel = activeProfileLabel,
+                                    snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
+                                    targetProfile = activeProfile,
+                                    defaultProfile = primary,
+                                    showRuntimeSummary = false,
+                                    onRefresh =
+                                        if (activeProfile != null && onRefreshCapabilities != null) {
+                                            { onRefreshCapabilities(activeProfile, true) }
+                                        } else {
+                                            null
+                                        },
+                                )
                             }
                         }
                     }
@@ -689,14 +664,12 @@ internal fun ProfileSettingsScreen(
                     val first = if (onUsageMode == null) 0 else 1
                     val count = 4 + first
                     if (onUsageMode != null) {
-                        ProfileSettingsRow("使用模式", index = 0, count = count, trailing = {
-                            Text(usageMode.label, color = scheme.onSurfaceVariant)
-                        }) { page = "mode" }
+                        SettingsHomeRow("使用模式", R.drawable.ic_panels_vertical, 0, count, value = usageMode.label) { page = "mode" }
                     }
-                    ProfileSettingsRow("外观与主题", index = first, count = count) { page = "appearance" }
-                    ProfileSettingsRow("语音偏好", index = first + 1, count = count) { page = "voice" }
-                    ProfileSettingsRow("系统提示词", index = first + 2, count = count) { page = "phone" }
-                    ProfileSettingsRow("自动化", index = first + 3, count = count) { page = "assist" }
+                    SettingsHomeRow("外观与主题", R.drawable.ic_palette, first, count) { page = "appearance" }
+                    SettingsHomeRow("语音偏好", R.drawable.ic_mic, first + 1, count) { page = "voice" }
+                    SettingsHomeRow("系统提示词", R.drawable.ic_brain, first + 2, count) { page = "phone" }
+                    SettingsHomeRow("自动化", R.drawable.ic_bolt, first + 3, count) { page = "assist" }
                 }
 
                 SettingsSectionHeader("回复时发送新消息")
@@ -708,29 +681,30 @@ internal fun ProfileSettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                SettingsSectionHeader("会话")
-                if (!emptyCleanupDoneText.isNullOrBlank()) {
-                    SettingsNoticeCard(text = emptyCleanupDoneText.orEmpty(), tone = HermesBadgeTone.Success)
-                }
                 val sessionRows =
                     listOfNotNull(
-                        onOpenArchive?.let { "已归档" to it },
-                        onOpenAnalytics?.let { "用量统计" to it },
-                        onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { "收听队列" to it },
-                        onStartMultiSelectDelete?.let { "多选批量删除" to it },
-                        onCountEmptySessions?.let { "清理空会话" to { showEmptyCleanupDialog = true } },
+                        onOpenArchive?.let { Triple("已归档", R.drawable.ic_archive, it) },
+                        onOpenAnalytics?.let { Triple("用量统计", R.drawable.ic_analytics, it) },
+                        onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { Triple("收听队列", R.drawable.ic_listening, it) },
+                        onStartMultiSelectDelete?.let { Triple("多选批量删除", R.drawable.ic_delete, it) },
+                        onCountEmptySessions?.let { Triple("清理空会话", R.drawable.ic_comment, { showEmptyCleanupDialog = true }) },
                     )
-                SettingsSegmentedGroup {
-                    sessionRows.forEachIndexed { index, (label, select) ->
-                        ProfileSettingsRow(label, index = index, count = sessionRows.size, onClick = select)
+                if (sessionRows.isNotEmpty()) {
+                    SettingsSectionHeader("会话")
+                    if (!emptyCleanupDoneText.isNullOrBlank()) {
+                        SettingsNoticeCard(text = emptyCleanupDoneText.orEmpty(), tone = HermesBadgeTone.Success)
+                    }
+                    SettingsSegmentedGroup {
+                        sessionRows.forEachIndexed { index, (label, icon, select) ->
+                            SettingsHomeRow(label, icon, index, sessionRows.size, onClick = select)
+                        }
                     }
                 }
                 SettingsSectionHeader("应用")
                 SettingsSegmentedGroup {
-                    if (storage != null) ProfileSettingsRow("数据与存储", index = 0, count = 2) { page = "storage" }
-                    ProfileSettingsRow("关于 Hermes", index = if (storage != null) 1 else 0, count = if (storage != null) 2 else 1) {
-                        page = "about"
-                    }
+                    val count = if (storage != null) 2 else 1
+                    if (storage != null) SettingsHomeRow("数据与存储", R.drawable.ic_attach_file, 0, count) { page = "storage" }
+                    SettingsHomeRow("关于 Hermes", R.drawable.ic_info, count - 1, count) { page = "about" }
                 }
             }
 

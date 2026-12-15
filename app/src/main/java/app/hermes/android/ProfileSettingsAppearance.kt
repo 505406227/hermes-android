@@ -126,19 +126,7 @@ internal fun ProfileSettingsAppearance(
             }
         }
         SettingsControlSection("消息字号") {
-            val sizes = ReadingSize.entries
-            AppearanceSlider(
-                value = reading.size.ordinal,
-                range = sizes.indices,
-                steps = sizes.size - 2,
-                label = "消息字号，${reading.size.label}",
-            ) { applyReading(reading.copy(size = sizes[it])) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                sizes.forEach {
-                    val tint = if (it == reading.size) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    Text(it.label, color = tint, style = MaterialTheme.typography.labelMedium)
-                }
-            }
+            ReadingSizePicker(reading.size) { applyReading(reading.copy(size = it)) }
         }
         ProfileSettingsRow("背景壁纸", reading.wall.label, onClick = { editor = activeConfig })
         ProfileSettingSwitch(

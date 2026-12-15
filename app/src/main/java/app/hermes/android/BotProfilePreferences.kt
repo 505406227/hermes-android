@@ -72,12 +72,6 @@ internal class BotProfilePreferences(
         visibleMode.value = mode
     }
 
-    fun lastWorkbenchTabIsLibrary(): Boolean = prefs.getBoolean(scope + "workbenchLibrary", false)
-
-    fun setWorkbenchTab(library: Boolean) {
-        prefs.edit { putBoolean(scope + "workbenchLibrary", library) }
-    }
-
     fun lastMessageTabIsGroups(): Boolean = prefs.getBoolean(scope + "messageGroups", false)
 
     fun setMessageTab(groups: Boolean) {

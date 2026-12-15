@@ -17,7 +17,7 @@ enum class HermesColorSource(
     val label: String,
     val description: String,
 ) {
-    INDIGO("靛蓝", "靛蓝重点色与低饱和度的阅读背景"),
+    INDIGO("青屿", "湖蓝与青碧渐变，半透明悬浮导航"),
     WARM_PAPER("Hermes 暖纸", "柔和米白与陶土橙阅读配色"),
     DYNAMIC("跟随壁纸", "按系统壁纸自动生成配色"),
 }
