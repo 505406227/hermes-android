@@ -22,6 +22,7 @@ internal class BotCreationCatalog(
     val snapshot: ModelCatalogSnapshot?,
     val loading: Boolean,
     val failed: Boolean,
+    val watch: ModelCatalogWatch? = null,
     val load: () -> Unit,
 )
 
@@ -49,7 +50,7 @@ internal fun BotCreationModel(
         }
         manual = false
         choosing = true
-        if (catalog.snapshot == null && !catalog.loading) catalog.load()
+        if (catalog.watch == null && !catalog.loading) catalog.load()
     }
 
     fun reset() {
@@ -88,6 +89,7 @@ internal fun BotCreationModel(
             }
         }
         if (choosing && catalog != null) {
+            WatchOpenModelCatalog(catalog.watch, catalog.load)
             val choicesNow = catalog.snapshot
             if (choicesNow != null && choicesNow.providers.any { it.models.isNotEmpty() }) {
                 ModelCatalogPickerSheet(

@@ -67,6 +67,7 @@ internal fun ProfileSettingsBot(
     modelCatalog: ModelCatalogSnapshot? = null,
     modelCatalogLoading: Boolean = false,
     modelCatalogError: String? = null,
+    modelCatalogWatch: ModelCatalogWatch? = null,
     onReloadModelCatalog: ((String) -> Unit)? = null,
     capabilities: ProfileCapabilitySnapshot? = null,
     onRefreshCapabilities: (() -> Unit)? = null,
@@ -130,6 +131,7 @@ internal fun ProfileSettingsBot(
             modelCatalog = modelCatalog,
             modelCatalogLoading = modelCatalogLoading,
             modelCatalogError = modelCatalogError,
+            modelCatalogWatch = modelCatalogWatch,
             onReloadModelCatalog =
                 if (name != null && onReloadModelCatalog != null) {
                     { onReloadModelCatalog(name) }

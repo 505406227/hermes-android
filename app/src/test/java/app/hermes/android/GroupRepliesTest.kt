@@ -8,6 +8,15 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GroupRepliesTest {
+    @Test
+    fun meetingDraftUsesTheCurrentBotAndAddsTheRosterOnlyOnce() {
+        val draft = prepareMeetingDraft("核对日程", listOf("reviewer")) { "审阅" }
+        assertEquals("请帮我筹备会议", draft.lineSequence().first())
+        assertEquals("核对日程", draft.lineSequence().drop(1).first())
+        assertEquals(1, draft.split("reviewer").size - 1)
+        assertEquals(draft, prepareMeetingDraft(draft, listOf("other")) { "另一位" })
+    }
+
     private val roster = listOf("a", "b", "c", "d")
     private val room =
         HostedGroupRoom(

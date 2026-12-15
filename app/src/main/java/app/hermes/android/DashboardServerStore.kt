@@ -74,7 +74,7 @@ internal fun parseDashboardServer(input: String): DashboardServerInput {
     val server = DashboardServer(root)
     val path = afterScheme.substring(authority.length)
     if (path.isNotEmpty() && path != "/") {
-        return DashboardServerInput.Invalid("这里只能填写服务器根地址，请确认是否使用下面的地址。", server)
+        return DashboardServerInput.Invalid("请填写 Webapp 的 HTTPS 根地址。要使用下面的地址吗？", server)
     }
     return DashboardServerInput.Valid(server)
 }

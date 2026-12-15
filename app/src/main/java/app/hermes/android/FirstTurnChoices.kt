@@ -97,6 +97,7 @@ internal fun rememberFirstTurnChoices(
         state = parameters,
         menu = menu,
         catalog = catalog,
+        catalogWatch = if (menu == SessionMenu.Models) sprint.modelCatalogWatch(profile, auth) else null,
         summary = null,
         busy = !eligible(),
         loading = loading,
@@ -104,7 +105,6 @@ internal fun rememberFirstTurnChoices(
         open = { target ->
             if (eligible()) {
                 menu = target
-                if (target == SessionMenu.Models) refresh(false)
             }
         },
         dismiss = { menu = null },

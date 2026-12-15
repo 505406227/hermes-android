@@ -167,7 +167,7 @@ internal fun AboutHermes(
     val build = remember(ctx) { ctx.versionInfo() }
     val repository = stringResource(R.string.client_repository).takeIf { it.isNotBlank() }
     val diagnosticsTitle = if (repository == null) "诊断信息" else "诊断与反馈"
-    val linkGroupSize = if (repository == null) 1 else 2
+    val diagnosticActions = if (repository == null) 1 else 2
     var page by rememberSaveable { mutableStateOf("") }
     val back = { page = "" }
     when (page) {
@@ -185,7 +185,7 @@ internal fun AboutHermes(
                     )
                 }
                 SettingsSegmentedGroup {
-                    ProfileSettingsRow("复制诊断摘要", index = 0, count = linkGroupSize) {
+                    ProfileSettingsRow("复制诊断摘要", index = 0, count = diagnosticActions) {
                         ctx.copyForUser("诊断摘要", summary)
                     }
                     if (repository != null) LinkRow("反馈问题", "$repository/issues", 1, 2)
@@ -228,8 +228,13 @@ internal fun AboutHermes(
                     ctx.copyForUser("版本", build.version)
                 }
                 SettingsSegmentedGroup {
-                    if (repository != null) LinkRow("查看更新", "$repository/releases/latest", 0, 2)
-                    LinkRow("Nous Research 官网", NOUS_HOMEPAGE, linkGroupSize - 1, linkGroupSize)
+                    if (repository == null) {
+                        LinkRow("Nous Research 官网", NOUS_HOMEPAGE)
+                    } else {
+                        LinkRow("项目主页", repository, 0, 3)
+                        LinkRow("Nous Research 官网", NOUS_HOMEPAGE, 1, 3)
+                        LinkRow("查看更新", "$repository/releases/latest", 2, 3)
+                    }
                 }
                 SettingsSegmentedGroup {
                     ProfileSettingsRow(diagnosticsTitle, index = 0, count = 3) { page = "diagnostics" }

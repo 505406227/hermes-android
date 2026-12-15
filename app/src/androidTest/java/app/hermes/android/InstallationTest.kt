@@ -1,15 +1,55 @@
 package app.hermes.android
 
 import android.content.ComponentName
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class InstallationTest {
+    @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun aboutLinksOpenOnlyTheSelectedPublicDestination() {
+        val opened = mutableListOf<String>()
+        val browser =
+            object : UriHandler {
+                override fun openUri(uri: String) {
+                    opened += uri
+                }
+            }
+        ui.setContent {
+            CompositionLocalProvider(LocalUriHandler provides browser) {
+                HermesTheme { AboutHermes(onBack = {}, signedIn = false) }
+            }
+        }
+        val repository = "https://github.com/505406227/hermes-android"
+        ui.runOnIdle { assertTrue(opened.isEmpty()) }
+        for (label in listOf("项目主页", "Nous Research 官网", "查看更新")) {
+            ui.onNodeWithText("$label ↗").performScrollTo().performClick()
+        }
+        ui.onNodeWithText("诊断与反馈").performScrollTo().performClick()
+        ui.onNodeWithText("反馈问题 ↗").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(
+                listOf(repository, "https://nousresearch.com/", "$repository/releases/latest", "$repository/issues"),
+                opened,
+            )
+        }
+    }
+
     @Test
     fun localBuildKeepsItsOwnLauncherAndFileProvider() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

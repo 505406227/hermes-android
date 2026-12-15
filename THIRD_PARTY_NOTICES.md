@@ -4,7 +4,7 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 ## 上游
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。本项目通过用户选择的 Dashboard 接入，未打包 Hermes Agent 服务器、上游桌面应用、上游图标或登录凭据。接口对照参见 [Hermes Agent v1.0.0](https://github.com/NousResearch/hermes-agent/tree/2e0157dd930767521e3f9ed1a7f61a7b59a0576d) 和[该版本的许可与凭据说明](https://github.com/NousResearch/hermes-agent/blob/2e0157dd930767521e3f9ed1a7f61a7b59a0576d/LICENSE)。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。本项目通过用户选择的网关 Webapp 接入，未打包 Hermes Agent 服务器、上游桌面应用、上游图标或登录凭据。接口对照参见 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 和[该版本的许可与凭据说明](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/LICENSE)。
 
 ## 图标与图像
 

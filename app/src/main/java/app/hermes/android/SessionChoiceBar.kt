@@ -82,6 +82,7 @@ internal data class SessionChoiceControls(
     val notice: String? = null,
     val confirmation: SessionMutationOutcome.ConfirmationRequired? = null,
     val resetFirstTurn: (() -> Unit)? = null,
+    val catalogWatch: ModelCatalogWatch? = null,
 ) {
     val enabled: Boolean get() = !state.applying && !busy && !compacting && confirmation == null
 }
@@ -274,7 +275,9 @@ private fun ChoiceButton(
 private data class OptionRow(
     val provider: DesensitizedModelProvider,
     val model: String? = null,
-)
+) {
+    val key: String get() = provider.slug.length.toString() + ":" + provider.slug + model.orEmpty()
+}
 
 @Composable
 private fun ModelList(
@@ -283,6 +286,7 @@ private fun ModelList(
     onSelect: (String, String) -> Unit,
 ) {
     val state = controls.state
+    WatchOpenModelCatalog(controls.catalogWatch, controls.retry)
     val rows =
         remember(controls.catalog) {
             buildList {
@@ -298,8 +302,8 @@ private fun ModelList(
     val offset = if (rows.getOrNull(initial)?.model == null) 0.dp else 23.dp
     val offsetPx = with(LocalDensity.current) { offset.roundToPx() }
     val list = rememberLazyListState(initial, offsetPx)
-    // The catalog can arrive after the popup was opened.
-    LaunchedEffect(rows) {
+    // Align the first non-empty list only. A live update must not steal the reader's position.
+    LaunchedEffect(rows.isNotEmpty()) {
         if (rows.isNotEmpty() && initial > 0) list.scrollToItem(initial, offsetPx)
     }
     Column(Modifier.width(width).padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -327,7 +331,7 @@ private fun ModelList(
             if (!controls.loading && controls.retry != null) TextButton(onClick = controls.retry) { Text("重新读取") }
         } else {
             LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                itemsIndexed(rows) { i, entry ->
+                itemsIndexed(rows, key = { _, row -> row.key }) { i, entry ->
                     val provider = entry.provider
                     if (entry.model == null) {
                         Text(

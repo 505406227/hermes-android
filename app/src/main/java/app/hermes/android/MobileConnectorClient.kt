@@ -4,6 +4,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -45,6 +46,9 @@ internal class MobileConnectorClient(
     private val http =
         api.authenticatedHttpClient
             .newBuilder()
+            // Keep normal three-second polls warm, but retire idle sockets before the Webapp default of five seconds.
+            // A pending POST claims work and cannot be replayed when the first response is lost.
+            .connectionPool(ConnectionPool(1, 4, TimeUnit.SECONDS))
             .cache(null)
             .callTimeout(8, TimeUnit.SECONDS)
             .build()

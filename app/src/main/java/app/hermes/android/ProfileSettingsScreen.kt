@@ -191,6 +191,7 @@ internal fun ProfileSettingsScreen(
     modelCatalog: ModelCatalogSnapshot? = null,
     modelCatalogLoading: Boolean = false,
     modelCatalogError: String? = null,
+    modelCatalogWatch: ModelCatalogWatch? = null,
     onReloadModelCatalog: ((String) -> Unit)? = null,
     initialExpandedSection: ConsolidatedSettingsSection? = null,
     serverToLogin: String? = null,
@@ -372,6 +373,7 @@ internal fun ProfileSettingsScreen(
                     modelCatalog = modelCatalog.takeIf { sameProfile },
                     modelCatalogLoading = modelCatalogLoading && sameProfile,
                     modelCatalogError = modelCatalogError.takeIf { sameProfile },
+                    modelCatalogWatch = modelCatalogWatch.takeIf { sameProfile },
                     onReloadModelCatalog = onReloadModelCatalog,
                     capabilities = if (showCapabilities) currentSnapshot ?: ProfileCapabilitySnapshot() else null,
                     onRefreshCapabilities =

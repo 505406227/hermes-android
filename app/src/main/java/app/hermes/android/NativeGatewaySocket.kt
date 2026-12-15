@@ -74,6 +74,7 @@ internal class NativeGatewaySocket(
     private val onBackgroundEvent: (NativeGatewaySocket, BackgroundCompleteSignal) -> Unit = { _, _ -> },
     private val onMoaEvent: (NativeGatewaySocket, MoaEventSignal) -> Unit = { _, _ -> },
     private val onReactionEvent: (NativeGatewaySocket, MessageReactionSignal) -> Unit = { _, _ -> },
+    private val onModelCatalogChanged: (NativeGatewaySocket) -> Unit = {},
 ) : WebSocketListener() {
     private val lock = Any()
     private val ready = CompletableDeferred<Unit>()
@@ -500,12 +501,7 @@ internal class NativeGatewaySocket(
                 return
             }
         if (frame.opt("jsonrpc") != "2.0") return
-        var directoryHint: DirectoryHint? = null
-        var groupHint: GroupChangeHint? = null
-        var btwSignal: BtwCompleteSignal? = null
-        var backgroundSignal: BackgroundCompleteSignal? = null
-        var moaSignal: MoaEventSignal? = null
-        var reactionSignal: MessageReactionSignal? = null
+        var outcome = EventOutcome()
         var flushedOutcomes: List<EventOutcome> = emptyList()
         synchronized(lock) {
             if (socket !== webSocket || isClosed) return
@@ -514,13 +510,7 @@ internal class NativeGatewaySocket(
                     "event" ->
                         if (!frame.has("id")) {
                             frame.optJSONObject("params")?.let { eventParams ->
-                                val outcome = acceptEvent(eventParams)
-                                directoryHint = outcome.directoryHint
-                                groupHint = outcome.groupHint
-                                btwSignal = outcome.btwSignal
-                                backgroundSignal = outcome.backgroundSignal
-                                moaSignal = outcome.moaSignal
-                                reactionSignal = outcome.reactionSignal
+                                outcome = acceptEvent(eventParams)
                             }
                         }
                     "clarify" -> if (readyEvent != null) acceptReverse(frame)
@@ -530,12 +520,13 @@ internal class NativeGatewaySocket(
                 flushedOutcomes = acceptReply(frame, text)
             }
         }
-        directoryHint?.let { onDirectoryChanged(this, it) }
-        groupHint?.let { onGroupsChanged(this, it) }
-        btwSignal?.let { onBtwEvent(this, it) }
-        backgroundSignal?.let { onBackgroundEvent(this, it) }
-        moaSignal?.let { onMoaEvent(this, it) }
-        reactionSignal?.let { onReactionEvent(this, it) }
+        outcome.directoryHint?.let { onDirectoryChanged(this, it) }
+        outcome.groupHint?.let { onGroupsChanged(this, it) }
+        if (outcome.catalogChanged) onModelCatalogChanged(this)
+        outcome.btwSignal?.let { onBtwEvent(this, it) }
+        outcome.backgroundSignal?.let { onBackgroundEvent(this, it) }
+        outcome.moaSignal?.let { onMoaEvent(this, it) }
+        outcome.reactionSignal?.let { onReactionEvent(this, it) }
         for (flushed in flushedOutcomes) {
             flushed.backgroundSignal?.let { onBackgroundEvent(this, it) }
             flushed.moaSignal?.let { onMoaEvent(this, it) }
@@ -689,6 +680,7 @@ internal class NativeGatewaySocket(
         val backgroundSignal: BackgroundCompleteSignal? = null,
         val moaSignal: MoaEventSignal? = null,
         val reactionSignal: MessageReactionSignal? = null,
+        val catalogChanged: Boolean = false,
     )
 
     private fun acceptEvent(params: JSONObject): EventOutcome {
@@ -700,6 +692,9 @@ internal class NativeGatewaySocket(
             return EventOutcome()
         }
         if (readyEvent == null || !matchesProfile(params)) return EventOutcome()
+        if (type == "model_catalog.changed") {
+            return EventOutcome(catalogChanged = params.isGlobalChange() && readyEvent?.authorityReady() == true)
+        }
         val sessionId = params.string("session_id")
         if (sessionId != null) {
             return acceptScoped(ScopedFrame(sessionId, params))

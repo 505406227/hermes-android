@@ -2,7 +2,7 @@ package app.hermes.android
 
 import org.json.JSONObject
 
-internal const val MEETING_REQUEST = "请 MO 筹备会议"
+internal const val MEETING_REQUEST = "请帮我筹备会议"
 
 internal fun withMeetingRequest(text: String): String =
     if (text.lineSequence().first().trim() == MEETING_REQUEST) text else MEETING_REQUEST + "\n" + text

@@ -2445,6 +2445,7 @@ internal fun Root(
             snapshot = sprint.modelCatalogs[owner],
             loading = sprint.modelCatalogLoading[owner] == true,
             failed = sprint.modelCatalogErrors[owner] != null,
+            watch = sprint.modelCatalogWatch(owner, auth),
         ) {
             if (state.logged && state.authGeneration == auth && profiles.directoryVerified && profiles.directory?.defaultProfile == owner) {
                 sprint.loadModelCatalog(owner, auth, force = true, onUnauthorized = ::handle401)
@@ -6987,7 +6988,6 @@ internal fun Root(
                                 {
                                     sprint.parameterErrors.remove(session.key)
                                     parameterMenu = SessionMenu.Models
-                                    sprint.loadModelCatalog(activeChatProfile, uiAuth, onUnauthorized = ::handle401)
                                 }
                             } else {
                                 null
@@ -7071,6 +7071,12 @@ internal fun Root(
                                     state = activeParamState,
                                     menu = parameterMenu,
                                     catalog = sprint.modelCatalogs[activeChatProfile],
+                                    catalogWatch =
+                                        if (parameterMenu == SessionMenu.Models) {
+                                            sprint.modelCatalogWatch(activeChatProfile, uiAuth)
+                                        } else {
+                                            null
+                                        },
                                     summary = activeContextSummary,
                                     busy = !session.controlsAvailable(activeChatProfile),
                                     compacting = sprint.compactingSessionKey == session.key,
@@ -7289,7 +7295,7 @@ internal fun Root(
                                                 },
                                                 hostedGroupTargets = hostedGroupCronTargets,
                                                 onLoadCatalog = { owner ->
-                                                    sprint.loadModelCatalog(owner, uiAuth, onUnauthorized = ::handle401)
+                                                    sprint.loadModelCatalog(owner, uiAuth, force = true, onUnauthorized = ::handle401)
                                                 },
                                                 catalogForProfile = { owner -> sprint.modelCatalogs[owner] },
                                                 isSplitSecondary = true,
@@ -8841,6 +8847,7 @@ internal fun Root(
                             modelCatalog = settingsProfile?.let(sprint.modelCatalogs::get),
                             modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
                             modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),
+                            modelCatalogWatch = settingsProfile?.let { sprint.modelCatalogWatch(it, pageAuth) },
                             onReloadModelCatalog = { target ->
                                 sprint.loadModelCatalog(target, pageAuth, force = true, onUnauthorized = ::handle401)
                             },
@@ -9072,7 +9079,9 @@ internal fun Root(
                                         )
                                     },
                                     hostedGroupTargets = hostedGroupTargets,
-                                    onLoadCatalog = { owner -> sprint.loadModelCatalog(owner, pageAuth, onUnauthorized = ::handle401) },
+                                    onLoadCatalog = { owner ->
+                                        sprint.loadModelCatalog(owner, pageAuth, force = true, onUnauthorized = ::handle401)
+                                    },
                                     catalogForProfile = { owner -> sprint.modelCatalogs[owner] },
                                 )
                             }

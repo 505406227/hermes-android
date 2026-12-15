@@ -242,9 +242,9 @@ internal fun ModelCatalogSearchContent(
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
-    var query by remember(catalog, providerSlugFilter) { mutableStateOf("") }
-    var favoritesOnly by remember(catalog, providerSlugFilter) { mutableStateOf(false) }
-    var authenticatedOnly by remember(catalog, providerSlugFilter) { mutableStateOf(false) }
+    var query by remember(providerSlugFilter) { mutableStateOf("") }
+    var favoritesOnly by remember(providerSlugFilter) { mutableStateOf(false) }
+    var authenticatedOnly by remember(providerSlugFilter) { mutableStateOf(false) }
     var localSort by remember(sortMode) { mutableStateOf(sortMode) }
     val activeSort = if (onSelectSortMode != null) sortMode else localSort
 
@@ -532,7 +532,7 @@ internal fun ProviderCatalogPickerSheet(
 ) {
     val scheme = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var query by remember(catalog) { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     val filtered = remember(catalog, query) { filterProvidersOnly(catalog, query) }
 
     ModalBottomSheet(

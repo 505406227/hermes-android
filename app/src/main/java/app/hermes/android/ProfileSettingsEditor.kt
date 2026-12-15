@@ -54,6 +54,7 @@ internal fun ProfileSettingsEditor(
     modelCatalog: ModelCatalogSnapshot? = null,
     modelCatalogLoading: Boolean = false,
     modelCatalogError: String? = null,
+    modelCatalogWatch: ModelCatalogWatch? = null,
     onReloadModelCatalog: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -250,7 +251,10 @@ internal fun ProfileSettingsEditor(
                     displayValue = providerLabel,
                     placeholder = provider.isBlank(),
                     enabled = editable && hasCatalogEntries,
-                    onClick = { providerPickerOpen = true },
+                    onClick = {
+                        providerPickerOpen = true
+                        if (modelCatalogWatch == null) onReloadModelCatalog?.invoke()
+                    },
                 )
                 CatalogPickerField(
                     label = "模型名称",
@@ -258,7 +262,10 @@ internal fun ProfileSettingsEditor(
                     placeholder = value.isBlank(),
                     error = !modelSelectionHint.isNullOrBlank(),
                     enabled = editable && hasCatalogEntries,
-                    onClick = { modelPickerOpen = true },
+                    onClick = {
+                        modelPickerOpen = true
+                        if (modelCatalogWatch == null) onReloadModelCatalog?.invoke()
+                    },
                 )
                 if (!modelSelectionHint.isNullOrBlank()) {
                     Text(
@@ -333,6 +340,9 @@ internal fun ProfileSettingsEditor(
         }
     }
 
+    if ((providerPickerOpen || modelPickerOpen) && modelCatalog != null) {
+        WatchOpenModelCatalog(modelCatalogWatch, onReloadModelCatalog)
+    }
     if (providerPickerOpen && modelCatalog != null) {
         ProviderCatalogPickerSheet(
             catalog = modelCatalog,

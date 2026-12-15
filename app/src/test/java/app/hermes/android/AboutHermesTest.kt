@@ -47,8 +47,8 @@ class AboutHermesTest {
 
     @Test
     fun sideBySidePreviewNeverReportsItselfAsASignedRelease() {
-        val preview = ClientBuild("1.0.1-preview", 24, false)
-        assertEquals("1.0.1-preview（24） · 预览", preview.version)
+        val preview = ClientBuild("1.0.4-preview", 27, false)
+        assertEquals("1.0.4-preview（27） · 预览", preview.version)
         val summary = preview.diagnostics("14", false, null)
         assertTrue(summary.contains(preview.version))
         assertFalse(summary.contains("正式构建"))

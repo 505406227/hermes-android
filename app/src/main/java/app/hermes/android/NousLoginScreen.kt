@@ -285,7 +285,7 @@ internal fun NousLoginScreen(
             Spacer(Modifier.height(8.dp))
             val subtitle =
                 when {
-                    loginSite == null -> "连接你的 Hermes 服务器"
+                    loginSite == null -> "填写 Hermes Webapp 的 HTTPS 根地址"
                     discoveryError != null -> discoveryError.orEmpty()
                     providers == null -> "正在获取登录方式…"
                     !modeState.supportsNous && !modeState.supportsPassword -> "此站没有可用的手机登录方式。"

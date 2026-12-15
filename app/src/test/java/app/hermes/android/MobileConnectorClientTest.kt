@@ -1,0 +1,261 @@
+package app.hermes.android
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+
+class MobileConnectorClientTest {
+    private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+
+    private val setup = """{"protocol_version":2,"plugin_version":"2.0.3","state":"ready","profiles":["lab"]}"""
+    private val row = """{"profile":"lab","device_id":"phone","id":"r1","operation":"calendar.events","status":"running",
+        "created_at":1767225600.5,"expires_at":1767225900.5,"result":null,"lease":"11111111111111111111111111111111","arguments":{"calendar_ids":["work"],
+        "start":"2026-01-01T00:00:00Z","end":"2026-01-01T01:00:00Z"}}"""
+
+    @Test
+    fun checkingCompatibilityNeverRegistersOrFollowsARedirectAndRejectsAnAmbiguousProfile() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                MockWebServer().use { other ->
+                    other.start(java.net.InetAddress.getLoopbackAddress(), 0)
+                    other.enqueue(json(setup))
+                    server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", other.url("/wrong")))
+                    assertTrue(runCatching { client.setup() }.isFailure)
+                    assertEquals(0, other.requestCount)
+                }
+                val cases =
+                    listOf(
+                        json(setup.replace("2.0.3", "3.0.0")),
+                        json(setup.replace("ready", "pending")),
+                        json(setup.replace("[\"lab\"]", "[\"lab\",null]")),
+                        json(setup.replace("[\"lab\"]", "[\"lab\",\"lab\"]")),
+                        json(JSONObject(setup).apply { remove("profiles") }.toString()),
+                        MockResponse().setHeader("Content-Type", "text/html").setBody("<p>Login</p>"),
+                        MockResponse().setResponseCode(404),
+                        MockResponse().setResponseCode(403),
+                    )
+                for ((index, response) in cases.withIndex()) {
+                    server.enqueue(response)
+                    assertTrue("Unexpected acceptance for response $index", runCatching { client.setup() }.isFailure)
+                }
+                server.enqueue(json(setup.replace("2.0.3", "2.0.2")))
+                assertEquals("2.0.2", client.setup())
+                assertEquals(cases.size + 2, server.requestCount)
+                repeat(server.requestCount) {
+                    val request = server.takeRequest()
+                    assertEquals("GET", request.method)
+                    assertEquals("/api/plugins/hermes-mobile-app-connector/setup", request.path)
+                    assertNull(request.getHeader(DEVICE_HEADER))
+                }
+            }
+        }
+
+    @Test
+    fun calendarRoundTrip() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "x".repeat(43))
+                server.enqueue(json(setup))
+                assertEquals("2.0.3", client.setup())
+                val probe = server.takeRequest()
+                assertEquals("/api/plugins/hermes-mobile-app-connector/setup", probe.path)
+                assertNull(probe.getHeader(DEVICE_HEADER))
+                server.enqueue(json("""{"status":"registered"}"""))
+                client.register(binding, "work")
+                val put = server.takeRequest()
+                assertEquals("PUT", put.method)
+                assertTrue(put.path!!.endsWith("/devices/phone?profile=lab"))
+                assertNull(put.getHeader(DEVICE_HEADER))
+                assertEquals("calendar.read", JSONObject(put.body.readUtf8()).getJSONArray("grants").getString(0))
+                server.enqueue(json("""{"requests":[$row]}"""))
+                val task = client.claim(binding).single()
+                assertEquals(binding.token, server.takeRequest().getHeader(DEVICE_HEADER))
+                val range = requireNotNull(task.range("work"))
+                assertNull(task.range("other"))
+                val first = CalendarInterval(range.start - 2, range.start + 1000)
+                val second = CalendarInterval(range.start + 500, range.end + 1000)
+                val result = range.answer(listOf(first, second))
+                val busy = result.getJSONObject("data").getJSONArray("busy")
+                assertEquals(1, busy.length())
+                assertEquals(Instant.ofEpochMilli(range.end).toString(), busy.getJSONObject(0).getString("end"))
+                val response = JSONObject(row).put("status", "succeeded").put("result", result)
+                response.remove("lease")
+                server.enqueue(json(response.toString()))
+                client.complete(binding, task, result)
+                val post = server.takeRequest()
+                assertTrue(post.path!!.endsWith("/results/r1?profile=lab"))
+                assertEquals(binding.token, post.getHeader(DEVICE_HEADER))
+                server.enqueue(json("""{"status":"registered"}"""))
+                client.register(binding, null)
+                assertEquals(0, JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("grants").length())
+            }
+        }
+
+    @Test
+    fun aNewClaimAfterAnIdleGapUsesAFreshConnection() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "x".repeat(43))
+
+                suspend fun claim(): Int {
+                    server.enqueue(json("""{"requests":[]}"""))
+                    assertTrue(client.claim(binding).isEmpty())
+                    val request = server.takeRequest()
+                    assertEquals("POST", request.method)
+                    assertTrue(request.path!!.endsWith("/devices/phone/pending?profile=lab"))
+                    return request.sequenceNumber
+                }
+                assertEquals(0, claim())
+                assertEquals(1, claim())
+                // A real server may have silently closed this socket while consent was pending.
+                delay(5500)
+                assertEquals(0, claim())
+                assertEquals(3, server.requestCount)
+            }
+        }
+
+    @Test
+    fun losingTheResponseDoesNotAutomaticallyClaimASecondTime() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "x".repeat(43))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                server.enqueue(json("""{"requests":[]}"""))
+                assertTrue(runCatching { client.claim(binding) }.exceptionOrNull() is java.io.IOException)
+                assertEquals("POST", server.takeRequest().method)
+                assertEquals(1, server.requestCount)
+            }
+        }
+
+    @Test
+    fun lostReceiptUsesReadOnlyLookup() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "x".repeat(43))
+                server.enqueue(json("""{"requests":[$row]}"""))
+                val task = client.claim(binding).single()
+                server.takeRequest()
+                val result = mobileResult("unavailable").put("error", "拒绝")
+                val acknowledged = JSONObject(row).put("status", "unavailable").put("result", result)
+                server.enqueue(json("{}").setBodyDelay(10, java.util.concurrent.TimeUnit.SECONDS))
+                server.enqueue(json(acknowledged.toString()))
+                client.complete(binding, task, result)
+                assertEquals("POST", server.takeRequest().method)
+                val lookup = server.takeRequest()
+                assertEquals("GET", lookup.method)
+                assertTrue(lookup.path!!.endsWith("/requests/r1?profile=lab"))
+                assertNull(lookup.getHeader(DEVICE_HEADER))
+                assertEquals(3, server.requestCount)
+            }
+        }
+
+    @Test
+    fun redirectsAndInvalidatedSessionsCannotSendCredentials() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val binding = MobileBinding("phone", "x".repeat(43))
+                val client = api.mobileConnector("lab")
+                server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", server.url("/wrong")))
+                server.enqueue(json("""{"requests":[]}"""))
+                assertTrue(runCatching { client.claim(binding) }.isFailure)
+                assertEquals(1, server.requestCount)
+                val revoked = api.mobileConnector("lab") { error("closed") }
+                assertTrue(runCatching { revoked.register(binding, "work") }.isFailure)
+                assertEquals(1, server.requestCount)
+            }
+        }
+
+    @Test
+    fun invalidScopesAndTimeWindowsAreRejected() {
+        val args = JSONObject(row).getJSONObject("arguments")
+        val task = MobileTask("r1", "1".repeat(32), "calendar.events", args)
+        args.put("calendar_ids", org.json.JSONArray())
+        assertNull(task.range("work"))
+        args.remove("calendar_ids")
+        assertTrue(task.range("work") != null)
+        args.put("end", "2026-03-01T00:00:00Z")
+        assertNull(task.range("work"))
+        args.put("end", "2026-01-01T00:00:00Z")
+        assertNull(task.range("work"))
+        args.put("end", "2026-01-01T01:00:00")
+        assertNull(task.range("work"))
+        assertNull(MobileTask("r2", "2".repeat(32), "calendar.create", JSONObject(row).getJSONObject("arguments")).range("work"))
+    }
+
+    @Test
+    fun aWholeClaimSharesItsLeaseAndHasATrustworthyServerLifetime() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "x".repeat(43))
+
+                suspend fun claim(body: String): List<MobileTask> {
+                    server.enqueue(json("""{"requests":[$body]}"""))
+                    return client.claim(binding)
+                }
+                assertTrue(claim("").isEmpty())
+                val rows = (1..5).map { row.replace("r1", "rq$it") }
+                val batch = claim(rows.take(4).joinToString())
+                assertEquals(4, batch.size)
+                for (bad in listOf(
+                    rows.joinToString(),
+                    row.replace("1767225900.5", "1767225000"),
+                    row.replace("1767225900.5", "null"),
+                    row.replace("1767225600.5", "false"),
+                    row.replace("11111111111111111111111111111111", "x".repeat(31) + " "),
+                    row.replace("\"result\":null", "\"result\":{}"),
+                )) {
+                    assertTrue(runCatching { claim(bad) }.isFailure)
+                }
+            }
+        }
+
+    @Test
+    fun aBusyServerResultIsCheckedWithOneGetAndNeverAnotherPost() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "x".repeat(43))
+                server.enqueue(json("""{"requests":[$row]}"""))
+                val task = client.claim(binding).single()
+                server.takeRequest()
+                val answer = mobileResult("unavailable")
+                server.enqueue(MockResponse().setResponseCode(503))
+                server.enqueue(json(JSONObject(row).put("status", "unavailable").put("result", answer).toString()))
+                client.complete(binding, task, answer)
+                assertEquals("POST", server.takeRequest().method)
+                assertEquals("GET", server.takeRequest().method)
+                assertEquals(3, server.requestCount)
+            }
+        }
+
+    @Test
+    fun rejectsMalformedOrForeignRequests() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val duplicate = setup.replace("{", """{"state":"ready",""")
+                for (body in listOf(setup.replace(":2,", ":3,"), setup.replace("lab", "other"), duplicate)) {
+                    server.enqueue(json(body))
+                    assertTrue(runCatching { client.setup() }.isFailure)
+                }
+                for (body in listOf(row.replace("lab", "other"), row.replace("phone", "other"), row.replace("r1", ".."), "$row,$row")) {
+                    server.enqueue(json("""{"requests":[$body]}"""))
+                    assertTrue(runCatching { client.claim(MobileBinding("phone", "x".repeat(43))) }.isFailure)
+                }
+            }
+        }
+}

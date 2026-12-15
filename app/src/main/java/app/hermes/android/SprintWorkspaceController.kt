@@ -1405,13 +1405,30 @@ internal class SprintWorkspaceController(
         }
     }
 
+    fun modelCatalogWatch(
+        profile: String,
+        authGen: Int,
+    ): ModelCatalogWatch? {
+        if (!isAllowedFor(authGen, profile) || !nativeProfileName.matches(profile)) return null
+        val route = api.nativeGateway.withProfile(profile)
+        return ModelCatalogWatch(
+            changes = route.modelCatalogChanges,
+            auth = authGen,
+            loading = { modelCatalogLoading[profile] == true },
+            isCurrent = { generation ->
+                isAllowedFor(authGen, profile) && generation == route.currentConnectionGeneration
+            },
+        )
+    }
+
     fun loadModelCatalog(
         profile: String,
         authGen: Int,
         force: Boolean = false,
         onUnauthorized: (Int) -> Unit,
     ) {
-        if (!isProfileAllowed(profile)) return
+        // Bypass only the in-memory snapshot. Normal opens keep the server's provider cache.
+        if (!isAllowedFor(authGen, profile)) return
         if (!force && modelCatalogs[profile] != null) return
         if (modelCatalogLoading[profile] == true) return
         val epoch = captureProfileEpoch(profile)

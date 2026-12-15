@@ -10,9 +10,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -102,6 +105,16 @@ internal class NativeGateway private constructor(
     private val mutableDirectoryChanges =
         MutableSharedFlow<DirectoryHint>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val directoryChanges: SharedFlow<DirectoryHint> = mutableDirectoryChanges.asSharedFlow()
+    private val mutableModelCatalogChanges =
+        MutableSharedFlow<Long?>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    // Subscribe before the first read. A null generation requests this picker's initial snapshot.
+    val modelCatalogChanges: Flow<Long?> =
+        mutableModelCatalogChanges
+            .onSubscription { emit(null) }
+            .onCompletion {
+                synchronized(poolLock) { pooled?.connection }?.let(::retireIfUnused)
+            }
     private val mutableGroupChanges =
         MutableSharedFlow<GroupChangeHint>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val groupChanges: SharedFlow<GroupChangeHint> = mutableGroupChanges.asSharedFlow()
@@ -395,8 +408,17 @@ internal class NativeGateway private constructor(
                 ::notifyBackgroundEvent,
                 ::notifyMoaEvent,
                 ::notifyReactionEvent,
+                ::notifyModelCatalogChanged,
             )
         return SocketSlot(connection, poolScope.async(start = CoroutineStart.LAZY) { dial(connection) })
+    }
+
+    private fun notifyModelCatalogChanged(connection: NativeGatewaySocket) {
+        synchronized(poolLock) {
+            if (pooled?.connection === connection && !connection.isClosed) {
+                mutableModelCatalogChanges.tryEmit(connection.connectionGeneration)
+            }
+        }
     }
 
     private fun notifyGroupsChanged(
@@ -476,6 +498,8 @@ internal class NativeGateway private constructor(
             synchronized(poolLock) {
                 val slot = pooled ?: return
                 if (slot.connection !== connection || slot.waiting != 0 || connection.hasConsumers()) return
+                // Keep the profile socket used by model.options only while a picker is visible.
+                if (!connection.isClosed && mutableModelCatalogChanges.subscriptionCount.value > 0) return
                 pooled = null
                 slot
             }
