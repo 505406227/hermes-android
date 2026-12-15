@@ -19,7 +19,7 @@ internal fun LauncherArtwork(size: Dp) {
     val configuration = LocalConfiguration.current
     val image =
         remember(context, resources, configuration) {
-            requireNotNull(resources.getDrawable(R.mipmap.ic_launcher_plane, context.theme)).toBitmap(216, 216).asImageBitmap()
+            requireNotNull(resources.getDrawable(R.mipmap.ic_launcher, context.theme)).toBitmap(216, 216).asImageBitmap()
         }
     Image(image, contentDescription = null, modifier = Modifier.size(size))
 }

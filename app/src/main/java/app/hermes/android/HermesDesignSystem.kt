@@ -369,6 +369,7 @@ internal fun HermesSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    large: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
@@ -377,9 +378,9 @@ internal fun HermesSegmentedControl(
     Row(
         modifier =
             modifier
-                .height(36.dp)
+                .height(if (large) 54.dp else 36.dp)
                 .clip(CircleShape)
-                .background(scheme.surfaceContainer, CircleShape)
+                .background(if (large) scheme.surfaceContainerHigh else scheme.surfaceContainer, CircleShape)
                 .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -390,7 +391,7 @@ internal fun HermesSegmentedControl(
             val pressed by interactionSource.collectIsPressedAsState()
             val (scale, alpha) = rememberPressMotion(pressed = pressed, enabled = enabled)
             val pillBg by animateColorAsState(
-                targetValue = if (isSelected) scheme.surfaceContainerHighest else Color.Transparent,
+                targetValue = if (isSelected) (if (large) scheme.surface else scheme.surfaceContainerHighest) else Color.Transparent,
                 animationSpec = colorSpec,
                 label = "hermesSegmentBg",
             )
@@ -398,7 +399,7 @@ internal fun HermesSegmentedControl(
                 modifier =
                     Modifier
                         .weight(1f)
-                        .height(30.dp)
+                        .height(if (large) 48.dp else 30.dp)
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale

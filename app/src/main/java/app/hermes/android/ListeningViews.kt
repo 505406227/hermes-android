@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -112,47 +114,50 @@ internal fun ListeningAction(
     runId: String? = null,
     session: String? = null,
     messageKey: String? = null,
+    modifier: Modifier = Modifier,
+    onSpeak: ((String) -> Unit)? = null,
 ) {
-    if (body.isBlank() || !ListeningQueue.signedIn) return
+    if (body.isBlank()) return
     val source = ListeningSource(profile, roomKey, session, jobId, runId)
-    if (!ListeningQueue.allowed(source)) return
+    val context = LocalContext.current.applicationContext
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val actionAccent = LocalActionAccent.current
     var preparing by remember(body, source, messageKey) { mutableStateOf(false) }
-    val isPlayingThis =
-        ListeningQueue.isPlayingItem(
-            messageKey = messageKey,
-            fallbackBody = body,
-            fallbackTitle = title,
-        )
-
+    val isPlayingThis = ListeningQueue.isPlayingItem(messageKey, body, title, source)
     HermesIconButton(
         icon = if (isPlayingThis) AppIconName.Stop else AppIconName.Speaker,
-        contentDescription = if (isPlayingThis) "停止朗读" else "加入收听队列",
+        contentDescription = if (isPlayingThis) "停止朗读" else "朗读回答",
         compact = true,
         enabled = !preparing,
+        modifier = modifier,
         tint = if (isPlayingThis) actionAccent else Color.Unspecified,
         onClick = {
-            if (isPlayingThis) {
-                ListeningQueue.pause()
-                return@HermesIconButton
-            }
-            val generation = ListeningQueue.generation
-            preparing = true
-            scope.launch {
-                try {
-                    val skipCode = ListeningQueue.voiceFor(source).skipCode
-                    val passages = withContext(Dispatchers.Default) { spokenPassages(body, skipCode) }
-                    if (generation == ListeningQueue.generation) {
-                        ListeningQueue.add(
-                            source = source,
-                            title = title,
-                            passages = passages,
-                            messageKey = messageKey,
-                        )
+            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            when {
+                isPlayingThis -> ListeningQueue.pause()
+                onSpeak != null -> onSpeak(body)
+                !ListeningQueue.signedIn || !ListeningQueue.allowed(source) ->
+                    Toast.makeText(context, "当前无法朗读，请检查连接和语音偏好", Toast.LENGTH_SHORT).show()
+                else -> {
+                    val request = ListeningQueue.requestMessage()
+                    preparing = true
+                    scope.launch {
+                        try {
+                            val skipCode = ListeningQueue.voiceFor(source).skipCode
+                            val passages = withContext(Dispatchers.Default) { spokenPassages(body, skipCode) }
+                            ListeningQueue.playMessage(context, request, source, title, passages, messageKey) { reason ->
+                                val hint =
+                                    when {
+                                        reason.startsWith("口述") || reason.contains("没有可朗读") -> reason
+                                        else -> "暂时无法朗读，请检查「设置 → 语音偏好」"
+                                    }
+                                Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+                            }
+                        } finally {
+                            preparing = false
+                        }
                     }
-                } finally {
-                    preparing = false
                 }
             }
         },
@@ -323,12 +328,7 @@ internal fun ListeningQueueDialog(
                         ) {
                             SettingsNoticeCard(
                                 text = ListeningQueue.message,
-                                tone =
-                                    if (missingOfflineDetected || serverFailedDetected) {
-                                        HermesBadgeTone.Warning
-                                    } else {
-                                        HermesBadgeTone.Secondary
-                                    },
+                                tone = if (missingOfflineDetected || serverFailedDetected) HermesBadgeTone.Warning else HermesBadgeTone.Secondary,
                             )
                         }
                     }

@@ -36,9 +36,6 @@ internal fun ChatOverflowMenu(
     target: () -> SessionSidebarItem?,
     organization: SessionOrganization,
     mutations: SidebarMutationCallbacks,
-    splitOpen: Boolean = false,
-    onToggleSplit: (() -> Unit)? = null,
-    reminder: @Composable (() -> Unit) -> Unit = {},
     tools: @Composable (List<ConversationAction>, () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -104,13 +101,6 @@ internal fun ChatOverflowMenu(
                 ChatMenuItem(if (archived) "恢复会话" else "归档会话", R.drawable.ic_archive) {
                     expanded = false
                     mutations.onCloudArchive?.invoke(item, !archived)
-                }
-            }
-            reminder { expanded = false }
-            if (onToggleSplit != null) {
-                ChatMenuItem(if (splitOpen) "关闭分屏" else "打开分屏", R.drawable.ic_review) {
-                    expanded = false
-                    onToggleSplit()
                 }
             }
             ChatMenuItem("会话工具", R.drawable.ic_settings) {

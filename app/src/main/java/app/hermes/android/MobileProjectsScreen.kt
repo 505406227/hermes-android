@@ -33,11 +33,102 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
+internal class InboxProjects(
+    val grants: Map<String, Long?>,
+    val visible: List<String>,
+) {
+    var entries by mutableStateOf(emptyList<ProjectListing>())
+    var failures by mutableIntStateOf(0)
+    var loading by mutableStateOf(false)
+    var revision by mutableIntStateOf(0)
+        private set
+    val requested get() = revision != 0
+
+    fun refresh() {
+        loading = true
+        revision++
+    }
+}
+
+@Composable
+internal fun rememberInboxProjects(
+    gateway: NativeGateway,
+    profiles: BotProfileStore,
+    verified: List<String>,
+    access: ProjectSessionAccess,
+    required: Boolean,
+    onUnauthorized: () -> Unit,
+): InboxProjects {
+    val grants = verified.associateWith { runCatching { profiles.profileGrant(it) }.getOrNull() }
+    val visible = verified.filter(access::canEdit)
+    val catalog = remember(gateway, grants, visible) { InboxProjects(grants, visible) }
+    LaunchedEffect(catalog, required) {
+        if (required && !catalog.requested) catalog.refresh()
+    }
+    LaunchedEffect(catalog, catalog.revision) {
+        if (!catalog.requested) return@LaunchedEffect
+        val revision = catalog.revision
+        catalog.loading = true
+        catalog.failures = 0
+        val permits = Semaphore(3)
+        var signedOut = false
+        coroutineScope {
+            for ((profile, grant) in grants.filterKeys { it in visible }) {
+                launch {
+                    permits.withPermit {
+                        if (signedOut) return@withPermit
+
+                        fun publish(received: List<ProjectListing>) {
+                            if (revision == catalog.revision &&
+                                !signedOut &&
+                                grant != null &&
+                                runCatching { profiles.profileGrant(profile) }.getOrNull() == grant
+                            ) {
+                                catalog.entries = (catalog.entries.filterNot { it.project.profile == profile } + received).orderedProjects()
+                            }
+                        }
+                        try {
+                            if (grant == null || grant != profiles.profileGrant(profile)) throw ApiException("Bot 授权已变化")
+                            val received =
+                                gateway.readProjectCatalog(profile, { saved ->
+                                    if (catalog.entries.none { it.project.profile == profile }) publish(saved)
+                                }) {
+                                    !signedOut && profile in visible && access.canEdit(profile)
+                                }
+                            coroutineContext.ensureActive()
+                            if (received.incomplete) catalog.failures++
+                            publish(received.entries)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            if (failure is ApiException && failure.httpCode == 401) {
+                                if (!signedOut) onUnauthorized()
+                                signedOut = true
+                            } else {
+                                if (failure is ApiException &&
+                                    failure.httpCode == 403 ||
+                                    failure is NativeGatewayRpcException &&
+                                    failure.code == 4003
+                                ) {
+                                    publish(emptyList())
+                                }
+                                catalog.failures++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (catalog.revision == revision) catalog.loading = false
+    }
+    return catalog
+}
+
 @Composable
 internal fun MobileProjectsScreen(
     gateway: NativeGateway,
     profiles: BotProfileStore,
-    verified: List<String>,
+    catalog: InboxProjects,
     rows: List<MessageFeedRow>,
     access: ProjectSessionAccess,
     onStart: (ProjectOpening) -> Unit,
@@ -49,12 +140,9 @@ internal fun MobileProjectsScreen(
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedBot by rememberSaveable { mutableStateOf<String?>(null) }
     var archived by rememberSaveable { mutableStateOf(false) }
-    var reload by remember { mutableIntStateOf(0) }
-    val grants = verified.associateWith { runCatching { profiles.profileGrant(it) }.getOrNull() }
-    val visible = verified.filter(access::canEdit)
-    var entries by remember(gateway, grants, visible) { mutableStateOf(emptyList<ProjectListing>()) }
-    var failures by remember(gateway, grants, visible) { mutableIntStateOf(0) }
-    var loading by remember(gateway, grants, visible) { mutableStateOf(true) }
+    val grants = catalog.grants
+    val visible = catalog.visible
+    val entries = catalog.entries
     val projects = entries.map { it.project }
     val listing = entries.singleOrNull { it.project.id == selectedId && it.project.profile == selectedBot }
     val project = listing?.project
@@ -71,60 +159,6 @@ internal fun MobileProjectsScreen(
     val sessionState =
         androidx.compose.runtime.saveable
             .rememberSaveableStateHolder()
-    LaunchedEffect(gateway, grants, visible, reload) {
-        val revision = reload
-        loading = true
-        failures = 0
-        val permits = Semaphore(3)
-        var signedOut = false
-        coroutineScope {
-            for ((profile, grant) in grants) {
-                launch {
-                    permits.withPermit {
-                        if (signedOut) return@withPermit
-
-                        fun publish(received: List<ProjectListing>) {
-                            if (revision == reload &&
-                                !signedOut &&
-                                grant != null &&
-                                runCatching { profiles.profileGrant(profile) }.getOrNull() == grant
-                            ) {
-                                entries = (entries.filterNot { it.project.profile == profile } + received).orderedProjects()
-                            }
-                        }
-                        try {
-                            if (grant == null || grant != profiles.profileGrant(profile)) throw ApiException("Bot 授权已变化")
-                            val catalog =
-                                gateway.readProjectCatalog(profile, ::publish) {
-                                    !signedOut && profile in visible && access.canEdit(profile)
-                                }
-                            coroutineContext.ensureActive()
-                            if (catalog.incomplete) failures++
-                            publish(catalog.entries)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            if (failure is ApiException && failure.httpCode == 401) {
-                                if (!signedOut) onUnauthorized()
-                                signedOut = true
-                            } else {
-                                if (failure is ApiException &&
-                                    failure.httpCode == 403 ||
-                                    failure is NativeGatewayRpcException &&
-                                    failure.code == 4003
-                                ) {
-                                    publish(emptyList())
-                                }
-                                failures++
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        loading = false
-    }
-
     fun back() {
         if (browser?.back() == true) return
         when {
@@ -172,19 +206,19 @@ internal fun MobileProjectsScreen(
             onClose = { refresh ->
                 editor = null
                 if (refresh) {
-                    entries = entries.filterNot { it.project.profile == target.owner }
-                    reload++
+                    catalog.entries = entries.filterNot { it.project.profile == target.owner }
+                    catalog.refresh()
                 }
             },
             onOpen = { verifiedRecord ->
                 editor = null
                 val fresh = verifiedRecord.mobileProject()
-                entries = (entries.filterNot { it.project.key == fresh.key } + ProjectListing(fresh)).orderedProjects()
+                catalog.entries = (entries.filterNot { it.project.key == fresh.key } + ProjectListing(fresh)).orderedProjects()
                 archived = false
                 selectedId = fresh.id.takeUnless { fresh.archived }
                 selectedBot = fresh.profile.takeUnless { fresh.archived }
                 access.changed(fresh.profile)
-                reload++
+                catalog.refresh()
             },
             restore = target.original?.archived == true,
         )
@@ -288,9 +322,9 @@ internal fun MobileProjectsScreen(
             ) {
                 item {
                     when {
-                        loading && matching.isEmpty() -> Text("正在读取项目")
-                        verified.isEmpty() -> Text("暂无已核实的 Bot")
-                        failures > 0 -> TextButton(onClick = { reload++ }) { Text("$failures 个 Bot 项目资料不全 · 重试") }
+                        catalog.loading && matching.isEmpty() -> Text("正在读取项目")
+                        grants.isEmpty() -> Text("暂无已核实的 Bot")
+                        catalog.failures > 0 -> TextButton(onClick = { catalog.refresh() }) { Text("刷新项目") }
                         matching.isEmpty() -> Text(if (query.isBlank()) "暂无项目" else "未找到匹配的项目")
                     }
                 }

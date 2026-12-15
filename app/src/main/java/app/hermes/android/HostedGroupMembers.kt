@@ -5,6 +5,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -303,34 +306,13 @@ internal fun HostedGroupMembers(
     onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = p.bg,
-        dragHandle = { HermesBottomSheetHandle() },
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("群成员", color = p.ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                if (canManageMembers && onManageMembers != null) {
-                    FilledTonalButton(
-                        onClick = {
-                            onDismiss()
-                            onManageMembers()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("管理群成员")
-                    }
-                }
+    GroupMemberPage("群成员", onDismiss, action = {
+        if (canManageMembers && onManageMembers != null) {
+            TextButton(onClick = onManageMembers, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("管理群成员")
             }
+        }
+    }) {
             if (!hostCapabilitiesNote.isNullOrBlank()) {
                 SettingsNoticeCard(
                     text = hostCapabilitiesNote,
@@ -453,6 +435,25 @@ internal fun HostedGroupMembers(
                     }
                 }
             }
+    }
+}
+
+@Composable
+internal fun GroupMemberPage(
+    title: String,
+    onBack: () -> Unit,
+    busy: Boolean = false,
+    action: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    WorkspaceDialog(onClose = { if (!busy) onBack() }) {
+        Column {
+            HermesPageTopBar(title, onBack, backEnabled = !busy, action = action)
+            Column(
+                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = content,
+            )
         }
     }
 }

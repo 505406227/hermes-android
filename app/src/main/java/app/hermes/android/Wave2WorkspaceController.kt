@@ -901,6 +901,20 @@ internal class Wave2WorkspaceController(
     // Multi-Server Health, Auth Providers & Hermes Cloud Read-Only Discovery
     // ------------------------------------------------------------------------
 
+    fun refreshStaleHealth(
+        servers: List<DashboardServer>,
+        authGen: Int,
+    ) {
+        val now = System.currentTimeMillis()
+        val stale =
+            servers.filter {
+                val previous = serverHealthByOrigin[it.originKey]
+                previous?.state != ServerHealthState.CHECKING &&
+                    (previous?.checkedAt == null || now - previous.checkedAt !in 0L..60_000L)
+            }
+        refreshServerHealth(stale, authGen)
+    }
+
     fun refreshServerHealth(
         servers: List<DashboardServer>,
         authGen: Int,

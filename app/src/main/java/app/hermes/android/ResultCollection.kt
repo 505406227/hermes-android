@@ -61,14 +61,15 @@ private fun ResultInboxStore.captureGroupResult(
     val label =
         when {
             event.scheduled -> scheduledGroupLabel(event.memberId) ?: return
-            event.memberReply || event.notice && event.text == "成员已完成，本次没有发言" -> "成员任务已完成"
+            event.memberReply -> "成员任务已完成"
             event.notice && event.text == "成员回复失败" -> "成员任务失败"
             else -> {
-                if (event.notice && event.text in setOf("讨论已停止", "群聊已解散")) {
+                if (event.silent || event.notice && event.text in setOf("讨论已停止", "群聊已解散")) {
                     state.value.subscriptions.values
                         .filter {
                             it.kind == ResultKind.Group &&
                                 it.owner == room.key &&
+                                it.profile == room.profile &&
                                 it.cursor < event.seq &&
                                 (event.taskId.isEmpty() || it.key == watch.key || it.task == ResultSource.NEXT_GROUP_RESULT)
                         }.forEach { subscribe(it, false) }

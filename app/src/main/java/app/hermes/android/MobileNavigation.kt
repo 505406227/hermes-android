@@ -28,9 +28,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 internal enum class UsageMode(
@@ -57,6 +59,7 @@ internal class MobileNavigation(
     var page by mutableStateOf(initial)
     var groups by mutableStateOf(false)
     var library by mutableStateOf(false)
+    var projectFilter by mutableStateOf<String?>(null)
     var backTo by mutableStateOf<HomePage?>(null)
     var standardPage by mutableStateOf<HomePage?>(null)
     var standardSession by mutableStateOf<String?>(null)
@@ -94,6 +97,7 @@ internal class MobileNavigation(
                         it.standardSession.orEmpty(),
                         owner,
                         it.scheduleReturn.orEmpty(),
+                        it.projectFilter.orEmpty(),
                     )
                 },
                 restore = { fields ->
@@ -107,6 +111,7 @@ internal class MobileNavigation(
                         standardPage = page(4)
                         standardSession = fields.getOrNull(5)?.takeIf(String::isNotBlank)
                         scheduleReturn = fields.getOrNull(7)?.takeIf(String::isNotBlank)
+                    projectFilter = fields.getOrNull(8)?.takeIf(String::isNotBlank)
                     }
                 },
             )
@@ -196,39 +201,43 @@ internal fun HomePageTabs(
     first: String,
     second: String,
     secondSelected: Boolean,
-    privateProjects: Boolean = false,
+    firstMenu: (@Composable () -> Unit)? = null,
+    menuExpanded: Boolean = false,
     onSwitch: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().selectableGroup()) {
-        for (label in listOf(first, second)) {
-            val active = secondSelected == (label == second)
+        for ((index, label) in listOf(first, second).withIndex()) {
+            val active = secondSelected == (index == 1)
             Box(
                 Modifier
                     .weight(1f)
-                    .selectable(active, role = Role.Tab, onClick = { onSwitch(label == second) })
+                    .selectable(active, role = Role.Tab, onClick = { onSwitch(index == 1) })
                     .heightIn(min = 48.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         label,
-                        Modifier.padding(vertical = 11.dp),
+                        Modifier.weight(1f, fill = false).padding(vertical = 11.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         color = if (active) colors.primary else colors.onSurfaceVariant,
                     )
-                    if (privateProjects && label == first && active) {
+                    if (firstMenu != null && index == 0) {
                         Icon(
-                            painterResource(R.drawable.ic_arrow_down),
-                            "进入项目",
-                            Modifier.size(16.dp),
-                            tint = colors.primary,
+                            painterResource(R.drawable.ic_chevron_down),
+                        "筛选私聊",
+                        Modifier.size(19.dp).rotate(if (menuExpanded) 180f else 0f),
+                        tint = if (active) colors.primary else colors.onSurfaceVariant,
                         )
                     }
                 }
-                if (active) {
-                    Box(
+            if (index == 0 && menuExpanded) firstMenu?.invoke()
+            if (active) {
+                Box(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .width(56.dp)

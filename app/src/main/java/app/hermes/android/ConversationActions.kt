@@ -8,15 +8,9 @@ internal enum class ConversationActionId {
     Search,
     Share,
     Reference,
-    Templates,
-    Calendar,
-    Listen,
-    Review,
     Branches,
     InviteGroup,
     ViewGroup,
-    PrepareMeeting,
-    GroupLocation,
     RenameGroup,
     StopGroup,
     DisbandGroup,
@@ -28,7 +22,6 @@ internal enum class ConversationActionSection(
 ) {
     Tools("会话工具"),
     Collaboration("多 Bot 协作"),
-    VoiceAndSchedule("语音与日程"),
     GroupManage("群聊管理"),
 }
 
@@ -129,15 +122,9 @@ internal fun defaultConversationActionIcon(id: ConversationActionId): Int =
         ConversationActionId.Search -> R.drawable.ic_session_search
         ConversationActionId.Share -> R.drawable.ic_share
         ConversationActionId.Reference -> R.drawable.ic_attach_document
-        ConversationActionId.Templates -> R.drawable.ic_template
-        ConversationActionId.Calendar -> R.drawable.ic_reply_calendar
-        ConversationActionId.Listen -> R.drawable.ic_listening
-        ConversationActionId.Review -> R.drawable.ic_review
         ConversationActionId.Branches -> R.drawable.ic_branch
         ConversationActionId.InviteGroup -> R.drawable.ic_group
         ConversationActionId.ViewGroup -> R.drawable.ic_group
-        ConversationActionId.PrepareMeeting -> R.drawable.ic_workgroup
-        ConversationActionId.GroupLocation -> R.drawable.ic_attach_location
         ConversationActionId.RenameGroup -> R.drawable.ic_edit
         ConversationActionId.StopGroup -> R.drawable.ic_stop
         ConversationActionId.DisbandGroup -> R.drawable.ic_delete
@@ -148,19 +135,12 @@ internal fun defaultConversationActionSection(id: ConversationActionId): Convers
         ConversationActionId.Search,
         ConversationActionId.Share,
         ConversationActionId.Reference,
-        ConversationActionId.Templates,
         ConversationActionId.Branches,
-        ConversationActionId.GroupLocation,
         -> ConversationActionSection.Tools
-        ConversationActionId.Review,
         ConversationActionId.InviteGroup,
         ConversationActionId.ViewGroup,
-        ConversationActionId.PrepareMeeting,
         -> ConversationActionSection.Collaboration
-        ConversationActionId.Calendar,
-        ConversationActionId.Listen,
-        -> ConversationActionSection.VoiceAndSchedule
-        ConversationActionId.RenameGroup,
+            ConversationActionId.RenameGroup,
         ConversationActionId.StopGroup,
         ConversationActionId.DisbandGroup,
         -> ConversationActionSection.GroupManage

@@ -111,7 +111,10 @@ internal fun GroupResultReading(
     events: List<HostedGroupEvent>,
 ) {
     val state by store.state.collectAsState()
-    val unread = state.entries.filter { it.unread && it.source.kind == ResultKind.Group && it.source.owner == room.key }
+    val unread =
+        state.entries.filter {
+            it.unread && it.source.kind == ResultKind.Group && it.source.owner == room.key && it.source.profile == room.profile
+        }
     if (unread.isEmpty()) return
     WhileReaderFocused(store, unread, events, list) {
         val bySequence = events.associateBy { it.seq }

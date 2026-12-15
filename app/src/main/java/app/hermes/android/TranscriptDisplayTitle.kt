@@ -38,15 +38,7 @@ internal fun TranscriptDisplayTitle(
     title: String,
     settings: TranscriptDisplaySettings,
     modifier: Modifier,
-    onOpenBranches: (() -> Unit)? = null,
-    onInviteGroup: (() -> Unit)? = null,
-    onViewGroup: (() -> Unit)? = null,
-    onPrepareMeeting: (() -> Unit)? = null,
-    meetingLabel: String = "筹备工作群",
-    onTranscriptTool: ((TranscriptTool) -> Unit)? = null,
-    actions: List<Pair<String, () -> Unit>> = emptyList(),
     structuredActions: List<ConversationAction> = emptyList(),
-    runtimeSummary: RuntimeSummary? = null,
     parameterState: SessionParameterState? = null,
     onOpenModelParameters: (() -> Unit)? = null,
     contextSummary: SessionContextSummary? = null,
@@ -114,26 +106,11 @@ internal fun TranscriptDisplayTitle(
     }
 
     if (sheetOpen) {
-        val resolvedActions =
-            if (structuredActions.isNotEmpty()) {
-                structuredActions
-            } else {
-                synthesizeConversationActions(
-                    onTranscriptTool = onTranscriptTool,
-                    actions = actions,
-                    onInviteGroup = onInviteGroup,
-                    onViewGroup = onViewGroup,
-                    onPrepareMeeting = onPrepareMeeting,
-                    meetingLabel = meetingLabel,
-                    onOpenBranches = onOpenBranches,
-                )
-            }
         SessionToolsSheet(
             title = title,
             settings = settings,
-            actions = resolvedActions,
+            actions = structuredActions,
             onDismiss = { sheetOpen = false },
-            runtimeSummary = runtimeSummary,
             parameterState = parameterState,
             onOpenModelParameters = onOpenModelParameters,
             contextSummary = contextSummary,

@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -34,6 +35,13 @@ private val ownGroupBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 
 private val noticeShape = RoundedCornerShape(16.dp)
 
 @Composable
+internal fun GroupActivityLine(text: String) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
 internal fun GroupEventRow(
     p: Palette,
     event: HostedGroupEvent,
@@ -56,12 +64,14 @@ internal fun GroupEventRow(
     val typography = MaterialTheme.typography
     val author = event.author.ifBlank { member?.label.orEmpty() }
     val retain = onKeep?.takeIf { !event.excerptOnly && !event.scheduled && !event.notice && (event.mine || event.memberReply) }
-    val keepBody: (() -> Unit)? = if (retain != null && event.text.isNotBlank()) ({ retain(event, null) }) else null
     val share =
         onShare?.takeIf { !event.excerptOnly && !event.scheduled && !event.notice }?.let { open ->
             { open(ShareAnchor.Group(event.id)) }
         }
-    if (event.notice || event.scheduled) {
+    if (event.silent) return
+    if (event.kind == "room.assignment") {
+        GroupActivityLine(event.text)
+    } else if (event.notice || event.scheduled) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -85,7 +95,7 @@ internal fun GroupEventRow(
                         .padding(horizontal = 16.dp, vertical = 11.dp),
                 ) {
                     if (event.text.isNotBlank()) {
-                        GroupContentMenu(keepBody, share) {
+                        ReadableMessage(event.text) {
                             Text(
                                 event.text,
                                 color = scheme.onPrimaryContainer,
@@ -93,62 +103,37 @@ internal fun GroupEventRow(
                             )
                         }
                     }
-                    GroupEventFiles(p, event, download, retain, share)
+                    GroupEventFiles(p, event, download)
                 }
-                val schedule = LocalGroupSchedulePrompt.current
-                if (event.text.isNotBlank() && schedule != null) {
-                    DisableSelection { UserPromptMenu(event.text, schedule, LocalSaveTaskTemplate.current, keepBody, share) }
-                }
+                val rewrite = LocalGroupRewrite.current.edit?.takeUnless { event.excerptOnly }
+                OwnMessageActions(event.text, rewrite?.let { edit -> { edit(event) } })
             }
         }
     } else {
-        GroupReplyBubble(p, member, author, avatar, event.seq, onMention, onMemberApproval, decisionLabel, onDecision, onFollowUp) {
+        GroupReplyBubble(p, member, author, avatar, event.seq, onMention, onMemberApproval, decisionLabel, onDecision, onFollowUp, topic, onOpenTopic) {
             val reply =
                 remember(event.text, event.memberReply, onWorkgroupProposal != null) {
                     if (onWorkgroupProposal == null) null else event.workgroupReply()
                 }
-            GroupContentMenu(keepBody, share) { AssistantMessageBody(p, reply?.readableText ?: event.text) }
-            if (room != null && event.memberReply) {
-                ListeningAction(reply?.readableText ?: event.text, profile = room.profile, roomKey = room.key)
+            val body = reply?.readableText ?: event.text
+            ReadableMessage(body) { AssistantMessageBody(p, body) }
+            GroupEventFiles(p, event, download, retain, share)
+            if (body.isNotBlank()) {
+                DisableSelection {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CopyMessageButton(body, reply = true)
+                        if (room != null && event.memberReply && !event.excerptOnly) {
+                            ListeningAction(body, profile = room.profile, roomKey = room.key, messageKey = event.id)
+                        }
+                    }
+                }
             }
             if (reply != null && onWorkgroupProposal != null) {
                 WorkgroupReplyAction(p, reply.proposal, fromGroup = true) {
                     onWorkgroupProposal(event, reply.proposal)
                 }
             }
-            GroupEventFiles(p, event, download, retain, share)
         }
-    }
-}
-
-@Composable
-private fun GroupContentMenu(
-    keep: (() -> Unit)?,
-    share: (() -> Unit)?,
-    body: @Composable () -> Unit,
-) {
-    if (keep == null && share == null) {
-        body()
-        return
-    }
-    var open by remember { mutableStateOf(false) }
-    val haptics = LocalHapticFeedback.current
-    Box(
-        Modifier
-            .semantics {
-                onLongClick(if (share == null) "保留到产出物" else "消息操作") {
-                    open = true
-                    true
-                }
-            }.pointerInput(Unit) {
-                detectTapGestures(onLongPress = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    open = true
-                })
-            },
-    ) {
-        body()
-        TranscriptItemMenu(open, keep, share) { open = false }
     }
 }
 

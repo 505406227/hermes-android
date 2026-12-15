@@ -2,6 +2,8 @@ package app.hermes.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
@@ -29,8 +31,8 @@ internal class MessageHomeActions(
     val newPrivate: (String) -> Unit,
     val newGroup: (HostedGroupRoom) -> Unit,
     val newStage: (String, WorkgroupProposal) -> Unit,
-    val retry: () -> Unit,
     val refresh: () -> Unit,
+    val fetchingRooms: Boolean = false,
     val loadArchived: () -> Unit,
     val settings: () -> Unit,
     val sites: ServerSwitcher,
@@ -73,6 +75,9 @@ internal fun MobileHome(
     actions: HomeConversationActions,
     home: MessageHomeActions,
     covered: Boolean,
+    catalog: InboxProjects,
+    gateway: NativeGateway,
+    onUnauthorized: () -> Unit,
     search: @Composable () -> Unit,
     projects: @Composable () -> Unit,
     creationModels: ((String) -> BotCreationCatalog)? = null,
@@ -93,18 +98,18 @@ internal fun MobileHome(
         val error =
             when {
                 profiles.directoryDenied -> "当前账号没有读取 Bot 的权限"
-                profiles.directoryError.isNotBlank() -> "未能更新 Bot 名单，保留已有记录"
+                profiles.directoryError.isNotBlank() -> "暂时无法连接"
                 directory.error != null -> directory.error
                 else -> null
             }
         val empty =
             when {
+                profiles.directoryDenied -> "当前账号没有读取 Bot 的权限"
                 error != null -> error
                 !profiles.directoryVerified -> "正在核对账号和 Bot"
                 roster.isEmpty() -> "当前账号还没有可用的 Bot"
                 directory.loading && !directory.hasResult -> "正在读取会话"
-                navigation.groups -> "暂无群聊，点右上角 ＋ 创建"
-                else -> "暂无私聊，点右上角 ＋ 选择 Bot"
+                else -> "暂无私聊"
             }
         when (page) {
             HomePage.CreateBot -> BotCreateScreen(profiles, preferences, creator, ::back, home.newPrivate, creationModels)
@@ -120,6 +125,11 @@ internal fun MobileHome(
                         if (!archived) TextButton(onClick = home.settings) { Text("设置") }
                     }
                     if (minimal) home.pending()
+                    PullToRefreshBox(
+                        isRefreshing = directory.manualRefreshing || home.fetchingRooms,
+                        onRefresh = home.refresh,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                     MessageList(
                         rows = rows.filter { it.archived == archived && (!minimal || it.room == null) },
                         profiles = profiles,
@@ -129,8 +139,9 @@ internal fun MobileHome(
                         actions = actions,
                         minimal = minimal,
                         emptyText = error ?: if (archived) "暂无归档记录" else "暂无历史私聊",
-                        onRetry = if (error != null) home.retry else null,
+
                     )
+                    }
                 }
             }
             HomePage.Messages -> {
@@ -145,8 +156,22 @@ internal fun MobileHome(
                         .map { id ->
                             SidebarBotFilterOption(id, profiles.summaries[id]?.label ?: id, profiles.avatars[id])
                         }
-                val showing = rows.filter { !it.archived && (it.room != null) == navigation.groups }
-                val privatePosition = rememberLazyListState()
+                val filter = catalog.availableProjects().singleOrNull { it.project.key == navigation.projectFilter }
+                val pager = rememberPagerState(initialPage = if (navigation.groups) 1 else 0) { 2 }
+                val reducedMotion = rememberReducedMotion()
+                fun selectTab(group: Boolean) {
+                    if (group == navigation.groups) return
+                    navigation.groups = group
+                    preferences.setMessageTab(group)
+                }
+                LaunchedEffect(pager.settledPage) { selectTab(pager.settledPage == 1) }
+                LaunchedEffect(navigation.groups) {
+                    val target = if (navigation.groups) 1 else 0
+                    if (target != pager.settledPage) {
+                        if (reducedMotion) pager.scrollToPage(target) else pager.animateScrollToPage(target)
+                    }
+                }
+                val privatePosition = key(filter?.project?.key) { rememberLazyListState() }
                 val groupPosition = rememberLazyListState()
                 HomeFrame(
                     tab = HomeTab.Messages,
@@ -159,14 +184,11 @@ internal fun MobileHome(
                             bots,
                             !creator.denied && profiles.directoryVerified,
                             verifying = !profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank(),
-                            onSelectTab = { group ->
-                                if (!group && !navigation.groups) {
-                                    navigation.page = HomePage.Projects
-                                } else {
-                                    navigation.groups = group
-                                    preferences.setMessageTab(group)
-                                }
-                            },
+                            onSelectTab = ::selectTab,
+                            catalog = catalog,
+                            filter = filter,
+                            selectProject = { navigation.projectFilter = it },
+                            manageProjects = { navigation.page = HomePage.Projects },
                             onSearch = { navigation.page = HomePage.Search },
                             onChat = home.newPrivate,
                             onCreateBot = { navigation.page = HomePage.CreateBot },
@@ -174,9 +196,6 @@ internal fun MobileHome(
                             onTemplates = { navigation.page = HomePage.Templates },
                             sites = home.sites,
                         )
-                        if (error != null && showing.isNotEmpty()) {
-                            TextButton(onClick = home.retry) { Text("$error · 重试") }
-                        }
                         state.hint?.let { hint ->
                             Text(
                                 hint,
@@ -188,11 +207,22 @@ internal fun MobileHome(
                     },
                 ) {
                     PullToRefreshBox(
-                        isRefreshing = directory.manualRefreshing,
-                        onRefresh = home.refresh,
+                        isRefreshing = directory.manualRefreshing || home.fetchingRooms,
+                        onRefresh = {
+                            if (filter != null && !navigation.groups && !catalog.loading) catalog.refresh()
+                            home.refresh()
+                        },
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        key(navigation.groups) {
+                        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { index ->
+                            val group = index == 1
+                            val (showing, emptyText) =
+                                if (!group && filter != null) {
+                                    projectFeed(gateway, catalog, filter, rows, onUnauthorized)
+                                } else {
+                                    val label = if (group && !profiles.directoryDenied) "暂无群聊" else empty
+                                    rows.filter { !it.archived && (it.room != null) == group } to label
+                                }
                             MessageList(
                                 rows = showing,
                                 profiles = profiles,
@@ -201,9 +231,9 @@ internal fun MobileHome(
                                 callbacks = mutations,
                                 actions = actions,
                                 minimal = false,
-                                emptyText = empty,
-                                onRetry = if (error != null) home.retry else null,
-                                state = if (navigation.groups) groupPosition else privatePosition,
+                                emptyText = emptyText,
+                                state = if (group) groupPosition else privatePosition,
+                                active = pager.settledPage == index,
                             )
                         }
                     }

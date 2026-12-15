@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 internal const val DIRECTORY_LIMIT = 40
 
-internal val directDirectorySources = setOf("local", "desktop", "cli", "tui", "gui")
+internal val directDirectorySources = setOf("local", "desktop", "cli", "tui", "gui", "gateway", "codex")
 
 internal enum class DirectoryArchivedMode(
     val wire: String,
@@ -176,11 +176,12 @@ internal data class SessionDirectory(
 
 internal data class DirectoryResponse(
     val page: Result<List<DirectorySession>>,
+    val missingStore: Boolean = false,
 ) {
     fun error(): Throwable? = page.exceptionOrNull()
 }
 
-private val mostRecentDirectorySession =
+internal val mostRecentDirectorySession =
     compareByDescending<DirectorySession> { it.lastActiveAt }
         .thenByDescending { it.startedAt }
         .thenByDescending { it.storedSessionId }
@@ -189,6 +190,7 @@ internal suspend fun loadRecentDirectory(
     profile: String,
     archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
     includeExternalSources: Boolean = false,
+    preview: (List<DirectorySession>) -> Unit = {},
     requestPage: suspend (offset: Int) -> JSONObject,
 ): DirectoryResponse =
     try {
@@ -218,6 +220,7 @@ internal suspend fun loadRecentDirectory(
             }
             if (offset.toLong() + count >= end) break
             if (window.isEmpty() || window == previousWindow) throw invalidDirectory()
+            if (offset == 0) preview(sessions.values.sortedWith(mostRecentDirectorySession))
             previousWindow = window
             offset += count
         } while (true)
@@ -228,7 +231,7 @@ internal suspend fun loadRecentDirectory(
         DirectoryResponse(Result.failure(failure))
     }
 
-private fun MutableMap<String, DirectorySession>.putRecent(session: DirectorySession) {
+internal fun MutableMap<String, DirectorySession>.putRecent(session: DirectorySession) {
     this[session.lineageRootId] = this[session.lineageRootId]?.mergeDuplicate(session) ?: session
 }
 
@@ -268,7 +271,7 @@ internal fun JSONObject.changedDirectoryEntry(
     return entry.takeIf { it.storedSessionId == prior.storedSessionId && it.startedAt > 0L }
 }
 
-private fun JSONObject.directorySession(
+internal fun JSONObject.directorySession(
     profile: String,
     archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
     includeExternalSources: Boolean = false,
@@ -279,7 +282,7 @@ private fun JSONObject.directorySession(
     val source = nativeText("source")
     val isArchived = directoryFlag("archived")
     val isPinned = directoryFlag("pinned")
-    val sourceAllowed = if (includeExternalSources) source.isNotBlank() else source in directDirectorySources
+    val sourceAllowed = if (includeExternalSources) source.isNotBlank() else source.trim().lowercase() in directDirectorySources
     val archivedAllowed =
         when (archivedMode) {
             DirectoryArchivedMode.EXCLUDE -> !isArchived
@@ -298,7 +301,7 @@ private fun JSONObject.directorySession(
     val id = profileSessionKey(profile, rawId)
     val compressionRoot = profileSessionKey(profile, nativeText("_lineage_root_id").ifBlank { rawId })
     val startedAt = directoryTime("started_at") ?: 0L
-    val lastActiveAt = directoryTime("last_active") ?: return null
+    val lastActiveAt = directoryTime("last_active") ?: startedAt.takeIf { it > 0L } ?: return null
     return DirectorySession(
         sessionId = id,
         aliases = setOf(id, compressionRoot),
@@ -316,7 +319,7 @@ private fun JSONObject.directorySession(
     )
 }
 
-private fun JSONObject.directoryFlag(key: String): Boolean = optBoolean(key) || optInt(key, 0) == 1
+internal fun JSONObject.directoryFlag(key: String): Boolean = optBoolean(key) || optInt(key, 0) == 1
 
 internal fun JSONObject.directoryTime(key: String): Long? =
     (opt(key) as? Number)
@@ -324,4 +327,4 @@ internal fun JSONObject.directoryTime(key: String): Long? =
         ?.takeIf { it.isFinite() && it > 0 && it < Long.MAX_VALUE / 1000.0 }
         ?.let { (it * 1000).toLong() }
 
-private fun invalidDirectory() = ApiException("会话列表格式不对", retryable = true)
+internal fun invalidDirectory() = ApiException("会话列表格式不对", retryable = true)

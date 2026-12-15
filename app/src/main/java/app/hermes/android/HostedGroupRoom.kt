@@ -348,6 +348,8 @@ internal data class HostedGroupEvent(
     val boundedDiscussionEventId: String? = null,
     val scheduled: Boolean = false,
     val excerptOnly: Boolean = false,
+    val kind: String = "",
+    val discussionId: String = "",
 )
 
 /** Hermes uses a user actor for scheduler delivery. Only the actor ID carries the distinction. */
@@ -378,7 +380,8 @@ internal fun groupEvent(
             "message", "message.user", "message.member" -> groupText(data, "text").ifEmpty { groupText(data, "content") }
             "member.unavailable" -> "成员暂时不可用"
             "turn.failed" -> "成员回复失败"
-            "turn.settled" -> if (data.opt("passed") == true) "成员已完成，本次没有发言" else return null
+            "room.assignment" -> groupAssignment(room, data) ?: return null
+            "turn.settled" -> ""
             "turn.deferred" -> "成员稍后回复"
             "turn.cancelled", "room.stop_requested" -> "讨论已停止"
             "authority.lost" -> "群聊连接已中断"
@@ -413,6 +416,8 @@ internal fun groupEvent(
         taskId = groupText(data, "task_id").takeIf { !message || (member != null && groupText(data, "member_id") == who) }.orEmpty(),
         boundedDiscussionEventId = boundedDiscussionId,
         scheduled = delivery != null,
+        kind = kind,
+        discussionId = groupText(data, "discussion_event_id"),
     )
 }
 

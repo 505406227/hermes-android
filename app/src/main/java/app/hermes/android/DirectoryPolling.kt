@@ -22,6 +22,7 @@ internal class DirectoryPolling(
     private var changedAt: Long? = null
     private var finishedAt: Long? = null
     private var failures = 0
+    private var freshHint = false
 
     fun drawer(open: Boolean) {
         if (open == drawerOpen) return
@@ -48,7 +49,10 @@ internal class DirectoryPolling(
     }
 
     fun hinted(hint: DirectoryHint) {
-        if (started && changes.offer(hint, inFlight)) scheduleChange()
+        if (started && changes.offer(hint, inFlight)) {
+            freshHint = true
+            scheduleChange()
+        }
     }
 
     private fun scheduleChange() {
@@ -78,6 +82,7 @@ internal class DirectoryPolling(
                 }
                 forceWhenStale = false
                 changedAt = null
+                freshHint = false
                 val request = changes.take()
                 inFlight = request
                 val success = load(request)
@@ -106,7 +111,7 @@ internal class DirectoryPolling(
         if (forceWhenStale && age >= FRESH_MS) return 0
         forceWhenStale = false
         val fallbackInterval = if (drawerOpen) OPEN_MS else CLOSED_MS
-        if (failures > 0) return (fallbackInterval * (1L shl failures)).coerceAtMost(MAX_RETRY_MS) - age
+        if (failures > 0 && !freshHint) return (fallbackInterval * (1L shl failures)).coerceAtMost(MAX_RETRY_MS) - age
         val interval =
             when {
                 !changeEventsAvailable -> fallbackInterval

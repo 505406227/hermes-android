@@ -6,7 +6,7 @@
 >
 > 本项目由个人独立维护，与 [Nous Research](https://nousresearch.com/) 及 Hermes Agent 团队没有隶属关系，未获其官方背书。客户端问题请在[本仓库反馈](https://github.com/505406227/hermes-android/issues)。
 >
-> **上游与素材来源**　Hermes Agent 由 Nous Research 开发。启动图标采用本项目的纸飞机矢量图。部分界面图标改自 [Google Material Icons](https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src) 和 [Tabler Icons](https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9231c/icons/outline/steering-wheel.svg)。具体来源、改动与许可见[第三方声明](./THIRD_PARTY_NOTICES.md)。
+> **上游与素材来源**　Hermes Agent 由 Nous Research 开发。启动图标采用 [Hermes Agent 桌面版图稿](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/desktop/assets/icon.icon/Assets/art-light.png)。部分界面图标改自 [Google Material Icons](https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src) 和 [Tabler Icons](https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9231c/icons/outline/steering-wheel.svg)。具体来源、改动与许可见[第三方声明](./THIRD_PARTY_NOTICES.md)。
 
 [下载最新版 APK 和源码](https://github.com/505406227/hermes-android/releases/latest) · [首次连接](#首次连接) · [从源码构建](#从源码构建) · [动态头像](./docs/avatars.md)
 
@@ -15,7 +15,7 @@
 ## 安装
 
 1. 使用 **Android 8.0 或以上**的设备，前往[发布页](https://github.com/505406227/hermes-android/releases/latest)，下载文件名以 `.apk` 结尾的安装包。源码 ZIP 用于阅读与自行构建。
-2. 可将文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 比对。Windows PowerShell 使用 `Get-FileHash .\Hermes-Android-1.0.4.apk`，Linux 使用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
+2. 可将文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 比对。Windows PowerShell 使用 `Get-FileHash .\Hermes-Android-1.0.4-28.apk`，Linux 使用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
 3. 安装后从桌面打开 **Hermes Android**。更新时请保留原应用及本机数据，在「关于 Hermes → 查看更新」手动打开发布页。遇到签名冲突，先核对安装来源。卸载或清除数据会移除本机草稿、头像等内容。
 
 公开版应用 ID 为 `app.hermes.android`。签名证书的 SHA-256 指纹如下，可用 Android SDK 的 `apksigner verify --print-certs` 检查。证书指纹用于识别签名，APK 文件摘要随版本变化。

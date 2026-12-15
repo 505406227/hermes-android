@@ -2,7 +2,7 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     tools:ignore="ObsoleteSdkInt">
-    <background android:drawable="@drawable/ic_plane_sky" />
-    <foreground android:drawable="@drawable/ic_plane_fold" />
-    <monochrome android:drawable="@drawable/ic_plane_mono" />
+    <background android:drawable="@android:color/white" />
+    <foreground android:drawable="@drawable/ic_hermes_foreground" />
+    <monochrome android:drawable="@drawable/ic_hermes_foreground" />
 </adaptive-icon>

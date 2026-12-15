@@ -1,11 +1,15 @@
 package app.hermes.android
 
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,9 +19,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -25,39 +31,49 @@ internal class ServerSwitcher(
     val servers: List<SidebarServerQuickOption>,
     val select: (String) -> Unit,
     val manage: () -> Unit,
+    val refresh: () -> Unit = {},
 )
 
-/** A single origin stays a plain heading. Neither a short tap nor a long press moves the tab row. */
 @Composable
 internal fun MessageHeading(sites: ServerSwitcher) {
-    val multiple = sites.servers.size > 1
-    var opened by remember(multiple) { mutableStateOf(false) }
-    val open = { opened = true }
+    var opened by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val open = {
+        sites.refresh()
+        opened = true
+    }
     Box(contentAlignment = Alignment.CenterStart) {
-        Text(
-            "消息",
-            modifier =
-                if (multiple) {
-                    Modifier
-                        .pointerInput(Unit) { detectTapGestures(onLongPress = { open() }) }
-                        .semantics {
-                            onLongClick("切换服务器") {
-                                open()
-                                true
-                            }
-                        }
-                } else {
-                    Modifier
-                },
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-        )
+        Row(
+            Modifier
+                .testTag("messages-servers")
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    role = Role.Button,
+                    onClickLabel = "切换服务器",
+                    onClick = open,
+                    onLongClick = open,
+                ).padding(end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "消息",
+                color = colors.onSurface,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Icon(
+                painterResource(R.drawable.ic_chevron_down),
+                null,
+                Modifier.padding(start = 5.dp).size(18.dp).rotate(if (opened) 180f else 0f),
+                tint = colors.onSurfaceVariant,
+            )
+        }
         if (opened) {
             DropdownMenu(
                 expanded = opened,
                 onDismissRequest = { opened = false },
-                modifier = Modifier.widthIn(max = 330.dp).heightIn(max = 380.dp),
+                modifier = Modifier.widthIn(min = 248.dp, max = 330.dp).heightIn(max = 380.dp).testTag("messages-server-list"),
                 shape = RoundedCornerShape(20.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
             ) {

@@ -8,20 +8,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -173,7 +168,6 @@ internal fun HostedGroupMembersSheet(
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val seatable =
         remember(state.seatableProfiles) {
@@ -250,37 +244,10 @@ internal fun HostedGroupMembersSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!isBusy) onDismiss() },
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = scheme.surfaceContainer,
-        dragHandle = { HermesBottomSheetHandle() },
-    ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "管理群成员",
-                    color = scheme.onSurface,
-                    style = typography.titleLargeEmphasized,
-                )
-                if (roomName.isNotBlank()) {
-                    Text(
-                        text = roomName,
-                        color = scheme.onSurfaceVariant,
-                        style = typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+    GroupMemberPage("管理群成员", onDismiss, busy = isBusy) {
+            if (roomName.isNotBlank()) {
+                Text(roomName, color = scheme.onSurfaceVariant, style = typography.bodyMedium)
             }
-
             val shownError = error?.takeIf { it.isNotBlank() } ?: localError
             if (shownError != null) {
                 SettingsNoticeCard(text = shownError, tone = HermesBadgeTone.Danger)
@@ -407,11 +374,11 @@ internal fun HostedGroupMembersSheet(
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
             ) {
-                itemsIndexed(displayProfiles, key = { _, profile -> profile }) { index, profile ->
+                displayProfiles.forEachIndexed { index, profile ->
                     val checked = profile in selectedProfiles
                     val isSeatable = profile in seatable
                     val memberId = existingByProfile[profile]?.id ?: profile
@@ -519,6 +486,5 @@ internal fun HostedGroupMembersSheet(
                     Text(if (isBusy) "正在保存…" else "保存成员")
                 }
             }
-        }
     }
 }

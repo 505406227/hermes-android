@@ -329,6 +329,7 @@ internal object ListeningQueue {
         if (accountKey != owner) return
         val activeItemId = currentItem?.id
         access = access?.let { it.copy(rooms = it.rooms - key) }
+        if (playing && brief?.item?.source?.roomKey == key) pause()
         removeAll(saved.filter { it.source.roomKey == key }, "已移除不可访问的材料", activeItemId)
     }
 
@@ -352,6 +353,7 @@ internal object ListeningQueue {
 
     /** Removing code also remaps the resume position. A late parser or a restored queue uses the latest policy. */
     internal fun omitSkippedCode() {
+        if (brief?.item?.let { it.codeIndices.isNotEmpty() && voiceFor(it).skipCode } == true) pause()
         val affected = saved.filter { it.codeIndices.isNotEmpty() && voiceFor(it).skipCode }
         if (affected.isEmpty()) return
         if (playbackHead in affected && playing) pause()
@@ -524,6 +526,65 @@ internal object ListeningQueue {
         return true
     }
 
+    // Manual taps and automatic reply playback have different permission checks. Neither
+    // adds an entry to the persisted queue or starts a second message at the end.
+    internal class MessageRequest(val generation: Long)
+
+    private var pendingMessage: MessageRequest? = null
+
+    internal fun requestMessage(): MessageRequest = MessageRequest(generation).also { pendingMessage = it }
+
+    internal fun beginMessage(
+        request: MessageRequest,
+        source: ListeningSource,
+        title: String,
+        passages: SpokenPassages,
+        messageKey: String?,
+        onFailure: (String) -> Unit,
+    ): Boolean {
+        if (request !== pendingMessage || !acceptsGeneration(request.generation)) return false
+        pendingMessage = null
+        if (source.session?.sessionProfile()?.let { it != source.profile } == true || !allowed(source)) return false
+        if (playbackBlocked()) {
+            onFailure(message)
+            return false
+        }
+        val content = if (voiceFor(source).skipCode && passages.codeIndices.isNotEmpty()) SpokenPassages(passages.prose()) else passages
+        if (content.paragraphs.none(String::isNotBlank)) {
+            onFailure("这条消息没有可朗读的正文")
+            return false
+        }
+        val item =
+            ListeningItem(
+                id = UUID.randomUUID().toString(),
+                title = title.ifBlank { content.paragraphs.first().take(36) },
+                paragraphs = content.paragraphs,
+                codeIndices = content.codeIndices,
+                source = source.normalizedSession(),
+                messageKey = messageKey?.trim()?.takeIf(String::isNotBlank),
+            )
+        if (playing) pause()
+        brief = BriefPlayback(request, item, null, onFailure)
+        playbackRevision++
+        playing = true
+        message = ""
+        return true
+    }
+
+    internal fun playMessage(
+        context: Context,
+        request: MessageRequest,
+        source: ListeningSource,
+        title: String,
+        passages: SpokenPassages,
+        messageKey: String?,
+        onFailure: (String) -> Unit,
+    ) {
+        if (beginMessage(request, source, title, passages, messageKey, onFailure)) {
+            launchPlayback(context, checkNotNull(brief).item.id)
+        }
+    }
+
     internal fun beginBriefPlayback(
         account: String,
         expectedGeneration: Long,
@@ -634,6 +695,7 @@ internal object ListeningQueue {
     }
 
     fun pause() {
+        pendingMessage = null
         playbackRevision++
         playing = false
         if (inBriefPlayback) {

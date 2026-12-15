@@ -132,6 +132,8 @@ private fun HostedGroupEvent.snapshotRow() =
         .put("scheduled", scheduled)
         .put("excerpt_only", excerptOnly)
         .apply {
+            if (kind.isNotEmpty()) put("kind", kind)
+            if (discussionId.isNotEmpty()) put("discussion", discussionId)
             if (taskId.isNotEmpty()) put("task_id", taskId)
             if (!boundedDiscussionEventId.isNullOrBlank()) put("bounded_discussion_event_id", boundedDiscussionEventId)
         }
@@ -223,6 +225,8 @@ internal fun readGroupHistorySnapshot(
                 groupText(row, "bounded_discussion_event_id").ifBlank { null },
                 scheduled = delivery != null,
                 excerptOnly = row.optBoolean("excerpt_only"),
+                kind = groupText(row, "kind"),
+                discussionId = groupText(row, "discussion"),
             )
         }
     val more = snapshot.optBoolean("has_more")

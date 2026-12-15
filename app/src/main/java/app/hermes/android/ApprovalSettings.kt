@@ -192,18 +192,7 @@ internal fun MemberApprovalSheet(
             directoryDenied = store.directoryDenied,
             directoryVerified = store.directoryVerified,
         )
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = scheme.surfaceContainer,
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+    GroupMemberPage("审批设置", onDismiss) {
             Row(
                 modifier =
                     Modifier
@@ -224,7 +213,7 @@ internal fun MemberApprovalSheet(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "${member.label} · 审批设置",
+                        text = member.label,
                         color = scheme.onSurface,
                         style = MaterialTheme.typography.titleMediumEmphasized,
                     )
@@ -281,6 +270,5 @@ internal fun MemberApprovalSheet(
                     iconRes = R.drawable.ic_info,
                 )
             }
-        }
     }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,8 +76,6 @@ internal fun groupMentionText(
     return text + (if (text.isNotEmpty() && !text.last().isWhitespace()) " " else "") + "@$handle "
 }
 
-internal fun shouldShowGroupPurposeBar(context: HostedGroupRoomContext?): Boolean = context?.purpose?.trim()?.isNotEmpty() == true
-
 internal fun shouldShowBoundedContinueBar(
     boundedState: HostedGroupBoundedState?,
     hasContinueHandler: Boolean,
@@ -116,9 +115,6 @@ internal fun HostedGroupTimeline(
     onEventRevealed: () -> Unit = {},
     onOpenEvent: (HostedGroupRoom, String) -> Unit = { _, _ -> },
     onPrepareAssignment: ((String) -> Boolean)? = null,
-    roomContext: HostedGroupRoomContext? = null,
-    canEditContext: Boolean = false,
-    onEditContext: (() -> Unit)? = null,
     boundedState: HostedGroupBoundedState? = null,
     onContinueDiscussion: (suspend (String) -> Result<Unit>)? = null,
     onKeep: ((HostedGroupEvent, HostedGroupFile?) -> Unit)? = null,
@@ -133,7 +129,7 @@ internal fun HostedGroupTimeline(
         var busy by remember { mutableStateOf(false) }
         var continuing by remember { mutableStateOf(false) }
         var continueError by remember(boundedState?.discussionEventId) { mutableStateOf<String?>(null) }
-        var purposeExpanded by rememberSaveable(room.key) { mutableStateOf(false) }
+
         var discard by remember { mutableStateOf<HostedGroupAction?>(null) }
         val download = rememberGroupDownload(groups, room) { status = it }
         val history = groups.history(room)
@@ -235,16 +231,6 @@ internal fun HostedGroupTimeline(
                     }
                 }
             } else {
-                val visibleContext = roomContext?.takeIf { groups.canReadRoom(room) }
-                if (visibleContext != null && shouldShowGroupPurposeBar(visibleContext)) {
-                    GroupPurposeBar(
-                        context = visibleContext,
-                        expanded = purposeExpanded,
-                        onToggle = { purposeExpanded = !purposeExpanded },
-                        canEdit = canEditContext && onEditContext != null,
-                        onEdit = onEditContext,
-                    )
-                }
                 if (projectRoom != null) {
                     FilledTonalButton(
                         onClick = { timelineOpen = true },
@@ -304,7 +290,6 @@ internal fun HostedGroupTimeline(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             GroupResponders(room, groups.responding(room), avatars)
-                            if (synced) GroupTaskReminderActions(groups.resultInbox, room, history)
                         }
                 }
                 if (shouldShowBoundedContinueBar(
@@ -571,11 +556,16 @@ internal fun GroupMessageList(
     onKeep: ((HostedGroupEvent, HostedGroupFile?) -> Unit)? = null,
     onShare: ((ShareAnchor) -> Unit)? = null,
 ) {
-    val rows = history.events
+    val pick = LocalGroupPick.current
+    val before = LocalGroupRewrite.current.before
+    val events = remember(history.events, before) { if (before == null) history.events else history.events.filter { it.seq < before } }
+    val rows = remember(events) { events.filterNot { it.silent } }
+    val handoffs = remember(events, room.members) { groupHandoffs(events, room.members) }
     val topics = remember(rows) { rows.groupTopicOrigins() }
-    val list = rememberLazyListState()
+    val original = rememberLazyListState()
+    val list = if (before == null) original else rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
-    if (canMarkRead) GroupResultReading(groups.resultInbox, room, list, rows)
+    if (canMarkRead && before == null && pick == null) GroupResultReading(groups.resultInbox, room, list, rows)
     val latestRequestedEvent by rememberUpdatedState(requestedEvent)
     val cancelLocation by rememberUpdatedState(onCancelLocation)
     LaunchedEffect(list) {
@@ -593,7 +583,8 @@ internal fun GroupMessageList(
             highlighted = null
         }
     }
-    LaunchedEffect(requestedEvent, rows, synced, history.needsBackfill, history.hasMore) {
+    LaunchedEffect(before, requestedEvent, rows, synced, history.needsBackfill, history.hasMore) {
+        if (before != null) return@LaunchedEffect
         val target = requestedEvent?.takeIf { it.roomKey == room.key } ?: return@LaunchedEffect
         val position = rows.indexOfFirst { it.id == target.eventId }
         if (position >= 0) {
@@ -608,7 +599,8 @@ internal fun GroupMessageList(
         }
     }
     var lastSend by remember(room.key) { mutableIntStateOf(sentRevision) }
-    LaunchedEffect(rows.lastOrNull()?.seq, history.needsBackfill, history.hasMore, requestedEvent, sentRevision) {
+    LaunchedEffect(before, rows.lastOrNull()?.seq, history.needsBackfill, history.hasMore, requestedEvent, sentRevision) {
+        if (before != null) return@LaunchedEffect
         val sent = sentRevision != lastSend
         lastSend = sentRevision
         if (requestedEvent != null) return@LaunchedEffect
@@ -635,6 +627,7 @@ internal fun GroupMessageList(
         }
     }
     LaunchedEffect(list) {
+        if (before != null) return@LaunchedEffect
         var scrolling = false
         snapshotFlow { list.isScrollInProgress }.collect { moving ->
             if (scrolling && !moving && list.layoutInfo.totalItemsCount > 0) {
@@ -650,7 +643,13 @@ internal fun GroupMessageList(
             scrolling = moving
         }
     }
-    LazyColumn(modifier.fillMaxSize(), state = list, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(
+        modifier.fillMaxSize(),
+        state = list,
+        reverseLayout = true,
+        contentPadding = PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         items(rows.asReversed(), key = { it.seq }) { event ->
             val member = room.members.takeUnless { event.scheduled }?.find { it.id == event.memberId }
             val avatar = member?.takeIf { it.isLocal }?.let { avatars[it.profile] }
@@ -662,25 +661,28 @@ internal fun GroupMessageList(
                 } else {
                     Modifier
                 }
-            Box(Modifier.fillMaxWidth().then(highlight)) {
-                GroupEventRow(
-                    p,
-                    event,
-                    member,
-                    avatar,
-                    onMention,
-                    memberApproval,
-                    download,
-                    onWorkgroupProposal,
-                    decisionLabel = if (event.id in decisionIds) "已记决定" else "记为决定",
-                    onDecision = onDecision?.takeUnless { event.notice || event.scheduled }?.let { record -> { record(event.id) } },
-                    onKeep = onKeep,
-                    onShare = onShare,
-                    room = room,
-                    onFollowUp = onFollowUp?.takeIf { event.canFollowUp }?.let { choose -> { choose(event) } },
-                    topic = topics[event.threadId]?.takeIf { event.mine && event.seq > it.seq },
-                    onOpenTopic = onOpenTopic,
-                )
+            Column(Modifier.fillMaxWidth().then(highlight), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ShareableRow(pick, pick?.event(event.id)) {
+                    GroupEventRow(
+                        p,
+                        event,
+                        member,
+                        avatar,
+                        onMention,
+                        memberApproval,
+                        download,
+                        onWorkgroupProposal,
+                        decisionLabel = if (event.id in decisionIds) "已记决定" else "记为决定",
+                        onDecision = onDecision?.takeUnless { event.notice || event.scheduled }?.let { record -> { record(event.id) } },
+                        onKeep = onKeep,
+                        onShare = onShare,
+                        room = room,
+                        onFollowUp = onFollowUp?.takeIf { event.canFollowUp }?.let { choose -> { choose(event) } },
+                        topic = topics[event.threadId]?.takeIf { event.id != it.id && event.seq > it.seq },
+                        onOpenTopic = onOpenTopic,
+                    )
+                }
+                handoffs[event.seq]?.let { GroupActivityLine(it) }
             }
         }
     }
@@ -724,107 +726,12 @@ internal fun GroupResponders(
     HermesTonalBadge(text = title, tone = HermesBadgeTone.Primary, tabular = false)
 }
 
-@Composable
-internal fun GroupTaskReminderActions(
-    store: ResultInboxStore,
-    room: HostedGroupRoom,
-    history: HostedGroupHistory,
-) {
-    val inbox by store.state.collectAsState()
-    for (watch in history.reminderSources(room, inbox.subscriptions.values)) {
-        val member = room.members.firstOrNull { watch.task.startsWith(groupReplyKey(it.id, "")) }
-        key(watch.key) {
-            ResultReminderAction(
-                store,
-                watch,
-                subscribeLabel = member?.let { "${it.label} · 完成时提醒" } ?: "下一个成员结果提醒",
-                subscribedLabel = member?.let { "${it.label} · 已订阅提醒" } ?: "已订阅下一个成员结果提醒",
-            )
-        }
-    }
-}
-
 internal fun groupReplyKey(
     memberId: String,
     taskId: String,
 ) = "task:${memberId.length}:$memberId$taskId"
 
 internal fun HostedGroupEvent.workgroupReply(): WorkgroupReply? = if (memberReply && !mine && !notice) parseWorkgroupReply(text) else null
-
-@Composable
-private fun GroupPurposeBar(
-    context: HostedGroupRoomContext,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    canEdit: Boolean,
-    onEdit: (() -> Unit)?,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
-    val shape = RoundedCornerShape(14.dp)
-    val purposeText = context.purpose.trim()
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .clip(shape)
-                .background(scheme.surfaceContainerLow, shape),
-    ) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button, onClick = onToggle)
-                    .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_info),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = scheme.primary,
-            )
-            Text(
-                text = "目标：$purposeText",
-                modifier = Modifier.weight(1f),
-                color = scheme.onSurface,
-                style = typography.bodyMedium,
-                maxLines = if (expanded) Int.MAX_VALUE else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = if (expanded) "收起房间目标" else "展开房间目标",
-                modifier = Modifier.size(18.dp).hermesChevron(open = expanded),
-                tint = scheme.onSurfaceVariant,
-            )
-        }
-        if (expanded) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (context.notes.isNotBlank()) {
-                    HermesTonalBadge(text = "已设共享笔记", tone = HermesBadgeTone.Secondary, tabular = false)
-                }
-                Spacer(Modifier.weight(1f))
-                if (canEdit && onEdit != null) {
-                    TextButton(
-                        onClick = onEdit,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("编辑")
-                    }
-                }
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

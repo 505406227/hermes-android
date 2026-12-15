@@ -226,14 +226,26 @@ class Api internal constructor(
             password.fill('\u0000')
         }
 
+    internal suspend fun profileHistory(
+        owners: Set<String>,
+        includeExternal: Boolean,
+        preview: (String, List<DirectorySession>) -> Unit,
+    ): Map<String, DirectoryResponse>? {
+        val generation = nativeGateway.authenticationGeneration
+        return recentDirectory.profileHistory(owners, includeExternal, preview) {
+            if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
+        }
+    }
+
     internal suspend fun refreshHistoryDirectory(
         profile: String,
         read: ProfileDirectoryRead,
         previous: List<DirectorySession>,
         includeExternal: Boolean,
+        preview: (List<DirectorySession>) -> Unit = {},
     ): DirectoryResponse {
         val generation = nativeGateway.authenticationGeneration
-        return recentDirectory.refresh(profile, read, previous, includeExternal) {
+        return recentDirectory.refresh(profile, read, previous, includeExternal, preview) {
             if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
         }
     }
@@ -357,14 +369,36 @@ internal class RecentDirectoryClient(
         return row
     }
 
+    suspend fun profileHistory(
+        owners: Set<String>,
+        includeExternal: Boolean,
+        preview: (String, List<DirectorySession>) -> Unit,
+        checkAccount: () -> Unit = {},
+    ): Map<String, DirectoryResponse>? =
+        readProfileHistory(owners, includeExternal, preview) { offset ->
+            checkAccount()
+            val builder =
+                requireNotNull(endpoint.resolve("/api/profiles/sessions"))
+                    .newBuilder()
+                    .addQueryParameter("profile", "all")
+                    .addQueryParameter("min_messages", "1")
+                    .addQueryParameter("archived", DirectoryArchivedMode.INCLUDE.wire)
+                    .addQueryParameter("order", "recent")
+                    .addQueryParameter("limit", PROFILE_HISTORY_LIMIT.toString())
+                    .addQueryParameter("offset", offset.toString())
+            if (!includeExternal) builder.addQueryParameter("sources", directDirectorySources.joinToString(","))
+            client.dashboardObject(builder.build()).also { checkAccount() }
+        }
+
     suspend fun refresh(
         profile: String,
         read: ProfileDirectoryRead,
         previous: List<DirectorySession>,
         includeExternal: Boolean,
+        preview: (List<DirectorySession>) -> Unit = {},
         checkAccount: () -> Unit = {},
     ): DirectoryResponse {
-        suspend fun reconcile() = load(profile, DirectoryArchivedMode.INCLUDE, includeExternal, checkAccount)
+        suspend fun reconcile() = load(profile, DirectoryArchivedMode.INCLUDE, includeExternal, preview, checkAccount)
         if (read.full || read.changed.isEmpty() || read.deleted.isNotEmpty()) return reconcile()
         val rows = previous.filter { it.storedSessionId.sessionProfile() == profile }.associateBy { it.storedSessionId }.toMutableMap()
         for (id in read.changed) {
@@ -389,15 +423,17 @@ internal class RecentDirectoryClient(
         profile: String,
         archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
         includeExternalSources: Boolean = false,
+        preview: (List<DirectorySession>) -> Unit = {},
         checkAccount: () -> Unit = {},
     ): DirectoryResponse =
-        loadRecentDirectory(profile, archivedMode, includeExternalSources) { offset ->
+        loadRecentDirectory(profile, archivedMode, includeExternalSources, preview) { offset ->
             checkAccount()
             invalidSessionRoute(profile, currentProfile())?.let { throw ApiException(it) }
             val builder =
                 endpoint
                     .newBuilder()
                     .addQueryParameter("profile", profile)
+                    .addQueryParameter("min_messages", "1")
                     .addQueryParameter("limit", DIRECTORY_LIMIT.toString())
                     .addQueryParameter("offset", offset.toString())
                     .addQueryParameter("order", "recent")

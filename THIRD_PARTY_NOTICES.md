@@ -4,11 +4,11 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 ## 上游
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。本项目通过用户选择的网关 Webapp 接入，未打包 Hermes Agent 服务器、上游桌面应用、上游图标或登录凭据。接口对照参见 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 和[该版本的许可与凭据说明](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/LICENSE)。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。本项目通过用户选择的网关 Webapp 接入，未打包 Hermes Agent 服务器、上游桌面应用或登录凭据。接口对照参见 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 和[该版本的许可与凭据说明](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/LICENSE)。
 
 ## 图标与图像
 
-- 桌面和「关于」页使用本项目的[纸飞机图层](./app/src/main/res/drawable/ic_plane_fold.xml)、[单色图层](./app/src/main/res/drawable/ic_plane_mono.xml)与[背景](./app/src/main/res/drawable/ic_plane_sky.xml)。通用头像由[客户端](./app/src/main/java/app/hermes/android)绘制。用户图库图片不随工程分发。Android 8 的动图读取参考 [WebP 容器规范](https://developers.google.com/speed/webp/docs/riff_container)。
+- 启动图标和「关于」页使用 Nous Research 的 [Hermes Agent 桌面版图稿](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/desktop/assets/icon.icon/Assets/art-light.png)。原始 [PNG](./app/src/main/res/drawable-nodpi/hermes_foreground.png) 未改动，客户端通过 Android 资源适配图标尺寸。见[随包的版权和 MIT 许可](./app/src/main/assets/licenses/hermes-agent.txt)。通用头像由[客户端](./app/src/main/java/app/hermes/android)绘制。用户图库图片不随工程分发。Android 8 的动图读取参考 [WebP 容器规范](https://developers.google.com/speed/webp/docs/riff_container)。
 - [Google Material Design Icons](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE) 采用 Apache License 2.0。下列 24 dp 图标保留原轮廓，按 Android VectorDrawable 调整路径写法，省略透明占位路径，并按界面需要设置着色或方向。见[许可全文](./app/src/main/assets/licenses/apache-2.0.txt)。
 - [Tabler Icons 的 steering-wheel](https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9231c/icons/outline/steering-wheel.svg) 由 Paweł Kuna 等贡献者提供。客户端合并 SVG 线段并转换为 [Android 矢量图](./app/src/main/res/drawable/ic_steering_wheel.xml)。见[上游许可](https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9231c/LICENSE)及[随包的版权和 MIT 许可](./app/src/main/assets/licenses/tabler-icons.txt)。
 

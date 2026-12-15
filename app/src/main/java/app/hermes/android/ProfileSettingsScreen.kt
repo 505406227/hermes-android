@@ -251,7 +251,7 @@ internal fun ProfileSettingsScreen(
             resolveConsolidatedServerEntries(savedServers, serverAddress, connectionStatus, accountInfo)
         }
     var expandedServerKey by rememberSaveable(preferences, initialExpandedSection, serverToLogin) {
-        mutableStateOf(serverToLogin ?: serverEntries.singleOrNull { it.isCurrent }?.originKey)
+        mutableStateOf(serverToLogin)
     }
     var useServer by remember(preferences, serverToLogin) { mutableStateOf(serverToLogin) }
     var editingServer by remember { mutableStateOf<SettingsServerEntry?>(null) }
@@ -414,7 +414,7 @@ internal fun ProfileSettingsScreen(
                             val expanded = expandedServerKey == entry.originKey
                             SettingsServerExpandableCard(
                                 entry = entry,
-                                connectionStatusFallback = if (entry.isCurrent) connectionStatus else null,
+
                                 expanded = expanded,
                                 index = idx,
                                 totalCount = totalServerCards,
@@ -433,7 +433,7 @@ internal fun ProfileSettingsScreen(
                                     } else {
                                         { editingServer = entry }
                                     },
-                                onCheck = onCheckServer?.let { check -> { check(entry.originKey) } },
+
                                 onSignOutCurrent = { signingOut = entry },
                                 useAfterLogin = useServer == entry.originKey,
                                 onRequestRemove = { pendingRemoveServer = entry },
@@ -449,7 +449,6 @@ internal fun ProfileSettingsScreen(
                     ) {
                         HermesListRow(
                             title = if (onAddServer != null) "添加服务器" else "切换或添加服务器",
-                            subtitle = "仅支持 HTTPS 根地址，保留各服务器隔离记录",
                             icon = AppIconName.Add,
                             trailingContent = {
                                 AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
@@ -518,8 +517,7 @@ internal fun ProfileSettingsScreen(
                 if (serverEntries.any { it.isCurrent } && shouldShowBottomSignOutRow(serverEntries, expandedServerKey)) {
                     ProfileSettingsRow(
                         title = "退出此服务器",
-                        value = "清除此服务器在本设备上的登录凭据，保留你的草稿、阅读位置和队列。",
-                        iconRes = R.drawable.ic_logout,
+                            iconRes = R.drawable.ic_logout,
                         index = 0,
                         count = 1,
                         destructive = true,
@@ -614,89 +612,37 @@ internal fun ProfileSettingsScreen(
         }
         else -> {
             val scheme = MaterialTheme.colorScheme
-            val appearanceSummary = themePreferences?.summary() ?: LocalHermesAppearance.current.summary()
-            val capabilitiesSummary =
-                buildList {
-                    currentSnapshot
-                        ?.runtimeSummary
-                        ?.model
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let(::add)
-                    if (currentSnapshot?.skills != null) add("Skills")
-                    if (currentSnapshot?.mcpServers != null) add("MCP")
-                    if (currentSnapshot?.memorySummary != null) add("Memory")
-                }.joinToString(" · ").ifEmpty { "技能目录、MCP 摘要与记忆元数据" }
-
             ProfileSettingsLayout("设置", onBack, bottom = bottom) {
                 val current = serverEntries.firstOrNull { it.isCurrent }
-                val address = current?.address ?: serverAddress
-                val identity = current?.accountLabel?.takeUnless { it.isBlank() }
                 ProfileSettingsRow(
-                    title = ConsolidatedSettingsSection.SERVER_ACCOUNT.title,
-                    value = listOfNotNull(current?.nickname, address, identity).distinct().joinToString(" · "),
-                    onClick = {
-                        if (serverEntries.size == 1) expandedServerKey = current?.originKey
-                        page = "servers"
-                    },
+                    title = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
+                    iconRes = R.drawable.ic_server,
+                    trailing = { ServerConnection(current?.health) },
+                    onClick = { page = "servers" },
                 )
                 if (usageMode == UsageMode.Minimal) {
                     ProfileSettingsRow("使用模式", usageMode.label) { page = "mode" }
                     return@ProfileSettingsLayout
                 }
 
-                // =========================================================================
-                // 2. Bot 管理、资料和能力
-                // =========================================================================
-                SettingsSectionHeader(ConsolidatedSettingsSection.BOT_AND_CAPABILITIES.title)
+                SettingsSectionHeader("Bot")
                 SettingsSegmentedGroup {
-                    HermesListRow(
-                        title = "Bot 管理",
-                        modifier = Modifier.hermesSegmentedCard(0, 1),
-                        subtitle = "全部 Bot、全局审批设置与创建",
-                        icon = AppIconName.Settings,
-                        trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant) },
-                        onClick = { page = "bots" },
-                    )
-                }
-                SettingsSegmentedGroup {
-                    val botSectionCount = if (showCapabilities) 2 else 1
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .hermesSegmentedCard(index = 0, count = botSectionCount)
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        HermesListRow(
-                            title = "Bot 资料",
-                            subtitle = "$activeProfileLabel · 名字、简介、人设、模型、默认审批与头像",
-                            leadingContent = {
-                                BotAvatar(
-                                    botKey = activeProfile?.takeIf { store.avatarGrant(it) != null },
-                                    size = 28.dp,
-                                    bitmap = activeProfile?.let(store.avatars::get),
-                                )
-                            },
-                            trailingContent = {
-                                AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
-                            },
-                            onClick = {
-                                fromManagement = false
-                                page = "bot"
-                            },
-                        )
+                    val count = if (showCapabilities) 3 else 2
+                    ProfileSettingsRow("Bot 管理", iconRes = R.drawable.ic_robot, index = 0, count = count) { page = "bots" }
+                    ProfileSettingsRow("Bot 资料", index = 1, count = count, value = activeProfileLabel) {
+                        fromManagement = false
+                        page = "bot"
                     }
                     if (showCapabilities) {
                         Column(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .hermesSegmentedCard(index = 1, count = botSectionCount)
+                                    .hermesSegmentedCard(index = 2, count = count)
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                         ) {
                             HermesListRow(
-                                title = "运行摘要与能力",
-                                subtitle = capabilitiesSummary,
+                                title = "Bot 能力",
                                 icon = AppIconName.Tool,
                                 trailingContent = {
                                     AppIcon(
@@ -724,6 +670,7 @@ internal fun ProfileSettingsScreen(
                                         snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
                                         targetProfile = activeProfile,
                                         defaultProfile = primary,
+                                        showRuntimeSummary = false,
                                         onRefresh =
                                             if (activeProfile != null && onRefreshCapabilities != null) {
                                                 { onRefreshCapabilities(activeProfile, true) }
@@ -737,145 +684,47 @@ internal fun ProfileSettingsScreen(
                     }
                 }
 
-                // =========================================================================
-                // 4. 外观与主题
-                // =========================================================================
-                SettingsSectionHeader(ConsolidatedSettingsSection.APPEARANCE.title)
-                if (onUsageMode != null) {
-                    ProfileSettingsRow("使用模式", usageMode.label) { page = "mode" }
-                }
+                SettingsSectionHeader("偏好")
                 SettingsSegmentedGroup {
-                    ProfileSettingsRow(
-                        title = "外观与主题",
-                        value = appearanceSummary,
-                        iconRes = R.drawable.ic_palette,
-                        index = 0,
-                        count = 1,
-                    ) { page = "appearance" }
-                }
-
-                SettingsSectionHeader(ConsolidatedSettingsSection.VOICE_AND_LISTENING.title)
-                SettingsSegmentedGroup {
-                    val voiceRows = if (onOpenListeningQueue != null) 2 else 1
-                    ProfileSettingsRow("语音偏好", index = 0, count = voiceRows) { page = "voice" }
-                    if (onOpenListeningQueue != null) {
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .hermesSegmentedCard(index = 1, count = voiceRows)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                        ) {
-                            HermesListRow(
-                                title = "收听队列",
-                                subtitle = if (listeningQueueCount > 0) "队列中有 $listeningQueueCount 条待朗读" else "管理朗读播放顺序与暂停",
-                                icon = AppIconName.Mic,
-                                trailingContent = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (listeningQueueCount > 0) {
-                                            HermesCountBadge(count = listeningQueueCount)
-                                        }
-                                        AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
-                                    }
-                                },
-                                onClick = onOpenListeningQueue,
-                            )
-                        }
+                    val first = if (onUsageMode == null) 0 else 1
+                    val count = 4 + first
+                    if (onUsageMode != null) {
+                        ProfileSettingsRow("使用模式", index = 0, count = count, trailing = {
+                            Text(usageMode.label, color = scheme.onSurfaceVariant)
+                        }) { page = "mode" }
                     }
+                    ProfileSettingsRow("外观与主题", index = first, count = count) { page = "appearance" }
+                    ProfileSettingsRow("语音偏好", index = first + 1, count = count) { page = "voice" }
+                    ProfileSettingsRow("系统提示词", index = first + 2, count = count) { page = "phone" }
+                    ProfileSettingsRow("自动化", index = first + 3, count = count) { page = "assist" }
                 }
 
-                // =========================================================================
-                // 6. 手机体验（系统提示词 + 自动化）
-                // =========================================================================
-                SettingsSectionHeader(ConsolidatedSettingsSection.PHONE_EXPERIENCE.title)
-                SettingsSegmentedGroup {
-                    ProfileSettingsRow(
-                        title = "系统提示词",
-                        value = "$activeProfileLabel · 区块、条件与发送预览",
-                        iconRes = R.drawable.ic_edit,
-                        index = 0,
-                        count = 2,
-                    ) { page = "phone" }
-                    ProfileSettingsRow(
-                        title = "自动化",
-                        value = "共享日历忙闲、读取其他 App 页面、填入回复",
-                        iconRes = R.drawable.ic_phone_assist_page,
-                        index = 1,
-                        count = 2,
-                    ) { page = "assist" }
-                }
+                SettingsSectionHeader("回复时发送新消息")
+                val options = RunningInput.entries
+                HermesSegmentedControl(
+                    options = options.map { it.label },
+                    selectedIndex = options.indexOf(preferences.runningInput()),
+                    onSelect = { preferences.setRunningInput(options[it]) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-                // =========================================================================
-                // 由服务端维护归档状态。
-                // =========================================================================
-                SettingsSectionHeader(ConsolidatedSettingsSection.SESSION_MAINTENANCE.title)
-                SettingsSegmentedGroup {
-                    val options = RunningInput.entries
-                    options.forEachIndexed { index, value ->
-                        val current = preferences.runningInput() == value
-                        HermesListRow(
-                            title = value.label,
-                            subtitle =
-                                if (value == RunningInput.Queue) {
-                                    "当前回复完成后按顺序发送"
-                                } else {
-                                    "运行中发送新文字时插话，附件或不支持时排队"
-                                },
-                            selected = current,
-                            modifier = Modifier.hermesSegmentedCard(index, options.size),
-                            trailingContent = {
-                                if (current) AppIcon(AppIconName.Check, size = 18.dp, tint = scheme.primary)
-                            },
-                            onClick = { preferences.setRunningInput(value) },
-                        )
-                    }
-                }
+                SettingsSectionHeader("会话")
                 if (!emptyCleanupDoneText.isNullOrBlank()) {
                     SettingsNoticeCard(text = emptyCleanupDoneText.orEmpty(), tone = HermesBadgeTone.Success)
                 }
+                val sessionRows =
+                    listOfNotNull(
+                        onOpenArchive?.let { "已归档" to it },
+                        onOpenAnalytics?.let { "用量统计" to it },
+                        onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { "收听队列" to it },
+                        onStartMultiSelectDelete?.let { "多选批量删除" to it },
+                        onCountEmptySessions?.let { "清理空会话" to { showEmptyCleanupDialog = true } },
+                    )
                 SettingsSegmentedGroup {
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .hermesSegmentedCard(index = 0, count = 2)
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        HermesListRow(
-                            title = "多选批量删除",
-                            subtitle = "返回侧边栏勾选多条会话并批量删除（默认跳过置顶）",
-                            icon = AppIconName.Trash,
-                            enabled = onStartMultiSelectDelete != null,
-                            trailingContent = {
-                                AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
-                            },
-                            onClick = { onStartMultiSelectDelete?.invoke() },
-                        )
-                    }
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .hermesSegmentedCard(index = 1, count = 2)
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        HermesListRow(
-                            title = "清理空会话",
-                            subtitle = "先统计无消息空会话数量，再确认清理",
-                            icon = AppIconName.Archive,
-                            enabled = onCountEmptySessions != null,
-                            trailingContent = {
-                                AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
-                            },
-                            onClick = { showEmptyCleanupDialog = true },
-                        )
+                    sessionRows.forEachIndexed { index, (label, select) ->
+                        ProfileSettingsRow(label, index = index, count = sessionRows.size, onClick = select)
                     }
                 }
-                if (onOpenArchive != null) ProfileSettingsRow("已归档", onClick = onOpenArchive)
-                if (onOpenAnalytics != null) ProfileSettingsRow("用量统计", onClick = onOpenAnalytics)
                 SettingsSectionHeader("应用")
                 SettingsSegmentedGroup {
                     if (storage != null) ProfileSettingsRow("数据与存储", index = 0, count = 2) { page = "storage" }
@@ -899,10 +748,37 @@ internal fun ProfileSettingsScreen(
     }
 }
 
+internal fun SettingsServerEntry.shortName(): String =
+    nickname ?: address.removePrefix("https://").trimEnd('/').ifBlank { name }
+
+internal fun serverConnectionText(health: ServerHealthSnapshot?): String =
+    when (health?.state) {
+        ServerHealthState.HEALTHY -> "在线"
+        ServerHealthState.GATEWAY_STOPPED -> "服务暂停"
+        ServerHealthState.UNREACHABLE -> "离线"
+        ServerHealthState.UNKNOWN -> "状态未知"
+        ServerHealthState.CHECKING, null -> "连接中"
+    }
+
+@Composable
+private fun ServerConnection(health: ServerHealthSnapshot?) {
+    val colors = LocalHermesSemanticColors.current
+    val tint =
+        when (health?.state) {
+            ServerHealthState.HEALTHY -> colors.success
+            ServerHealthState.UNREACHABLE -> colors.danger
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
+        Text(serverConnectionText(health), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable
 private fun SettingsServerExpandableCard(
     entry: SettingsServerEntry,
-    connectionStatusFallback: String?,
+
     expanded: Boolean,
     index: Int,
     totalCount: Int,
@@ -914,7 +790,7 @@ private fun SettingsServerExpandableCard(
     onPasswordLogin: (suspend (String, String, String, CharArray) -> Result<Unit>)?,
     onSignOutCurrent: () -> Unit,
     onRename: (() -> Unit)?,
-    onCheck: (() -> Unit)?,
+
     useAfterLogin: Boolean,
     onRequestRemove: () -> Unit,
 ) {
@@ -943,12 +819,8 @@ private fun SettingsServerExpandableCard(
             ServerHealthState.HEALTHY -> semantic.success
             ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED -> semantic.warning
             ServerHealthState.UNREACHABLE -> semantic.danger
-            null -> if (entry.isCurrent) semantic.success else scheme.onSurfaceVariant
+            null -> scheme.onSurfaceVariant
         }
-    val statusSummary =
-        connectionStatusFallback?.takeIf(String::isNotBlank)
-            ?: formatSidebarServerHealthSubtitle(entry.health)
-
     Column(
         modifier =
             Modifier
@@ -957,18 +829,13 @@ private fun SettingsServerExpandableCard(
                 .padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
         HermesListRow(
-            title = entry.nickname ?: entry.address.ifBlank { entry.name },
+            title = entry.shortName(),
             modifier = Modifier.serverOptions(entry, onToggleExpand),
             subtitle =
-                if (expanded) {
-                    entry.address.takeIf { entry.nickname != null }
-                } else {
-                    listOfNotNull(
-                        entry.address.takeIf { entry.nickname != null },
-                        if (!entry.isCurrent && !entry.signedIn) "需登录" else statusSummary,
-                        entry.accountLabel?.takeIf(String::isNotBlank),
-                        entry.accountSubLabel?.takeIf(String::isNotBlank),
-                    ).joinToString(" · ")
+                when {
+                    !entry.signedIn -> "需登录"
+                    expanded && entry.nickname != null -> entry.address
+                    else -> serverConnectionText(entry.health)
                 },
             selected = entry.isCurrent && !expanded,
             leadingContent = {
@@ -1012,55 +879,6 @@ private fun SettingsServerExpandableCard(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val versionOrStatus =
-                        entry.health
-                            ?.version
-                            ?.takeIf(String::isNotBlank)
-                            ?.let { "版本 $it" }
-                            ?: "状态 $statusSummary"
-                    Text(
-                        text = versionOrStatus,
-                        style = MaterialTheme.typography.bodySmall.tabular(),
-                        color = scheme.onSurfaceVariant,
-                    )
-                    entry.health?.latencyMs?.let { ms ->
-                        Text(
-                            text = "延迟 ${ms}ms",
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (entry.signedIn && !entry.accountLabel.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = entry.accountLabel,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurface,
-                            )
-                            if (!entry.accountSubLabel.isNullOrBlank()) {
-                                Text(
-                                    text = entry.accountSubLabel,
-                                    fontSize = 11.sp,
-                                    color = scheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        HermesTonalBadge(text = "已登录", tone = HermesBadgeTone.Success, tabular = false)
-                    }
-                }
-
                 if (!entry.isCurrent && entry.signedIn) {
                     HermesButton(
                         text = "切换服务器",
@@ -1195,15 +1013,8 @@ private fun SettingsServerExpandableCard(
                     }
                 }
 
-                if (onRename != null || onCheck != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (onRename != null) {
-                            HermesButton(text = "本机备注", onClick = onRename, style = HermesButtonStyle.Text)
-                        }
-                        if (onCheck != null) {
-                            HermesButton(text = "检测连接", onClick = onCheck, style = HermesButtonStyle.Text)
-                        }
-                    }
+                if (onRename != null) {
+                    HermesButton(text = "本机备注", onClick = onRename, style = HermesButtonStyle.Text)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

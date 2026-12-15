@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,7 +27,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,6 +63,8 @@ internal fun GroupReplyBubble(
     decisionLabel: String? = null,
     onDecision: (() -> Unit)? = null,
     onFollowUp: (() -> Unit)? = null,
+    topic: HostedGroupEvent? = null,
+    onOpenTopic: ((String) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tint = groupTint(member, author)
@@ -75,21 +75,19 @@ internal fun GroupReplyBubble(
             null
         }
     val bubbleColor = lerp(p.surface, tint, 0.09f)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        GroupMemberAvatar(member, avatar, author, openMember)
-        Column(Modifier.weight(1f)) {
-            GroupMessageHeader(p, author, member, seq, onMention, decisionLabel, onDecision, onFollowUp)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .testTag("group-member-bubble")
-                    .clip(replyShape)
-                    .background(bubbleColor, replyShape)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                content = content,
-            )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("group-member-bubble")
+            .clip(replyShape)
+            .background(bubbleColor)
+            .padding(start = 14.dp, end = 14.dp, top = 5.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        GroupMessageHeader(p, author, member, seq, onMention, decisionLabel, onDecision, onFollowUp, topic, onOpenTopic) {
+            GroupMemberAvatar(member, avatar, author, openMember)
         }
+        content()
     }
 }
 
@@ -148,6 +146,7 @@ internal fun GroupMessageHeader(
     onFollowUp: (() -> Unit)? = null,
     topic: HostedGroupEvent? = null,
     onOpenTopic: ((String) -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val typography = MaterialTheme.typography
     Row(
@@ -155,6 +154,7 @@ internal fun GroupMessageHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        leading?.invoke()
         val tap =
             if (member == null) {
                 Modifier
@@ -172,6 +172,7 @@ internal fun GroupMessageHeader(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     author,
+                    modifier = Modifier.weight(1f, fill = false),
                     color = p.ink,
                     style = typography.titleSmallEmphasized,
                     maxLines = 2,
@@ -225,7 +226,6 @@ internal fun GroupMessageHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
             ) {
-                Icon(painterResource(R.drawable.ic_group_follow), null, Modifier.size(16.dp), tint = p.ink2)
                 Text("#$seq", color = p.ink2, style = typography.labelSmall.tabular())
             }
         }

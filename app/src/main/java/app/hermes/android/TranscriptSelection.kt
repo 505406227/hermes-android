@@ -29,9 +29,6 @@ import androidx.compose.ui.unit.dp
 
 internal fun quotedPassage(text: String): String = text.lineSequence().joinToString("\n") { "> $it" } + "\n\n"
 
-internal val LocalGroupSchedulePrompt = staticCompositionLocalOf<((String) -> Unit)?> { null }
-internal val LocalSaveTaskTemplate = staticCompositionLocalOf<((String) -> Unit)?> { null }
-
 /** The selection belongs to this container. No clipboard read or temporary clipboard write is needed. */
 @Composable
 internal fun TranscriptSelection(
@@ -57,92 +54,6 @@ internal fun TranscriptSelection(
             },
         content = content,
     )
-}
-
-@Composable
-internal fun UserPromptMenu(
-    text: String,
-    onSchedule: (String) -> Unit,
-) = UserPromptMenu(text, onSchedule, LocalSaveTaskTemplate.current)
-
-@Composable
-internal fun UserPromptMenu(
-    text: String,
-    onSchedule: (String) -> Unit,
-    saveTemplate: ((String) -> Unit)?,
-    onKeep: (() -> Unit)? = null,
-    onShare: (() -> Unit)? = null,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(
-            onClick = { open = true },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_more_horiz),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = scheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(4.dp))
-            Text("更多", color = scheme.onSurfaceVariant, style = typography.labelMedium)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = scheme.surfaceContainerHigh) {
-            DropdownMenuItem(
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_schedule),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = scheme.onSurfaceVariant,
-                    )
-                },
-                text = { Text("设为定时任务", color = scheme.onSurface, style = typography.bodyMedium) },
-                onClick = {
-                    open = false
-                    onSchedule(text)
-                },
-            )
-            if (onShare != null) {
-                DropdownMenuItem(
-                    text = { Text("分享这轮") },
-                    onClick = {
-                        open = false
-                        onShare()
-                    },
-                )
-            }
-            if (onKeep != null) {
-                DropdownMenuItem(
-                    text = { Text("保留到产出物", color = scheme.onSurface, style = typography.bodyMedium) },
-                    onClick = {
-                        open = false
-                        onKeep()
-                    },
-                )
-            }
-            if (saveTemplate != null) {
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_template),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = scheme.onSurfaceVariant,
-                        )
-                    },
-                    text = { Text("保存为任务模板", color = scheme.onSurface, style = typography.bodyMedium) },
-                    onClick = {
-                        open = false
-                        saveTemplate(text)
-                    },
-                )
-            }
-        }
-    }
 }
 
 @Composable

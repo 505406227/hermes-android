@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.dp
  * - Connected M3E toggle button group for the 3 [TranscriptDisplayMode] options
  * - 2-column iconized tonal action grid for [ConversationActionSection.Tools]
  * - Segmented grouped list items for Collaboration, Voice/Schedule, and Group Management
- * - Optional read-only [RuntimeSummary] metadata strip
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -56,7 +55,6 @@ internal fun SessionToolsSheet(
     settings: TranscriptDisplaySettings,
     actions: List<ConversationAction>,
     onDismiss: () -> Unit,
-    runtimeSummary: RuntimeSummary? = null,
     parameterState: SessionParameterState? = null,
     onOpenModelParameters: (() -> Unit)? = null,
     contextSummary: SessionContextSummary? = null,
@@ -92,19 +90,9 @@ internal fun SessionToolsSheet(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "当前显示：${settings.choice.mode.label}",
-                    style = typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
 
-            DisplayModeSection(
-                settings = settings,
-                onDismiss = onDismiss,
-            )
+            DisplayModeSection(settings)
 
             if (parameterState != null && parameterState.visible && onOpenModelParameters != null) {
                 val modelLabel = shortModelDisplayName(parameterState.model)
@@ -204,8 +192,7 @@ internal fun SessionToolsSheet(
             val listSections =
                 listOf(
                     ConversationActionSection.Collaboration,
-                    ConversationActionSection.VoiceAndSchedule,
-                    ConversationActionSection.GroupManage,
+                        ConversationActionSection.GroupManage,
                 )
             for (section in listSections) {
                 val sectionActions = actions.filter { it.section == section }
@@ -218,66 +205,22 @@ internal fun SessionToolsSheet(
                 }
             }
 
-            if (runtimeSummary != null && runtimeSummary.hasContent) {
-                RuntimeSummaryCard(runtimeSummary)
-            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DisplayModeSection(
-    settings: TranscriptDisplaySettings,
-    onDismiss: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
+private fun DisplayModeSection(settings: TranscriptDisplaySettings) {
     val modes = TranscriptDisplayMode.entries
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SheetSectionLabel("过程显示方式")
-        Row(
+        SheetSectionLabel("消息展示")
+        HermesSegmentedControl(
+            options = modes.map { it.label },
+            selectedIndex = modes.indexOf(settings.choice.mode),
+            onSelect = { settings.select(modes[it]) },
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-        ) {
-            modes.forEachIndexed { index, mode ->
-                val checked = mode == settings.choice.mode
-                val shapes =
-                    when (index) {
-                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    }
-                FilledTonalToggleButton(
-                    checked = checked,
-                    onCheckedChange = {
-                        onDismiss()
-                        settings.select(mode)
-                    },
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .semantics { selected = checked },
-                    shapes = shapes,
-                    colors =
-                        ToggleButtonDefaults.colors(
-                            containerColor = scheme.surfaceContainerHigh,
-                            contentColor = scheme.onSurface,
-                            checkedContainerColor = scheme.primaryContainer,
-                            checkedContentColor = scheme.onPrimaryContainer,
-                        ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = mode.label,
-                        style = if (checked) typography.labelLargeEmphasized else typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+            large = true,
+        )
     }
 }
 
@@ -462,45 +405,6 @@ private fun SegmentedActionSection(
 }
 
 @Composable
-private fun RuntimeSummaryCard(summary: RuntimeSummary) {
-    val scheme = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
-    val parts =
-        buildList {
-            summary.profileName?.let { add("网关 Profile：$it") }
-            summary.model?.takeIf(String::isNotBlank)?.let { add("模型：$it") }
-            summary.provider?.takeIf(String::isNotBlank)?.let { add("来源：$it") }
-            summary.instanceId?.takeIf(String::isNotBlank)?.let { add("网关实例：$it") }
-        }
-    val detail = parts.joinToString(" · ").ifBlank { summary.capabilities.joinToString(" · ") }
-    if (detail.isBlank()) return
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(MaterialTheme.shapes.small)
-                .background(scheme.surfaceContainerLow, MaterialTheme.shapes.small)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_info),
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = scheme.onSurfaceVariant,
-        )
-        Text(
-            text = detail,
-            style = typography.bodySmall.tabular(),
-            color = scheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 private fun SheetSectionLabel(text: String) {
     Text(
         text = text,
@@ -511,111 +415,3 @@ private fun SheetSectionLabel(text: String) {
         overflow = TextOverflow.Ellipsis,
     )
 }
-
-/**
- * Fallback synthesis so legacy callers that pass [onTranscriptTool], [actions], [onInviteGroup],
- * [onViewGroup], [onPrepareMeeting], and [onOpenBranches] automatically get categorized,
- * iconized M3E actions without requiring Phase 3 wiring first.
- */
-internal fun synthesizeConversationActions(
-    onTranscriptTool: ((TranscriptTool) -> Unit)?,
-    actions: List<Pair<String, () -> Unit>>,
-    onInviteGroup: (() -> Unit)?,
-    onViewGroup: (() -> Unit)?,
-    onPrepareMeeting: (() -> Unit)?,
-    meetingLabel: String,
-    onOpenBranches: (() -> Unit)?,
-): List<ConversationAction> =
-    buildList {
-        if (onTranscriptTool != null) {
-            for (tool in TranscriptTool.entries) {
-                val (id, subtitle) =
-                    when (tool) {
-                        TranscriptTool.Search -> ConversationActionId.Search to "定位关键词与上下文"
-                        TranscriptTool.Share -> ConversationActionId.Share to "打包问答分享或保存"
-                    }
-                add(
-                    ConversationAction(
-                        id = id,
-                        label = tool.label,
-                        subtitle = subtitle,
-                        onClick = { onTranscriptTool(tool) },
-                    ),
-                )
-            }
-        }
-        for ((label, action) in actions) {
-            val mapped =
-                when (label) {
-                    ConversationTool.Templates.label ->
-                        ConversationAction(
-                            id = ConversationActionId.Templates,
-                            label = label,
-                            subtitle = "套用常用模板生成草稿",
-                            onClick = action,
-                        )
-                    ConversationTool.Review.label ->
-                        ConversationAction(
-                            id = ConversationActionId.Review,
-                            label = label,
-                            subtitle = "两位 Bot 独立审阅同一材料",
-                            onClick = action,
-                        )
-                    ConversationTool.Calendar.label ->
-                        ConversationAction(
-                            id = ConversationActionId.Calendar,
-                            label = label,
-                            subtitle = "从本机日历查找可用时段",
-                            onClick = action,
-                        )
-                    ConversationTool.Listen.label ->
-                        ConversationAction(
-                            id = ConversationActionId.Listen,
-                            label = label,
-                            subtitle = "查看并播放朗读队列",
-                            onClick = action,
-                        )
-                    else ->
-                        ConversationAction(
-                            id = ConversationActionId.Templates,
-                            label = label,
-                            iconRes = R.drawable.ic_info,
-                            section = ConversationActionSection.Tools,
-                            onClick = action,
-                        )
-                }
-            add(mapped)
-        }
-        if (onOpenBranches != null) {
-            add(
-                ConversationAction(
-                    id = ConversationActionId.Branches,
-                    label = "分支对照",
-                    subtitle = "对比分支回复并带回原对话",
-                    onClick = onOpenBranches,
-                ),
-            )
-        }
-        val groupAction = onViewGroup ?: onInviteGroup
-        if (groupAction != null) {
-            val viewing = onViewGroup != null
-            add(
-                ConversationAction(
-                    id = if (viewing) ConversationActionId.ViewGroup else ConversationActionId.InviteGroup,
-                    label = if (viewing) "查看群成员" else "邀请 Bot 加入群聊",
-                    subtitle = if (viewing) "成员名单、角色与群内审批" else "拉入多位 Bot 一起讨论",
-                    onClick = groupAction,
-                ),
-            )
-        }
-        if (onPrepareMeeting != null) {
-            add(
-                ConversationAction(
-                    id = ConversationActionId.PrepareMeeting,
-                    label = meetingLabel,
-                    subtitle = "安排工作群阶段与分工",
-                    onClick = onPrepareMeeting,
-                ),
-            )
-        }
-    }

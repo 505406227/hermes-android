@@ -709,7 +709,7 @@ internal fun sessionSidebarItems(
                 includeCached &&
                     !session.previewUnavailable &&
                     !session.stale &&
-                    (!state.directory.hasResult || session.hasComposerDraft || session.live != null) &&
+                    (!state.directory.hasResult || session.botProfile in state.directory.failedProfiles || session.hasComposerDraft || session.live != null) &&
                     (session.sessionId != null || session.hasComposerDraft)
             if (session.hostedRoomKey != null ||
                 session.key in matched ||
@@ -1736,8 +1736,8 @@ internal fun SidebarServerQuickSwitcherPanel(
                     )
                     Text(
                         text =
-                            if (server.address.isNotBlank() && server.name != server.address.removePrefix("https://")) {
-                                server.address
+                            if (server.address.isNotBlank() && servers.count { it.name == server.name } > 1) {
+                                "${server.address} · ${formatSidebarServerHealthSubtitle(server.health)}"
                             } else {
                                 formatSidebarServerHealthSubtitle(server.health)
                             },
@@ -2092,8 +2092,9 @@ private fun SessionHistoryList(
                 )
             }
             val feedback =
-                directory.error ?: when {
+                when {
                     items.isNotEmpty() || rows.isNotEmpty() -> null
+                    directory.error != null -> directory.error
                     emptyMessage != null -> emptyMessage
                     directory.hasResult -> "还没有对话，点右上角开始聊吧"
                     directory.loading -> "正在加载会话…"

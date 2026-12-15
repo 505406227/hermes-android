@@ -431,7 +431,6 @@ internal fun HostedGroupManageDialog(
                             index = v1Index++,
                             count = v1ActionCount,
                         ) {
-                            onDismiss()
                             onManageMembers()
                         }
                     }

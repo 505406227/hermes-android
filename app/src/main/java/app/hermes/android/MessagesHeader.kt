@@ -83,6 +83,10 @@ internal fun MessagesHeader(
     onCreateGroup: () -> Unit,
     onTemplates: () -> Unit,
     sites: ServerSwitcher,
+    catalog: InboxProjects,
+    filter: ProjectListing?,
+    selectProject: (String?) -> Unit,
+    manageProjects: () -> Unit,
 ) {
     var expanded by remember(groupTab) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -179,7 +183,38 @@ internal fun MessagesHeader(
             }
         }
     }
-    HomePageTabs("私聊", "群聊", groupTab, privateProjects = true, onSwitch = onSelectTab)
+    var menu by remember(groupTab, catalog) { mutableStateOf(false) }
+    HomePageTabs(
+        filter?.project?.name ?: "私聊",
+        "群聊",
+        groupTab,
+        firstMenu = {
+            InboxProjectMenu(
+                width,
+                height,
+                catalog,
+                filter?.project?.key,
+                dismiss = { menu = false },
+                select = {
+                    menu = false
+                    selectProject(it)
+                },
+                manage = {
+                    menu = false
+                    manageProjects()
+                },
+            )
+        },
+        menuExpanded = menu,
+        onSwitch = { group ->
+            if (!group && !groupTab) {
+                menu = !menu
+                if (menu && !catalog.loading) catalog.refresh()
+            } else {
+                onSelectTab(group)
+            }
+        },
+    )
 }
 
 @Composable

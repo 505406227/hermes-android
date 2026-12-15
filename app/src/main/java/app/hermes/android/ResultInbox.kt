@@ -196,6 +196,7 @@ internal class ResultInboxStore private constructor(
                     .values
                     .filterIsInstance<String>()
                     .mapNotNull { runCatching { TaskResult.decode(it) }.getOrNull() }
+                    .filterNot { it.source.kind == ResultKind.Group && it.label == "成员任务已完成" && it.body == LEGACY_PASS_NOTICE }
                     .sortedByDescending { it.occurred },
                 prefs.all
                     .filterKeys { it.startsWith("watch:") }

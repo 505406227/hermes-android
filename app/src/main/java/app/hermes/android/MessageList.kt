@@ -3,9 +3,13 @@ package app.hermes.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,11 +34,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -44,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -75,15 +80,20 @@ internal fun MessageList(
     actions: HomeConversationActions,
     minimal: Boolean,
     emptyText: String,
-    onRetry: (() -> Unit)? = null,
     state: LazyListState = rememberLazyListState(),
+    active: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    var swipedKey by remember { mutableStateOf<String?>(null) }
+    val swiped = remember { mutableStateMapOf<String, Unit>() }
+    LaunchedEffect(rows.map { it.key }) {
+        val keys = rows.mapTo(hashSetOf()) { it.key }
+        swiped.keys.toList().filterNot(keys::contains).forEach(swiped::remove)
+    }
     var edit by remember { mutableStateOf<Pair<Pair<String, String>, ChatEdit>?>(null) }
     val currentRows by rememberUpdatedState(rows)
     val visible by rememberUpdatedState(actions.onVisible)
-    LaunchedEffect(state) {
+    LaunchedEffect(state, active) {
+        if (!active) return@LaunchedEffect
         snapshotFlow {
             state.layoutInfo.visibleItemsInfo.mapNotNull {
                 currentRows
@@ -95,13 +105,15 @@ internal fun MessageList(
         }.collect { visible(it) }
     }
     if (rows.isEmpty()) {
-        Column(
-            Modifier.fillMaxSize().padding(28.dp),
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("messages-list"),
+            state = state,
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.Center,
         ) {
-            Text(emptyText, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-            if (onRetry != null) TextButton(onClick = onRetry) { Text("重试") }
+            item {
+                Text(emptyText, Modifier.padding(28.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            }
         }
         return
     }
@@ -140,6 +152,12 @@ internal fun MessageList(
                     } else {
                         null
                     }
+                val delete: (() -> Unit)? =
+                    if (editable && physical != null && policy.canDelete) {
+                        { edit = physical to ChatEdit.Delete }
+                    } else {
+                        null
+                    }
                 val marked = markers.marked(row.key)
                 SwipeConversation(
                     row = row,
@@ -148,16 +166,15 @@ internal fun MessageList(
                     showProfile = row.title in ambiguous,
                     showMenu = !minimal,
                     marked = marked,
-                    expanded = swipedKey == row.key,
-                    reveal = { swipedKey = if (it) row.key else null },
+                    expanded = row.key in swiped,
+                    reveal = { show ->
+                        if (show) swiped[row.key] = Unit else swiped.remove(row.key)
+                    },
+                    delete = delete,
                     pin = pin,
                     archive = archive,
                     open = {
-                        if (swipedKey != null) {
-                            swipedKey = null
-                        } else {
-                            actions.open(row)
-                        }
+                        if (swiped.remove(row.key) == null) actions.open(row)
                     },
                 ) { dismiss ->
                     fun choose(action: () -> Unit) {
@@ -217,11 +234,11 @@ internal fun MessageList(
                         action("创建分支") { actions.chooseBranch(row) }
                     }
                     if (archive != null) action(if (row.archived) "恢复" else "归档", archive)
-                    if (editable && physical != null && policy.canDelete) {
+                    if (delete != null) {
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("删除会话", color = colors.error) },
-                            onClick = { choose { edit = physical to ChatEdit.Delete } },
+                            onClick = { choose(delete) },
                         )
                     }
                 }
@@ -235,6 +252,10 @@ internal fun MessageList(
     }
 }
 
+/** Pull away from the other tab to reveal actions. The opposite direction belongs to the pager. */
+internal fun opensRowActions(isGroup: Boolean, delta: Float, expanded: Boolean): Boolean =
+    expanded || if (isGroup) delta < 0f else delta > 0f
+
 @Composable
 private fun SwipeConversation(
     row: MessageFeedRow,
@@ -245,6 +266,7 @@ private fun SwipeConversation(
     marked: Boolean,
     expanded: Boolean,
     reveal: (Boolean) -> Unit,
+    delete: (() -> Unit)?,
     pin: (() -> Unit)?,
     archive: (() -> Unit)?,
     open: () -> Unit,
@@ -253,32 +275,41 @@ private fun SwipeConversation(
     val colors = MaterialTheme.colorScheme
     val pinLabel = if (row.pinned) "取消置顶" else "置顶"
     val archiveLabel = if (row.archived) "恢复" else "归档"
-    val width = if (row.pinned) 102.dp else 78.dp
-    val buttons = listOfNotNull(pin?.let { pinLabel to it }, archive?.let { archiveLabel to it })
-    val limit = with(LocalDensity.current) { (width * buttons.size).toPx() }
-    var openMenu by remember { mutableStateOf(false) }
-    var currentOffset by remember(limit, expanded) { mutableFloatStateOf(if (expanded) -limit else 0f) }
     val density = LocalDensity.current
-    val drag =
-        rememberDraggableState { delta ->
-            currentOffset = (currentOffset + delta).coerceIn(-limit, 0f)
-        }
-
-    Box(Modifier.fillMaxWidth().height(height).clipToBounds()) {
-        if (currentOffset < 0f) {
-            Row(Modifier.align(Alignment.CenterEnd)) {
-                for ((label, action) in buttons) {
-                    Box(
-                        Modifier
-                            .size(width, height)
-                            .background(if (label == pinLabel) colors.secondaryContainer else colors.primaryContainer)
-                            .clickable(role = Role.Button) {
-                                reveal(false)
-                                action()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(label, color = if (label == pinLabel) colors.onSecondaryContainer else colors.onPrimaryContainer)
+    val isGroup = row.room != null
+    val reduced = rememberReducedMotion()
+    val side = if (isGroup) -1f else 1f
+    val count = listOfNotNull(pin, archive, delete).size
+    var openMenu by remember { mutableStateOf(false) }
+    val revealLatest by rememberUpdatedState(reveal)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(height).clipToBounds()) {
+        val width = minOf(76.dp, maxWidth * .76f / count.coerceAtLeast(1))
+        val distance = with(density) { (width * count).toPx() }
+        var dragging by remember(row.key, distance) { mutableStateOf<Float?>(null) }
+        val target by animateFloatAsState(
+            targetValue = dragging ?: if (expanded) distance else 0f,
+            animationSpec = if (reduced || dragging != null) snap() else tween(155),
+            label = "会话操作",
+        )
+        val currentOffset = (dragging ?: target) * side
+        if (currentOffset != 0f) {
+            Row(Modifier.align(if (isGroup) Alignment.CenterEnd else Alignment.CenterStart)) {
+                if (pin != null) {
+                    SwipeAction(pinLabel, R.drawable.ic_pin, width, height, colors.secondaryContainer, colors.onSecondaryContainer) {
+                        reveal(false)
+                        pin()
+                    }
+                }
+                if (archive != null) {
+                    SwipeAction(archiveLabel, R.drawable.ic_archive, width, height, colors.primaryContainer, colors.onPrimaryContainer) {
+                        reveal(false)
+                        archive()
+                    }
+                }
+                if (delete != null) {
+                    SwipeAction("删除", R.drawable.ic_delete, width, height, colors.errorContainer, colors.onErrorContainer) {
+                        reveal(false)
+                        delete()
                     }
                 }
             }
@@ -293,20 +324,40 @@ private fun SwipeConversation(
         val interactive =
             Modifier
                 .fillMaxSize()
+                .pointerInput(row.key, expanded, distance) {
+                    if (distance <= 0f) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var delta = 0f
+                        val start =
+                            awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                if (opensRowActions(isGroup, over, expanded)) {
+                                    delta = over * side
+                                    change.consume()
+                                }
+                            } ?: return@awaitEachGesture
+                        val initial = if (expanded) distance else 0f
+                        dragging = (initial + delta).coerceIn(0f, distance)
+                        try {
+                            val released =
+                                horizontalDrag(start.id) { motion ->
+                                    delta += motion.positionChange().x * side
+                                    dragging = (initial + delta).coerceIn(0f, distance)
+                                    motion.consume()
+                                }
+                            if (released) {
+                                val threshold = minOf(distance * .35f, 46.dp.toPx())
+                                revealLatest(if (expanded) delta > -threshold else delta >= threshold)
+                            }
+                        } finally {
+                            dragging = null
+                        }
+                    }
+                }
                 .offset { IntOffset(currentOffset.roundToInt(), 0) }
                 .background(background)
                 .testTag(row.tag)
-                .draggable(
-                    drag,
-                    Orientation.Horizontal,
-                    enabled = buttons.isNotEmpty(),
-                    onDragStopped = { velocity ->
-                        val threshold = with(density) { 360.dp.toPx() }
-                        val show = velocity < -threshold || velocity < threshold && currentOffset < -limit * 0.4f
-                        currentOffset = if (show) -limit else 0f
-                        reveal(show)
-                    },
-                ).combinedClickable(
+                .combinedClickable(
                     onClick = open,
                     onLongClick =
                         if (showMenu) {
@@ -325,6 +376,26 @@ private fun SwipeConversation(
                 menu { openMenu = false }
             }
         }
+    }
+}
+
+@Composable
+private fun SwipeAction(
+    label: String,
+    icon: Int,
+    width: Dp,
+    height: Dp,
+    background: Color,
+    tint: Color,
+    action: () -> Unit,
+) {
+    Column(
+        Modifier.size(width, height).background(background).clickable(role = Role.Button, onClick = action),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(20.dp), tint = tint)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
     }
 }
 

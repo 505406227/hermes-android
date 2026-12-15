@@ -30,7 +30,6 @@ import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun TranscriptToolDialog(
-    tool: TranscriptTool,
     session: SessionState,
     timeline: List<SubagentTimelineMessage>,
     assistant: String,
@@ -40,9 +39,6 @@ internal fun TranscriptToolDialog(
     onRetryHistory: () -> Unit,
     onReveal: (TranscriptEntry) -> Unit,
     onClose: () -> Unit,
-    shareFrom: ShareAnchor? = null,
-    images: TranscriptImageLookup? = null,
-    canShare: () -> Boolean = { true },
 ) {
     val entries =
         remember(timeline, assistant, room, group?.events) {
@@ -70,10 +66,8 @@ internal fun TranscriptToolDialog(
             }
         }
     }
-    val share = remember(session, room?.key, tool, shareFrom) { TranscriptShareState() }
-    val previewing = tool == TranscriptTool.Share && share.preview != null
     Dialog(
-        onDismissRequest = { if (previewing) share.back() else onClose() },
+        onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = LocalPalette.current.bg) {
@@ -85,19 +79,11 @@ internal fun TranscriptToolDialog(
                     .imePadding()
                     .padding(horizontal = 16.dp),
             ) {
-                if (!previewing) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            tool.label,
-                            Modifier.weight(1f),
-                            color = LocalPalette.current.ink,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Text(TranscriptTool.Search.label, Modifier.weight(1f), color = LocalPalette.current.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = onClose) { Text("关闭") }
                     }
-                }
-                if (partial && !previewing) {
+                if (partial) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         val unavailable = stalled || room == null && (preview || session.historyError != null)
                         Text(
@@ -118,19 +104,7 @@ internal fun TranscriptToolDialog(
                         }
                     }
                 }
-                when (tool) {
-                    TranscriptTool.Search -> TranscriptSearch(entries, onReveal)
-                    TranscriptTool.Share ->
-                        TranscriptShare(
-                            room?.name ?: session.displayTitle,
-                            entries,
-                            shareFrom,
-                            images,
-                            canShare,
-                            share,
-                            partial,
-                        )
-                }
+                TranscriptSearch(entries, onReveal)
             }
         }
     }
