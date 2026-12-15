@@ -15,7 +15,7 @@
 ## 安装
 
 1. 使用 **Android 8.0 或以上**的设备，前往[发布页](https://github.com/505406227/hermes-android/releases/latest)，下载文件名以 `.apk` 结尾的安装包。源码 ZIP 用于阅读与自行构建。
-2. 可将文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 比对。Windows PowerShell 使用 `Get-FileHash .\Hermes-Android-1.0.4-28.apk`，Linux 使用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
+2. 可将文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 比对。Windows PowerShell 使用 `Get-FileHash .\Hermes-Android-1.0.4-29.apk`，Linux 使用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
 3. 安装后从桌面打开 **Hermes Android**。更新时请保留原应用及本机数据，在「关于 Hermes → 查看更新」手动打开发布页。遇到签名冲突，先核对安装来源。卸载或清除数据会移除本机草稿、头像等内容。
 
 公开版应用 ID 为 `app.hermes.android`。签名证书的 SHA-256 指纹如下，可用 Android SDK 的 `apksigner verify --print-certs` 检查。证书指纹用于识别签名，APK 文件摘要随版本变化。

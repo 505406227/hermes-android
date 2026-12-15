@@ -83,8 +83,8 @@ internal fun OwnMessageActions(
 }
 
 /**
- * Observe two short touches without consuming down, move or up. SelectionContainer
- * remains the sole owner of long presses. Scrolling, pinch and holding reset the pair.
+ * Nested controls get first refusal on down and on the first tap. Only a confirmed
+ * second release opens the reader. Long presses, scrolling and pinch stay native.
  */
 @Composable
 internal fun ReadableMessage(
@@ -109,15 +109,18 @@ internal fun ReadableMessage(
                 var previous = -1L
                 var previousPoint = Offset.Zero
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val down = awaitFirstDown(pass = PointerEventPass.Main)
                     val time = down.uptimeMillis - previous
                     val double =
                         previous >= 0L &&
                             time in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
                             (down.position - previousPoint).getDistance() <= 48.dp.toPx()
                     previous = -1L
+                    // Selectable text consumes the second up during Main. Claim that
+                    // release before it reaches the text, but leave both downs alone.
+                    val pass = if (double) PointerEventPass.Initial else PointerEventPass.Main
                     do {
-                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        val event = awaitPointerEvent(pass)
                         val touch = event.changes.singleOrNull() ?: return@awaitEachGesture
                         if (touch.id != down.id ||
                             touch.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
@@ -128,6 +131,7 @@ internal fun ReadableMessage(
                         if (!touch.pressed) {
                             if (touch.isConsumed) return@awaitEachGesture
                             if (double) {
+                                touch.consume()
                                 focused = true
                             } else {
                                 previous = touch.uptimeMillis
@@ -151,10 +155,10 @@ internal fun ReadableMessage(
                         TranscriptTextReader(text, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp))
                     } else {
                         Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                            text = text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
                         )
                     }
                 }

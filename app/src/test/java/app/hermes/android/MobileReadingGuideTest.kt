@@ -15,6 +15,12 @@ class MobileReadingGuideTest {
         assertTrue(preview.text.startsWith("Hermes 安卓客户端"))
         assertTrue(CARD_CHOICES in preview.text)
         assertTrue(CARD_CALLOUT in preview.text)
+        assertTrue("点成员名字可以提及该成员，点楼层号可跟进原话题" in preview.text)
+        assertTrue("长按选取文字、双击单条消息阅读原文" in preview.text)
+        assertTrue("在消息流中勾选消息" in preview.text)
+        for (retired in listOf("消息编号旁的箭头", "长按消息保留正文", "独立评审", "查找空档", "任务保存为模板")) {
+            assertTrue(retired !in preview.text)
+        }
         assertEquals(preview.text, prompts.forTurn(first = true, now = now))
         assertEquals("", prompts.forTurn(first = false, now = now))
         assertEquals("", PhonePrompts().forTurn(first = true, now = now))

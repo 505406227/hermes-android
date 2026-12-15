@@ -22,6 +22,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -106,18 +107,22 @@ internal fun rememberTranscriptPick(
     anchor: ShareAnchor?,
     allowed: () -> Boolean,
 ): TranscriptPick {
+    // A title refresh can rebuild an equal anchor. Key the composition by value
+    // so a refresh invalidates the preview without discarding the other checks.
     val flow =
-        remember(anchor) {
-            TranscriptShareState().apply {
-                val pressed =
-                    entries.singleOrNull {
-                        when (anchor) {
-                            is ShareAnchor.Message -> it.row?.matches(anchor.row) == true
-                            is ShareAnchor.Group -> it.groupEvent == anchor.event
-                            null -> false
+        key(anchor) {
+            remember {
+                TranscriptShareState().apply {
+                    val pressed =
+                        entries.singleOrNull {
+                            when (anchor) {
+                                is ShareAnchor.Message -> it.row?.matches(anchor.row) == true
+                                is ShareAnchor.Group -> it.groupEvent == anchor.event
+                                null -> false
+                            }
                         }
-                    }
-                if (pressed != null) selected = mapOf(pressed.key to pressed)
+                    if (pressed != null) selected = mapOf(pressed.key to pressed)
+                }
             }
         }
     val focus = LocalFocusManager.current
