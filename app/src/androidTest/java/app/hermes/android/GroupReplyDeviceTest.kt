@@ -1,0 +1,65 @@
+package app.hermes.android
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
+import org.junit.Test
+import java.util.UUID
+
+class GroupReplyDeviceTest {
+    @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun onlyTheNewTailPlaysInOrderAndReducedMotionFinishesIt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val groups = HostedGroups(context, "group-reveal-${UUID.randomUUID()}") { error("No gateway expected") }
+        val writer = HostedGroupMember("member-1", "seat-1", "writer", "撰稿")
+        val reviewer = HostedGroupMember("member-2", "seat-2", "review", "复核")
+        val room = HostedGroupRoom("host", "example", "编辑群", listOf(writer, reviewer), true, 0)
+        fun reply(id: Long, author: HostedGroupMember, body: String) =
+            HostedGroupEvent(id, "message-$id", author.id, author.label, body, false, "thread", emptyList(), memberReply = true)
+        val old = reply(1, writer, "昨晚整理了三条路线")
+        val first = reply(2, reviewer, "第一条路线从海边出发，沿着海岸线向南走，傍晚会经过旧码头。")
+        val second = reply(3, writer, "第二条路线从山脚出发，沿石阶上到山顶，可以看见远处的灯塔。")
+        val history = mutableStateOf(HostedGroupHistory(cursor = 1, events = listOf(old)))
+        val reduced = mutableStateOf(false)
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.setContent {
+                HermesTheme {
+                    CompositionLocalProvider(LocalReduceMotion provides reduced.value) {
+                        GroupMessageList(
+                            LocalPalette.current, groups, room, history.value, Modifier.fillMaxSize(), emptyMap(), {},
+                            null, null, null, synced = true,
+                        )
+                    }
+                }
+            }
+            ui.mainClock.advanceTimeBy(96)
+            ui.onNodeWithText(old.text).assertIsDisplayed()
+            ui.runOnIdle { history.value = HostedGroupHistory(cursor = 3, events = listOf(old, first, second)) }
+            ui.mainClock.advanceTimeBy(280)
+            ui.onNodeWithText("第一条", substring = true).assertIsDisplayed()
+            ui.onNodeWithText(first.text).assertDoesNotExist()
+            ui.onNodeWithText("第二条", substring = true).assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(800)
+            ui.onNodeWithText(first.text).assertIsDisplayed()
+            ui.onNodeWithText("第二条", substring = true).assertIsDisplayed()
+            ui.onNodeWithText(second.text).assertDoesNotExist()
+            ui.runOnIdle { reduced.value = true }
+            ui.mainClock.advanceTimeBy(48)
+            ui.onNodeWithText(second.text).assertIsDisplayed()
+            ui.runOnIdle { reduced.value = false }
+            ui.mainClock.advanceTimeBy(48)
+            ui.onNodeWithText(second.text).assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+}

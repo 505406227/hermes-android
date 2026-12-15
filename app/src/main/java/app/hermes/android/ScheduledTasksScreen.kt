@@ -236,7 +236,6 @@ internal fun ScheduledTasksScreen(
     isSplitSecondary: Boolean = false,
     initialTaskId: String? = null,
     inWorkbench: Boolean = false,
-    refreshVersion: Int = 0,
 ) {
     val scope = rememberCoroutineScope()
     val owner = LocalActivity.current as? LifecycleOwner
@@ -456,7 +455,7 @@ internal fun ScheduledTasksScreen(
     }
     LaunchedEffect(
         activeClient, activeCache, selected, ownerAvailable, authorizedBots, revision, owner,
-        refreshVersion, slot.takeIf { it.submitted },
+        slot.takeIf { it.submitted },
     ) {
         if (!ownerAvailable) return@LaunchedEffect
         missing = false
@@ -587,7 +586,7 @@ internal fun ScheduledTasksScreen(
         suspend fun visibleReads() {
             reading = true
             try {
-                check(revision > 0 || refreshVersion > 0 || slot.submitted || editing)
+                check(revision > 0 || slot.submitted || editing)
             } finally {
                 reading = false
             }
@@ -767,308 +766,309 @@ internal fun ScheduledTasksScreen(
             selected != null -> "任务详情"
             else -> "定时任务"
         }
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
-            .readingWallpaper(WallArea.Workbench)
-            .imePadding(),
+    RefreshableContent(
+        refreshing = reading,
+        onRefresh = if (inWorkbench && !editing && !writing && ownerAvailable) ({ revision++ }) else null,
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+            .readingWallpaper(WallArea.Workbench).imePadding(),
     ) {
-        if (!isSplitSecondary && (!inWorkbench || selected != null || editing)) {
-            HermesPageTopBar(title, ::back, backEnabled = !writing) {
-                if (editing && selected == null && !slot.submitted) {
-                    DiscardScheduledDraft(enabled = !writing) {
-                        if (slot.discard()) {
-                            draftRevision++
-                            editing = false
-                            notice = ""
-                            if (initialPrompt != null) onBack()
-                        } else {
-                            notice = "草稿已变化或清除失败，请返回后重新打开。"
+        Column(Modifier.fillMaxSize()) {
+            if (!isSplitSecondary && (!inWorkbench || selected != null || editing)) {
+                HermesPageTopBar(title, ::back, backEnabled = !writing) {
+                    if (editing && selected == null && !slot.submitted) {
+                        DiscardScheduledDraft(enabled = !writing) {
+                            if (slot.discard()) {
+                                draftRevision++
+                                editing = false
+                                notice = ""
+                                if (initialPrompt != null) onBack()
+                            } else {
+                                notice = "草稿已变化或清除失败，请返回后重新打开。"
+                            }
                         }
                     }
-                }
-                if (!editing || uncertain || !verified) {
-                    TextButton(onClick = { revision++ }, enabled = !reading && !writing) { Text("刷新") }
-                }
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.Center) {
-            if ((reading && !loaded && active == null) || writing) {
-                if (reducedMotion) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                } else {
-                    LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                    if ((!inWorkbench && !editing) || (editing && (uncertain || !verified))) {
+                        TextButton(onClick = { revision++ }, enabled = !reading && !writing) { Text("刷新") }
+                    }
                 }
             }
-        }
-        val feedback = listOf(notice, readError.takeUnless { selected == null && loaded && !uncertain }.orEmpty())
-            .filter(String::isNotBlank).joinToString("\n")
-        if (feedback.isNotBlank()) {
-            SettingsNoticeCard(
-                text = feedback,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                tone = if (readError.isNotBlank()) HermesBadgeTone.Danger else HermesBadgeTone.Secondary,
-            )
-        }
-        if (!editing && selected == null && !isSplitSecondary) {
-            val pendingOwner = slot.draft?.target
-            if (slot.submitted) {
-                val canReview =
-                    enabled &&
-                        pendingOwner != null &&
-                        pendingOwner in owners &&
-                        pendingOwner !in failedProfiles &&
-                        (if (allBotsOverview) onLoadMultiBotJobs != null else client.profile == pendingOwner)
-                ScheduledDraftReview(slot, canReview) {
-                    if (canReview && slot.closeReview(pendingOwner)) {
-                        draftRevision++
-                        notice = ""
+            Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.Center) {
+                if ((reading && !loaded && active == null) || writing) {
+                    if (reducedMotion) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
                     } else {
-                        notice = "未能清除本次记录，请刷新后核对。"
-                    }
-                }
-            } else {
-                partialReceipt?.let { (profile, jobId) ->
-                    if (enabled && profile in owners && profile !in failedProfiles) {
-                        TextButton(onClick = {
-                            selectedOwnerProfile = profile
-                            selected = jobId
-                            partialReceipt = null
-                        }) { Text("已保存，调度未注册 · 查看计划") }
+                        LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                     }
                 }
             }
-        }
-        when {
-            editing && selected == null && (slot.invalid || lostDraftOwner || slot.submitted && !writing) -> {
-                val message =
-                    when {
-                        slot.invalid -> "无法恢复这份草稿，原记录已保留。"
-                        lostDraftOwner -> "草稿所属 Bot 暂不可用，已保留原稿。"
-                        else -> "提交结果待核实"
-                    }
-                SettingsNoticeCard(message, tone = HermesBadgeTone.Warning)
-            }
-            editing && selected == null -> {
-                val chosenCreateProfile =
-                    createTargetProfile ?: if (allBotsOverview) owners.singleOrNull() else client.profile
-                val showTargetBotPicker = initialPrompt == null && allBotsOverview
-                val target = scheduledCreateTarget(client.profile, chosenCreateProfile, owners, failedProfiles, allBotsOverview)
-                val createClient =
-                    remember(target, client, authorizedBots) {
-                        target?.let { resolveOwnerClientForCronTask(it, client, clientForProfile) }
-                    }
-                val canCreate = createClient != null
-                val options = rememberScheduledEditorOptions(createClient, true, onLoadCatalog, onUnauthorized)
-                if (!canCreate && chosenCreateProfile != null) {
-                    SettingsNoticeCard("目标 Bot 暂不可用，请确认权限或重新选择。", tone = HermesBadgeTone.Warning)
-                }
-                ScheduledTaskEditor(
-                    original = null,
-                    enabled = enabled && canCreate,
-                    initialPrompt = editorPrompt,
-                    executionBot = if (showTargetBotPicker) chosenCreateProfile.orEmpty() else (executionBot ?: client.profile),
-                    editable = !writing && !uncertain,
-                    avatars = avatars,
-                    deliveryTargets = options.targets,
-                    safeBlueprints = options.blueprints,
-                    hostedGroupTargets = if (createClient?.profile == client.profile) hostedGroupTargets else emptyList(),
-                    modelCatalog = createClient?.profile?.let(catalogForProfile),
-                    targetBotOptions = if (showTargetBotPicker) authorizedBots else emptyList(),
-                    selectedTargetBot = chosenCreateProfile,
-                    draftSlot = slot,
-                    onSelectTargetBot =
-                        if (showTargetBotPicker) {
-                            { picked -> if (picked in owners) createTargetProfile = picked }
-                        } else {
-                            null
-                        },
-                ) { payload ->
-                    if (payload.length() == 0) {
-                        editing = false
-                    } else if (enabled && createClient != null) {
-                        change("任务已创建", targetOwnerProfile = createClient.profile) {
-                            createClient.create(payload)
-                        }
-                    }
-                }
-            }
-            editing && selected != null && active != null && itemWritesAllowed -> {
-                val options = rememberScheduledEditorOptions(activeClient, false, onLoadCatalog, onUnauthorized)
-                ScheduledTaskEditor(
-                    original = active,
-                    enabled = enabled,
-                    executionBot = selectedOwnerProfile ?: executionBot ?: activeClient.profile,
-                    allowEdit = true,
-                    avatars = avatars,
-                    deliveryTargets = options.targets,
-                    hostedGroupTargets = if (activeClient.profile == client.profile) hostedGroupTargets else emptyList(),
-                    modelCatalog = catalogForProfile(activeClient.profile),
-                ) { payload ->
-                    if (payload.length() == 0) {
-                        editing = false
-                    } else {
-                        change("任务修改已保存") {
-                            activeClient.edit(active.id, payload)
-                        }
-                    }
-                }
-            }
-            selected == null -> {
-                val allRows = remember(sortedMultiBot) {
-                    buildScheduledTaskRowItems(true, emptyList(), sortedMultiBot)
-                }
-                val visibleRows = if (allBotsOverview) allRows else remember(jobs) {
-                    buildScheduledTaskRowItems(false, jobs, emptyList())
-                }
-                val create: () -> Unit = {
-                    editorPrompt = null
-                    selectedOwnerProfile = null
-                    partialReceipt = null
-                    editing = true
-                    notice = ""
-                }
-                val open: (ScheduledTask, String?) -> Unit = { opened, ownerProfile ->
-                    selected = opened.id
-                    selectedOwnerProfile = ownerProfile ?: client.profile
-                    notice = ""
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val current = if (allBotsOverview) "全部 Bot" else botLabels[client.profile] ?: client.profile
-                    Box(Modifier.weight(1f)) {
-                        if (showMultiBotToggle) {
-                            val other = if (allBotsOverview) botLabels[client.profile] ?: client.profile else "全部 Bot"
-                            TextButton(
-                                onClick = { allBotsOverview = !allBotsOverview },
-                                modifier = Modifier.testTag("schedule-scope").semantics { stateDescription = "切换到$other" },
-                            ) {
-                                AppIcon(AppIconName.Robot, size = 18.dp)
-                                Text(current, Modifier.weight(1f, fill = false).padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        } else {
-                            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                AppIcon(AppIconName.Robot, size = 18.dp)
-                                Text(current, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                    TextButton(onClick = { managing = !managing }) {
-                        AppIcon(if (managing) AppIconName.Cron else AppIconName.Kanban, size = 18.dp)
-                        Text(if (managing) "回到时间线" else "全部计划", Modifier.padding(start = 4.dp))
-                    }
-                    if (!isSplitSecondary) {
-                        TextButton(onClick = create, enabled = !slot.submitted && loaded && enabled) {
-                            AppIcon(AppIconName.Add, size = 18.dp)
-                            Text("新建", Modifier.padding(start = 4.dp))
-                        }
-                    }
-                }
-                if (!managing) {
-                    val sources =
-                        remember(client, cache, owners) {
-                            buildMap {
-                                for (profile in owners) {
-                                    val bot = resolveOwnerClientForCronTask(profile, client, clientForProfile) ?: continue
-                                    val storage = if (profile == client.profile) cache else cacheForProfile?.invoke(profile)
-                                    put(profile, TimelineSource(bot, storage))
-                                }
-                            }
-                        }
-                    savedPanels.SaveableStateProvider("timeline") {
-                        ScheduledTimeline(
-                            rows = allRows,
-                            onlyProfile = client.profile.takeUnless { allBotsOverview },
-                            sources = sources,
-                            revision = revision + refreshVersion,
-                            loaded = loaded,
-                            onOpen = open,
-                            onInquiry = onInquiry,
-                            onUnauthorized = onUnauthorized,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                    }
-                } else {
-                    savedPanels.SaveableStateProvider("plans:$allBotsOverview") {
-                        ScheduledTaskList(
-                            rows = visibleRows.filter { (it.ownerProfile ?: client.profile) in owners },
-                            loaded = loaded,
-                            onOpen = open,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-            active != null -> {
-                val canCancel =
-                    canCancelScheduledRun(
-                        job = active,
-                        allowItemWrites = itemWritesAllowed,
-                        supportsCancelRun = supportsCancelRun && !cancelUnsupported,
-                        hasCancelHandler = onCancelRun != null || activeClient.profile != client.profile,
-                    )
-                val ownerProfile = selectedOwnerProfile ?: active.profile ?: activeClient.profile
-                val ownerLabel =
-                    botLabels[ownerProfile]
-                        ?: sortedMultiBot.firstOrNull { it.ownerProfile == ownerProfile }?.ownerLabel
-                        ?: ownerProfile
-                ScheduledTaskDetail(
-                    client = activeClient,
-                    avatars = avatars,
-                    job = active,
-                    enabled = enabled,
-                    waiting = waitingForRun.containsKey(active.id),
-                    onEdit = {
-                        if (itemWritesAllowed) {
-                            editing = true
-                            notice = ""
-                        }
-                    },
-                    onAction = { action ->
-                        if (itemWritesAllowed) {
-                            val label =
-                                when (action) {
-                                    TaskAction.PAUSE -> "任务已暂停"
-                                    TaskAction.RESUME -> "任务已启用"
-                                    TaskAction.TRIGGER -> "已请求立即执行"
-                                }
-                            val expectedEnabled =
-                                when (action) {
-                                    TaskAction.PAUSE -> false
-                                    TaskAction.RESUME -> true
-                                    TaskAction.TRIGGER -> null
-                                }
-                            change(
-                                success = label,
-                                run = action == TaskAction.TRIGGER,
-                                expectedEnabled = expectedEnabled,
-                            ) {
-                                activeClient.act(active.id, action)
-                            }
-                        }
-                    },
-                    onDelete = if (itemWritesAllowed) ::deleteActiveJob else null,
-                    canCancelRun = canCancel,
-                    onCancelRun = if (canCancel) ::cancelActiveRun else null,
-                    allowItemWrites = itemWritesAllowed,
-                    ownerBotProfile = ownerProfile,
-                    ownerBotLabel = ownerLabel,
-                    isSplitSecondary = isSplitSecondary,
-                    onBackToList = ::back,
+            val feedback = listOf(notice, readError.takeUnless { selected == null && loaded && !uncertain }.orEmpty())
+                .filter(String::isNotBlank).joinToString("\n")
+            if (feedback.isNotBlank()) {
+                SettingsNoticeCard(
+                    text = feedback,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    tone = if (readError.isNotBlank()) HermesBadgeTone.Danger else HermesBadgeTone.Secondary,
                 )
             }
-            isSplitSecondary && selected != null -> {
-                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    HermesButton(
-                        text = "返回列表",
-                        onClick = ::back,
-                        style = HermesButtonStyle.Text,
-                        leadingIcon = AppIconName.Back,
-                    )
+            if (!editing && selected == null && !isSplitSecondary) {
+                val pendingOwner = slot.draft?.target
+                if (slot.submitted) {
+                    val canReview =
+                        enabled &&
+                            pendingOwner != null &&
+                            pendingOwner in owners &&
+                            pendingOwner !in failedProfiles &&
+                            (if (allBotsOverview) onLoadMultiBotJobs != null else client.profile == pendingOwner)
+                    ScheduledDraftReview(slot, canReview) {
+                        if (canReview && slot.closeReview(pendingOwner)) {
+                            draftRevision++
+                            notice = ""
+                        } else {
+                            notice = "未能清除本次记录，请刷新后核对。"
+                        }
+                    }
+                } else {
+                    partialReceipt?.let { (profile, jobId) ->
+                        if (enabled && profile in owners && profile !in failedProfiles) {
+                            TextButton(onClick = {
+                                selectedOwnerProfile = profile
+                                selected = jobId
+                                partialReceipt = null
+                            }) { Text("已保存，调度未注册 · 查看计划") }
+                        }
+                    }
                 }
             }
-            else -> Unit
+            when {
+                editing && selected == null && (slot.invalid || lostDraftOwner || slot.submitted && !writing) -> {
+                    val message =
+                        when {
+                            slot.invalid -> "无法恢复这份草稿，原记录已保留。"
+                            lostDraftOwner -> "草稿所属 Bot 暂不可用，已保留原稿。"
+                            else -> "提交结果待核实"
+                        }
+                    SettingsNoticeCard(message, tone = HermesBadgeTone.Warning)
+                }
+                editing && selected == null -> {
+                    val chosenCreateProfile =
+                        createTargetProfile ?: if (allBotsOverview) owners.singleOrNull() else client.profile
+                    val showTargetBotPicker = initialPrompt == null && allBotsOverview
+                    val target = scheduledCreateTarget(client.profile, chosenCreateProfile, owners, failedProfiles, allBotsOverview)
+                    val createClient =
+                        remember(target, client, authorizedBots) {
+                            target?.let { resolveOwnerClientForCronTask(it, client, clientForProfile) }
+                        }
+                    val canCreate = createClient != null
+                    val options = rememberScheduledEditorOptions(createClient, true, onLoadCatalog, onUnauthorized)
+                    if (!canCreate && chosenCreateProfile != null) {
+                        SettingsNoticeCard("目标 Bot 暂不可用，请确认权限或重新选择。", tone = HermesBadgeTone.Warning)
+                    }
+                    ScheduledTaskEditor(
+                        original = null,
+                        enabled = enabled && canCreate,
+                        initialPrompt = editorPrompt,
+                        executionBot = if (showTargetBotPicker) chosenCreateProfile.orEmpty() else (executionBot ?: client.profile),
+                        editable = !writing && !uncertain,
+                        avatars = avatars,
+                        deliveryTargets = options.targets,
+                        safeBlueprints = options.blueprints,
+                        hostedGroupTargets = if (createClient?.profile == client.profile) hostedGroupTargets else emptyList(),
+                        modelCatalog = createClient?.profile?.let(catalogForProfile),
+                        targetBotOptions = if (showTargetBotPicker) authorizedBots else emptyList(),
+                        selectedTargetBot = chosenCreateProfile,
+                        draftSlot = slot,
+                        onSelectTargetBot =
+                            if (showTargetBotPicker) {
+                                { picked -> if (picked in owners) createTargetProfile = picked }
+                            } else {
+                                null
+                            },
+                    ) { payload ->
+                        if (payload.length() == 0) {
+                            editing = false
+                        } else if (enabled && createClient != null) {
+                            change("任务已创建", targetOwnerProfile = createClient.profile) {
+                                createClient.create(payload)
+                            }
+                        }
+                    }
+                }
+                editing && selected != null && active != null && itemWritesAllowed -> {
+                    val options = rememberScheduledEditorOptions(activeClient, false, onLoadCatalog, onUnauthorized)
+                    ScheduledTaskEditor(
+                        original = active,
+                        enabled = enabled,
+                        executionBot = selectedOwnerProfile ?: executionBot ?: activeClient.profile,
+                        allowEdit = true,
+                        avatars = avatars,
+                        deliveryTargets = options.targets,
+                        hostedGroupTargets = if (activeClient.profile == client.profile) hostedGroupTargets else emptyList(),
+                        modelCatalog = catalogForProfile(activeClient.profile),
+                    ) { payload ->
+                        if (payload.length() == 0) {
+                            editing = false
+                        } else {
+                            change("任务修改已保存") {
+                                activeClient.edit(active.id, payload)
+                            }
+                        }
+                    }
+                }
+                selected == null -> {
+                    val allRows = remember(sortedMultiBot) {
+                        buildScheduledTaskRowItems(true, emptyList(), sortedMultiBot)
+                    }
+                    val visibleRows = if (allBotsOverview) allRows else remember(jobs) {
+                        buildScheduledTaskRowItems(false, jobs, emptyList())
+                    }
+                    val create: () -> Unit = {
+                        editorPrompt = null
+                        selectedOwnerProfile = null
+                        partialReceipt = null
+                        editing = true
+                        notice = ""
+                    }
+                    val open: (ScheduledTask, String?) -> Unit = { opened, ownerProfile ->
+                        selected = opened.id
+                        selectedOwnerProfile = ownerProfile ?: client.profile
+                        notice = ""
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val current = if (allBotsOverview) "全部 Bot" else botLabels[client.profile] ?: client.profile
+                        Box(Modifier.weight(1f)) {
+                            if (showMultiBotToggle) {
+                                val other = if (allBotsOverview) botLabels[client.profile] ?: client.profile else "全部 Bot"
+                                TextButton(
+                                    onClick = { allBotsOverview = !allBotsOverview },
+                                    modifier = Modifier.testTag("schedule-scope").semantics { stateDescription = "切换到$other" },
+                                ) {
+                                    AppIcon(AppIconName.Robot, size = 18.dp)
+                                    Text(current, Modifier.weight(1f, fill = false).padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else {
+                                Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    AppIcon(AppIconName.Robot, size = 18.dp)
+                                    Text(current, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        TextButton(onClick = { managing = !managing }) {
+                            AppIcon(if (managing) AppIconName.Cron else AppIconName.Kanban, size = 18.dp)
+                            Text(if (managing) "回到时间线" else "全部计划", Modifier.padding(start = 4.dp))
+                        }
+                        if (!isSplitSecondary) {
+                            TextButton(onClick = create, enabled = !slot.submitted && loaded && enabled) {
+                                AppIcon(AppIconName.Add, size = 18.dp)
+                                Text("新建", Modifier.padding(start = 4.dp))
+                            }
+                        }
+                    }
+                    if (!managing) {
+                        val sources =
+                            remember(client, cache, owners) {
+                                buildMap {
+                                    for (profile in owners) {
+                                        val bot = resolveOwnerClientForCronTask(profile, client, clientForProfile) ?: continue
+                                        val storage = if (profile == client.profile) cache else cacheForProfile?.invoke(profile)
+                                        put(profile, TimelineSource(bot, storage))
+                                    }
+                                }
+                            }
+                        savedPanels.SaveableStateProvider("timeline") {
+                            ScheduledTimeline(
+                                rows = allRows,
+                                onlyProfile = client.profile.takeUnless { allBotsOverview },
+                                sources = sources,
+                                revision = revision,
+                                loaded = loaded,
+                                onOpen = open,
+                                onInquiry = onInquiry,
+                                onUnauthorized = onUnauthorized,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        savedPanels.SaveableStateProvider("plans:$allBotsOverview") {
+                            ScheduledTaskList(
+                                rows = visibleRows.filter { (it.ownerProfile ?: client.profile) in owners },
+                                loaded = loaded,
+                                onOpen = open,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                active != null -> {
+                    val canCancel =
+                        canCancelScheduledRun(
+                            job = active,
+                            allowItemWrites = itemWritesAllowed,
+                            supportsCancelRun = supportsCancelRun && !cancelUnsupported,
+                            hasCancelHandler = onCancelRun != null || activeClient.profile != client.profile,
+                        )
+                    val ownerProfile = selectedOwnerProfile ?: active.profile ?: activeClient.profile
+                    val ownerLabel =
+                        botLabels[ownerProfile]
+                            ?: sortedMultiBot.firstOrNull { it.ownerProfile == ownerProfile }?.ownerLabel
+                            ?: ownerProfile
+                    ScheduledTaskDetail(
+                        client = activeClient,
+                        avatars = avatars,
+                        job = active,
+                        enabled = enabled,
+                        waiting = waitingForRun.containsKey(active.id),
+                        onEdit = {
+                            if (itemWritesAllowed) {
+                                editing = true
+                                notice = ""
+                            }
+                        },
+                        onAction = { action ->
+                            if (itemWritesAllowed) {
+                                val label =
+                                    when (action) {
+                                        TaskAction.PAUSE -> "任务已暂停"
+                                        TaskAction.RESUME -> "任务已启用"
+                                        TaskAction.TRIGGER -> "已请求立即执行"
+                                    }
+                                val expectedEnabled =
+                                    when (action) {
+                                        TaskAction.PAUSE -> false
+                                        TaskAction.RESUME -> true
+                                        TaskAction.TRIGGER -> null
+                                    }
+                                change(
+                                    success = label,
+                                    run = action == TaskAction.TRIGGER,
+                                    expectedEnabled = expectedEnabled,
+                                ) {
+                                    activeClient.act(active.id, action)
+                                }
+                            }
+                        },
+                        onDelete = if (itemWritesAllowed) ::deleteActiveJob else null,
+                        canCancelRun = canCancel,
+                        onCancelRun = if (canCancel) ::cancelActiveRun else null,
+                        allowItemWrites = itemWritesAllowed,
+                        ownerBotProfile = ownerProfile,
+                        ownerBotLabel = ownerLabel,
+                        isSplitSecondary = isSplitSecondary,
+                        onBackToList = ::back,
+                    )
+                }
+                isSplitSecondary && selected != null -> {
+                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        HermesButton(
+                            text = "返回列表",
+                            onClick = ::back,
+                            style = HermesButtonStyle.Text,
+                            leadingIcon = AppIconName.Back,
+                        )
+                    }
+                }
+                else -> Unit
+            }
         }
     }
 }

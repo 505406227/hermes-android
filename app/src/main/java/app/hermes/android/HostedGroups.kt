@@ -1051,7 +1051,7 @@ internal class HostedGroups(
                     }
                     if (!closed && failure.groupAccessLost(roomQuery = true)) {
                         if (roomVersions[room.key] == version) forgetRoom(room)
-                        report("群聊已不可访问")
+                        report(GROUP_ACCESS_LOST)
                         return
                     }
                     histories[room.key]?.let {
@@ -1060,7 +1060,7 @@ internal class HostedGroups(
                         persistPendingClearedBoundedIfNeeded(room, updated, expectedHistoryVersion)
                     }
                     report(failure.message ?: "群聊暂时无法同步")
-                    delay(pause)
+                    NativeReconnectWake.pause(pause)
                     pause = (pause * 2).coerceAtMost(15000L)
                 }
             }
@@ -2043,3 +2043,5 @@ internal class HostedGroups(
         snapshots.clear()
     }
 }
+
+internal const val GROUP_ACCESS_LOST = "群聊已不可访问"

@@ -67,24 +67,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlin.math.ceil
-
-/** 打字机节奏：16ms 一帧，基础 1 字 / 32ms ≈ 31 字/秒 */
-private const val TICK_MS = 16L
-private const val BASE_CHAR_MS = 32f
-
-/** 积压追赶窗口 ≈ 20 帧 ≈ 320ms */
-private const val CATCH_UP_FRAMES = 20f
-
-/** 流式阶段单帧最多补 10 字 */
-private const val MAX_STEP = 10
-
-/** 结束后剩余量分 12 帧（约 190ms，300ms 以内）线性倾泻完 */
-private const val FLUSH_FRAMES = 12
 
 /** 冷启动恢复已保存的阅读位置时，最多向前补拉的历史页数上限 */
 private const val MAX_RESTORE_PAGES = 6
@@ -261,9 +246,7 @@ internal fun ChatScreen(
         if (!allowHistory) {
             REVOKED_BOT_HISTORY_ERROR
         } else {
-            session.historyError ?: "当前回合尚未同步，可以重新连接".takeIf {
-                session.directoryNeedsAttach && !session.directoryOpening
-            }
+            session.historyError
         }
     val primaryScroll = rememberScrollState()
     val scrollState = if (editing?.message == null) primaryScroll else rememberScrollState(initial = Int.MAX_VALUE)
@@ -420,35 +403,19 @@ internal fun ChatScreen(
         val turn = live ?: return@LaunchedEffect
         stick()
         try {
-            var framesLeft = FLUSH_FRAMES
-            var baseAcc = 0f
-            while (turn.backlog > 0 || !turn.finished) {
-                if (isReducedMotion) {
-                    snapshotFlow { Triple(turn.backlog, turn.finished, isReducedMotion) }.first { (backlog, finished, reduced) ->
-                        if (!reduced) return@first true
-                        if (backlog > 0) turn.advance(backlog)
-                        finished && turn.backlog <= 0
-                    }
-                    if (turn.finished && turn.backlog <= 0) break
+            val pace = ReplyPace()
+            while (true) {
+                if (turn.backlog <= 0) {
+                    if (turn.finished) break
+                    pace.step(0, 0)
+                    snapshotFlow { turn.backlog > 0 || turn.finished }.first { it }
                     continue
                 }
-                if (turn.backlog > 0) {
-                    val step =
-                        if (turn.finished) {
-                            val per = (turn.backlog + framesLeft - 1) / framesLeft
-                            framesLeft = (framesLeft - 1).coerceAtLeast(1)
-                            per.coerceAtLeast(1)
-                        } else {
-                            baseAcc += TICK_MS.toFloat() / BASE_CHAR_MS
-                            val base = baseAcc.toInt()
-                            if (base > 0) baseAcc -= base
-                            val adaptive = ceil(turn.backlog / CATCH_UP_FRAMES).toInt()
-                            maxOf(base, adaptive, 1).coerceAtMost(MAX_STEP)
-                        }
-                    turn.advance(step)
-                    if (turn.finished && turn.backlog <= 0) break
+                if (isReducedMotion) {
+                    turn.snapToEnd()
+                } else {
+                    withFrameNanos { now -> turn.advance(pace.step(now, turn.backlog)) }
                 }
-                delay(TICK_MS)
             }
         } finally {
             if (turn.finished) onSettled(turn)
@@ -1790,6 +1757,7 @@ private fun MinimalMessageContainer(
                                 contentDescription = if (forkBusy) "正在创建分支" else "从此回复创建分支",
                                 compact = true,
                                 enabled = !forkBusy,
+                                selected = forkBusy,
                                 onClick = onBranch,
                                 modifier = Modifier.testTag("reply-fork-${m.serverId}"),
                             )
@@ -1932,7 +1900,7 @@ private fun LiveItem(
                             p = p,
                             source = part.text,
                             visibleCharacters = visible,
-                            animateReveal = !live.finished,
+                            animateReveal = !live.finished || visible < part.text.length,
                             externalPreviews = externalPreviews,
                             onRequestExternalPreview = onRequestExternalPreview,
                         )
@@ -1972,7 +1940,7 @@ private fun LiveItem(
             native.notice?.let { notice ->
                 when (native.recoveryAction) {
                     NativeRecoveryAction.RetryMessage -> ErrorRetryRow(p, notice, onRetry, actionLabel = "重试此消息")
-                    NativeRecoveryAction.Reconnect -> ErrorRetryRow(p, notice, onRetry, actionLabel = "重新连接")
+                    NativeRecoveryAction.Reconnect -> ErrorRetryRow(p, notice, onRetry, actionLabel = "核对结果")
                     null -> NoteLine(notice)
                 }
             }
@@ -1980,13 +1948,8 @@ private fun LiveItem(
     }
 }
 
-private fun LiveTurn.visibleTextLength(
-    index: Int,
-    part: Part.Text,
-): Int = if (index == displayedPartIndex) displayedChars.coerceIn(0, part.text.length) else part.text.length
-
 private fun LiveTurn.isWaitingForReply(fold: FoldedProcessRow?): Boolean {
-    if (finished || streamBroken || native?.notice != null) return false
+    if (finished || native?.notice != null) return false
     return parts.withIndex().none { (index, part) ->
         when (part) {
             is Part.Text -> (0 until visibleTextLength(index, part)).any { !part.text[it].isWhitespace() }

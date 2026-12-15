@@ -63,10 +63,10 @@ internal fun WorkspaceLayer(
         is HermesWorkspace.SidebarPage -> {
             val title =
                 when (page) {
-                    is HermesWorkspace.Settings -> "����"
-                    is HermesWorkspace.Schedule -> "��ʱ����"
-                    is HermesWorkspace.Library -> "������"
-                    is HermesWorkspace.Analytics -> "����ͳ��"
+                    is HermesWorkspace.Settings -> "设置"
+                    is HermesWorkspace.Schedule -> "定时任务"
+                    is HermesWorkspace.Library -> "产物"
+                    is HermesWorkspace.Analytics -> "用量统计"
                 }
             // Root tabs switch in place. Keep pointer input out of the covered chat or drawer.
             WorkspaceSurface(Modifier.clipToBounds().pointerInput(Unit) {}.semantics { paneTitle = title }) {

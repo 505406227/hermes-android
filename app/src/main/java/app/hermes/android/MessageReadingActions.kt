@@ -53,7 +53,8 @@ internal fun CopyMessageButton(
         }
     }
     HermesIconButton(
-        icon = if (copied > 0) AppIconName.Check else AppIconName.Copy,
+        icon = AppIconName.Copy,
+        feedback = copied,
         contentDescription = if (reply) "复制回答" else "复制消息",
         compact = true,
         tint = if (copied > 0) LocalActionAccent.current else Color.Unspecified,

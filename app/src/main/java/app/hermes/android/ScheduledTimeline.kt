@@ -236,8 +236,8 @@ internal fun ScheduledTimeline(
             ) {
                 if (events.isEmpty() && loaded && !loading) {
                     item("empty") {
-                        val label = if (visible.isEmpty()) "暂无可见计划" else "这一天没有安排"
-                        Text(label, modifier = Modifier.padding(20.dp), color = scheme.onSurfaceVariant)
+                        val label = if (visible.isEmpty()) "还没有定时任务" else "这一天没有安排"
+                        WorkbenchEmpty(label, schedule = true, modifier = Modifier.fillParentMaxSize())
                     }
                 }
                 for ((profile, group) in events.groupBy { it.profile }) {

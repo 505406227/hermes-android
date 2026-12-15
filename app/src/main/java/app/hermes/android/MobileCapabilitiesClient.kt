@@ -175,7 +175,7 @@ private fun capabilityHttpError(code: Int): ApiException =
     when (code) {
         401 -> ApiException("登录已过期，请重新登录", 401)
         403 -> ApiException("当前账号无权查看此能力", 403)
-        404, 405 -> ApiException("服务器未提供此只读能力", code)
+        404, 405 -> ApiException("服务器暂不支持此项", code)
         else -> capabilityUnavailable()
     }
 

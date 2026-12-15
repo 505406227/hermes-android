@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -109,14 +108,13 @@ internal fun MessagesHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f)) { MessageHeading(sites) }
-        IconButton(onClick = onSearch) {
-            Icon(painterResource(R.drawable.ic_session_search), "搜索", Modifier.size(25.dp), tint = colors.onSurface)
-        }
+        HermesIconButton(AppIconName.Search, "搜索", onSearch, glyphSize = 25.dp)
         // Parent is exactly the + button. A tab remeasure cannot change the popup's anchor.
         Box(Modifier.size(button)) {
-            IconButton(onClick = { expanded = !expanded }) {
-                Icon(painterResource(R.drawable.ic_add), "新增", Modifier.size(28.dp), tint = colors.onSurface)
-            }
+            HermesIconButton(
+                AppIconName.Add, "新增", onClick = { expanded = !expanded },
+                selected = expanded, glyphSize = 26.dp,
+            )
             if (expanded) {
                 Popup(
                     alignment = Alignment.TopEnd,

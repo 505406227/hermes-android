@@ -589,7 +589,7 @@ internal class NativeTurnStream(
         }
         bindKnownClarifications(connection, attached.sessionId, turn)
         this.connection = connection
-        notice = if (replayIncomplete) "部分过程超出网关重播范围" else null
+        notice = null
         while (true) {
             val params =
                 select {

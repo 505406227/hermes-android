@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** 原生网关断线后静默重连的总时长。超过它才向用户显示断开和重试入口。 */
+/** 快速恢复窗口。长期离线时降低频率，回前台或恢复网络会立即唤醒。 */
 internal const val NATIVE_RECONNECT_WINDOW_MS = 120_000L
 
 /** 一次连接撑过这么久再断，算新一轮中断，退避和时长窗口都重新计。 */
@@ -14,10 +14,6 @@ internal const val NATIVE_RECONNECT_STABLE_MS = 15_000L
 private const val FIRST_DELAY_MS = 500L
 private const val MAX_DELAY_MS = 8_000L
 
-/**
- * 一次中断期内的重连预算：退避 0.5、1、2、4、8 秒，之后保持 8 秒，总计约两分钟。
- * 只在“连上过并稳定了一阵”之后才把计数清零，反复秒断的情况仍会按时放弃。
- */
 internal class NativeReconnectBudget(
     private val now: () -> Long,
 ) {
@@ -29,7 +25,7 @@ internal class NativeReconnectBudget(
         attemptStartedAt = now()
     }
 
-    /** 记一次失败。返回 true 表示预算用完（或错误不可重试），应停止静默重连。 */
+    /** 只在服务端明确拒绝或必须由用户决定是否重发时停止。 */
     fun failed(retryable: Boolean): Boolean {
         val t = now()
         if (t - attemptStartedAt >= NATIVE_RECONNECT_STABLE_MS) {
@@ -37,12 +33,13 @@ internal class NativeReconnectBudget(
             outageStartedAt = -1L
         }
         if (outageStartedAt < 0L) outageStartedAt = attemptStartedAt
-        return !retryable || t - outageStartedAt >= NATIVE_RECONNECT_WINDOW_MS
+        return !retryable
     }
 
     fun nextDelayMs(): Long {
+        if (outageStartedAt >= 0 && now() - outageStartedAt >= NATIVE_RECONNECT_WINDOW_MS) return 30_000L
         val delay = (FIRST_DELAY_MS shl attempt.coerceAtMost(5)).coerceAtMost(MAX_DELAY_MS)
-        attempt++
+        attempt = (attempt + 1).coerceAtMost(5)
         return delay
     }
 }

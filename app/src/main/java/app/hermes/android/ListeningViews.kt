@@ -126,7 +126,8 @@ internal fun ListeningAction(
     var preparing by remember(body, source, messageKey) { mutableStateOf(false) }
     val isPlayingThis = ListeningQueue.isPlayingItem(messageKey, body, title, source)
     HermesIconButton(
-        icon = if (isPlayingThis) AppIconName.Stop else AppIconName.Speaker,
+        icon = AppIconName.Speaker,
+        selected = isPlayingThis,
         contentDescription = if (isPlayingThis) "停止朗读" else "朗读回答",
         compact = true,
         enabled = !preparing,

@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -82,6 +83,7 @@ internal fun MessageList(
     emptyText: String,
     state: LazyListState = rememberLazyListState(),
     active: Boolean = true,
+    underNavigation: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val swiped = remember { mutableStateMapOf<String, Unit>() }
@@ -120,8 +122,14 @@ internal fun MessageList(
     val ambiguous = remember(rows) { rows.ambiguousTitles() }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val minHeight = 66.dp + 48.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
-        val height = messageRowHeight(maxHeight, minHeight, rows.size)
-        LazyColumn(Modifier.fillMaxSize().testTag("messages-list"), state = state) {
+        val top = if (underNavigation) FeedTopOverlap else 0.dp
+        val bottom = if (underNavigation) FeedBottomOverlap else 0.dp
+        val height = messageRowHeight((maxHeight - top - bottom).coerceAtLeast(0.dp), minHeight, rows.size)
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("messages-list"),
+            state = state,
+            contentPadding = PaddingValues(top = top, bottom = bottom),
+        ) {
             items(rows, key = { it.key }) { row ->
                 val isGroup = row.room != null
                 val item = row.item

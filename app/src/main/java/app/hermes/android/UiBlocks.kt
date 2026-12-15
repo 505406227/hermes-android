@@ -1083,7 +1083,7 @@ fun ApprovalCard(
 
         val statusNote =
             when {
-                !available -> "等待实况连接"
+                !available -> null
                 busy -> "提交中…"
                 !feedback.isNullOrBlank() -> feedback
                 else -> null

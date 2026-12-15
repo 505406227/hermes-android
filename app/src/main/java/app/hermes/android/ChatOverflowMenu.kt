@@ -51,6 +51,7 @@ internal fun ChatOverflowMenu(
     Box {
         HermesIconButton(
             icon = AppIconName.More,
+            selected = expanded,
             contentDescription = "更多会话操作",
             onClick = { expanded = !expanded },
         )

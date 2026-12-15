@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,23 +8,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.zIndex
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.runtime.State
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -55,7 +49,6 @@ internal class MobileNavigation(
     var backTo by mutableStateOf<HomePage?>(null)
     var standardPage by mutableStateOf<HomePage?>(null)
     var standardSession by mutableStateOf<String?>(null)
-    var scheduleRefresh by mutableIntStateOf(0)
     var scheduleReturn by mutableStateOf<String?>(null)
 
     fun chat() {
@@ -136,7 +129,6 @@ internal fun HiddenDestination(
 @Composable
 internal fun HomeTitle(
     title: String,
-    refresh: (() -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 20.dp, end = 10.dp),
@@ -149,33 +141,6 @@ internal fun HomeTitle(
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
         )
-        if (refresh != null) TextButton(onClick = refresh) { Text("刷新") }
-    }
-}
-
-@Composable
-internal fun WorkbenchHeader(
-    artifacts: Boolean,
-    position: () -> Float,
-    choose: (Boolean) -> Unit,
-    refresh: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 16.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SlidingChoices(
-            options = listOf("产物", "定时任务"),
-            selectedIndex = if (artifacts) 0 else 1,
-            onSelect = { choose(it == 0) },
-            modifier = Modifier.weight(1f),
-            large = true,
-            position = position,
-        )
-        IconButton(onClick = refresh) {
-            Icon(painterResource(R.drawable.ic_refresh), "刷新", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
-        }
     }
 }
 
@@ -206,16 +171,19 @@ internal fun HomeFrame(
     tab: HomeTab,
     select: (HomeTab) -> Unit,
     reads: ConversationReads? = null,
-    navigationPosition: State<Float>? = null,
+    navigationPosition: SlidingMotion,
     position: () -> Float = { 0f },
     visible: Boolean = true,
     header: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.fillMaxWidth().foldedHeader(position, visible)) { header() }
-        val wallpaper = if (tab == HomeTab.Messages) Modifier.readingWallpaper(WallArea.Messages) else Modifier
-        Box(Modifier.fillMaxWidth().weight(1f).then(wallpaper)) { content() }
-        HomeNavigationBar(tab, select, reads, navigationPosition)
+    val reading = if (tab == HomeTab.Messages && visible) rememberReadingLayer() else null
+    CompositionLocalProvider(LocalReadingLayer provides reading) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.zIndex(1f).fillMaxWidth().foldedHeader(position, visible, behindStatusBar = true)) { header() }
+            val wallpaper = if (tab == HomeTab.Messages) Modifier.readingWallpaper(WallArea.Messages) else Modifier
+            Box(Modifier.fillMaxWidth().weight(1f).then(wallpaper)) { content() }
+            HomeNavigationBar(tab, select, reads, navigationPosition)
+        }
     }
 }

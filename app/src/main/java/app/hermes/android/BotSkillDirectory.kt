@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -86,7 +87,7 @@ private fun SkillSearch(field: TextFieldState) {
                     Modifier
                         .fillMaxWidth()
                         .testTag("skill-search")
-                        .semantics { contentDescription = "搜索只读技能目录" },
+                        .semantics { contentDescription = "搜索技能" },
             )
         }
         if (field.text.isNotEmpty()) {
@@ -204,7 +205,6 @@ private fun SkillRow(
 internal fun SkillDirectory(
     profile: String,
     skills: List<SkillCapabilityItem>,
-    embedded: Boolean,
 ) {
     key(profile) {
         val search = rememberTextFieldState()
@@ -220,9 +220,7 @@ internal fun SkillDirectory(
         val enabled = remember(skills) { skills.count { it.enabled } }
         val color = MaterialTheme.colorScheme.onSurfaceVariant
 
-        if (!embedded || shouldShowSkillsSearch(skills) || query.isNotEmpty()) {
-            SkillSearch(search)
-        }
+        SkillSearch(search)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -246,21 +244,21 @@ internal fun SkillDirectory(
         }
 
         if (filtered.isEmpty()) {
-            Text("没有匹配的技能", color = color)
-            HermesButton("清除筛选", onClick = {
-                search.clearText()
-                selected = null
-            }, style = HermesButtonStyle.Text)
-        } else if (embedded) {
-            SettingsSegmentedGroup {
-                filtered.forEachIndexed { index, skill -> item(index, skill) }
+            LazyColumn(Modifier.fillMaxSize()) {
+                item {
+                    Text("没有匹配的技能", color = color)
+                    HermesButton("清除筛选", onClick = {
+                        search.clearText()
+                        selected = null
+                    }, style = HermesButtonStyle.Text)
+                }
             }
         } else {
             key(current?.key, query) {
                 val scroll = rememberLazyListState()
                 LazyColumn(
                     state = scroll,
-                    modifier = Modifier.fillMaxWidth().testTag("skill-results"),
+                    modifier = Modifier.fillMaxSize().testTag("skill-results"),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     itemsIndexed(filtered) { index, skill -> item(index, skill) }

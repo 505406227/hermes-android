@@ -73,7 +73,7 @@ internal fun SessionState.directoryStatus(activity: NativeSessionActivity? = nul
     val activeTurn = turn?.takeUnless { it.finished }
     return when {
         activity == NativeSessionActivity.Waiting || activeTurn?.isWaitingForDirectoryInput() == true -> "待输入"
-        activeTurn?.streamBroken == true || activeTurn?.native?.recoveryAction != null -> "待恢复"
+        activeTurn?.native?.recoveryAction != null -> "待恢复"
         activeTurn != null || activity == NativeSessionActivity.Starting || activity == NativeSessionActivity.Working -> RUNNING_LABEL
         nativePending != null || observedNative != null -> "待恢复"
         turn?.endedStatus == "failed" || lastDirectoryMessageFailed() -> "失败"

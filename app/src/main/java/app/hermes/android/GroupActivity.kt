@@ -6,7 +6,7 @@ import org.json.JSONObject
 internal const val LEGACY_PASS_NOTICE = "成员已完成，本次没有发言"
 
 internal val HostedGroupEvent.silent: Boolean
-    get() = kind == "turn.settled" || notice && text == LEGACY_PASS_NOTICE
+    get() = kind == "turn.settled" || kind == "authority.lost" || notice && text == LEGACY_PASS_NOTICE
 
 internal fun groupAssignment(
     room: HostedGroupRoom,

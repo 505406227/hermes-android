@@ -16,6 +16,9 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +62,7 @@ internal fun GroupEventRow(
     onOpenTopic: ((String) -> Unit)? = null,
     onKeep: ((HostedGroupEvent, HostedGroupFile?) -> Unit)? = null,
     onShare: ((ShareAnchor) -> Unit)? = null,
+    onRevealed: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -116,9 +120,13 @@ internal fun GroupEventRow(
                     if (onWorkgroupProposal == null) null else event.workgroupReply()
                 }
             val body = reply?.readableText ?: event.text
-            ReadableMessage(body) { AssistantMessageBody(p, body) }
+            val visible = if (onRevealed == null) body.length else groupReplyLength(event.id, body, onRevealed)
+            val complete = visible == body.length
+            ReadableMessage(body) {
+                AssistantMessageBody(p, body, visibleCharacters = visible, animateReveal = !complete)
+            }
             GroupEventFiles(p, event, download, retain, share)
-            if (body.isNotBlank()) {
+            if (complete && body.isNotBlank()) {
                 DisableSelection {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         CopyMessageButton(body, reply = true)
@@ -128,7 +136,7 @@ internal fun GroupEventRow(
                     }
                 }
             }
-            if (reply != null && onWorkgroupProposal != null) {
+            if (complete && reply != null && onWorkgroupProposal != null) {
                 WorkgroupReplyAction(p, reply.proposal, fromGroup = true) {
                     onWorkgroupProposal(event, reply.proposal)
                 }
@@ -180,4 +188,20 @@ private fun GroupEventFiles(
             }
         }
     }
+}
+
+
+@Composable
+private fun groupReplyLength(id: String, body: String, onRevealed: () -> Unit): Int {
+    var visible by remember(id, body) { mutableIntStateOf(0) }
+    LaunchedEffect(id, body) {
+        val pace = ReplyPace()
+        while (visible < body.length) {
+            withFrameNanos { time ->
+                visible = body.revealEnd(visible + pace.step(time, body.length - visible))
+            }
+        }
+        onRevealed()
+    }
+    return visible
 }

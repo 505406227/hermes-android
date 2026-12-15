@@ -317,22 +317,15 @@ internal fun LibraryArtifactsScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    EmptyStateArt(size = 128.dp, contentDescription = "暂无产物插画")
-                    Text(
-                        text =
-                            when {
-                                safeAll.isEmpty() -> "还没有收集到产物"
-                                searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly -> "参考网址可在「链接」中查看"
-                                else -> "没有找到匹配的产物"
-                            },
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 13.5.sp,
-                    )
-                }
+                WorkbenchEmpty(
+                    label = when {
+                        safeAll.isEmpty() -> "还没有收集到产物"
+                        searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly -> "参考网址可在「链接」中查看"
+                        else -> "没有找到匹配的产物"
+                    },
+                    schedule = false,
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                )
             }
         } else {
             key(selectedKind, searchQuery, keptOnly) {

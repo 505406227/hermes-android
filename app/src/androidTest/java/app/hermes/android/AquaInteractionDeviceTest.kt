@@ -114,7 +114,7 @@ class AquaInteractionDeviceTest {
         ui.setContent {
             HermesTheme {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                    HomeNavigationBar(active, { active = it }, reads)
+                    HomeNavigationBar(active, { active = it }, reads, rememberSlidingMotion(active.ordinal))
                 }
             }
         }

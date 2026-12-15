@@ -109,22 +109,7 @@ internal fun ScheduledTaskList(
     ) {
         if (rows.isEmpty() && loaded) {
             item(key = "empty") {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .hermesSegmentedCard(index = 0, count = 1)
-                            .padding(horizontal = 20.dp, vertical = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    EmptyStateArt(size = 112.dp)
-                    Text(
-                        text = "还没有定时任务",
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                    )
-                }
+                WorkbenchEmpty("还没有定时任务", schedule = true, modifier = Modifier.fillParentMaxSize())
             }
         }
         for ((ownerProfile, group) in rows.groupBy { it.ownerProfile }) {

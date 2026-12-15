@@ -3,6 +3,7 @@ package app.hermes.android
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -350,24 +351,45 @@ private fun ModelList(
     val browse = rememberLazyListState()
     val matches = rememberLazyListState()
     val list = if (term.isEmpty()) browse else matches
-    var focusGroup by remember(term) { mutableStateOf<String?>(null) }
-    // A sticky header can be the last visible row. Move only after the new item count is committed.
-    LaunchedEffect(focusGroup, providers, folded) {
-        val focus = focusGroup ?: return@LaunchedEffect
-        val index = providers.indexOfFirst { it.slug == focus }
-        if (index >= 0) {
-            val target = providers.take(index).sumOf { 1 + if (it.slug in folded) 0 else it.models.size }
-            androidx.compose.runtime.withFrameNanos { }
-            list.scrollToItem(target)
+    val density = LocalDensity.current
+    var browseHeight by remember { mutableStateOf(0.dp) }
+    var matchHeight by remember(term) { mutableStateOf(0.dp) }
+    var browseEnd by remember { mutableStateOf(0.dp) }
+    var matchEnd by remember(term) { mutableStateOf(0.dp) }
+
+    // The popup grows upward. Hold both the header and the popup height while the rows below change.
+    fun toggle(slug: String, hidden: Boolean) {
+        val next = if (hidden) folded - slug else folded + slug
+        val layout = list.layoutInfo
+        val header = layout.visibleItemsInfo.firstOrNull { it.key == "provider/$slug" }
+        val index = providers.indexOfFirst { it.slug == slug }
+        if (index >= 0 && header != null) {
+            val height = with(density) { layout.viewportSize.height.toDp() }
+            val providersBelow = providers.lastIndex - index
+            val itemsBelow = providers.drop(index).sumOf { if (it.slug in next) 0 else it.models.size }
+            // A model has padding outside its 48dp touch area. Count each rounded pixel separately.
+            val reserved = with(density) {
+                val tab = HandTarget.roundToPx()
+                val pill = tab + 2 * ModelRowGap.roundToPx()
+                (layout.viewportSize.height - header.offset - header.size - tab * providersBelow - pill * itemsBelow)
+                    .coerceAtLeast(0).toDp()
+            }
+            if (term.isEmpty()) {
+                browseHeight = height
+                browseEnd = reserved
+            } else {
+                matchHeight = height
+                matchEnd = reserved
+            }
+            list.requestScrollToItem(header.index, -header.offset)
         }
-        focusGroup = null
+        if (term.isEmpty()) collapsed = next else foldedMatches = next
     }
     // Reopening anchors the current model once. Search and live catalog changes never reset browsing.
     var positioned by remember { mutableStateOf(false) }
+    LaunchedEffect(term) { if (term.isNotEmpty()) matches.scrollToItem(0) }
     LaunchedEffect(providers, term) {
-        if (term.isNotEmpty()) {
-            matches.scrollToItem(0)
-        } else if (!positioned && providers.isNotEmpty()) {
+        if (term.isEmpty() && !positioned && providers.isNotEmpty()) {
             positioned = true
             var index = 0
             for (provider in providers) {
@@ -412,19 +434,27 @@ private fun ModelList(
                 TextButton(onClick = controls.retry) { Text("重新读取") }
             }
         } else {
-            LazyColumn(state = list, modifier = Modifier.fillMaxWidth()) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (term.isEmpty()) browseHeight else matchHeight).testTag("model-list"),
+                contentPadding = PaddingValues(bottom = if (term.isEmpty()) browseEnd else matchEnd),
+            ) {
                 for (provider in providers) {
                     val slug = provider.slug
                     val hidden = slug in folded
                     stickyHeader(key = "provider/$slug") {
+                        val angle by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (hidden) -90f else 0f,
+                            animationSpec = if (rememberReducedMotion()) androidx.compose.animation.core.snap()
+                                else androidx.compose.animation.core.tween(165),
+                            label = "provider disclosure",
+                        )
                         Row(
                             Modifier.fillMaxWidth().background(scheme.surface).clip(CircleShape)
                                 .testTag("provider-$slug")
                                 .semantics { stateDescription = if (hidden) "已折叠" else "已展开" }
                                 .clickable(role = Role.Button, onClickLabel = if (hidden) "展开" else "折叠") {
-                                    val next = if (hidden) folded - slug else folded + slug
-                                    if (term.isEmpty()) collapsed = next else foldedMatches = next
-                                    focusGroup = slug
+                                    toggle(slug, hidden)
                                 }.heightIn(min = HandTarget).padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -434,7 +464,7 @@ private fun ModelList(
                             Text(provider.models.size.toString(), style = MaterialTheme.typography.labelMedium,
                                 color = scheme.onSurfaceVariant)
                             Icon(painterResource(R.drawable.ic_chevron_down), null,
-                                Modifier.size(17.dp).rotate(if (hidden) -90f else 0f), tint = scheme.onSurfaceVariant)
+                                Modifier.size(17.dp).rotate(angle), tint = scheme.onSurfaceVariant)
                         }
                     }
                     if (!hidden) {
@@ -474,6 +504,8 @@ private fun ChoiceStatus(controls: SessionChoiceControls) {
     }
 }
 
+private val ModelRowGap = 2.dp
+
 @Composable
 private fun OptionPill(
     text: String,
@@ -486,7 +518,7 @@ private fun OptionPill(
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier
-            .padding(vertical = 2.dp)
+            .padding(vertical = ModelRowGap)
             .heightIn(min = HandTarget)
             .clip(CircleShape)
             .background(if (checked) scheme.primaryContainer else scheme.surfaceContainerHigh.copy(alpha = .45f))

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -237,6 +238,7 @@ internal fun ProfileSettingsScreen(
             when {
                 openBot -> "bot"
                 openServers -> "servers"
+                initialExpandedSection == ConsolidatedSettingsSection.BOT_AND_CAPABILITIES -> "capabilities"
                 initialExpandedSection == ConsolidatedSettingsSection.VOICE_AND_LISTENING -> "voice"
                 else -> ""
             },
@@ -257,9 +259,7 @@ internal fun ProfileSettingsScreen(
     var editingServer by remember { mutableStateOf<SettingsServerEntry?>(null) }
     var signingOut by remember { mutableStateOf<SettingsServerEntry?>(null) }
     var cloudExpanded by rememberSaveable(preferences) { mutableStateOf(false) }
-    var capabilitiesExpanded by rememberSaveable(preferences, initialExpandedSection) {
-        mutableStateOf(initialExpandedSection == ConsolidatedSettingsSection.BOT_AND_CAPABILITIES)
-    }
+    val homeScroll = rememberScrollState()
     var showAddServerDialog by remember { mutableStateOf(false) }
     var pendingRemoveServer by remember { mutableStateOf<SettingsServerEntry?>(null) }
     var showEmptyCleanupDialog by remember { mutableStateOf(false) }
@@ -274,10 +274,18 @@ internal fun ProfileSettingsScreen(
         activeProfile != null &&
             activeProfile == snapshotProfile &&
             canDisplayBotProfile(activeProfile, store.directory, store.directoryVerified, store.directoryDenied)
-    val currentSnapshot = capabilitySnapshot.takeIf { sameProfile }
+    val currentSnapshot = capabilitySnapshot.takeIf { sameProfile && !store.loginExpired }
     val showCapabilities = onRefreshCapabilities != null || currentSnapshot != null
 
-    val showDetails = page == "bot" || page.isEmpty() && capabilitiesExpanded
+    val showDetails = page == "bot" || page == "capabilities"
+    val readAgain: (() -> Unit)? =
+        if (activeProfile != null && store.directoryVerified && !store.loginExpired && !store.directoryDenied &&
+            activeProfile in store.directory?.profiles.orEmpty() && onRefreshCapabilities != null
+        ) {
+            { onRefreshCapabilities(activeProfile, true) }
+        } else {
+            null
+        }
     LaunchedEffect(showDetails, activeProfile, store.directoryVerified) {
         if (showDetails &&
             activeProfile != null &&
@@ -378,15 +386,57 @@ internal fun ProfileSettingsScreen(
                     modelCatalogWatch = modelCatalogWatch.takeIf { sameProfile },
                     onReloadModelCatalog = onReloadModelCatalog,
                     capabilities = if (showCapabilities) currentSnapshot ?: ProfileCapabilitySnapshot() else null,
-                    onRefreshCapabilities =
-                        if (activeProfile != null && onRefreshCapabilities != null && store.directoryVerified) {
-                            { onRefreshCapabilities(activeProfile, true) }
-                        } else {
-                            null
-                        },
+                    onRefreshCapabilities = readAgain,
                     onMessage = onMessageBot,
                 )
             }
+        "capabilities" -> {
+            if (activeProfile == null || !showCapabilities || store.loginExpired ||
+                !canDisplayBotProfile(activeProfile, store.directory, store.directoryVerified, store.directoryDenied)
+            ) {
+                ProfileSettingsLayout("Bot 能力", { page = "" }) {
+                    Text("当前 Bot 暂不可用", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                BotProfileCapabilities(
+                    profile = activeProfile,
+                    label = activeProfileLabel,
+                    snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
+                    onRefresh = readAgain,
+                    onBack = { page = "" },
+                )
+            }
+        }
+        "conversations" -> {
+            ProfileSettingsLayout("消息与会话", { page = "" }) {
+                SettingsSectionHeader("回复时发送新消息")
+                SettingsChoiceLine(RunningInput.entries, preferences.runningInput(), { it.label }, select = preferences::setRunningInput)
+                val actions = listOfNotNull(
+                    onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { Triple("收听队列", R.drawable.ic_listening, it) },
+                    onStartMultiSelectDelete?.let { Triple("多选批量删除", R.drawable.ic_delete, it) },
+                    onCountEmptySessions?.let { Triple("清理空会话", R.drawable.ic_comment, { showEmptyCleanupDialog = true }) },
+                )
+                if (actions.isNotEmpty()) SettingsSegmentedGroup {
+                    actions.forEachIndexed { index, (label, icon, select) ->
+                        ProfileSettingsRow(
+                            title = label, iconRes = icon, index = index, count = actions.size,
+                            showChevron = false, onClick = select,
+                        )
+                    }
+                }
+                emptyCleanupDoneText?.takeIf { it.isNotBlank() }?.let {
+                    SettingsNoticeCard(text = it, tone = HermesBadgeTone.Success)
+                }
+            }
+            if (showEmptyCleanupDialog) {
+                EmptySessionsCleanupDialog(
+                    onCountEmpty = onCountEmptySessions,
+                    onDeleteEmpty = onDeleteEmptySessions,
+                    onDismiss = { showEmptyCleanupDialog = false },
+                    onCompleted = { count -> emptyCleanupDoneText = "已清理 $count 条空会话" },
+                )
+            }
+        }
         "phone" ->
             ProfileSettingsPrompts(
                 preferences = preferences,
@@ -614,7 +664,7 @@ internal fun ProfileSettingsScreen(
             }
         }
         else -> {
-            ProfileSettingsLayout("设置", onBack, bottom = bottom) {
+            ProfileSettingsLayout("设置", onBack, bottom = bottom, scrollState = homeScroll) {
                 val current = serverEntries.firstOrNull { it.isCurrent }
                 SettingsHomeRow(
                     title = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
@@ -629,71 +679,39 @@ internal fun ProfileSettingsScreen(
 
                 SettingsSectionHeader("Bot")
                 SettingsSegmentedGroup {
-                    val count = if (!showCapabilities) 2 else if (capabilitiesExpanded) 4 else 3
+                    val count = if (showCapabilities) 3 else 2
                     SettingsHomeRow("Bot 管理", R.drawable.ic_robot, 0, count) { page = "bots" }
                     SettingsHomeRow("Bot 资料", R.drawable.ic_account, 1, count, value = activeProfileLabel) {
                         fromManagement = false
                         page = "bot"
                     }
                     if (showCapabilities) {
-                        SettingsHomeRow("Bot 能力", R.drawable.ic_tool, 2, count, expanded = capabilitiesExpanded) {
-                            capabilitiesExpanded = !capabilitiesExpanded
-                        }
-                        AnimatedVisibility(visible = capabilitiesExpanded, enter = expandEnter, exit = expandExit) {
-                            Box(Modifier.fillMaxWidth().hermesSegmentedCard(index = 3, count = 4).padding(14.dp)) {
-                                BotCapabilitiesInlineContent(
-                                    profileLabel = activeProfileLabel,
-                                    snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
-                                    targetProfile = activeProfile,
-                                    defaultProfile = primary,
-                                    showRuntimeSummary = false,
-                                    onRefresh =
-                                        if (activeProfile != null && onRefreshCapabilities != null) {
-                                            { onRefreshCapabilities(activeProfile, true) }
-                                        } else {
-                                            null
-                                        },
-                                )
-                            }
-                        }
+                        SettingsHomeRow("Bot 能力", R.drawable.ic_tool, 2, count) { page = "capabilities" }
                     }
                 }
 
                 SettingsSectionHeader("偏好")
                 SettingsSegmentedGroup {
                     val first = if (onUsageMode == null) 0 else 1
-                    val count = 4 + first
+                    val count = 5 + first
                     if (onUsageMode != null) {
                         SettingsHomeRow("使用模式", R.drawable.ic_panels_vertical, 0, count, value = usageMode.label) { page = "mode" }
                     }
                     SettingsHomeRow("外观与主题", R.drawable.ic_palette, first, count) { page = "appearance" }
-                    SettingsHomeRow("语音偏好", R.drawable.ic_mic, first + 1, count) { page = "voice" }
-                    SettingsHomeRow("系统提示词", R.drawable.ic_brain, first + 2, count) { page = "phone" }
-                    SettingsHomeRow("自动化", R.drawable.ic_bolt, first + 3, count) { page = "assist" }
+                    SettingsHomeRow("消息与会话", R.drawable.ic_comment, first + 1, count, value = preferences.runningInput().label) {
+                        page = "conversations"
+                    }
+                    SettingsHomeRow("语音偏好", R.drawable.ic_mic, first + 2, count) { page = "voice" }
+                    SettingsHomeRow("系统提示词", R.drawable.ic_brain, first + 3, count) { page = "phone" }
+                    SettingsHomeRow("自动化", R.drawable.ic_bolt, first + 4, count) { page = "assist" }
                 }
-
-                SettingsSectionHeader("回复时发送新消息")
-                val options = RunningInput.entries
-                HermesSegmentedControl(
-                    options = options.map { it.label },
-                    selectedIndex = options.indexOf(preferences.runningInput()),
-                    onSelect = { preferences.setRunningInput(options[it]) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
                 val sessionRows =
                     listOfNotNull(
                         onOpenArchive?.let { Triple("已归档", R.drawable.ic_archive, it) },
                         onOpenAnalytics?.let { Triple("用量统计", R.drawable.ic_analytics, it) },
-                        onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { Triple("收听队列", R.drawable.ic_listening, it) },
-                        onStartMultiSelectDelete?.let { Triple("多选批量删除", R.drawable.ic_delete, it) },
-                        onCountEmptySessions?.let { Triple("清理空会话", R.drawable.ic_comment, { showEmptyCleanupDialog = true }) },
                     )
                 if (sessionRows.isNotEmpty()) {
                     SettingsSectionHeader("会话")
-                    if (!emptyCleanupDoneText.isNullOrBlank()) {
-                        SettingsNoticeCard(text = emptyCleanupDoneText.orEmpty(), tone = HermesBadgeTone.Success)
-                    }
                     SettingsSegmentedGroup {
                         sessionRows.forEachIndexed { index, (label, icon, select) ->
                             SettingsHomeRow(label, icon, index, sessionRows.size, onClick = select)
@@ -706,17 +724,6 @@ internal fun ProfileSettingsScreen(
                     if (storage != null) SettingsHomeRow("数据与存储", R.drawable.ic_attach_file, 0, count) { page = "storage" }
                     SettingsHomeRow("关于 Hermes", R.drawable.ic_info, count - 1, count) { page = "about" }
                 }
-            }
-
-            if (showEmptyCleanupDialog) {
-                EmptySessionsCleanupDialog(
-                    onCountEmpty = onCountEmptySessions,
-                    onDeleteEmpty = onDeleteEmptySessions,
-                    onDismiss = { showEmptyCleanupDialog = false },
-                    onCompleted = { count ->
-                        emptyCleanupDoneText = "已清理 $count 条空会话"
-                    },
-                )
             }
         }
     }

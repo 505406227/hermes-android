@@ -102,7 +102,7 @@ internal fun ChatWithPrompts(
                                     enabled = enabled,
                                     feedback =
                                         when {
-                                            !connected -> "等待实况连接"
+                                            !connected -> null
                                             busy == id -> "提交中…"
                                             else -> live.promptFeedback[id]
                                         },

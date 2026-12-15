@@ -1312,9 +1312,6 @@ class LiveTurn(
     /** true = 服务端把 run 停在审批这一步（waiting_for_approval），不是终态（P0-4） */
     var waitingApproval by mutableStateOf(false)
 
-    /** 当前轮的原生事件连接已断开。 */
-    var streamBroken by mutableStateOf(false)
-
     /**
      * 原生回执静默检查使用最近一次事件时间（epoch ms）。
      */
@@ -1350,11 +1347,23 @@ class LiveTurn(
     val targetChars: Int
         get() = ((parts.getOrNull(displayedPartIndex)) as? Part.Text)?.text?.length ?: 0
 
-    /** 还没显示出来的字数 */
+    /** Several segments can arrive in the same frame during replay. Keep a single reading cursor. */
     val backlog: Int
-        get() = (targetChars - displayedChars).coerceAtLeast(0)
+        get() {
+            if (displayedPartIndex < 0) return 0
+            var count = (targetChars - displayedChars).coerceAtLeast(0)
+            for (i in displayedPartIndex + 1..parts.lastIndex) count += (parts[i] as? Part.Text)?.text?.length ?: 0
+            return count
+        }
 
-    /** 切回一个在后台跑过的会话：直接显示全量，只对之后的新增量打字 */
+    internal fun visibleTextLength(index: Int, part: Part.Text): Int =
+        when {
+            displayedPartIndex < 0 || index < displayedPartIndex -> part.text.length
+            index > displayedPartIndex -> 0
+            else -> displayedChars.coerceIn(0, part.text.length)
+        }
+
+    /** 完成段落重分类或使用减少动态效果时同步游标。 */
     fun snapToEnd() {
         displayedPartIndex = parts.indexOfLast { it is Part.Text }
         displayedChars = (parts.getOrNull(displayedPartIndex) as? Part.Text)?.text?.length ?: 0
@@ -1366,23 +1375,34 @@ class LiveTurn(
     ) {
         if (s.isEmpty()) return
         val list = parts.toMutableList()
-        val backgroundOnly = displayedPartIndex >= 0 && (displayedPartIndex + 1..list.lastIndex).all { list[it] is Part.Subagent }
-        val textIndex = if (native != null && backgroundOnly) displayedPartIndex else list.lastIndex
+        val textIndex = if (native != null) list.indexOfLast { it !is Part.Subagent } else list.lastIndex
         val last = list.getOrNull(textIndex)
         if (last is Part.Text && !newSegment) {
             list[textIndex] = last.copy(text = last.text + s)
         } else {
-            // 新的正文段：游标归零，从这段第一个字开始打
             list.add(Part.Text(s))
-            displayedPartIndex = list.lastIndex
-            displayedChars = 0
+            if (backlog == 0) {
+                displayedPartIndex = list.lastIndex
+                displayedChars = 0
+            }
         }
         parts = list
     }
 
     fun advance(n: Int) {
-        if (n <= 0) return
-        displayedChars = minOf(targetChars, displayedChars + n)
+        var remaining = n
+        while (remaining > 0 && displayedPartIndex >= 0) {
+            val text = (parts.getOrNull(displayedPartIndex) as? Part.Text)?.text.orEmpty()
+            if (displayedChars < text.length) {
+                val end = text.revealEnd(displayedChars + remaining.coerceAtMost(text.length - displayedChars))
+                remaining -= end - displayedChars
+                displayedChars = end
+                if (end < text.length) break
+            }
+            val next = (displayedPartIndex + 1..parts.lastIndex).firstOrNull { parts[it] is Part.Text } ?: break
+            displayedPartIndex = next
+            displayedChars = 0
+        }
     }
 
     /** 每段思考快照独立显示。 */
@@ -1452,7 +1472,12 @@ class LiveTurn(
         }
         val list = parts.toMutableList()
         list[index] = Part.Text(text)
-        if (displayedPartIndex == index) displayedChars = minOf(displayedChars, text.length)
+        if (displayedPartIndex == index) {
+            val old = (parts[index] as Part.Text).text
+            var keep = minOf(displayedChars, text.length, old.length)
+            if (!text.regionMatches(0, old, 0, keep)) keep = text.commonPrefixWith(old).length.coerceAtMost(keep)
+            displayedChars = text.revealEnd(keep)
+        }
         parts = list
     }
 
@@ -1467,11 +1492,11 @@ class LiveTurn(
             return
         }
         // Replace only the matching segment. Do not hide earlier content with similar wording.
-        val index = displayedPartIndex
+        val index = parts.indexOfLast { it is Part.Text }
         val segment = parts.getOrNull(index) as? Part.Text ?: return
         if (segment.text.trim() != text.trim()) return
         parts = parts.toMutableList().apply { set(index, Part.Interim(segment.text)) }
-        snapToEnd()
+        if (displayedPartIndex == index) snapToEnd()
     }
 
     fun toolStarted(
@@ -2581,7 +2606,7 @@ internal fun Root(
         if (!includeDetails) return
 
         fun readDetail(
-            onError: (ProfileCapabilitySnapshot, String) -> ProfileCapabilitySnapshot,
+            onError: (ProfileCapabilitySnapshot, String, Boolean) -> ProfileCapabilitySnapshot,
             read: suspend () -> Unit,
         ) {
             scope.launch {
@@ -2599,16 +2624,30 @@ internal fun Root(
                                 is NativeGatewayRpcException -> botProfileFeedback(error)
                                 else -> null
                             } ?: "服务暂不可用，请稍后重试"
-                        updateDetailSnapshot { onError(it, message) }
+                        val transient = retryableNativeFailure(error) || error is java.io.IOException ||
+                            error is ApiException && error.httpCode in 500..599
+                        updateDetailSnapshot { onError(it, message, transient && !error.isBotPermissionDenied()) }
                     }
                 }
             }
         }
-        readDetail({ prev, error -> prev.copy(skills = null, skillsLoading = false, skillsError = error) }) {
+        readDetail({ prev, error, keep ->
+            prev.copy(
+                skills = prev.skills.takeIf { keep },
+                skillsLoading = false,
+                skillsError = error.takeUnless { keep && prev.skills != null },
+            )
+        }) {
             val items = api.capabilities.skills(route)
             updateDetailSnapshot { it.copy(skills = items, skillsLoading = false, skillsError = null) }
         }
-        readDetail({ prev, error -> prev.copy(mcpServers = null, mcpLoading = false, mcpError = error) }) {
+        readDetail({ prev, error, keep ->
+            prev.copy(
+                mcpServers = prev.mcpServers.takeIf { keep },
+                mcpLoading = false,
+                mcpError = error.takeUnless { keep && prev.mcpServers != null },
+            )
+        }) {
             val existing = if (refreshMcp || profiles.errors[route] != null) null else profiles.details[route]?.readMcpServers()
             val items = existing ?: profiles.reload(route).readMcpServers()
             updateDetailSnapshot {
@@ -2619,7 +2658,13 @@ internal fun Root(
                 )
             }
         }
-        readDetail({ prev, error -> prev.copy(memorySummary = null, memoryLoading = false, memoryError = error) }) {
+        readDetail({ prev, error, keep ->
+            prev.copy(
+                memorySummary = prev.memorySummary.takeIf { keep },
+                memoryLoading = false,
+                memoryError = error.takeUnless { keep && prev.memorySummary != null },
+            )
+        }) {
             val summary = api.capabilities.memorySummary(route)
             updateDetailSnapshot { it.copy(memorySummary = summary, memoryLoading = false, memoryError = null) }
         }
@@ -3198,7 +3243,6 @@ internal fun Root(
         native.recoveryAction = null
         val childCursor = captureSubagents(s, turn, result)
         if (childCursor != null) s.subagentCursor = rewindSubagentCursor(s.subagentCursor, childCursor)
-        if (native.replayIncomplete) turn.addNote("网关已无法完整重播这次回合，部分过程可能缺失", replayGap = true)
         if (native.admissionId.isNotBlank()) {
             s.messages = s.messages.advanceNativeFailures(native.admissionId, native.generation, result.userRowId ?: result.assistantRowId)
         }
@@ -3398,22 +3442,13 @@ internal fun Root(
                 reportOutcome(Result.failure(ApiException(REVOKED_BOT_HISTORY_ERROR, httpCode = 403, maybeAccepted = false)))
                 return false
             }
-            if (canChat(target)) return true
-            val notice = "暂时无法核对 Bot，请在连接恢复后重试"
-            native.notice = notice
-            native.recoveryAction = NativeRecoveryAction.Reconnect
-            reportOutcome(Result.failure(ApiException(notice, maybeAccepted = s.nativePending?.maybeAccepted == true)))
-            return false
+            // A stale roster must never authorize a new send. Recheck it in the retry loop.
+            return true
         }
 
         if (!readyToConnect()) return
         val retry = if (retrySubmission) NativeSubmissionRetry() else null
-        native.notice =
-            when (native.recoveryAction) {
-                NativeRecoveryAction.Reconnect -> "实况已断开，正在重新连接…"
-                NativeRecoveryAction.RetryMessage -> "正在重试此消息…"
-                null -> null
-            }
+        native.notice = null
         native.recoveryAction = null
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
@@ -3425,10 +3460,15 @@ internal fun Root(
                     var connection: NativeGatewayConnection? = null
                     try {
                         if (checkpoint.plainDesktop && checkpoint.maybeAccepted) throw DesktopDeliveryUnknown()
+                        if (!canChat(target)) {
+                            profiles.requireAuthorized(target)
+                            if (!readyToConnect() || !canChat(target)) return@launch
+                        }
                         val first = offered
                         offered = null
                         connection = first?.connection ?: gateway.open(gatewayAuth)
                         if (!readyToConnect()) return@launch
+                        if (!canChat(target)) throw NativeReconnectNeeded()
                         chatContracts[target] = connection.contract
                         if (connection.contract != NativeChatContract.SessionAuthority) {
                             sprint.clearPrivateAuthorityCachesForProfile(target)
@@ -3458,6 +3498,7 @@ internal fun Root(
                                     if (!ownsTurn() || !canChat(target)) throw FirstTurnMismatch("会话目标已变化，原稿已保留")
                                 }
                         if (!readyToConnect(attached)) return@launch
+                        if (!canChat(target)) throw NativeReconnectNeeded()
                         if (!checkpoint.maybeAccepted && checkpoint.admissionId.isBlank()) {
                             checkpoint.firstTurn?.let { selected ->
                                 if (selected.profile != target) throw FirstTurnMismatch()
@@ -3492,6 +3533,7 @@ internal fun Root(
                             s.nativePending = checkpoint.copy(epoch = epoch, firstSequence = seq)
                         }
                         if (!readyToConnect(attached)) return@launch
+                        if (!canChat(target)) throw NativeReconnectNeeded()
 
                         fun canReceive(): Boolean = ownsTurn(attached) && s.sessionId == attached.resumeSessionId
 
@@ -3646,15 +3688,15 @@ internal fun Root(
                                 when (error) {
                                     is NativeSubmissionUnconfirmed -> error.message
                                     is NativeAttachmentInvalid -> error.message
-                                    is NativeTurnUnconfirmed -> "网关还未确认回合结果"
+                                    is NativeTurnUnconfirmed -> "暂时无法确认这次回复"
                                     is ApiException -> error.message
                                     is NativeGatewayRpcException ->
                                         if (error.reason == "not_found") {
-                                            "网关找不到这次会话或回合，原执行结果未确认"
+                                            "找不到这次对话，无法确认发送结果"
                                         } else {
                                             error.message
                                         }
-                                    else -> "实况连接已中断"
+                                    else -> "无法确认发送结果"
                                 }
                             native.recoveryAction =
                                 if (error is NativeSubmissionUnconfirmed) {
@@ -3683,7 +3725,6 @@ internal fun Root(
                             reportOutcome(Result.failure(reported))
                             return@launch
                         }
-                        native.notice = "实况已断开，正在重新连接…"
                     } finally {
                         native.connection = null
                         native.stopping = false
@@ -3727,7 +3768,6 @@ internal fun Root(
             native.bind(active.id, active.generation)
             s.messages = s.messages.advanceNativeFailures(active.id, active.generation)
         }
-        turn.streamBroken = false
         native.recoveryAction = null
         s.observedNative = checkpoint
         s.queueIdleConfirmed = false
@@ -3795,21 +3835,19 @@ internal fun Root(
             persist()
             return true
         }
-        val finalAttempt = reconnect.failed(retryableNativeFailure(error))
-        val turn = s.live
-        val native = turn?.native
+        if (!reconnect.failed(retryableNativeFailure(error))) return false
+        val native = s.live?.native
         if (native != null) {
-            turn.streamBroken = true
-            native.notice = if (finalAttempt) "会话实况已断开，可以重新连接" else "实况已断开，正在重新连接…"
-            if (finalAttempt) native.recoveryAction = NativeRecoveryAction.Reconnect
-        } else if (finalAttempt) {
+            native.notice = "无法取得这次回复"
+            native.recoveryAction = NativeRecoveryAction.Reconnect
+        } else {
             if (!canDisplayProfile(s.botProfile)) {
                 clearRevokedProfileHistory(listOf(s), ::canDisplayProfile)
             } else {
                 s.historyError = "会话暂时无法打开，可以重试"
             }
         }
-        return finalAttempt
+        return true
     }
 
     fun observeDirectorySession(s: SessionState) {
@@ -3998,7 +4036,7 @@ internal fun Root(
         if (!restoring) {
             if (s.nativePending != null) {
                 if (s.input.trim() != text.trim()) restoreInput(s, text)
-                state.hint = "上一条实况消息还在等待确认"
+                state.hint = "上一条消息还在等待确认"
                 return false
             }
         }
@@ -4652,8 +4690,7 @@ internal fun Root(
         val leaving = state.sessions[state.currentKey]
         leaving?.let(::saveReadingPositionNow)
         clearDraft("s:" + state.currentKey)
-        // 后台跑过的回合直接显示全量，只对之后的新增量打字
-        target.live?.snapToEnd()
+        // 已入库的历史直接可读，尚在运行的回合从上次阅读的字位继续。
         target.updatedAt = System.currentTimeMillis()
         state.currentKey = key
         touchReadingPosition(target)
@@ -5977,7 +6014,7 @@ internal fun Root(
         state.current.takeIf { it.hostedRoomKey == null && groups.roomForDraft(it.composerSlot) == null }
             ?.botProfile?.takeIf { it in verifiedRoutes } ?: nextRoute()
 
-    val homeMotion = rememberTabPosition(
+    val homeMotion = rememberSlidingMotion(
         when (workspace) {
             is HermesWorkspace.Library, is HermesWorkspace.Schedule -> HomeTab.Workbench
             is HermesWorkspace.Settings -> HomeTab.Settings
@@ -8536,18 +8573,17 @@ internal fun Root(
                             navigationPosition = homeMotion,
                             position = { workbenchMotion.value },
                             header = {
-                                WorkbenchHeader(
-                                    artifacts = library,
+                                HomePageTabs(
+                                    first = "产物",
+                                    second = "定时任务",
+                                    secondSelected = !library,
                                     position = { workbenchMotion.value },
-                                    choose = { artifacts ->
+                                    onSwitch = { schedule ->
                                         val owner = when (screen) {
                                             is HermesWorkspace.Schedule -> screen.sourceProfile
                                             is HermesWorkspace.Library -> screen.profile ?: workbenchOwner()
                                         }
-                                        workspace = if (artifacts) HermesWorkspace.Library(owner) else HermesWorkspace.Schedule(sourceProfile = owner)
-                                    },
-                                    refresh = {
-                                        if (library) wave2.refreshLibraryArtifacts() else navigation.scheduleRefresh++
+                                        workspace = if (schedule) HermesWorkspace.Schedule(sourceProfile = owner) else HermesWorkspace.Library(owner)
                                     },
                                 )
                             },
@@ -8798,13 +8834,22 @@ internal fun Root(
                     }
                     is HermesWorkspace.Library -> {
                         LaunchedEffect(page) { wave2.refreshLibraryArtifacts() }
-                        LibraryArtifactsScreen(
-                            artifacts = accountLibrary.visible,
-                            actions = libraryActions,
-                            initialArtifactId = page.artifactId,
-                            isSplitPane = rootTab,
-                            onBack = { workspace = null },
-                        )
+                        RefreshableContent(
+                            refreshing = state.directory.manualRefreshing,
+                            onRefresh = {
+                                wave2.refreshLibraryArtifacts()
+                                directoryPolling.pull()
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            LibraryArtifactsScreen(
+                                artifacts = accountLibrary.visible,
+                                actions = libraryActions,
+                                initialArtifactId = page.artifactId,
+                                isSplitPane = rootTab,
+                                onBack = { workspace = null },
+                            )
+                        }
                     }
                     is HermesWorkspace.Analytics -> {
                         val targetProf = page.profile ?: primaryBot
@@ -8875,7 +8920,6 @@ internal fun Root(
                                     executionBot = profile,
                                     initialTaskId = page.taskId,
                                     inWorkbench = rootTab,
-                                    refreshVersion = navigation.scheduleRefresh,
                                     onInquiry = { openScheduledInquiry(it, pageAuth, profile.takeIf { rootTab }) },
                                     cacheForProfile = workspaces::forProfile,
                                     avatars = profiles.avatars,

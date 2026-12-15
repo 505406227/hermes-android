@@ -1,0 +1,863 @@
+package app.hermes.android
+
+import kotlinx.coroutines.test.runTest
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okio.ByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeTurnTest {
+    private val turn = LiveTurn()
+    private val stream =
+        NativeTurnStream(NativeCheckpoint("epoch-1", 4L, "admission-1")).also {
+            it.bind("admission-1", 7L)
+            turn.native = it
+        }
+
+    private fun apply(
+        seq: Long,
+        type: String,
+        payload: JSONObject = JSONObject(),
+        session: String = "session-1",
+        epoch: String = "epoch-1",
+        admission: String = "admission-1",
+        generation: Long? = 7L,
+    ): NativeCompletion? =
+        stream.apply(
+            turn,
+            "session-1",
+            NativeEvent(type, session, seq, epoch, admission, generation, payload),
+        )
+
+    private fun stamped(
+        text: String,
+        segment: Int,
+        offset: Int? = null,
+        id: String = "t",
+    ) = JSONObject()
+        .put("turn_id", id)
+        .put("segment", segment)
+        .put("text", text)
+        .put("offset", offset)
+
+    @Test
+    fun restampedReplayDropsOnlyTheCoveredUtf16Prefix() {
+        apply(5, "message.delta", stamped("先看🧶", 0, 0))
+        val repeated = NativeEvent("message.delta", "session-1", 6, "epoch-1", "admission-1", 7, stamped("先看🧶", 0, 0))
+        stream.apply(turn, "session-1", repeated) {}
+        assertEquals("先看🧶", turn.streamedText)
+        assertEquals(6L, stream.sequence)
+        apply(7, "message.delta", stamped("🧶。", 0, 2))
+        val seal = stamped("先看🧶。", 0).put("already_streamed", true)
+        apply(8, "message.interim", seal)
+        apply(9, "message.delta", stamped("好", 1, 0))
+        apply(10, "message.start", JSONObject().put("turn_id", "t"))
+        apply(11, "message.delta", stamped("先看🧶。", 0, 0))
+        apply(12, "message.interim", seal)
+        apply(13, "message.delta", stamped("好", 1, 1))
+        assertEquals(listOf(Part.Interim("先看🧶。"), Part.Text("好好")), turn.parts)
+        assertFalse(stream.replayIncomplete)
+        apply(14, "message.complete", JSONObject().put("status", "completed").put("text", "好好"))
+        assertEquals("好好", turn.streamedText)
+    }
+
+    @Test
+    fun identicalCommentaryOfIndependentSegmentsIsRetainedAndLegacyDeltasStillAppend() {
+        apply(5, "message.interim", stamped("进度", 0))
+        apply(6, "message.interim", stamped("进度", 0))
+        apply(7, "message.interim", stamped("进度", 1))
+        apply(8, "message.interim", stamped("进度", 0, id = "other"))
+        assertEquals(List(3) { Part.Interim("进度") }, turn.parts)
+        apply(9, "message.delta", JSONObject().put("text", "哈"))
+        apply(10, "message.delta", JSONObject().put("text", "哈"))
+        assertEquals("哈哈", turn.streamedText)
+    }
+
+    @Test
+    fun aMissingPrefixWaitsForTheAuthoritativeReplyAndAnUnrelatedFrameCannotConsumeItsCursor() {
+        apply(5, "message.delta", stamped("外部", 0, 0), admission = "elsewhere")
+        apply(6, "message.delta", stamped("开头", 0, 0))
+        apply(7, "message.delta", stamped("尾", 0, 4))
+        assertEquals("开头", turn.streamedText)
+        assertTrue(stream.replayIncomplete)
+        apply(8, "message.complete", JSONObject().put("status", "completed").put("text", "开头中间尾"))
+        assertEquals("开头中间尾", turn.streamedText)
+    }
+
+    @Test
+    fun loneSurrogateOffsetsAndMalformedFramesCannotGenerateBrokenText() {
+        apply(5, "message.delta", stamped("甲🧶", 0, 0))
+        apply(6, "message.delta", stamped("🧶乙", 0, 2))
+        assertEquals("甲🧶", turn.streamedText)
+        assertTrue(stream.replayIncomplete)
+        apply(7, "message.complete", JSONObject().put("status", "completed").put("text", "甲🧶乙"))
+        assertEquals("甲🧶乙", turn.streamedText)
+    }
+
+    @Test
+    fun alreadyStreamedCommentaryIsStillVisibleOnceButExcludedFromTheFinalAnswer() {
+        fun text(value: String) = JSONObject().put("text", value)
+        apply(5, "message.delta", text("先去"))
+        apply(6, "message.delta", text("核对。"))
+        apply(7, "message.interim", text("先去核对。").put("already_streamed", true))
+        assertEquals(listOf(Part.Interim("先去核对。")), turn.parts)
+        assertEquals(0, turn.backlog)
+        apply(8, "message.delta", text("核对完成。"))
+        apply(9, "message.complete", text("核对完成。").put("status", "completed"))
+        val reply = ChatMsg("assistant", turn.historyParts())
+        assertEquals("核对完成。", turn.streamedText)
+        assertEquals("核对完成。", reply.replyBodyForActions())
+        assertEquals(1, turn.parts.filterIsInstance<Part.Interim>().size)
+    }
+
+    @Test
+    fun persistedFinalAnswerExcludesTheCommentaryOfASeparateToolRequestEvenWithoutAnInterimFrame() {
+        fun text(value: String) = JSONObject().put("text", value)
+        apply(5, "message.delta", text("稍等。"))
+        apply(6, "message.delta", JSONObject().put("text", JSONObject.NULL))
+        apply(7, "tool.start", JSONObject().put("tool_id", "call7").put("name", "read"))
+        apply(8, "tool.complete", JSONObject().put("tool_id", "call7").put("name", "read").put("result", "ok"))
+        apply(9, "message.delta", text("最后的答复。"))
+        val persisted = JSONObject().put("user_row_id", 1L).put("final_assistant_row_id", 4L)
+        apply(10, "message.complete", text("最后的答复。").put("status", "completed").put("persisted_turn", persisted))
+        val immediate = ChatMsg("assistant", turn.historyParts(), serverId = 4L)
+        assertEquals("最后的答复。", immediate.replyBodyForActions())
+        assertEquals(Part.Interim("稍等。"), immediate.parts.first())
+        assertEquals(listOf("call7"), immediate.toolCallIds)
+    }
+
+    @Test
+    fun persistedReplyAndClipboardHaveExactlyTheStoredOuterWhitespaceAfterAQuestion() {
+        val answer = "    代码缩进\n    仍要保留  "
+        apply(5, "tool.start", JSONObject().put("tool_id", "call7").put("name", "clarify"))
+        apply(6, "tool.complete", JSONObject().put("tool_id", "call7").put("name", "clarify").put("result", "ok"))
+        apply(7, "message.delta", stamped("\n\n$answer\n", 0, 0))
+        val persisted = JSONObject().put("user_row_id", 1L).put("final_assistant_row_id", 4L)
+        val complete = JSONObject().put("text", answer).put("status", "complete").put("persisted_turn", persisted)
+        apply(8, "message.complete", complete)
+        apply(8, "message.complete", complete)
+        val row = ChatMsg("assistant", turn.historyParts())
+        assertEquals(answer, row.replyBodyForActions())
+        assertEquals(answer, turn.streamedText)
+        assertEquals(1, row.parts.filterIsInstance<Part.Text>().size)
+    }
+
+    @Test
+    fun aToolRequestWithTextIsNotAnAnswerAfterRestartOrInAReference() {
+        fun row(
+            id: Int,
+            role: String,
+            value: String,
+        ) = JSONObject().put("id", id).put("role", role).put("content", value)
+        val rows =
+            JSONArray()
+                .put(row(1, "user", "请核对"))
+                .put(row(2, "assistant", "稍等。").put("tool_calls", JSONArray().put(JSONObject().put("id", "call7"))))
+                .put(row(3, "tool", "ok").put("tool_call_id", "call7").put("tool_name", "read"))
+        val pending = mapHistory(readHistoryRows(rows))
+        assertEquals(listOf(Part.Interim("稍等。")), pending[1].parts)
+        assertNull(pending[1].replyBodyForActions())
+        assertTrue(referenceExcerpts(pending).isEmpty())
+        val finished = mapHistory(readHistoryRows(rows.put(row(4, "assistant", "最后的答复。").put("tool_calls", JSONArray()))))
+        assertEquals("最后的答复。", finished.last().replyBodyForActions())
+        assertEquals("最后的答复。", referenceExcerpts(finished).single().answer)
+    }
+
+    @Test
+    fun interleavedForegroundFramesKeepEachReasonAndAnswerOnItsOwnSideOfTheCommand() {
+        fun text(value: String) = JSONObject().put("text", value)
+        apply(5, "reasoning.delta", text("前推理"))
+        apply(6, "tool.start", JSONObject().put("tool_id", "C").put("name", "terminal"))
+        apply(7, "tool.complete", JSONObject().put("tool_id", "C").put("name", "terminal").put("result", "done"))
+        apply(8, "reasoning.delta", text("后推理"))
+        apply(9, "message.delta", text("早期正文"))
+        apply(10, "message.interim", text("操作说明"))
+        apply(11, "message.delta", text("末段正文"))
+        apply(12, "message.complete", text("早期正文末段正文补充").put("status", "completed"))
+        assertEquals(
+            listOf("前推理", "terminal", "后推理", "早期正文", "操作说明", "末段正文补充"),
+            turn.parts.map {
+                when (it) {
+                    is Part.Reasoning -> it.text
+                    is Part.Tool -> it.name
+                    is Part.Interim -> it.text
+                    is Part.Text -> it.text
+                    else -> error("unexpected part")
+                }
+            },
+        )
+    }
+
+    @Test
+    fun reasoningFragmentsStayInOrderDuringReplayAndSurviveCompletion() {
+        apply(5, "reasoning.delta", JSONObject().put("text", "计划"))
+        apply(6, "reasoning.delta", JSONObject().put("text", " 核对"))
+        // 断线后的 replay 与缓冲的 live 帧可能同时交付同一个 seq。
+        apply(5, "reasoning.delta", JSONObject().put("text", "计划"))
+        apply(6, "reasoning.delta", JSONObject().put("text", " 核对"))
+        apply(7, "reasoning.delta", JSONObject().put("text", "别的会话"), session = "session-2")
+        apply(7, "reasoning.delta", JSONObject().put("text", "过时代际"), generation = 6)
+        apply(8, "agent.step")
+        apply(9, "reasoning.delta", JSONObject().put("text", "第二段"))
+        apply(10, "message.delta", JSONObject().put("text", "答"))
+        apply(11, "reasoning.available", JSONObject().put("text", "回答"))
+        val terminal =
+            apply(
+                12,
+                "message.complete",
+                JSONObject()
+                    .put("status", "complete")
+                    .put("text", "答案")
+                    .put("reasoning", "终态不能覆盖分段")
+                    .put("persisted_turn", JSONObject().put("final_assistant_row_id", 75L)),
+            )
+
+        val reasons = turn.parts.filterIsInstance<Part.Reasoning>()
+        assertEquals(listOf("计划 核对", "第二段"), reasons.map { it.text })
+        assertTrue(reasons.all { it.done })
+        assertEquals("答案", turn.streamedText)
+        assertEquals(NativeCompletion("completed", assistantRowId = 75L), terminal)
+        assertNull(apply(12, "message.complete", JSONObject().put("status", "complete")))
+    }
+
+    @Test
+    fun toolCompletionUsesTheAuthoritativeFlagBeforeLookingAtTheResultBody() {
+        fun complete(
+            seq: Long,
+            result: Any,
+            explicit: Boolean? = null,
+        ) {
+            val payload = JSONObject().put("tool_id", "read-$seq").put("name", "read_file").put("result", result)
+            explicit?.let { payload.put("is_error", it) }
+            apply(seq, "tool.complete", payload)
+        }
+        complete(5, "没有详情", true)
+        complete(6, JSONObject().put("error", "document text"), false)
+        complete(7, """{"success":false,"error":"declined"}""")
+        complete(8, JSONObject().put("is_error", true))
+        complete(9, """{"content":"export FAIL","nested":{"error":"test"}}""")
+        val done = turn.parts.filterIsInstance<Part.Tool>()
+        assertEquals(listOf(true, false, true, true, false), done.map { it.failed })
+        assertEquals(listOf("failed", "completed", "failed", "failed", "completed"), done.map { it.status })
+    }
+
+    @Test
+    fun sameNameToolsCompletingOutOfOrderKeepTheirOwnIdsWhenAStartIsMissing() {
+        fun tool(id: String) = JSONObject().put("tool_id", id).put("name", "terminal")
+
+        apply(5, "tool.start", tool("first"))
+        // 重播缺口丢了 second 的开始帧，先收到它的完成帧。
+        apply(7, "tool.complete", tool("second").put("result", "第二个结果"))
+        val inProgress = turn.parts.filterIsInstance<Part.Tool>().associateBy { it.callId }
+        assertEquals("started", inProgress.getValue("first").status)
+        assertEquals("第二个结果", inProgress.getValue("second").result)
+
+        apply(8, "tool.complete", tool("first").put("result", "第一个结果"))
+        val finished = turn.parts.filterIsInstance<Part.Tool>()
+        assertEquals(listOf("first", "second"), finished.map { it.callId })
+        assertEquals(listOf("第一个结果", "第二个结果"), finished.map { it.result })
+        assertTrue(finished.all { it.status == "completed" })
+    }
+
+    @Test
+    fun subagentBelongsToItsParentAdmissionAndUpdatesOneCard() {
+        val child = JSONObject().put("subagent_id", "child-1").put("goal", "核对历史")
+        apply(5, "subagent.start", child, admission = "another-turn")
+        assertTrue(turn.parts.isEmpty())
+        apply(6, "subagent.spawn_requested", child)
+        apply(7, "subagent.start", child)
+        apply(8, "subagent.thinking", JSONObject().put("subagent_id", "child-1").put("text", "核对中"))
+        apply(9, "subagent.tool", JSONObject().put("subagent_id", "child-1").put("tool_name", "read"))
+        apply(9, "subagent.tool", JSONObject().put("subagent_id", "child-1").put("tool_name", "read"))
+        apply(
+            10,
+            "subagent.complete",
+            JSONObject()
+                .put("subagent_id", "child-1")
+                .put("status", "completed")
+                .put("summary", "已核对两条记录")
+                .put("tool_count", 1),
+        )
+
+        val card = turn.parts.single() as Part.Subagent
+        assertEquals("核对历史", card.goal)
+        assertEquals("核对中", card.reasoning)
+        assertEquals("read", card.currentTool)
+        assertEquals("completed", card.status)
+        assertEquals("已核对两条记录", card.summary)
+        assertEquals(1, card.toolCount)
+        assertFalse(turn.finished)
+        assertEquals("", turn.streamedText)
+    }
+
+    @Test
+    fun approvalsUseExactPayloadGenerationWithoutEnvelopeStamp() {
+        val prompt =
+            JSONObject()
+                .put("prompt_id", "approval-17")
+                .put("command", "echo 已同意")
+                .put("choices", JSONArray(listOf("once", "deny")))
+        apply(5, "approval.request", prompt.put("execution_generation", 6L), admission = "", generation = null)
+        assertTrue(turn.parts.isEmpty())
+        apply(6, "approval.request", prompt.put("execution_generation", 7L), admission = "", generation = null)
+        assertTrue(turn.waitingApproval)
+        apply(7, "approval.settled", prompt, admission = "", generation = null)
+        assertFalse(turn.waitingApproval)
+        assertEquals("已处理", (turn.parts.single() as Part.Approval).resolved)
+        assertFalse(turn.finished)
+    }
+
+    @Test
+    fun checkpointPreservesBothPossibleAcceptanceAndReplayBaseline() {
+        val checkpoint = NativeCheckpoint("epoch-1", 14, "admission-1", maybeAccepted = true)
+        val row = SavedSession("session-1", createKey = "submit-1", pendingText = "原消息", nativePending = checkpoint)
+        assertEquals(row, decodeSavedSession(encodeSavedSession(row)))
+    }
+
+    @Test
+    fun unknownSubmissionNeedsOneUserRetryAndDoesNotResubmitAgainAfterAckTimeout() =
+        runTest {
+            var checkpoint = NativeCheckpoint("epoch-1", 4L, maybeAccepted = true)
+            val unknown = NativeTurnStream(checkpoint)
+            val attachment = NativeAttachment("session-1", "session-1", JSONObject())
+            val requests = mutableListOf<JSONObject>()
+            val retry = NativeSubmissionRetry()
+
+            suspend fun reconnect(permission: NativeSubmissionRetry? = null): Throwable? {
+                val socket = unacknowledgedPromptConnection(requests)
+                return try {
+                    runCatching {
+                        unknown.read(socket, attachment, turn, "同一条消息", "submission-1", true, checkpoint, permission) {
+                            checkpoint = it
+                            true
+                        }
+                    }.exceptionOrNull()
+                } finally {
+                    socket.close()
+                }
+            }
+
+            assertTrue(reconnect() is NativeSubmissionUnconfirmed)
+            assertTrue(requests.isEmpty())
+            assertTrue((reconnect(retry) as ApiException).maybeAccepted)
+            assertTrue(reconnect(retry) is NativeSubmissionUnconfirmed)
+
+            assertEquals(listOf("config.set", "prompt.submit"), requests.map { it.getString("method") })
+            val submitted = requests.last().getJSONObject("params")
+            assertFalse(submitted.has("device"))
+            assertEquals("session-1", submitted.getString("session_id"))
+            assertEquals("submission-1", submitted.getString("submission_id"))
+            assertEquals("同一条消息", submitted.getString("text"))
+            assertFalse(submitted.has("clarify_batch"))
+        }
+
+    @Test
+    fun recoveredInputReusesOnlyItsOwnEchoOrConfirmedServerRow() {
+        val input = ChatMsg("user", listOf(Part.Text("重复的文本")))
+        stream.userMessage = input
+        val older = input.copy(serverId = 12L)
+        assertEquals("重复的文本", stream.inputMissingFromHistory(listOf(older)))
+        assertEquals("", stream.inputMissingFromHistory(listOf(older, input)))
+        stream.completion = NativeCompletion("completed", userRowId = 13L)
+        assertEquals("", stream.inputMissingFromHistory(listOf(older, input.copy(serverId = 13L))))
+    }
+
+    @Test
+    fun terminalReceiptSuppliesMissingAnswerAfterReplayGap() {
+        apply(5, "reasoning.delta", JSONObject().put("text", "已收到的思考"))
+        apply(6, "message.delta", JSONObject().put("text", "部分"))
+        stream.markGap(turn)
+        val receipt =
+            JSONObject()
+                .put("admission_id", "admission-1")
+                .put("ref", JSONObject().put("session_id", "session-1"))
+                .put("status", "terminal")
+                .put("outcome", "completed")
+                .put("result", JSONObject().put("final_response", "原生网关保存的最终答复"))
+        val completion = stream.completeFromReceipt(turn, "session-1", receipt)
+
+        assertEquals("completed", completion.status)
+        assertTrue(stream.replayIncomplete)
+        assertEquals("原生网关保存的最终答复", turn.streamedText)
+        assertEquals(
+            "已收到的思考",
+            turn.parts
+                .filterIsInstance<Part.Reasoning>()
+                .single()
+                .text,
+        )
+    }
+
+    @Test
+    fun cancellationOfQueuedAdmissionCompletesWithoutExecutionGeneration() {
+        val queued = NativeTurnStream(NativeCheckpoint("epoch-1", 4L, "admission-1"))
+        val payload = JSONObject().put("outcome", "cancelled")
+        val event = NativeEvent("message.complete", "session-1", 5L, "epoch-1", "admission-1", null, payload)
+        assertEquals(NativeCompletion("cancelled"), queued.apply(LiveTurn(), "session-1", event))
+        assertNull(queued.generation)
+    }
+
+    @Test
+    fun configSetShowReasoningIsBlockedByAllowSubmitBeforeAnyOutboundRpcFrame() =
+        runTest {
+            val owner = NativeUploadOwner("acct-test", "default")
+            val file = ComposerAttachment("att-pre-config", "note.txt", "text/plain", 3)
+
+            // 1. Blocked before config.set for both plain text and attachment sends -> 0 RPC frames (no config.set/file.attach/prompt.submit)
+            for (attachments in listOf(emptyList(), listOf(file))) {
+                var checkpoint = NativeCheckpoint("epoch-1", 4L, attachments = attachments)
+                val requests = mutableListOf<JSONObject>()
+                val retry = NativeSubmissionRetry()
+                var attachmentReadCalled = false
+                var acceptedFired = false
+                val stream = NativeTurnStream(checkpoint)
+                val socket = unacknowledgedPromptConnection(requests, accountIdentity = owner.accountKey)
+                try {
+                    val err =
+                        runCatching {
+                            stream.read(
+                                connection = socket,
+                                attached = NativeAttachment("session-1", "session-1", JSONObject()),
+                                turn = LiveTurn(),
+                                text = "撤权前不能发 config.set",
+                                submissionId = "sub-pre-config",
+                                recovery = false,
+                                checkpoint = checkpoint,
+                                retry = retry,
+                                readAttachment = {
+                                    attachmentReadCalled = true
+                                    byteArrayOf(1, 2, 3)
+                                },
+                                allowSubmit = { false },
+                                uploadOwner = owner,
+                                onSubmitAccepted = { acceptedFired = true },
+                                save = {
+                                    checkpoint = it
+                                    true
+                                },
+                            )
+                        }.exceptionOrNull()
+                    assertTrue("Expected 403 ApiException, got $err", err is ApiException && err.httpCode == 403)
+                    assertFalse("Blocked send must report maybeAccepted=false", (err as ApiException).maybeAccepted)
+                    assertTrue("Must send 0 RPC frames (including config.set) when allowSubmit=false, got $requests", requests.isEmpty())
+                    assertFalse("Must not read attachments when blocked before config.set", attachmentReadCalled)
+                    assertFalse("Must not fire onSubmitAccepted", acceptedFired)
+                    assertFalse("Checkpoint must not be marked maybeAccepted", checkpoint.maybeAccepted)
+                    assertTrue("Retry budget must not be consumed when blocked before config.set", retry.available)
+                } finally {
+                    socket.close()
+                }
+            }
+
+            // 2. Allowed for config.set, then revoked immediately after config.set -> still blocks before upload & prompt.submit
+            var checkpointAfter = NativeCheckpoint("epoch-1", 4L, attachments = listOf(file))
+            val requestsAfter = mutableListOf<JSONObject>()
+            var allowed = true
+            var readAfterCalled = false
+            val streamAfter = NativeTurnStream(checkpointAfter)
+            val socketAfter =
+                unacknowledgedPromptConnection(
+                    requestsAfter,
+                    accountIdentity = owner.accountKey,
+                    onConfigSet = { allowed = false },
+                )
+            try {
+                val err =
+                    runCatching {
+                        streamAfter.read(
+                            connection = socketAfter,
+                            attached = NativeAttachment("session-1", "session-1", JSONObject()),
+                            turn = LiveTurn(),
+                            text = "config.set 后撤权",
+                            submissionId = "sub-post-config",
+                            recovery = false,
+                            checkpoint = checkpointAfter,
+                            readAttachment = {
+                                readAfterCalled = true
+                                byteArrayOf(1, 2, 3)
+                            },
+                            allowSubmit = { allowed },
+                            uploadOwner = owner,
+                            save = {
+                                checkpointAfter = it
+                                true
+                            },
+                        )
+                    }.exceptionOrNull()
+                assertTrue("Expected 403 ApiException after config.set revocation, got $err", err is ApiException && err.httpCode == 403)
+                assertEquals(listOf("config.set"), requestsAfter.map { it.getString("method") })
+                assertFalse("Must not read attachments after post-config revocation", readAfterCalled)
+                assertFalse("Checkpoint must not be marked maybeAccepted", checkpointAfter.maybeAccepted)
+            } finally {
+                socketAfter.close()
+            }
+        }
+
+    @Test
+    fun authoritySubmitReceiptRequiresPositiveStatusMatchingSessionRefSubmissionIdAndNonBlankAdmissionId() =
+        runTest {
+            fun validRef(sessionId: String = "session-1") = JSONObject().put("session_id", sessionId)
+
+            val rejectedReceipts =
+                listOf(
+                    // Missing or invalid status
+                    JSONObject().put("admission_id", "adm-1").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "unknown").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "failed").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "rejected").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "error").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "cancelled").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "canceled").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "denied").put("ref", validRef()),
+                    // Out-of-contract statuses removed in Round 5 (canonical.py#L28-L42)
+                    JSONObject().put("admission_id", "adm-1").put("status", "streaming").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "completed").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "succeeded").put("ref", validRef()),
+                    // Missing or mismatched ref.session_id
+                    JSONObject().put("admission_id", "adm-1").put("status", "admitted"),
+                    JSONObject().put("admission_id", "adm-1").put("status", "admitted").put("ref", JSONObject()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "admitted").put("ref", validRef("")),
+                    JSONObject().put("admission_id", "adm-1").put("status", "admitted").put("ref", validRef("   ")),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("ref", JSONObject().put("session_id", JSONObject.NULL)),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("ref", JSONObject().put("session_id", 123)),
+                    JSONObject().put("admission_id", "adm-1").put("status", "admitted").put("ref", validRef("other-session")),
+                    // Blank / missing admission_id, ok=false, error, or mismatched submission/input_id
+                    JSONObject().put("admission_id", "").put("status", "admitted").put("ref", validRef()),
+                    JSONObject().put("status", "admitted").put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("ok", false)
+                        .put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("error", "rejected")
+                        .put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("input_id", "other-sub")
+                        .put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("submission_id", "other-sub")
+                        .put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("ref", validRef().put("input_id", "other-sub")),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("ref", validRef().put("submission_id", "other-sub")),
+                )
+
+            for (badReceipt in rejectedReceipts) {
+                var acceptedFired = false
+                var lastSaved: NativeCheckpoint? = null
+                val stream = NativeTurnStream(NativeCheckpoint("epoch-1", 4L))
+                val socket = scriptedAuthorityConnection(submitReply = badReceipt)
+                try {
+                    val err =
+                        runCatching {
+                            stream.read(
+                                connection = socket,
+                                attached = NativeAttachment("session-1", "session-1", JSONObject()),
+                                turn = LiveTurn(),
+                                text = "测试消息",
+                                submissionId = "sub-expected",
+                                recovery = false,
+                                checkpoint = NativeCheckpoint("epoch-1", 4L),
+                                onSubmitAccepted = { acceptedFired = true },
+                                save = {
+                                    lastSaved = it
+                                    true
+                                },
+                            )
+                        }.exceptionOrNull()
+                    assertTrue("Expected NativeTurnUnconfirmed for receipt=$badReceipt, got $err", err is NativeTurnUnconfirmed)
+                    assertFalse("onSubmitAccepted must NOT fire for receipt=$badReceipt", acceptedFired)
+                    assertEquals("admissionId must remain blank for receipt=$badReceipt", "", stream.admissionId)
+                    val savedAdmission = lastSaved?.admissionId.orEmpty()
+                    assertEquals(
+                        "saved checkpoint must not record admissionId for receipt=$badReceipt",
+                        "",
+                        savedAdmission,
+                    )
+                } finally {
+                    socket.close()
+                }
+            }
+
+            // Canonical non-terminal whitelist statuses (case-insensitive) with matching ref.session_id succeed
+            for (positiveStatus in listOf(
+                "admitted",
+                "queued",
+                "running",
+                "started",
+                "ACCEPTED",
+            )) {
+                var acceptedFired = false
+                val stream = NativeTurnStream(NativeCheckpoint("epoch-1", 4L))
+                val goodReceipt =
+                    JSONObject()
+                        .put("admission_id", "adm-ok-$positiveStatus")
+                        .put("status", positiveStatus)
+                        .put("input_id", "sub-expected")
+                        .put("submission_id", "sub-expected")
+                        .put("execution_generation", 7L)
+                        .put(
+                            "ref",
+                            JSONObject()
+                                .put("session_id", "session-1")
+                                .put("input_id", "sub-expected")
+                                .put("submission_id", "sub-expected"),
+                        )
+                val completeEvent =
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("method", "event")
+                        .put(
+                            "params",
+                            JSONObject()
+                                .put("type", "message.complete")
+                                .put("session_id", "session-1")
+                                .put("seq", 5L)
+                                .put("replay_epoch", "epoch-1")
+                                .put("admission_id", "adm-ok-$positiveStatus")
+                                .put("execution_generation", 7L)
+                                .put("payload", JSONObject().put("status", "complete").put("text", "ok")),
+                        )
+                val socket = scriptedAuthorityConnection(submitReply = goodReceipt, eventAfterSubmit = completeEvent)
+                try {
+                    val result =
+                        stream.read(
+                            connection = socket,
+                            attached = NativeAttachment("session-1", "session-1", JSONObject()),
+                            turn = LiveTurn(),
+                            text = "测试消息",
+                            submissionId = "sub-expected",
+                            recovery = false,
+                            checkpoint = NativeCheckpoint("epoch-1", 4L),
+                            onSubmitAccepted = { acceptedFired = true },
+                            save = { true },
+                        )
+                    assertTrue("onSubmitAccepted must fire for status=$positiveStatus", acceptedFired)
+                    assertEquals("adm-ok-$positiveStatus", stream.admissionId)
+                    assertEquals("completed", result.status)
+                } finally {
+                    socket.close()
+                }
+            }
+
+            // Canonical "terminal" status also succeeds with matching ref.session_id
+            var terminalAccepted = false
+            val terminalStream = NativeTurnStream(NativeCheckpoint("epoch-1", 4L))
+            val terminalReceipt =
+                JSONObject()
+                    .put("admission_id", "adm-ok-terminal")
+                    .put("status", "terminal")
+                    .put("outcome", "completed")
+                    .put("execution_generation", 7L)
+                    .put("ref", JSONObject().put("session_id", "session-1"))
+                    .put("result", JSONObject().put("final_response", "即时终态答复"))
+            val terminalSocket = scriptedAuthorityConnection(submitReply = terminalReceipt, receiptReply = terminalReceipt)
+            try {
+                val result =
+                    terminalStream.read(
+                        connection = terminalSocket,
+                        attached = NativeAttachment("session-1", "session-1", JSONObject()),
+                        turn = LiveTurn(),
+                        text = "测试消息",
+                        submissionId = "sub-expected",
+                        recovery = false,
+                        checkpoint = NativeCheckpoint("epoch-1", 4L),
+                        onSubmitAccepted = { terminalAccepted = true },
+                        save = { true },
+                    )
+                assertTrue("onSubmitAccepted must fire for status=terminal", terminalAccepted)
+                assertEquals("adm-ok-terminal", terminalStream.admissionId)
+                assertEquals("completed", result.status)
+            } finally {
+                terminalSocket.close()
+            }
+        }
+
+    private suspend fun scriptedAuthorityConnection(
+        submitReply: JSONObject,
+        eventAfterSubmit: JSONObject? = null,
+        receiptReply: JSONObject = submitReply,
+    ): NativeGatewayConnection {
+        val transport = NativeGatewaySocket(101L, onUnused = NativeGatewaySocket::close, profile = "default")
+        val handshake = Request.Builder().url("http://localhost/").build()
+        val socket =
+            object : WebSocket {
+                override fun request(): Request = handshake
+
+                override fun queueSize(): Long = 0L
+
+                override fun send(bytes: ByteString): Boolean = false
+
+                override fun close(
+                    code: Int,
+                    reason: String?,
+                ): Boolean = true
+
+                override fun cancel() = Unit
+
+                override fun send(text: String): Boolean {
+                    val request = JSONObject(text)
+                    val method = request.getString("method")
+                    val result =
+                        when (method) {
+                            "session.resume" -> nativeGatewayTestSnapshot("session-1", "epoch-1")
+                            "session.detach" -> JSONObject().put("detached", true)
+                            "config.set" -> JSONObject()
+                            "prompt.submit" -> submitReply
+                            "prompt.receipt" -> receiptReply
+                            "session.events.since" -> JSONObject().put("events", JSONArray()).put("replay_epoch", "epoch-1")
+                            else -> JSONObject()
+                        }
+                    val ack =
+                        JSONObject()
+                            .put("jsonrpc", "2.0")
+                            .put("id", request.get("id"))
+                            .put("result", result)
+                    transport.onMessage(this, ack.toString())
+                    if (method == "prompt.submit" && eventAfterSubmit != null) {
+                        transport.onMessage(this, eventAfterSubmit.toString())
+                    }
+                    return true
+                }
+            }
+        val response =
+            Response
+                .Builder()
+                .request(handshake)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .header("Sec-WebSocket-Protocol", "hermes-gateway-v1")
+                .build()
+        transport.onOpen(socket, response)
+        val ready =
+            JSONObject()
+                .put("type", "gateway.ready")
+                .put("payload", JSONObject().put("session_authority", true))
+        transport.onMessage(
+            socket,
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("method", "event")
+                .put("params", ready)
+                .toString(),
+        )
+        return transport.acquire(receivePrompts = true).also {
+            it.call("session.resume", JSONObject().put("session_id", "session-1"))
+        }
+    }
+
+    private suspend fun unacknowledgedPromptConnection(
+        requests: MutableList<JSONObject>,
+        accountIdentity: String? = null,
+        onConfigSet: () -> Unit = {},
+    ): NativeGatewayConnection {
+        val transport =
+            NativeGatewaySocket(
+                100L,
+                onUnused = NativeGatewaySocket::close,
+                profile = "default",
+                accountIdentity = accountIdentity,
+            )
+        val handshake = Request.Builder().url("http://localhost/").build()
+        val socket =
+            object : WebSocket {
+                override fun request(): Request = handshake
+
+                override fun queueSize(): Long = 0L
+
+                override fun send(bytes: ByteString): Boolean = false
+
+                override fun close(
+                    code: Int,
+                    reason: String?,
+                ): Boolean = true
+
+                override fun cancel() = Unit
+
+                override fun send(text: String): Boolean {
+                    val request = JSONObject(text)
+                    val method = request.getString("method")
+                    if (method != "session.resume" && method != "session.detach") requests.add(request)
+                    val result =
+                        when (method) {
+                            "session.resume" -> nativeGatewayTestSnapshot("session-1", "epoch-1")
+                            "session.detach" -> JSONObject().put("detached", true)
+                            "config.set" -> {
+                                onConfigSet()
+                                JSONObject()
+                            }
+                            else -> null
+                        }
+                    if (result != null) {
+                        val ack =
+                            JSONObject()
+                                .put("jsonrpc", "2.0")
+                                .put("id", request.get("id"))
+                                .put("result", result)
+                        transport.onMessage(this, ack.toString())
+                    }
+                    return true
+                }
+            }
+        val response =
+            Response
+                .Builder()
+                .request(handshake)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .header("Sec-WebSocket-Protocol", "hermes-gateway-v1")
+                .build()
+        transport.onOpen(socket, response)
+        val ready =
+            JSONObject()
+                .put("type", "gateway.ready")
+                .put("payload", JSONObject().put("session_authority", true))
+        transport.onMessage(
+            socket,
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("method", "event")
+                .put("params", ready)
+                .toString(),
+        )
+        return transport.acquire(receivePrompts = true).also {
+            it.call("session.resume", JSONObject().put("session_id", "session-1"))
+        }
+    }
+}
+
+private fun nativeGatewayTestSnapshot(sessionId: String, epoch: String) =
+    JSONObject()
+        .put("session_id", sessionId)
+        .put("replay_epoch", epoch)
+        .put("last_sequence", 0L)
+        .put("subscription_id", "subscription-$sessionId")

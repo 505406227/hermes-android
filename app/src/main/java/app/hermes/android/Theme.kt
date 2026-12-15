@@ -591,8 +591,8 @@ fun resolveWindowAppearance(
     HermesWindowAppearance(
         isDark = isDark,
         backgroundColor = colorScheme.surface,
-        statusBarColor = colorScheme.surface,
-        navigationBarColor = colorScheme.surface,
+        statusBarColor = Color.Transparent,
+        navigationBarColor = Color.Transparent,
         lightStatusBars = !isDark,
         lightNavigationBars = !isDark,
     )

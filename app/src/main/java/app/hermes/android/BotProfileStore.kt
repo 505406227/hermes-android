@@ -487,7 +487,7 @@ internal class BotProfileStore(
     }
 }
 
-private fun Exception.isBotPermissionDenied(): Boolean =
+internal fun Exception.isBotPermissionDenied(): Boolean =
     (this is ApiException && httpCode in setOf(401, 403)) ||
         (
             this is NativeGatewayRpcException &&

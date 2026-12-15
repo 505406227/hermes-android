@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 
 internal enum class AppIconName {
     Menu,
+    Search,
     NewChat,
     SplitH,
     SplitV,
@@ -62,6 +63,7 @@ internal enum class AppIconName {
 internal fun simpleIcon(name: AppIconName): Int =
     when (name) {
         AppIconName.Menu -> R.drawable.ic_sidebar
+        AppIconName.Search -> R.drawable.ic_session_search
         AppIconName.NewChat, AppIconName.Attach, AppIconName.Add -> R.drawable.ic_add
         AppIconName.Robot -> R.drawable.ic_robot
         AppIconName.Mic -> R.drawable.ic_mic

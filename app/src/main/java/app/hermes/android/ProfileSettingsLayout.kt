@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -28,6 +27,8 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +45,8 @@ internal fun ProfileSettingsLayout(
     action: @Composable () -> Unit = {},
     bottom: (@Composable () -> Unit)? = null,
     scrollState: ScrollState = rememberScrollState(),
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler { if (backEnabled) onBack() }
@@ -53,18 +56,29 @@ internal fun ProfileSettingsLayout(
             .background(MaterialTheme.colorScheme.surface)
             .imePadding(),
     ) {
-        if (bottom == null) HermesPageTopBar(title, onBack, backEnabled, action) else Box(Modifier.fillMaxWidth().foldedHeader()) { HomeTitle(title) }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .readingWallpaper(WallArea.Settings)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            content = content,
-        )
-        bottom?.invoke()
+        val home = bottom != null
+        val reading = if (home) rememberReadingLayer() else null
+        CompositionLocalProvider(LocalReadingLayer provides reading) {
+            if (bottom == null) HermesPageTopBar(title, onBack, backEnabled, action)
+            else Box(Modifier.zIndex(1f).fillMaxWidth().foldedHeader(behindStatusBar = true)) { HomeTitle(title) }
+            RefreshableContent(
+                refreshing, onRefresh,
+                Modifier.fillMaxWidth().weight(1f).readingWallpaper(WallArea.Settings),
+            ) {
+                val viewport = if (home) Modifier.underNavigation().fadeReadingEdges().recordReadingLayer(reading) else Modifier
+                Column(
+                    Modifier.fillMaxSize().then(viewport).verticalScroll(scrollState)
+                        .padding(
+                            start = 16.dp, end = 16.dp,
+                            top = if (home) FeedTopOverlap + 10.dp else 10.dp,
+                            bottom = if (home) FeedBottomOverlap + 10.dp else 10.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = content,
+                )
+            }
+            bottom?.invoke()
+        }
     }
 }
 
@@ -166,7 +180,6 @@ internal fun SettingsHomeRow(
     index: Int = 0,
     count: Int = 1,
     value: String = "",
-    expanded: Boolean? = null,
     status: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -176,20 +189,12 @@ internal fun SettingsHomeRow(
         iconRes = icon,
         index = index,
         count = count,
-        showChevron = expanded == null,
         trailing = {
             status?.invoke()
             if (value.isNotBlank()) {
                 Text(
                     value, Modifier.widthIn(max = 108.dp), color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (expanded != null) {
-                Icon(
-                    painterResource(R.drawable.ic_chevron_down), null,
-                    Modifier.size(18.dp).hermesChevron(open = expanded, closedDegrees = 0f, openDegrees = 180f),
-                    tint = scheme.onSurfaceVariant,
                 )
             }
         },
@@ -229,12 +234,6 @@ internal fun ProfileSettingsRow(
         } else {
             scheme.onSurfaceVariant
         }
-    val iconContainer =
-        when {
-            destructive -> scheme.error.copy(alpha = 0.14f)
-            enabled -> scheme.secondaryContainer
-            else -> scheme.surfaceContainerHighest
-        }
     val iconTint =
         when {
             destructive -> scheme.error
@@ -259,17 +258,13 @@ internal fun ProfileSettingsRow(
     ) {
         if (iconRes != null) {
             Box(
-                modifier =
-                    Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(iconContainer),
+                modifier = Modifier.size(28.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(22.dp),
                     tint = iconTint,
                 )
             }

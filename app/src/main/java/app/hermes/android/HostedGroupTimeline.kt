@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -153,7 +154,7 @@ internal fun HostedGroupTimeline(
                 suspend fun follow() {
                     try {
                         groups.follow(room) { error ->
-                            syncError = error
+                            syncError = error?.takeIf { it == GROUP_ACCESS_LOST }
                             synced = error == null
                         }
                     } finally {
@@ -558,9 +559,8 @@ internal fun GroupMessageList(
 ) {
     val before = LocalGroupRewrite.current.before
     val events = remember(history.events, before) { if (before == null) history.events else history.events.filter { it.seq < before } }
-    val rows = remember(events) { events.filterNot { it.silent } }
+    val messages = remember(events) { events.filterNot { it.silent } }
     val handoffs = remember(events, room.members) { groupHandoffs(events, room.members) }
-    val topics = remember(rows) { rows.groupTopicOrigins() }
     val original = rememberLazyListState()
     val list = if (before == null) original else rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
@@ -575,6 +575,17 @@ internal fun GroupMessageList(
     val anchor = remember(room.key) { groups.reading(room) }
     var restored by remember { mutableStateOf(false) }
     var following by remember { mutableStateOf(anchor == null) }
+    // The first authoritative snapshot and older pages are history. Only a new reply at the
+    // reading edge can type in, including a batch received after a missed change hint.
+    var historyThrough by remember(room.key) { mutableStateOf<Long?>(null) }
+    val atEnd = before == null && following && !dragging && requestedEvent == null && !rememberReducedMotion()
+    val through = historyThrough?.takeIf { atEnd }
+    val next = remember(messages, through) { messages.nextGroupReply(through) }
+    val rows = remember(messages, next) { if (next == null) messages else messages.subList(0, next + 1) }
+    val topics = remember(rows) { rows.groupTopicOrigins() }
+    if (next == null && (historyThrough != null || synced && !history.warmOnly)) {
+        SideEffect { historyThrough = maxOf(historyThrough ?: 0L, history.cursor, events.lastOrNull()?.seq ?: 0L) }
+    }
     var highlighted by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(highlighted) {
         if (highlighted != null) {
@@ -678,6 +689,9 @@ internal fun GroupMessageList(
                     onFollowUp = onFollowUp?.takeIf { event.canFollowUp }?.let { choose -> { choose(event) } },
                     topic = topics[event.threadId]?.takeIf { event.id != it.id && event.seq > it.seq },
                     onOpenTopic = onOpenTopic,
+                    onRevealed = if (next != null && event.seq == rows.last().seq) {
+                        { historyThrough = maxOf(historyThrough ?: 0L, event.seq) }
+                    } else null,
                 )
                 handoffs[event.seq]?.let { GroupActivityLine(it) }
             }

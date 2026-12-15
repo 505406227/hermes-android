@@ -384,7 +384,7 @@ internal fun groupEvent(
             "turn.settled" -> ""
             "turn.deferred" -> "成员稍后回复"
             "turn.cancelled", "room.stop_requested" -> "讨论已停止"
-            "authority.lost" -> "群聊连接已中断"
+            "authority.lost" -> ""
             "room.disbanded" -> "群聊已解散"
             "room.activity" -> if (groupText(data, "status") == "bounded") "本轮讨论已达到上限" else return null
             else -> return null

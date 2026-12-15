@@ -156,6 +156,30 @@ class SessionChoiceDeviceTest {
     }
 
     @Test
+    fun foldingTheLastProviderKeepsTheHeaderAndSearchOnTheSameScreenLines() {
+        show(SessionContextSummary(30, 100, 30))
+        open("session-model")
+        fun y(tag: String): Float {
+            val node = ui.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode()
+            return ui.runOnUiThread { node.layoutInfo.coordinates.localToScreen(androidx.compose.ui.geometry.Offset.Zero).y }
+        }
+        fun cycle() {
+            ui.waitForIdle()
+            val header = y("provider-b")
+            val search = y("model-search")
+            repeat(2) {
+                ui.onNodeWithTag("provider-b").performClick()
+                ui.waitForIdle()
+                assertEquals("provider", header, y("provider-b"), 2f)
+                assertEquals("search", search, y("model-search"), 2f)
+            }
+        }
+        cycle()
+        ui.onNodeWithTag("model-search").performTextInput("shared")
+        cycle()
+    }
+
+    @Test
     fun contextShowsCountsAndBreakdownWithoutOpeningAnotherPage() {
         show(SessionContextSummary(90, 100, 90, categories = listOf(ContextCategorySlice("history", "会话历史", 73)),
             cacheReadTokens = 12, tokensPerSecond = 8.5), running = true)

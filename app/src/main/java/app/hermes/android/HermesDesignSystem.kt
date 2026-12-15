@@ -31,6 +31,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -172,46 +174,24 @@ internal fun HermesIconButton(
     tint: Color = Color.Unspecified,
     enabled: Boolean = true,
     badgeDot: Boolean = false,
+    feedback: Int? = null,
+    glyphSize: Dp = if (compact) 20.dp else 23.dp,
 ) {
     val scheme = MaterialTheme.colorScheme
     val actionAccent = LocalActionAccent.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val (scale, alpha) = rememberPressMotion(pressed = pressed, enabled = enabled)
-    val reducedMotion = rememberReducedMotion()
-    val colorSpec = if (reducedMotion) snap<Color>() else tween<Color>(durationMillis = 120)
-
-    val touchSize = HandTarget
-    val iconSize = if (compact) 18.dp else 21.dp
-    val bgTarget =
-        when {
-            selected -> scheme.primaryContainer
-            pressed && enabled -> scheme.surfaceContainerHigh
-            else -> Color.Transparent
-        }
-    val bgColor by animateColorAsState(
-        targetValue = bgTarget,
-        animationSpec = colorSpec,
-        label = "hermesIconButtonBg",
-    )
+    var clicks by remember(icon) { mutableIntStateOf(0) }
     val resolvedTint =
         when {
             tint != Color.Unspecified -> tint
-            selected -> scheme.onPrimaryContainer
+            selected -> scheme.primary
             compact -> scheme.onSurfaceVariant
             else -> scheme.onSurface
         }
-
     Box(
         modifier =
-            modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                }.size(touchSize)
-                .clip(CircleShape)
-                .background(bgColor, CircleShape)
+            modifier.size(HandTarget)
                 .semantics {
                     this.contentDescription = contentDescription
                     this.role = Role.Button
@@ -221,14 +201,17 @@ internal fun HermesIconButton(
                     indication = null,
                     enabled = enabled,
                     role = Role.Button,
-                    onClick = onClick,
+                    onClick = {
+                        if (feedback == null) clicks++
+                        onClick()
+                    },
                 ),
         contentAlignment = Alignment.Center,
     ) {
-        AppIcon(
-            name = icon,
-            size = iconSize,
-            tint = resolvedTint,
+        ActionGlyph(
+            icon, glyphSize,
+            if (enabled || selected) resolvedTint else resolvedTint.copy(alpha = .38f),
+            pressed && enabled, selected, feedback ?: clicks,
         )
         if (badgeDot) {
             Box(
@@ -254,18 +237,11 @@ internal fun HermesSendFab(
     val scheme = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val (scale, alpha) = rememberPressMotion(pressed = pressed, enabled = enabled)
-
+    var launches by remember { mutableIntStateOf(0) }
     Box(
         modifier =
-            modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                }.size(HandTarget)
-                .clip(CircleShape)
-                .drawBehind { drawCircle(scheme.primary, 20.dp.toPx().coerceAtMost(size.minDimension / 2)) }
+            modifier.size(HandTarget)
+                .drawBehind { drawCircle(scheme.primary.copy(alpha = if (enabled) 1f else .38f), 20.dp.toPx().coerceAtMost(size.minDimension / 2)) }
                 .semantics {
                     this.contentDescription = contentDescription
                     this.role = Role.Button
@@ -274,15 +250,14 @@ internal fun HermesSendFab(
                     indication = null,
                     enabled = enabled,
                     role = Role.Button,
-                    onClick = onClick,
+                    onClick = {
+                        launches++
+                        onClick()
+                    },
                 ),
         contentAlignment = Alignment.Center,
     ) {
-        AppIcon(
-            name = AppIconName.Send,
-            size = 20.dp,
-            tint = scheme.onPrimary,
-        )
+        ActionGlyph(AppIconName.Send, 21.dp, scheme.onPrimary, pressed, false, launches)
     }
 }
 

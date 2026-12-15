@@ -12,7 +12,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,7 +112,7 @@ internal fun ProfileSettingsBot(
         return
     }
     if (overview && available && name != null && capabilities != null) {
-        BotProfileCapabilities(store, name, capabilities, onRefreshCapabilities) { overview = false }
+        BotProfileCapabilities(name, summary?.label ?: name, capabilities, onRefreshCapabilities) { overview = false }
         return
     }
     val edit = field
@@ -165,25 +164,21 @@ internal fun ProfileSettingsBot(
         "Bot 资料",
         onBack,
         scrollState = position,
-        action = {
-            TextButton(
-                onClick = {
-                    reading = true
-                    approvalRefresh++
-                    notice = ""
-                    onRefreshCapabilities?.invoke()
-                    scope.launch {
-                        try {
-                            store.reload(name)
-                        } catch (e: Exception) {
-                            notice = botProfileFeedback(e)
-                        } finally {
-                            reading = false
-                        }
-                    }
-                },
-                enabled = !reading,
-            ) { Text("刷新") }
+        refreshing = reading,
+        onRefresh = {
+            reading = true
+            approvalRefresh++
+            notice = ""
+            onRefreshCapabilities?.invoke()
+            scope.launch {
+                try {
+                    store.reload(name)
+                } catch (e: Exception) {
+                    notice = botProfileFeedback(e)
+                } finally {
+                    reading = false
+                }
+            }
         },
     ) {
         val feedback =
@@ -254,7 +249,7 @@ internal fun ProfileSettingsBot(
             key(approvalRefresh) { BotDefaultApproval(store, name) }
             if (capabilities != null) {
                 ProfileSettingsRow(
-                    title = "能力概览",
+                    title = "Bot 能力",
                     value = capabilities.overviewText(),
                     iconRes = R.drawable.ic_skills,
                     onClick = { overview = true },

@@ -74,7 +74,7 @@ internal fun MobileHome(
     mutations: SidebarMutationCallbacks,
     actions: HomeConversationActions,
     home: MessageHomeActions,
-    navigationPosition: androidx.compose.runtime.State<Float>,
+    navigationPosition: SlidingMotion,
     covered: Boolean,
     catalog: InboxProjects,
     gateway: NativeGateway,
@@ -179,6 +179,9 @@ internal fun MobileHome(
                     tab = HomeTab.Messages,
                     select = home.tab,
                 reads = actions.reads,
+                navigationPosition = navigationPosition,
+                position = position,
+                visible = !covered,
                     header = {
                         MessagesHeader(
                             navigation.groups,
@@ -218,7 +221,11 @@ internal fun MobileHome(
                         },
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { index ->
+                        HorizontalPager(
+                            state = pager,
+                            modifier = Modifier.fillMaxSize().underNavigation()
+                                .fadeReadingEdges().recordReadingLayer(LocalReadingLayer.current),
+                        ) { index ->
                             val group = index == 1
                             val (showing, emptyText) =
                                 if (!group && filter != null) {
@@ -237,7 +244,8 @@ internal fun MobileHome(
                                 minimal = false,
                                 emptyText = emptyText,
                                 state = if (group) groupPosition else privatePosition,
-                                active = pager.settledPage == index,
+                                active = pager.settledPage == index && !covered,
+                                underNavigation = true,
                             )
                         }
                     }

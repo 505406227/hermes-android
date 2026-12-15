@@ -1,9 +1,6 @@
 package app.hermes.android
 
-import androidx.compose.runtime.State
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.sin
 import kotlin.math.abs
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -75,7 +71,7 @@ internal fun Modifier.glassSurface(shape: Shape, elevation: Dp = 8.dp): Modifier
 internal fun Modifier.foldedAccent(shape: Shape): Modifier {
     val colors = MaterialTheme.colorScheme
     val ink = colors.primary
-    val edge = lerp(ink, colors.tertiary, .82f)
+    val edge = lerp(ink, colors.onPrimaryContainer, .38f)
     return clip(shape).drawWithCache {
         val w = size.width
         val h = size.height
@@ -105,74 +101,68 @@ internal fun HomeNavigationBar(
     tab: HomeTab,
     select: (HomeTab) -> Unit,
     reads: ConversationReads? = null,
-    motion: State<Float>? = null,
+    motion: SlidingMotion,
 ) {
     val colors = MaterialTheme.colorScheme
-    val position = motion ?: rememberTabPosition(tab.ordinal)
-    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
     val scale = LocalDensity.current.fontScale
+    val reduced = rememberReducedMotion()
+    val tabs = HomeTab.entries
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-        BoxWithConstraints(
-            Modifier.widthIn(max = 344.dp).fillMaxWidth().glassSurface(CircleShape, 10.dp).padding(5.dp)
-                .selectableGroup(),
-        ) {
-            val cell = maxWidth / HomeTab.entries.size
-            val compact = cell < 88.dp * scale.coerceAtLeast(1f)
-            Box(
-                Modifier.width(cell).height(48.dp).graphicsLayer {
-                    translationX = direction * size.width * position.value
-                    val spread = abs(position.value - kotlin.math.round(position.value))
-                    scaleX = 1f + spread * .14f
-                    scaleY = 1f - spread * .07f
-                }.foldedAccent(CircleShape),
-            )
-            Row {
-                for (entry in HomeTab.entries) {
-                    val active = entry == tab
-                    val proximity = (1f - abs(position.value - entry.ordinal)).coerceIn(0f, 1f)
-                    val tint = lerp(colors.onSurfaceVariant, colors.onPrimary, proximity)
-                    val interactions = remember { MutableInteractionSource() }
-                    val pressed by interactions.collectIsPressedAsState()
-                    Box(
-                        Modifier.width(cell).height(48.dp).testTag("home-${entry.name}")
-                            .semantics { if (compact) contentDescription = entry.label }
-                            .background(if (pressed) tint.copy(.12f) else Color.Transparent, CircleShape)
-                            .selectable(active, interactionSource = interactions, indication = null, role = Role.Tab,
-                                onClick = { select(entry) }),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            NavigationGlyph(entry, tint)
-                            if (!compact) {
-                                Text(
-                                    entry.label,
-                                    color = tint,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
+        BoxWithConstraints(Modifier.widthIn(max = 344.dp).fillMaxWidth()) {
+            val compact = (maxWidth - 10.dp) / tabs.size < 88.dp * scale.coerceAtLeast(1f)
+            GlassTrack(
+                motion, tabs.size, Modifier.fillMaxWidth().testTag("home-navigation"),
+                navigation = true, pressed = pressed,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().selectableGroup()
+                        .slideSelection(motion, tabs.size, tab.ordinal) { select(tabs[it]) },
+                ) {
+                    for (entry in tabs) {
+                        val active = entry == tab
+                        val proximity = (1f - abs(motion.value - entry.ordinal)).coerceIn(0f, 1f)
+                        val tint = lerp(colors.onSurfaceVariant, colors.primary, proximity)
+                        Box(
+                            Modifier.weight(1f).height(48.dp).testTag("home-${entry.name}")
+                                .semantics { if (compact) contentDescription = entry.label }
+                                .selectable(
+                                    active, interactionSource = interactions, indication = null,
+                                    role = Role.Tab, onClick = { if (!active) select(entry) },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                NavigationGlyph(entry, tint, if (reduced) entry.ordinal.toFloat() else motion.value)
+                                if (!compact) {
+                                    Text(
+                                        entry.label, color = tint, style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (reads != null && entry == HomeTab.Messages) {
+                                UnreadBadge(
+                                    reads.total, "unread-all", reads::mark,
+                                    Modifier.offset(x = if (compact) 12.dp else 9.dp - 17.dp * scale, y = (-14).dp),
+                                    all = true,
                                 )
                             }
-                        }
-                        if (reads != null && entry == HomeTab.Messages) {
-                            UnreadBadge(
-                                reads.total,
-                                "unread-all",
-                                reads::mark,
-                                Modifier.offset(x = if (compact) 12.dp else 9.dp - 17.dp * scale, y = (-14).dp),
-                                all = true,
-                            )
                         }
                     }
                 }
             }
-
         }
     }
 }
 
 /** All three glyphs share a 28-unit grid, a round 2-unit stroke and the same optical centre. */
 @Composable
-private fun NavigationGlyph(tab: HomeTab, ink: Color) {
+private fun NavigationGlyph(tab: HomeTab, ink: Color, position: Float) {
     Canvas(Modifier.size(25.dp)) {
         scale(size.width / 28f, pivot = Offset.Zero) {
             val pen = Stroke(width = 2.25f, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -189,15 +179,24 @@ private fun NavigationGlyph(tab: HomeTab, ink: Color) {
                         close()
                     }
                     drawPath(body, ink, style = pen)
-                    for (x in listOf(9f, 14f, 19f)) drawCircle(ink, 1.4f, Offset(x, 13.5f))
+                    for (i in 0..2) {
+                        val t = ((position - i * .12f) / .73f).coerceIn(0f, 1f)
+                        val wave = sin(t * Math.PI).toFloat()
+                        drawCircle(ink, 1.4f + .18f * wave, Offset(9f + 5f * i, 13.5f - 3.6f * wave))
+                    }
                 }
                 HomeTab.Workbench -> {
                     fun tile(x: Float, y: Float) =
                         drawRoundRect(ink, Offset(x, y), Size(8.1f, 8.1f), CornerRadius(2.6f), style = pen)
-                    tile(3.8f, 3.8f)
-                    tile(3.8f, 16.1f)
-                    tile(16.1f, 16.1f)
-                    rotate(45f, Offset(20.15f, 7.85f)) { tile(16.1f, 3.8f) }
+                    val t = (position - 1f).coerceIn(-1f, 1f)
+                    val spread = sin(abs(t) * Math.PI).toFloat()
+                    // Four quadrants close into a grid. The loose corner turns on its own centre.
+                    rotate(t * 90f, Offset(14f, 14f)) {
+                        tile(3.8f - spread, 3.8f + .8f * spread)
+                        tile(3.8f + spread, 16.1f + spread)
+                        tile(16.1f + spread, 16.1f - spread)
+                        rotate(45f * (1f - abs(t)), Offset(20.15f, 7.85f)) { tile(16.1f, 3.8f) }
+                    }
                 }
                 HomeTab.Settings -> {
                     val rim = Path()
@@ -211,7 +210,9 @@ private fun NavigationGlyph(tab: HomeTab, ink: Color) {
                         }
                     }
                     rim.close()
-                    drawPath(rim, ink, style = pen)
+                    rotate((position - 2f).coerceIn(-1f, .15f) * 90f, Offset(14f, 14f)) {
+                        drawPath(rim, ink, style = pen)
+                    }
                     drawCircle(ink, 4.1f, Offset(14f, 14f), style = pen)
                 }
             }
