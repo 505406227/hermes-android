@@ -109,6 +109,7 @@ def export_hermes(repo, work):
     wanted = (
         SOURCE_DIRS
         + [p for p in names if p.endswith(".py")]
+        + ["skills/productivity/microsoft-office", "optional-skills/research/rss-feeds"]
         + ["pyproject.toml", "uv.lock", "README.md", "LICENSE"]
     )
     # These are the selected runtime paths from the immutable commit, never files in a local checkout.
@@ -170,6 +171,8 @@ def export_wheels(work, sources, cache, offline):
         "--no-annotate",
         "--extra",
         "mcp",
+        "--extra",
+        "documents",
         "--offline",
         "--no-config",
         "-o",
@@ -197,7 +200,7 @@ def export_wheels(work, sources, cache, offline):
         str(dest),
         *(["--offline"] if offline else []),
     )
-    if len(list((work / "wheels").glob("*.dist-info"))) != 86:
+    if len(list((work / "wheels").glob("*.dist-info"))) != 94:
         raise ValueError("unexpected Python dependency count")
 
 

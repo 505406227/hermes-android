@@ -1,0 +1,6 @@
+name: phone_documents
+version: "1.0.0"
+description: Create and inspect mobile Word, Excel and PowerPoint files
+provides_tools:
+  - phone_feed
+  - phone_office

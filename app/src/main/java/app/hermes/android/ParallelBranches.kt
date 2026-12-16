@@ -249,7 +249,7 @@ internal fun JSONObject.copiedWatermark(
     if (nativeText("session_id") != child || nativeText("stored_session_id").ifBlank { child } != child) {
         throw ParallelFailure("方案会话身份已变化，请重新打开方案。")
     }
-    val rows = optJSONArray("messages") ?: throw ParallelFailure("网关没有返回可核对的会话历史。")
+    val rows = optJSONArray("messages") ?: throw ParallelFailure("暂时无法读取历史消息")
     var last = 0L
     for (index in 0 until count) {
         val row = rows.optJSONObject(index)
@@ -285,7 +285,7 @@ private fun prefixHash(rows: Sequence<Pair<String, String>>): String {
 }
 
 internal fun JSONObject.branchRows(forDisplay: Boolean = false): List<BranchRow> {
-    val messages = optJSONArray("messages") ?: throw ParallelFailure("网关没有返回可核对的会话历史。")
+    val messages = optJSONArray("messages") ?: throw ParallelFailure("暂时无法读取历史消息")
     return buildList {
         for (i in 0 until messages.length()) {
             val row = messages.optJSONObject(i) ?: continue
@@ -340,7 +340,7 @@ internal fun JSONObject.branchFence(
     val revision = nativeInteger("revision")
     val generation = nativeInteger("execution_generation")
     if (id.isBlank() || revision == null || generation == null || revision < 0 || generation < 0) {
-        throw ParallelFailure("当前网关未提供创建并行方案需要的会话版本。")
+        throw ParallelFailure("请同步对话后再创建方案")
     }
     return BranchFence(id, revision, generation)
 }
@@ -350,15 +350,15 @@ internal fun parallelError(error: Throwable): String =
         is ParallelFailure -> error.message.orEmpty()
         is NativeGatewayRpcException ->
             when {
-                error.code == -32601 || error.reason == "unknown_method" -> "当前网关版本不支持并行方案。"
+                error.code == -32601 || error.reason == "unknown_method" -> "暂时无法创建并行方案"
                 error.reason in setOf("permission_denied", "profile_mismatch", "runtime_coordination_required") ->
                     "当前身份无法为这个会话创建或读取方案。"
                 error.reason in setOf("session_busy", "unknown_execution") -> "原会话正在运行或等待恢复，结束后可以重试。"
-                error.reason == "not_found" -> "网关找不到这个会话，它可能已被删除。"
+                error.reason == "not_found" -> "找不到这段对话，可能已被删除"
                 error.reason == "invalid_params" -> "原消息已不可用于分叉，请从当前会话重新选择。"
                 error.reason in setOf("revision_conflict", "stale_generation") -> "会话刚刚发生变化，请重试。"
-                error.reason == "admission_conflict" -> "网关检测到分支请求冲突，请重新打开原方案确认。"
-                else -> "网关暂时无法处理这个方案，请重试。"
+                error.reason == "admission_conflict" -> "原方案已有变化，请重新打开确认"
+                else -> "暂时无法处理这个方案，请重试"
             }
         is ApiException -> if (error.httpCode == 401) "登录已过期，请重新验证。" else error.message.orEmpty()
         else -> "未能读取方案，请重试。"

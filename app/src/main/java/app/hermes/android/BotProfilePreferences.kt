@@ -32,6 +32,8 @@ internal data class PhonePrompts(
     val location: Boolean = false,
     val precision: PhoneLocationPrecision = PhoneLocationPrecision.APPROXIMATE,
     val blocks: List<PromptBlock> = emptyList(),
+    val readingOverrides: Map<ReadingPart, String> = emptyMap(),
+    val readingDisabled: Set<ReadingPart> = emptySet(),
 ) {
     fun forTurn(
         first: Boolean,
@@ -244,12 +246,24 @@ internal class BotProfilePreferences(
         val scope = promptScope(profile)
         val first = prefs.getString(scope + "first", "").orEmpty()
         val every = prefs.getString(scope + "every", "").orEmpty()
-        if (!prefs.contains(scope + "everyEnabled")) return migratePhonePrompts(first, every)
+        if (!prefs.contains(scope + "everyEnabled")) {
+            if (profile != null && !prefs.contains(scope + "first") && !prefs.contains(scope + "every")) {
+                return PhonePrompts(firstEnabled = true, mobileReading = true)
+            }
+            return migratePhonePrompts(first, every)
+        }
         return PhonePrompts(
             firstTurn = first,
             everyTurn = every,
             firstEnabled = prefs.getBoolean(scope + "firstEnabled", false),
             mobileReading = prefs.getBoolean(scope + "mobileReading", false),
+            readingOverrides = ReadingPart.entries.mapNotNull { part ->
+                prefs.getString(scope + "reading." + part.name, null)
+                    ?.takeIf { it.length <= ReadingTagLimit }?.let { part to it }
+            }.toMap(),
+            readingDisabled = ReadingPart.entries.filterTo(mutableSetOf()) {
+                prefs.getBoolean(scope + "reading.off." + it.name, false)
+            },
             language = prefs.getBoolean(scope + "language", false),
             everyEnabled = prefs.getBoolean(scope + "everyEnabled", false),
             time = prefs.getBoolean(scope + "time", false),
@@ -282,6 +296,10 @@ internal class BotProfilePreferences(
             putString(scope + "every", value.everyTurn)
             putBoolean(scope + "firstEnabled", value.firstEnabled)
             putBoolean(scope + "mobileReading", value.mobileReading)
+            for (part in ReadingPart.entries) {
+                putString(scope + "reading." + part.name, value.readingOverrides[part])
+                putBoolean(scope + "reading.off." + part.name, part in value.readingDisabled)
+            }
             putBoolean(scope + "language", value.language)
             putBoolean(scope + "everyEnabled", value.everyEnabled)
             putBoolean(scope + "time", value.time)

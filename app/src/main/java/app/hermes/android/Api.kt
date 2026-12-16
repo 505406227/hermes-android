@@ -331,7 +331,7 @@ class Api internal constructor(
             Result.success(
                 SessionInfo(
                     sessionId,
-                    row.clean("title"),
+                    row.clean("title").withoutUploadTitle(),
                     row.optInt("message_count"),
                     row.optDouble("last_active", 0.0),
                     row.nativeText("end_reason").ifBlank { null },
@@ -529,7 +529,7 @@ internal fun JSONObject.checkedHistoryPage(
         (pagination.has("returned") && pagination.pageInt("returned") != rows.length()) ||
         (0 until rows.length()).any { rows.optJSONObject(it) == null }
     ) {
-        throw ApiException("会话记录与所选 Bot、会话或分页不符", retryable = true)
+        throw ApiException("暂时无法读取历史消息", retryable = true)
     }
     return HistoryPage(readHistoryRows(rows, photos), rows.length() == limit)
 }
@@ -543,12 +543,12 @@ internal fun JSONObject.pageInt(key: String): Int? =
 
 internal fun httpMessage(code: Int): String =
     when {
-        code == 401 -> "HTTP 401" // 401 由调用方统一走重新验证，标记不能变
+        code == 401 -> "请重新登录"
         code == 403 -> "没有权限"
-        code == 404 -> "接口不存在"
+        code == 404 -> "暂时无法使用"
         code == 429 -> "服务繁忙，稍后再试"
         code in 500..599 -> "服务繁忙，稍后再试"
-        else -> "请求失败（$code）"
+        else -> "请稍后再试"
     }
 
 private fun friendlyMessage(e: Exception): String =
@@ -584,7 +584,8 @@ internal fun readHistoryRows(
             o.opt("display_content")?.takeUnless { it == JSONObject.NULL }
                 ?: if (role == "user" && kind == "steer") storedInterjection(o.nativeText("content")) else null
         val visible = if (display == null) o else JSONObject(o.toString()).put("content", display)
-        val ordered = if (role == "assistant") orderedAssistantParts(visible.optJSONArray("content")) else emptyList()
+        val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind) else null
+        val ordered = if (role == "assistant" && notice == null) orderedAssistantParts(visible.optJSONArray("content")) else emptyList()
         val source = visible.opt("content")
         val album = if (role == "user" && source is String) nativeImageHistory(source) else null
         val omittedImages = role == "user" && display != null && (o.opt("content") as? String)?.let(::nativeImageHistory) != null
@@ -602,6 +603,7 @@ internal fun readHistoryRows(
             }
         val content =
             when {
+                notice != null -> notice
                 album != null -> preview?.caption ?: album.caption
                 ordered.isEmpty() -> messageContent(visible)
                 else -> ordered.filterIsInstance<Part.Text>().joinToString("\n") { it.text }
@@ -624,7 +626,7 @@ internal fun readHistoryRows(
         out.add(
             SessionMessage(
                 role = role,
-                content = content,
+                content = if (role == "user" && historyAttachments.names.isNotEmpty()) officeUploadCaption(content) else content,
                 timestamp = o.str("timestamp").ifBlank { null },
                 displayKind = kind,
                 toolName = o.str("tool_name").ifBlank { null },
@@ -655,9 +657,9 @@ internal fun readHistoryRows(
                     if (album !=
                         null
                     ) {
-                        historyAttachments.names + (preview?.photos?.map { it.name } ?: album.labels)
+                        historyAttachments.names.map(::officeAttachmentLabel) + (preview?.photos?.map { it.name } ?: album.labels)
                     } else {
-                        historyAttachments.names
+                        historyAttachments.names.map(::officeAttachmentLabel)
                     },
                 photoPreview = preview,
                 attachmentIds = historyAttachments.ids,
@@ -962,6 +964,10 @@ private fun scanLeadingAtFileLines(
     onToken: (String) -> Unit,
 ) {
     if (text.isBlank() || "@file:" !in text) return
+    officeSubmission(text)?.let { submission ->
+        submission.refs.forEach(onToken)
+        return
+    }
     val lines = text.split('\n')
     var index = 0
     while (index < lines.size && lines[index].isBlank()) index++

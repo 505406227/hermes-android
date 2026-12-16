@@ -831,4 +831,4 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
     }
 }
 
-private fun invalidPromptReply() = ApiException("网关提示应答回执无效", maybeAccepted = true)
+private fun invalidPromptReply() = ApiException("暂时无法确认回复是否送达", maybeAccepted = true)

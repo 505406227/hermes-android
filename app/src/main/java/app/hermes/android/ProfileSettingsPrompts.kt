@@ -26,6 +26,7 @@ internal fun ProfileSettingsPrompts(
     onBack: () -> Unit,
 ) {
     var value by remember(preferences, profile) { mutableStateOf(preferences.prompts(profile)) }
+    var reading by rememberSaveable(preferences, profile) { mutableStateOf(false) }
     var custom by rememberSaveable(preferences, profile) { mutableStateOf(false) }
     var preview by rememberSaveable(preferences, profile) { mutableStateOf<PhonePreview?>(null) }
     var editing by rememberSaveable(preferences, profile) { mutableStateOf(false) }
@@ -35,6 +36,10 @@ internal fun ProfileSettingsPrompts(
     fun save(next: PhonePrompts) {
         preferences.savePrompts(next, profile)
         value = next
+    }
+    if (reading) {
+        ReadingPresetEditor(value = value, save = ::save, onBack = { reading = false })
+        return
     }
     if (editing) {
         PromptBlocksScreen(
@@ -68,15 +73,9 @@ internal fun ProfileSettingsPrompts(
         if (profile != null) {
             SettingsSectionHeader("@$profile")
         }
-        SettingsNoticeCard(
-            text =
-                when (chatContract) {
-                    NativeChatContract.PlainDesktop -> DESKTOP_PHONE_PROMPT_NOTICE
-                    NativeChatContract.SessionAuthority -> "已启用的手机提示词随私聊发给模型。聊天气泡保留你的原文。"
-                    null -> "连接就绪后会按 Bot 的契约发送。普通 Desktop 私聊仅发送输入框正文。"
-                },
-            tone = HermesBadgeTone.Neutral,
-        )
+        if (chatContract == NativeChatContract.PlainDesktop) {
+            SettingsNoticeCard(DESKTOP_PHONE_PROMPT_NOTICE)
+        }
         if (profile != null && previous != PhonePrompts() && !preferences.hasPromptAssignment(profile)) {
             SettingsNoticeCard("保留了旧版账号说明，尚未分配给此 Bot。")
             HermesButton("分配旧版说明", onClick = { assign = true }, style = HermesButtonStyle.Tonal)
@@ -162,7 +161,14 @@ internal fun ProfileSettingsPrompts(
                     value.mobileReading,
                     { save(value.copy(mobileReading = it)) },
                     enabled = value.firstEnabled,
-                    onPreview = { preview = PhonePreview.READING },
+                    accessory = {
+                        HermesIconButton(
+                            AppIconName.Edit,
+                            "编辑手机阅读说明",
+                            onClick = { reading = true },
+                            compact = true,
+                        )
+                    },
                 )
                 ProfileSettingSwitch(
                     "界面语言",

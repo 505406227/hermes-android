@@ -80,6 +80,7 @@ private fun dayLabel(
 internal fun LibraryResults(
     rows: List<SafeLibraryArtifact>,
     grid: Boolean,
+    documents: List<OfficeFile> = emptyList(),
     actions: LibraryActions,
     cache: LibraryPhotos,
     onOpen: (SafeLibraryArtifact) -> Unit,
@@ -102,6 +103,11 @@ internal fun LibraryResults(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (documents.isNotEmpty()) {
+            items(documents, key = { "document:" + it.file.name }, span = { GridItemSpan(maxLineSpan) }) {
+                OfficeFileRow(it)
+            }
+        }
         sections.forEach { (day, batches) ->
             item(key = "day:$day", span = { GridItemSpan(maxLineSpan) }) {
                 Text(

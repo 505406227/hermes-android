@@ -614,7 +614,7 @@ internal fun formatSidebarServerHealthSubtitle(health: ServerHealthSnapshot?): S
             health.latencyMs?.let { "在线 · ${it}ms" } ?: "在线正常"
         ServerHealthState.UNKNOWN -> "状态未知"
         ServerHealthState.CHECKING -> "检测中…"
-        ServerHealthState.GATEWAY_STOPPED -> "网关未运行"
+        ServerHealthState.GATEWAY_STOPPED -> "服务已停止"
         ServerHealthState.UNREACHABLE -> "无法连接"
         null -> "已保存"
     }

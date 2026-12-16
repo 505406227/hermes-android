@@ -1039,7 +1039,7 @@ fun ApprovalCard(
             }
             part.editUnavailable -> {
                 Text(
-                    text = "网关提供的修改预览不完整",
+                    text = "修改内容显示不全",
                     color = semantic.danger,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,

@@ -6,6 +6,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** No activity, receiver or implicit intent. Each transaction is also bound to the caller and home. */
@@ -24,19 +25,38 @@ class GatewayService : Service() {
                 reply: Parcel?,
                 flags: Int,
             ): Boolean {
-                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.FORGET || reply == null) return false
+                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.DOCUMENT || reply == null) return false
                 if (getCallingUid() != Process.myUid()) throw SecurityException()
                 data.enforceInterface(PhoneProtocol.DESCRIPTOR)
                 if (data.dataAvail() > 16384) throw SecurityException()
                 val instance = data.readString().orEmpty()
-                val input = if (code == PhoneProtocol.CONFIGURE) data.readString() else null
+                val input =
+                    when (code) {
+                        PhoneProtocol.CONFIGURE, PhoneProtocol.MODELS, PhoneProtocol.FORGET, PhoneProtocol.DOCUMENT -> data.readString()
+                        else -> null
+                    }
                 if (data.dataAvail() != 0) throw SecurityException()
                 return try {
-                    val result = handle(current, code, instance, input)
+                    val result =
+                        if (code == PhoneProtocol.DOCUMENT) {
+                            check(current === worker && instance == vault.instance)
+                            current.convertDocument(requireNotNull(input))
+                            "ok"
+                        } else if (code == PhoneProtocol.MODELS) {
+                            check(current === worker && instance == vault.instance)
+                            val profile = vault.resolve(JSONObject(requireNotNull(input)))
+                            JSONArray(ProviderModels.list(profile)).toString()
+                        } else {
+                            handle(current, code, instance, input)
+                        }
                     reply.writeNoException()
                     reply.writeString(result)
                     true
-                } catch (_: Exception) {
+                } catch (failure: Exception) {
+                    if (app.hermes.android.BuildConfig.DEBUG && code == PhoneProtocol.DOCUMENT) {
+                        val frame = failure.stackTrace.firstOrNull { it.className.endsWith(".RuntimeWorker") }
+                        android.util.Log.w("HermesDocument", "${failure.javaClass.simpleName} at ${frame?.lineNumber}")
+                    }
                     reply.writeException(IllegalStateException("Gateway not available"))
                     true
                 }
@@ -61,13 +81,13 @@ class GatewayService : Service() {
                     check(current.idle())
                     vault.save(JSONObject(requireNotNull(input)))
                 }
-                PhoneProtocol.START -> if (current.idle()) current.start(vault.read())
+                PhoneProtocol.START -> if (current.idle()) current.start(vault.read(), vault::store)
                 PhoneProtocol.STATE -> Unit
                 PhoneProtocol.HTTP, PhoneProtocol.SOCKET -> return@synchronized current.grant(opcode == PhoneProtocol.SOCKET)
                 PhoneProtocol.STOP -> current.stop()
                 PhoneProtocol.FORGET -> {
                     check(current.idle())
-                    vault.forget()
+                    vault.forget(requireNotNull(input))
                 }
                 else -> throw SecurityException()
             }

@@ -98,7 +98,7 @@ internal fun TopBar(
         Modifier
             .fillMaxWidth()
             .zIndex(1f)
-            .background(containerColor).foldedHeader(),
+            .background(containerColor).foldedHeader(centeredTitle = true),
     ) {
         Spacer(Modifier.height(cutoutTopDp.coerceAtLeast(0.dp)))
 

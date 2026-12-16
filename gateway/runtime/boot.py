@@ -21,20 +21,51 @@ def emit(line):
     print(line, flush=True)
 
 
+def service_profiles(data):
+    profiles = []
+    for entry in data.get("profiles", []):
+        port, grant = entry["port"], entry["grant"]
+        if not isinstance(port, int) or not 1024 <= port <= 65535 or not re.fullmatch("[a-f0-9]{64}", grant):
+            raise ValueError("profile")
+        if not re.fullmatch("[a-f0-9]{32}", entry["id"]) or not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9_./:+@~-]{0,191}", entry["model"]
+        ):
+            raise ValueError("model")
+        name = entry["label"].strip()
+        if not 1 <= len(name) <= 80 or any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in name):
+            raise ValueError("name")
+        # The host is an OpenAI-compatible proxy, even when the upstream also speaks /api/tags.
+        label = "Ollama Cloud" if name.lower() == "ollama" else name
+        profiles.append(dict(
+            name=label, provider_key="phone-" + entry["id"], base_url=f"http://127.0.0.1:{port}/v1",
+            api_key=grant, model=entry["model"], api_mode="chat_completions", discover_models=True,
+        ))
+    return profiles
+
+
+def profile_yaml():
+    from ruamel.yaml import YAML
+    # Upstream can add unquoted model ids containing ':' to a flow mapping.
+    # The YAML 1.1 C scanner rejects those ids, even though a 1.2 reader accepts them.
+    yaml = YAML(typ="safe", pure=True)
+    yaml.default_flow_style = False
+    return yaml
+
+
 def configure(data):
-    # The provider key never enters this process. The local relay grant expires with this boot.
+    # Only a scoped localhost grant enters Hermes. Existing chats pin its fingerprint across restarts.
     port, grant, name = data["port"], data["grant"], data["model"]
     if not isinstance(port, int) or not 0 < port < 65536 or not re.fullmatch("[a-f0-9]{64}", grant):
         raise ValueError("relay")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+@~-]{0,191}", name):
         raise ValueError("model")
+    os.environ.update(PHONE_FEED_PORT=str(port), PHONE_FEED_GRANT=grant)
     zone = str(data.get("zone", "UTC"))
     os.environ["TZ"] = zone if re.fullmatch("[a-zA-Z0-9+_/-]+", zone) and not zone.startswith("/") else "UTC"
     time.tzset()
     path = HOME / "config.yaml"
     if path.exists():
-        from ruamel.yaml import YAML
-        cfg = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        cfg = profile_yaml().load(path.read_text(encoding="utf-8"))
         if not isinstance(cfg, dict):
             raise ValueError("config")
     else:
@@ -45,14 +76,26 @@ def configure(data):
             tools=dict(tool_search=dict(enabled="off")),
             terminal=dict(cwd=str(USER)),
         )
+    plugins = cfg.setdefault("plugins", {}).setdefault("enabled", [])
+    if "phone_documents" not in plugins:
+        plugins.append("phone_documents")
+    toolsets = cfg.setdefault("platform_toolsets", {}).setdefault("cli", [])
+    for item in ("phone_documents", "skills"):
+        if item not in toolsets:
+            toolsets.append(item)
+    roots = cfg.setdefault("skills", {}).setdefault("external_dirs", [])
+    if "/app/skills" not in roots:
+        roots.append("/app/skills")
     cfg.update(
+        custom_providers=service_profiles(data),
         model=dict(default=name, provider="custom", base_url=f"http://127.0.0.1:{port}/v1",
                    api_key=grant, api_mode="chat_completions"),
         gateway=dict(managed_workers=False, multiplex_profiles=True),
         webapp=dict(enabled=False),
     )
     tmp = path.with_suffix(".partial")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as output:
+        profile_yaml().dump(cfg, output)
     tmp.replace(path)
 
 
@@ -83,7 +126,11 @@ def connect(gateway, diagnostics):
                         or Path(endpoint["profile_id"]).resolve() != HOME.resolve()):
                     raise ValueError("endpoint")
                 return broker, origin.port
-            if hello.get("error", {}).get("code") not in ("absent", "starting"):
+            # Discovery has a five-second deadline even while a phone is warming its
+            # tools. Retry only a transient absence or timeout, never an unverifiable peer.
+            issue = hello.get("error", {})
+            busy = issue.get("code") == "inaccessible" and issue.get("reason_code") == "control_timeout"
+            if issue.get("code") not in ("absent", "starting") and not busy:
                 raise RuntimeError("broker")
         except BaseException:
             stop(broker, True)
@@ -118,7 +165,7 @@ def main():
                       HERMES_TUI_NO_EARLY_DISABLE="1", HERMES_NONINTERACTIVE="1", HF_HUB_OFFLINE="1",
                       PIP_DISABLE_PIP_VERSION_CHECK="1", HERMES_NO_UPDATE_CHECK="1",
                       HERMES_SKIP_UPDATE_CHECK="1", NO_PROXY="127.0.0.1,localhost,::1")
-    configure(json.loads(sys.stdin.readline(8192)))
+    configure(json.loads(sys.stdin.readline(262144)))
     gateway = broker = None
     try:
         gateway = sp.Popen(CLI + ["run", "-q"], cwd=USER, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)

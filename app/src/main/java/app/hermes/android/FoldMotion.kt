@@ -59,6 +59,7 @@ internal fun Modifier.foldedHeader(
     position: () -> Float = { 0f },
     visible: Boolean = true,
     behindStatusBar: Boolean = false,
+    centeredTitle: Boolean = false,
 ): Modifier {
     val top = if (behindStatusBar) WindowInsets.statusBars.getTop(LocalDensity.current).toFloat() else 0f
     val palette = MaterialTheme.colorScheme
@@ -91,6 +92,15 @@ internal fun Modifier.foldedHeader(
             Offset(.32f * w, .15f * h), Offset(.61f * w, .40f * h),
         )
         val reflection = Brush.linearGradient(listOf(ochre.copy(.90f), palette.tertiary.copy(.48f)))
+        val titleLight = if (centeredTitle) {
+            Brush.verticalGradient(
+                0f to palette.surface.copy(alpha = 0f),
+                .36f to palette.surface.copy(alpha = .76f),
+                .80f to palette.surface.copy(alpha = .86f),
+                1f to palette.surface.copy(alpha = .58f),
+                endY = h,
+            )
+        } else null
         val line = 1.dp.toPx()
         fun Path.facet(x: Float, y: Float, b: Float, c: Float, e: Float, f: Float) {
             reset()
@@ -125,6 +135,7 @@ internal fun Modifier.foldedHeader(
                 path.facet(knot, depth, 1.12f, .91f, .68f, fade)
                 drawPath(path, blue.copy(.13f))
                 drawLine(glass.copy(.67f), Offset(knot * w, depth * h), Offset(seam * w, 0f), line)
+                if (titleLight != null) drawRect(titleLight)
             }
         }
     }

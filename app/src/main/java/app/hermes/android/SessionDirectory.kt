@@ -277,7 +277,7 @@ internal fun JSONObject.directorySession(
     includeExternalSources: Boolean = false,
 ): DirectorySession? {
     // The dashboard preview is the first eligible user message, not the latest reply.
-    val title = nativeText("title").trim().ifBlank { nativeOpeningTitle(nativeText("preview")).ifBlank { "新会话" } }
+    val title = nativeText("title").trim().withoutUploadTitle().ifBlank { nativeOpeningTitle(nativeText("preview")).ifBlank { "新会话" } }
     val messageCount = optInt("message_count")
     val source = nativeText("source")
     val isArchived = directoryFlag("archived")

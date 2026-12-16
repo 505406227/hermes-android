@@ -148,6 +148,7 @@ internal fun ReadableMessage(
         WorkspaceDialog(onClose = { focused = false }) {
             Column(Modifier.testTag("single-message")) {
                 HermesPageTopBar("消息原文", onBack = { focused = false }) {
+                    ExportDocument(text)
                     CopyMessageButton(text, modifier = Modifier.testTag("single-copy"))
                 }
                 val scroll = if (text.length > 8192) Modifier else Modifier.verticalScroll(rememberScrollState())

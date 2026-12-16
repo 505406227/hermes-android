@@ -6,13 +6,13 @@
 > 本项目与 [Nous Research](https://nousresearch.com/) 及 Hermes Agent 团队无隶属关系，未获官方背书。
 > 应用图标取自 [Hermes 桌面版](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/desktop/assets/icon.icon/Assets/art-light.png)。其他素材见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-**[下载预览版 APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-34-preview.2/Hermes-Android-1.0.4-34-arm64.apk)** · [正式版](https://github.com/505406227/hermes-android/releases/latest) · [安装说明](docs/local-gateway.md)
+**[下载 APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-35/Hermes-Android-1.0.4-35-arm64.apk)** · [最近更新](https://github.com/505406227/hermes-android/releases/latest) · [安装说明](docs/local-gateway.md)
 
-预览版只需安装一个 APK。支持 ARM64 手机。可以覆盖正式版，更新前请注意无法直接降级。
+ARM64 手机只装一个 APK。可直接覆盖更新。
 
-- **本机**　Android 10 及以上。填入模型服务的 API 密钥，启动 Hermes。会话保存在手机里。
-- **远端**　填入 Hermes Webapp 地址，按站点提供的方式登录。
-- **预览**　聊天时可以直接看网页和 SVG。点网址在消息里浏览。
+- **本机**　Android 10 起，选模型服务，填入自己的密钥。会话留在手机上，推理由所选服务完成。
+- **远端**　Android 8 起，用自己的 Hermes Webapp 地址登录。
+- **聊天**　切换模型，预览网页和图表，保存 Word、Excel 和 PowerPoint 文件。
 
 [连接帮助](docs/compatibility.md) · [头像设置](docs/avatars.md) · [数据与权限](docs/android.md#数据与权限) · [从源码构建](docs/local-gateway.md#从源码构建) · [反馈问题](https://github.com/505406227/hermes-android/issues)
 

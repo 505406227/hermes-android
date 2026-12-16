@@ -105,7 +105,7 @@ internal fun NativeCheckpoint.submitParams(
     val prompt = references?.message(text) ?: text
     val body =
         when {
-            refs.isNotEmpty() -> if (prompt.isBlank()) refs else "$refs\n\n$prompt"
+            refs.isNotEmpty() -> withUploadReferences(prompt, refs)
             prompt.isBlank() && images.length() > 0 -> "请查看所附图片。"
             else -> prompt
         }

@@ -14,6 +14,8 @@ internal object PhoneProtocol {
     const val SOCKET = 6
     const val STOP = 7
     const val FORGET = 8
+    const val MODELS = 9
+    const val DOCUMENT = 10
     const val OLLAMA = "https://ollama.com/v1"
     const val SUGGESTED_MODEL = "deepseek-v4.1-flash:1017"
     const val RUNNING = "running"
@@ -21,6 +23,17 @@ internal object PhoneProtocol {
     const val STARTING = "starting"
     const val STOPPED = "stopped"
     const val STOPPING = "stopping"
+
+    fun label(url: HttpUrl): String =
+        when (url.host) {
+            "ollama.com" -> "Ollama"
+            "api.openai.com" -> "OpenAI"
+            "api.anthropic.com" -> "Claude"
+            "api.deepseek.com" -> "DeepSeek"
+            "openrouter.ai" -> "OpenRouter"
+            "generativelanguage.googleapis.com" -> "Gemini"
+            else -> url.host.removePrefix("api.")
+        }
 
     val instance = Regex("[a-f0-9]{32}")
     val modelId = Regex("[a-zA-Z0-9][a-zA-Z0-9_./:+@~-]{0,191}")

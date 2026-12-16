@@ -8,7 +8,7 @@ internal enum class ServerHealthState(
     CHECKING("检查中"),
     UNKNOWN("状态未知"),
     HEALTHY("在线正常"),
-    GATEWAY_STOPPED("网关未运行"),
+    GATEWAY_STOPPED("服务已停止"),
     UNREACHABLE("无法连接"),
 }
 

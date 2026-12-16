@@ -582,16 +582,11 @@ internal fun mergeWithoutIds(
     return fetched + local
 }
 
-/** 拉历史失败的可见文案（纯函数）：网络 / 限流与服务繁忙分开，其余按状态码 */
-internal fun historyErrorMessage(
-    httpCode: Int,
-    detail: String?,
-): String {
-    val reason = detail?.trim()?.takeIf { it.isNotEmpty() }
-    return when {
-        httpCode == 0 -> "历史没拉到：${reason ?: "网络好像断了"}。下拉或点重试再拉一次"
-        httpCode == 429 -> "历史没拉到：服务繁忙，稍后再试"
-        httpCode in 500..599 -> "历史没拉到：服务暂时不可用（HTTP $httpCode）。下拉或点重试"
-        else -> "历史没拉到（HTTP $httpCode）。下拉或点重试"
+/** Keep transport errors out of the conversation. */
+internal fun historyErrorMessage(httpCode: Int, @Suppress("UNUSED_PARAMETER") detail: String?): String =
+    when (httpCode) {
+        401 -> "请重新登录"
+        403 -> "暂时无法查看这段对话"
+        429 -> "服务正忙，稍后再试"
+        else -> "暂时无法读取历史消息"
     }
-}

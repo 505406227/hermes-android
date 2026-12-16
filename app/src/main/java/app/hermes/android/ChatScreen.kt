@@ -1728,6 +1728,7 @@ private fun MinimalMessageContainer(
             }
 
         }
+        MissingOfficeAttachments(displayedMessage.parts)
         if (replyBody != null) {
             DisableSelection {
                 FlowRow(
@@ -1935,6 +1936,7 @@ private fun LiveItem(
                 is Part.Reasoning, is Part.Subagent, is Part.DelegationNotice -> Unit
             }
         }
+        if (live.finished) MissingOfficeAttachments(parts)
         if (live.willShowReplyActions()) Spacer(Modifier.replyActionLine())
         live.native?.let { native ->
             native.notice?.let { notice ->

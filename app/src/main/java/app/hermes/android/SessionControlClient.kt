@@ -2398,7 +2398,7 @@ internal class SessionControlClient(
             )
         val taskId =
             (ack.opt("task_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                ?: throw ApiException("网关未返回旁路提问任务编号")
+                ?: throw ApiException("暂时无法确认提问是否送达")
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
         return correlator.awaitResult(key, trimmed, timeoutMillis)
     }
@@ -2427,7 +2427,7 @@ internal class SessionControlClient(
             )
         val taskId =
             (ack.opt("task_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                ?: throw ApiException("网关未返回后台任务编号")
+                ?: throw ApiException("暂时无法确认后台任务")
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
         return correlator.awaitResult(key, trimmed, timeoutMillis)
     }
@@ -2995,7 +2995,7 @@ internal class SessionControlClient(
             } else {
                 SessionInfo(
                     id = physicalSessionId,
-                    title = row.clean("title"),
+                    title = row.clean("title").withoutUploadTitle(),
                     messageCount = row.optInt("message_count"),
                     lastActive = row.optDouble("last_active", 0.0),
                     endReason = row.nativeText("end_reason").ifBlank { null },

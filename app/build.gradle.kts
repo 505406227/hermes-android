@@ -19,7 +19,7 @@ val runtimeFiles = layout.buildDirectory.dir("embedded/$abi")
 // Development builds may reuse checked inputs. The installed app never needs a downloader.
 val provisionRuntime = tasks.register<Exec>("provisionRuntime") {
     onlyIf { prepared == null }
-    inputs.files(rootProject.fileTree("gateway/runtime") { include("*.py", "sources.json") })
+    inputs.files(rootProject.fileTree("gateway/runtime") { include("**/*.py", "**/plugin.yaml", "sources.json") })
     inputs.property("abi", abi)
     if (prepared == null) {
         outputs.file(archive)
@@ -146,8 +146,8 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 34
-        versionName = "1.0.4-preview.2"
+        versionCode = 35
+        versionName = "1.0.4"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

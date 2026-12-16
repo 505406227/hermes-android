@@ -17,6 +17,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -40,6 +44,9 @@ internal fun BotProfileCapabilities(
         val scope = rememberCoroutineScope()
         val reduced = rememberReducedMotion()
         val focus = LocalFocusManager.current
+        val local = rememberPhoneSkills(profile, snapshot, onRefresh)
+        val phone = LocalPhoneApi.current?.takeIf { profile == "default" }
+        var adding by remember(phone) { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).imePadding()) {
             HermesPageTopBar("Bot 能力", onBack) {
                 Text(
@@ -50,6 +57,11 @@ internal fun BotProfileCapabilities(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (pager.currentPage == 0 && local != null) {
+                    HermesIconButton(AppIconName.Add, "导入技能", onClick = local.pick)
+                } else if (pager.currentPage == 1 && phone != null) {
+                    HermesIconButton(AppIconName.Add, "添加 MCP 服务", onClick = { adding = true })
+                }
             }
             SlidingChoices(
                 options = tabs,
@@ -74,8 +86,9 @@ internal fun BotProfileCapabilities(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         when (page) {
-                            0 -> SkillsSection(profile, snapshot)
-                            1 -> McpServersSection(snapshot)
+                            0 -> SkillsSection(profile, snapshot, local)
+                            1 -> if (phone != null) PhoneMcpPage(phone, adding, { adding = false }, snapshot.mcpLoading)
+                            else McpServersSection(snapshot)
                             2 -> MemorySummarySection(snapshot)
                         }
                     }
@@ -86,12 +99,15 @@ internal fun BotProfileCapabilities(
 }
 
 @Composable
-private fun SkillsSection(profile: String, snapshot: ProfileCapabilitySnapshot) {
-    val skills = snapshot.skills
+private fun SkillsSection(profile: String, snapshot: ProfileCapabilitySnapshot, local: PhoneSkillActions?) {
+    val imported = local?.entries.orEmpty().map { it.directoryItem }
+    val skills =
+        if (local == null) snapshot.skills
+        else (imported + snapshot.skills.orEmpty().filter { it.category != "mobile-imports" }).distinctBy { it.name to it.category }
     when {
         skills == null -> CapabilityStatus(snapshot.skillsLoading, snapshot.skillsError)
         skills.isEmpty() -> CapabilityStatus(false, "暂无技能")
-        else -> SkillDirectory(profile, skills)
+        else -> SkillDirectory(profile, skills, local)
     }
 }
 
@@ -180,7 +196,7 @@ private fun CapabilityStatus(loading: Boolean, message: String?) {
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
         item {
             Text(
-                if (loading) "读取中…" else message?.takeIf { it.isNotBlank() } ?: "暂不可用",
+                if (loading) "读取中…" else message?.takeIf { it.startsWith("暂无") } ?: "暂不可用",
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,

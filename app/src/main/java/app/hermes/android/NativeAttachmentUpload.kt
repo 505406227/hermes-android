@@ -79,7 +79,7 @@ internal suspend fun NativeCheckpoint.stageAttachments(
                 }
                 save(current.copy(uploads = uploading.copy(inFlight = "")))
                 if (e is NativeGatewayRpcException && !retryableNativeFailure(e)) {
-                    throw NativeAttachmentInvalid("网关拒绝上传「${item.name}」（${e.code}），请检查附件后重试")
+                    throw NativeAttachmentInvalid("「${item.name}」未上传，请检查文件")
                 }
                 throw e
             }

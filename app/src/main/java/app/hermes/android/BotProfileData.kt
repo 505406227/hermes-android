@@ -16,7 +16,7 @@ internal data class BotProfileSummary(
     val label: String get() = title.ifBlank { displayName.ifBlank { name } }
 
     fun titlePayload(value: String): JSONObject {
-        val expected = revision ?: throw BotProfileProblem("此网关未提供称呼版本，请刷新资料")
+        val expected = revision ?: throw BotProfileProblem("请先刷新资料，再修改称呼")
         val values = botMetadata?.let(::JSONObject) ?: JSONObject()
         if (value.isBlank()) values.remove("title") else values.put("title", value.trim())
         return JSONObject()
@@ -64,7 +64,7 @@ internal fun botProfileFeedback(
                 error.reason in setOf("profile_mismatch", "profile_not_found") -> "服务器无法确认所选 Bot"
                 error.reason == "permission_denied" || error.code == 4003 -> "当前账号无权访问此 Bot"
                 writing -> "保存结果未确认，请刷新核对"
-                else -> "网关暂时无法读取此 Bot 的资料，请稍后重试"
+                else -> "暂时无法读取此 Bot 的资料"
             }
         is ApiException ->
             when {

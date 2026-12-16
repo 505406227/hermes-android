@@ -4,8 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import okhttp3.HttpUrl
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -13,16 +14,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal class Provider(
-    val url: HttpUrl,
-    val model: String,
-    val key: String,
-)
-
 /** Android owns all credential access. No preferences from the remote client are shared. */
 internal class ProviderVault(
     context: Context,
 ) {
+    private val legacyConfig = File(context.noBackupFilesDir, "hermes-home/.hermes/config.yaml")
     private val prefs = context.getSharedPreferences("gateway", Context.MODE_PRIVATE)
     val instance: String =
         prefs.getString("home", null)?.takeIf(PhoneProtocol.instance::matches)
@@ -47,78 +43,104 @@ internal class ProviderVault(
             }.generateKey()
     }
 
-    fun summary(): String =
-        JSONObject()
-            .put("instance", instance)
-            .put("configured", prefs.contains("provider"))
-            .put("base", prefs.getString("base", PhoneProtocol.OLLAMA))
-            .put("model", prefs.getString("model", PhoneProtocol.SUGGESTED_MODEL))
-            .put("hasKey", prefs.getBoolean("hasKey", false))
-            .toString()
+    private val associatedData get() = "providers:2:$instance".toByteArray()
 
-    fun read(): Provider {
-        val base = checkNotNull(PhoneProtocol.endpoint(prefs.getString("base", "").orEmpty()))
-        val model = checkNotNull(prefs.getString("model", null)?.takeIf(PhoneProtocol.modelId::matches))
-        val data = Base64.decode(checkNotNull(prefs.getString("provider", null)), Base64.NO_WRAP)
+    private fun decrypt(
+        payload: String,
+        aad: ByteArray,
+    ): String {
+        val data = Base64.decode(payload, Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, data.copyOfRange(0, 12)))
-        cipher.updateAAD("$instance\n$base\n$model".toByteArray())
+        cipher.updateAAD(aad)
         val plain = cipher.doFinal(data, 12, data.size - 12)
         return try {
-            Provider(base, model, plain.decodeToString())
+            plain.decodeToString()
         } finally {
             plain.fill(0)
         }
     }
 
-    fun save(config: JSONObject) {
-        val url = requireNotNull(PhoneProtocol.endpoint(config.getString("base")))
-        val model = config.getString("model").trim()
-        require(PhoneProtocol.modelId.matches(model))
-        // An edit to the URL must never send a saved secret to a different destination.
-        val secret =
-            if (config.optBoolean("reuse")) {
-                val old = read()
-                require(old.url == url)
-                old.key
-            } else {
-                config.getString("key").trim()
-            }
-        require(PhoneProtocol.validKey(secret))
-        require(url.host != "ollama.com" || secret.isNotEmpty())
+    /** First slot is the saved default. Commit an edit and its selection together. */
+    @Synchronized
+    fun read(): List<Provider> {
+        val payload = prefs.getString("providers", null)
+        if (payload != null) {
+            val saved = JSONArray(decrypt(payload, associatedData))
+            return List(saved.length()) { Provider.decode(saved.getJSONObject(it)) }
+        }
+        val old = prefs.getString("provider", null) ?: return emptyList()
+        val base = checkNotNull(PhoneProtocol.endpoint(prefs.getString("base", "").orEmpty()))
+        val model = checkNotNull(prefs.getString("model", null)?.takeIf(PhoneProtocol.modelId::matches))
+        val credential = decrypt(old, "$instance\n$base\n$model".toByteArray())
+        val route =
+            runCatching {
+                require(legacyConfig.length() in 1..524288)
+                val config = JSONObject(legacyConfig.readText()).getJSONObject("model")
+                require(config.optString("default") == model && config.optString("provider") == "custom")
+                RelayRoute.legacy(config)
+            }.getOrNull()
+        return listOf(Provider(base, model, credential, route = route)).also(::store)
+    }
+
+    @Synchronized
+    fun store(entries: List<Provider>) {
+        require(entries.map { it.id }.distinct().size == entries.size)
+        val edit = prefs.edit().remove("provider").remove("model").remove("base").remove("hasKey")
+        if (entries.isEmpty()) {
+            check(edit.remove("providers").commit())
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+            return
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         check(cipher.iv.size == 12)
-        cipher.updateAAD("$instance\n$url\n$model".toByteArray())
-        val bytes = secret.toByteArray()
+        cipher.updateAAD(associatedData)
+        val bytes = JSONArray(entries.map { it.encode() }).toString().toByteArray()
         val data =
             try {
                 cipher.iv + cipher.doFinal(bytes)
             } finally {
                 bytes.fill(0)
             }
-        check(
-            prefs
-                .edit()
-                .putString("provider", Base64.encodeToString(data, Base64.NO_WRAP))
-                .putString("base", url.toString())
-                .putString("model", model)
-                .putBoolean("hasKey", secret.isNotEmpty())
-                .commit(),
-        )
+        check(edit.putString("providers", Base64.encodeToString(data, Base64.NO_WRAP)).commit())
     }
 
-    fun forget() {
-        check(
-            prefs
-                .edit()
-                .remove("provider")
-                .remove("model")
-                .remove("base")
-                .remove("hasKey")
-                .commit(),
-        )
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+    fun summary() =
+        JSONObject()
+            .put("instance", instance)
+            .put("profiles", JSONArray(read().map { it.summary() }))
+            .toString()
+
+    fun resolve(config: JSONObject): Provider {
+        val id = config.optString("id")
+        val original = id.takeIf { it.isNotEmpty() }?.let { selected -> read().single { it.id == selected } }
+        val base = requireNotNull(PhoneProtocol.endpoint(config.getString("base")))
+        val model = config.optString("model").trim()
+        val name = config.optString("label").trim().ifEmpty { PhoneProtocol.label(base) }
+        require(name.length <= 80 && name.none(Char::isISOControl))
+        val secret =
+            if (config.optBoolean("reuse")) {
+                require(original != null && original.url == base)
+                original.key
+            } else {
+                config.getString("key").trim()
+            }
+        require(PhoneProtocol.validKey(secret) && (base.host != "ollama.com" || secret.isNotEmpty()))
+        return original?.edit(base, model, secret, name) ?: Provider(base, model, secret, label = name)
+    }
+
+    fun save(config: JSONObject) {
+        val entry = resolve(config)
+        require(PhoneProtocol.modelId.matches(entry.model))
+        val rest = read().filterNot { it.id == entry.id }
+        store(listOf(entry) + rest)
+    }
+
+    fun forget(id: String) {
+        val entries = read()
+        require(entries.any { it.id == id })
+        store(entries.filterNot { it.id == id })
     }
 
     companion object {

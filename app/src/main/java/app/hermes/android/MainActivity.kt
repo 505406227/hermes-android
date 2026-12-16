@@ -1789,7 +1789,10 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(unassigned.batches) {
             if (dashboard.account === account) current.inbox.acceptUnassigned(unassigned, storage.identity)
         }
-        CompositionLocalProvider(LocalAvatarBook provides current.avatars) {
+        CompositionLocalProvider(
+            LocalAvatarBook provides current.avatars,
+            LocalPhoneApi provides account.api.takeIf { it.phone != null },
+        ) {
             DeliveryDocumentHost(owner = storage.key) {
                 Root(
                     this,
@@ -4532,7 +4535,7 @@ internal fun Root(
                 if (!current()) return@launch
                 val holdQueue = sprint.serverQueueSupportsHold[s.key] == true
                 connection.interruptTurn(sessionId, generation, holdQueue = holdQueue)
-                if (current()) native.notice = "已请求停止，等待网关确认"
+                if (current()) native.notice = "正在停止"
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {

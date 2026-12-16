@@ -193,7 +193,15 @@ internal fun LibraryArtifactsScreen(
         }
 
     val safeAll = remember(artifacts) { artifacts.mapNotNull(::sanitizeLibraryArtifactForDisplay) }
-    val categories = remember(safeAll, selectedKind) { libraryCategories(safeAll, selectedKind) }
+    val documents = phoneOfficeLibrary()
+    val shownDocuments = remember(documents, selectedKind, searchQuery, keptOnly) {
+        if (keptOnly || selectedKind !in setOf(LibraryCategory.All, LibraryCategory.Files)) emptyList()
+        else documents.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+    val categories = remember(safeAll, selectedKind, documents) {
+        val original = libraryCategories(safeAll, selectedKind)
+        if (documents.isEmpty()) original else (original + LibraryCategory.Files).distinct().sortedBy { it.ordinal }
+    }
     val filtered =
         remember(safeAll, selectedKind, searchQuery, keptOnly) {
             filterLibraryArtifacts(safeAll, selectedKind, searchQuery, keptOnly)
@@ -312,7 +320,7 @@ internal fun LibraryArtifactsScreen(
                 }) { Text("撤销") }
             }
         }
-        if (filtered.isEmpty()) {
+        if (filtered.isEmpty() && shownDocuments.isEmpty()) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
@@ -331,6 +339,7 @@ internal fun LibraryArtifactsScreen(
             key(selectedKind, searchQuery, keptOnly) {
                 LibraryResults(
                     rows = filtered,
+                    documents = shownDocuments,
                     grid = selectedKind == LibraryCategory.Images,
                     actions = actions,
                     cache = photos,

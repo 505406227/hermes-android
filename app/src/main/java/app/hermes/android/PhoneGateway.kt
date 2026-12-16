@@ -19,6 +19,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
@@ -32,13 +33,20 @@ internal class GatewayIssue(
     val reason: String,
 ) : IOException(reason)
 
-internal class ProviderSummary(
-    val home: String,
-    val configured: Boolean,
+internal class SavedService(
+    val id: String,
+    val label: String,
     val address: String,
     val model: String,
     val hasKey: Boolean,
 )
+
+internal class ProviderSummary(
+    val home: String,
+    val profiles: List<SavedService>,
+) {
+    val configured get() = profiles.isNotEmpty()
+}
 
 /** One binding to this app's private runtime. A service restart creates a new lease, never a second submit. */
 internal class PhoneBinding(
@@ -78,10 +86,52 @@ internal class PhoneBinding(
             val next = info.getString("instance")
             if (!PhoneProtocol.instance.matches(next) || home.isNotEmpty() && home != next) throw GatewayIssue("changed")
             home = next
-            ProviderSummary(home, info.getBoolean("configured"), info.getString("base"), info.getString("model"), info.getBoolean("hasKey"))
+            val entries = info.getJSONArray("profiles")
+            val saved =
+                List(entries.length()) { index ->
+                    val item = entries.getJSONObject(index)
+                    SavedService(
+                        item.getString("id"),
+                        item.getString("label"),
+                        item.getString("base"),
+                        item.getString("model"),
+                        item.getBoolean("hasKey"),
+                    )
+                }
+            ProviderSummary(home, saved)
+        }
+
+    private fun profile(
+        id: String,
+        base: String,
+        token: String,
+        reuse: Boolean,
+    ) = JSONObject()
+        .put("id", id)
+        .put("base", base)
+        .put("key", token)
+        .put("reuse", reuse)
+
+    suspend fun convertDocument(id: String) = withContext(Dispatchers.IO) {
+        check(PhoneProtocol.instance.matches(id))
+        check(call(PhoneProtocol.DOCUMENT, id) == "ok")
+    }
+
+    suspend fun discover(
+        id: String,
+        base: String,
+        token: String,
+        reuse: Boolean,
+    ): List<String> =
+        withContext(Dispatchers.IO) {
+            val data = profile(id, base, token, reuse)
+            val result = JSONArray(call(PhoneProtocol.MODELS, data.toString()))
+            List(result.length()) { result.getString(it) }
         }
 
     suspend fun configure(
+        id: String,
+        label: String,
         base: String,
         model: String,
         token: String,
@@ -89,19 +139,14 @@ internal class PhoneBinding(
     ) {
         stop()
         withContext(Dispatchers.IO) {
-            val data =
-                JSONObject()
-                    .put("base", base)
-                    .put("key", token)
-                    .put("model", model)
-                    .put("reuse", reuse)
+            val data = profile(id, base, token, reuse).put("model", model).put("label", label)
             call(PhoneProtocol.CONFIGURE, data.toString())
         }
     }
 
-    suspend fun forget() {
+    suspend fun forget(id: String) {
         stop()
-        withContext(Dispatchers.IO) { call(PhoneProtocol.FORGET) }
+        withContext(Dispatchers.IO) { call(PhoneProtocol.FORGET, id) }
     }
 
     private suspend fun stop() =
@@ -173,7 +218,7 @@ internal class PhoneBinding(
             if (closed || !binder.transact(code, data, reply, 0)) throw GatewayIssue("closed")
             reply.readException()
             if (closed || binder !== remote) throw GatewayIssue("closed")
-            return reply.readString()?.takeIf { it.length <= 4096 } ?: throw GatewayIssue("protocol")
+            return reply.readString()?.takeIf { it.length <= if (code == PhoneProtocol.MODELS || code == PhoneProtocol.SETTINGS) 196608 else 4096 } ?: throw GatewayIssue("protocol")
         } catch (_: Exception) {
             throw GatewayIssue(if (code == PhoneProtocol.CONFIGURE) "config" else "closed")
         } finally {

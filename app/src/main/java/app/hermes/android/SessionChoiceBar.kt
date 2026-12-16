@@ -164,9 +164,16 @@ internal fun SessionChoiceBar(
     var target by remember { mutableStateOf<Pair<String, String>?>(null) }
     var requestedLevel by remember { mutableStateOf<String?>(null) }
     var applying by remember { mutableStateOf(false) }
+    // A refused choice stays unavailable in this menu. Opening it again retries with fresh state.
+    var unavailableModels by remember(controls.menu) { mutableStateOf(emptySet<Pair<String, String>>()) }
+    var unavailableLevels by remember(controls.menu) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(controls.menu, state, controls.error, controls.confirmation, target, requestedLevel) {
         when {
             controls.menu == null || !controls.error.isNullOrBlank() -> {
+                if (controls.menu != null) {
+                    target?.let { unavailableModels = unavailableModels + it }
+                    requestedLevel?.let { unavailableLevels = unavailableLevels + it }
+                }
                 applying = false
                 target = null
                 requestedLevel = null
@@ -198,7 +205,7 @@ internal fun SessionChoiceBar(
                 )
             },
         ) { width ->
-            ModelList(controls, width.coerceAtMost(348.dp)) { provider, model ->
+            ModelList(controls, width.coerceAtMost(348.dp), unavailableModels) { provider, model ->
                 if (state.model == model && state.provider.equals(provider, true)) {
                     controls.dismiss()
                 } else {
@@ -226,12 +233,11 @@ internal fun SessionChoiceBar(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    ChoiceStatus(controls)
                     for ((index, effort) in choices.withIndex()) {
                         FloatingChoice(
                             text = reasoningEffortLabel(effort),
                             checked = state.reasoningEffort == effort,
-                            enabled = controls.enabled,
+                            enabled = controls.enabled && effort !in unavailableLevels,
                             order = choices.lastIndex - index,
                             modifier = Modifier.testTag("effort-$effort"),
                         ) {
@@ -334,6 +340,7 @@ private fun ModelSearch(field: TextFieldState) {
 private fun ModelList(
     controls: SessionChoiceControls,
     width: Dp,
+    unavailable: Set<Pair<String, String>>,
     onSelect: (String, String) -> Unit,
 ) {
     val state = controls.state
@@ -405,7 +412,6 @@ private fun ModelList(
     Column(Modifier.width(width).padding(horizontal = 10.dp, vertical = 10.dp)) {
         ModelSearch(search)
         androidx.compose.foundation.layout.Spacer(Modifier.height(5.dp))
-        ChoiceStatus(controls)
         if (term.isEmpty() && (controls.resetFirstTurn != null || controls.toggleFast != null && state.canToggleFast)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 controls.resetFirstTurn?.let { reset ->
@@ -430,9 +436,6 @@ private fun ModelList(
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
             )
-            if (term.isEmpty() && !controls.loading && controls.retry != null) {
-                TextButton(onClick = controls.retry) { Text("重新读取") }
-            }
         } else {
             LazyColumn(
                 state = list,
@@ -473,7 +476,7 @@ private fun ModelList(
                                 text = model,
                                 checked = state.model == model && slug.equals(state.provider, true),
                                 wide = true,
-                                enabled = controls.enabled && state.canSwitchModel,
+                                enabled = controls.enabled && state.canSwitchModel && (slug to model) !in unavailable,
                                 modifier = Modifier.fillMaxWidth().testTag("model-$slug/$model"),
                             ) { onSelect(slug, model) }
                         }
@@ -481,26 +484,6 @@ private fun ModelList(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ChoiceStatus(controls: SessionChoiceControls) {
-    val message =
-        when {
-            controls.error != null -> sanitizeModelConfirmationSummaryForDisplay(controls.error)
-            controls.busy -> "当前回答完成后可切换"
-            controls.compacting -> "正在压缩上下文"
-            else -> controls.notice
-        }
-    if (!message.isNullOrBlank()) {
-        val scheme = MaterialTheme.colorScheme
-        Text(
-            message,
-            modifier = Modifier.widthIn(max = 268.dp).background(scheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(8.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = if (controls.error == null) scheme.onSurfaceVariant else scheme.error,
-        )
     }
 }
 
@@ -535,7 +518,7 @@ private fun OptionPill(
             fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
             color =
                 if (!enabled) {
-                    scheme.onSurfaceVariant
+                    scheme.onSurface.copy(alpha = .38f)
                 } else if (checked) {
                     scheme.onPrimaryContainer
                 } else {

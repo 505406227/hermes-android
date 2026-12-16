@@ -31,7 +31,7 @@ internal data class ParallelAnchor(
 internal fun ForkSource.anchor(): ParallelAnchor {
     val id = session.sessionId?.takeUnless { it.isBlank() || session.placeholderSid }
     val row = message.serverId?.takeIf { it > 0L }
-    if (id == null || row == null) throw ParallelFailure("这条消息还没有保存到网关。同步后再从这里创建方案。")
+    if (id == null || row == null) throw ParallelFailure("消息同步后即可创建方案")
     if (session.directoryViewOnly || session.directoryLegacy) throw ParallelFailure("这个会话仅能查看，无法创建并行方案。")
     val body = message.replyBodyForActions() ?: throw ParallelFailure("请选择一条已经完成的助手回答。")
     return ParallelAnchor(id, row, message.role, body.trimStart().take(240), session.displayTitle)

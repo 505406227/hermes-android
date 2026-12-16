@@ -64,6 +64,9 @@ internal class NativeGatewayConnection internal constructor(
     ): JSONObject {
         if (method != "file.attach" && method != "image.attach_bytes") throw NativeGatewayRpcException(4003, "permission_denied")
         verifyUploadOwner(owner)
+        if (method == "file.attach" && socket.onDevice && socket.profile == "default") {
+            params.put("name", localOfficeUploadName(params.getString("name")))
+        }
         return socket.call(this, method, params, beforeSend)
     }
 

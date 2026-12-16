@@ -200,6 +200,9 @@ private fun FenceOrCard(
             null
         }
     when {
+        fence.language == "hermes-file" && LocalPhoneApi.current != null -> {
+            if (complete) OfficeAttachment(fence.visibleCode(source, source.length).trim())
+        }
         card != null -> AssistantCardView(p, card)
         mermaid != null -> MermaidDiagramCard(p = p, diagram = mermaid.second, rawCode = mermaid.first)
         else -> {

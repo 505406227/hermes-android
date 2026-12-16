@@ -38,9 +38,12 @@ private val machineOpeningPrefixes =
 
 /** Hermes v0.22.4's instant title for a plain-text opener, before a server title arrives. */
 internal fun nativeOpeningTitle(text: String): String {
-    val opener = text.trim(Char::isOpeningTitleWhitespace)
+    val submission = officeSubmission(text)
+    val opener = (submission?.caption ?: text).trim(Char::isOpeningTitleWhitespace)
+    if (submission != null && opener.isEmpty()) return officeAttachmentLabel(submission.refs.first())
+    if (opener.isNotEmpty() && opener.withoutUploadTitle().isEmpty()) return "文档"
     if (opener.isEmpty() || machineOpeningPrefixes.any { opener.startsWith(it) }) return ""
-    val withoutReferences = openingContextReference.replace(openingContextFooter.replace(text, ""), "")
+    val withoutReferences = openingContextReference.replace(openingContextFooter.replace(opener, ""), "")
     if (withoutReferences.all(Char::isOpeningTitleWhitespace)) return ""
 
     val titleInput = opener.stripOpeningControlWrappers().takeOpeningCodePoints(OPENING_TITLE_INPUT_CODE_POINTS)

@@ -64,7 +64,7 @@ internal class BotProfileClient(
         summary: BotProfileSummary,
         row: JSONObject,
     ): BotProfileDetails {
-        if (row.opt("name") != summary.name) throw BotProfileProblem("网关返回的 Bot 与当前资料不一致")
+        if (row.opt("name") != summary.name) throw BotProfileProblem("请重新选择 Bot")
         val model = row.getJSONObject("model")
         val mcpServers = row.profileMcpServers()
         return BotProfileDetails(
@@ -100,11 +100,11 @@ internal class BotProfileClient(
             }
         val result = call(profile, "profiles.configure", params.put("name", profile))
         if (field == BotProfileField.Model && result.optBoolean("confirm_required")) {
-            return (result.opt("confirm_message") as? String)?.takeIf(String::isNotBlank) ?: "网关要求确认此次模型更改。"
+            return (result.opt("confirm_message") as? String)?.takeIf(String::isNotBlank) ?: "确认更改模型？"
         }
         val applied = result.optJSONObject("applied")
         if (applied?.has("ui_meta_conflicts") == true) throw BotProfileProblem("称呼已在别处更改，请刷新后核对")
-        if (!result.optBoolean("ok") || applied?.optBoolean(field.key) != true) throw BotProfileProblem("网关未保存" + field.label + "，请刷新核对")
+        if (!result.optBoolean("ok") || applied?.optBoolean(field.key) != true) throw BotProfileProblem("未能保存" + field.label + "，请刷新核对")
         return null
     }
 

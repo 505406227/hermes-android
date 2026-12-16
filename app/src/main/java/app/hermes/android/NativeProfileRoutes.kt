@@ -206,10 +206,11 @@ internal fun JSONObject.onlyProfile(name: String): JSONObject {
     return JSONObject().put("profiles", JSONArray().put(row))
 }
 
-private fun invalidProfileDirectory() = ApiException("网关返回的 Bot 名单无效")
+private fun invalidProfileDirectory() = ApiException("暂时无法读取 Bot 列表")
 
 internal sealed interface NativeWorkspaceAccess {
     data object Groups : NativeWorkspaceAccess
+    data object PhoneTools : NativeWorkspaceAccess
 
     data class Profile(
         val name: String,
@@ -235,6 +236,8 @@ internal fun NativeWorkspaceAccess.allows(
     // Master gate: non-InboxRead workspace leases must never carry session_id.
     if (params.has("session_id")) return false
     return when (this) {
+        NativeWorkspaceAccess.PhoneTools ->
+            method == "reload.mcp" && params.length() == 1 && params.opt("confirm") == true
         NativeWorkspaceAccess.Groups -> groupCallAllowed(method, params)
         is NativeWorkspaceAccess.Profile -> profileCallAllowed(name, method, params)
         is NativeWorkspaceAccess.ProjectWrite -> change.accepts(method, params)

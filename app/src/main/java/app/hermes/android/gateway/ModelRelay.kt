@@ -14,6 +14,7 @@ import okio.source
 import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
@@ -25,18 +26,30 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /**
- * One boot, one private relay. Python only sees the short-lived bearer. Android handles HTTPS,
- * certificate validation, private DNS and network changes. Neither headers nor URLs are proxied.
+ * One loopback endpoint per saved account. Hermes binds a session to this address and scoped grant.
+ * Only Android holds the actual provider key. A stale or occupied address must never get the key.
  */
 internal class ModelRelay(
     private val provider: Provider,
     transport: OkHttpClient = OkHttpClient(),
 ) : Closeable {
-    private val grantBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-    val grant = grantBytes.joinToString("") { "%02x".format(it) }
-    private val expected = "Bearer $grant".toByteArray()
-    private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    private val listener =
+        ServerSocket().apply {
+            reuseAddress = true
+            try {
+                bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), provider.route?.port ?: 0), 8)
+            } catch (error: IOException) {
+                close()
+                throw error
+            }
+        }
     val port: Int get() = listener.localPort
+    val grant =
+        provider.route?.grant ?: ByteArray(32)
+            .also { SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+    val route = RelayRoute(port, grant)
+    private val expected = "Bearer $grant".toByteArray()
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val permits = Semaphore(6)
     private val pool = Executors.newCachedThreadPool()
@@ -97,7 +110,8 @@ internal class ModelRelay(
         val sink = peer.sink().buffer()
         val method = source.readUtf8LineStrict(128)
         val chat = method == "POST /v1/chat/completions HTTP/1.1"
-        if (!chat && method != "GET /v1/models HTTP/1.1") return sink.reject(404)
+        val feed = method == "POST /phone/feed HTTP/1.1"
+        if (!chat && !feed && method != "GET /v1/models HTTP/1.1") return sink.reject(404)
         val headers = mutableMapOf<String, String>()
         var length = 0
         while (true) {
@@ -110,21 +124,27 @@ internal class ModelRelay(
         }
         if (headers["host"] != "127.0.0.1:$port" || "transfer-encoding" in headers) return sink.reject(400)
         if (!MessageDigest.isEqual(expected, headers["authorization"].orEmpty().toByteArray())) return sink.reject(401)
-        val dest =
-            provider.url
-                .newBuilder()
-                .addPathSegments(if (chat) "chat/completions" else "models")
-                .build()
-        val request = Request.Builder().url(dest)
-        if (chat) {
+        if (feed) {
+            val size = headers["content-length"]?.toLongOrNull() ?: return sink.reject(411)
+            if (size !in 8..4096L) return sink.reject(413)
+            val bytes = runCatching { PublicLinks.feed(source.readUtf8(size)) }.getOrElse { return sink.reject(400) }
+            sink.writeUtf8("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${bytes.size}\r\n\r\n")
+            sink.write(bytes).flush()
+            return
+        }
+        val request = if (chat) {
             val size = headers["content-length"]?.toLongOrNull() ?: return sink.reject(411)
             if (size !in 2L..32L * 1024 * 1024) return sink.reject(413)
-            request.post(source.readByteArray(size).toRequestBody("application/json".toMediaType()))
+            Request.Builder().url(provider.url.newBuilder().addPathSegments("chat/completions").build())
+                .post(source.readByteArray(size).toRequestBody("application/json".toMediaType()))
+                .apply { if (provider.key.isNotEmpty()) header("Authorization", "Bearer " + provider.key) }
+                .build()
+        } else {
+            ProviderModels.request(provider)
         }
-        if (provider.key.isNotEmpty()) request.header("Authorization", "Bearer " + provider.key)
         val response =
             try {
-                client.newCall(request.build()).execute()
+                client.newCall(request).execute()
             } catch (_: IOException) {
                 return sink.reject(502)
             }
@@ -154,10 +174,10 @@ internal class ModelRelay(
         val message =
             when (status) {
                 401, 403 -> "模型服务拒绝了密钥，请在本机设置中核对。"
-                404 -> "请核对模型名称和兼容接口地址。"
-                429 -> "模型服务暂时限流，请稍后重试。"
+                404 -> "请换一个模型。"
+                429 -> "模型正忙，请稍后再试。"
                 413 -> "请求内容过大，请减少附件。"
-                else -> "模型请求失败（HTTP $status），请检查地址、网络和模型设置。"
+                else -> "模型暂时不可用。"
             }
         val data = """{"error":{"message":"$message","type":"provider_error","code":$status}}""".toByteArray()
         writeUtf8(
@@ -172,7 +192,6 @@ internal class ModelRelay(
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
         pool.shutdownNow()
-        grantBytes.fill(0)
         expected.fill(0)
     }
 }

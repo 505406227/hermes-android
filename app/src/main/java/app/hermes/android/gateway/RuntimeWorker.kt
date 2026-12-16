@@ -3,6 +3,7 @@ package app.hermes.android.gateway
 import android.content.Context
 import android.util.Log
 import app.hermes.android.BuildConfig
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -34,7 +35,7 @@ internal class RuntimeWorker(
     @Volatile private var port = 0
 
     @Volatile private var disposed = false
-    private var relay: ModelRelay? = null
+    private val relays = mutableListOf<ModelRelay>()
     private lateinit var reader: BufferedReader
     private lateinit var writer: BufferedWriter
 
@@ -57,7 +58,11 @@ internal class RuntimeWorker(
             child?.isAlive != true
 
     @Synchronized
-    fun start(provider: Provider) {
+    fun start(
+        profiles: List<Provider>,
+        persist: (List<Provider>) -> Unit,
+    ) {
+        val provider = profiles.first()
         check(!disposed)
         if (!idle()) return
         transition(PhoneProtocol.UNPACKING)
@@ -67,8 +72,26 @@ internal class RuntimeWorker(
                 val guest = synchronized(unpackLock) { unpack() }
                 if (cancelled()) return@execute
                 transition(PhoneProtocol.STARTING)
-                val proxy = ModelRelay(provider)
-                relay = proxy
+                ToolHosts(context).refresh(guest)
+                // Reserve every existing listener before allocating ports for new accounts.
+                val routes =
+                    profiles.sortedBy { it.route == null }.associate { entry ->
+                        entry.id to ModelRelay(entry).also(relays::add)
+                    }
+                if (profiles.any { it.route == null }) {
+                    persist(profiles.map { it.copy(route = routes.getValue(it.id).route) })
+                }
+                val proxy = routes.getValue(provider.id)
+                val choices =
+                    profiles.map { entry ->
+                        val listener = routes.getValue(entry.id)
+                        JSONObject()
+                            .put("id", entry.id)
+                            .put("label", entry.label)
+                            .put("port", listener.port)
+                            .put("grant", listener.grant)
+                            .put("model", entry.model)
+                    }
                 val process = launch(guest)
                 child = process
                 val deadline = watchdog.schedule({ if (process.isAlive) process.destroy() }, 230, TimeUnit.SECONDS)
@@ -80,6 +103,7 @@ internal class RuntimeWorker(
                         JSONObject()
                             .put("port", proxy.port)
                             .put("grant", proxy.grant)
+                            .put("profiles", JSONArray(choices))
                             .put("zone", TimeZone.getDefault().id)
                             .put("model", provider.model)
                             .toString(),
@@ -155,8 +179,8 @@ internal class RuntimeWorker(
             runCatching { active.inputStream.close() }
             if (BuildConfig.DEBUG && !active.isAlive) Log.i("HermesEngine", "process exit = " + active.exitValue())
         }
-        relay?.close()
-        relay = null
+        relays.forEach { it.close() }
+        relays.clear()
         port = 0
         child = null
     }
@@ -257,7 +281,38 @@ internal class RuntimeWorker(
         }
     }
 
-    private fun launch(root: File): Process {
+    /** One-shot conversion also works for remote conversations, without starting an agent. */
+    fun convertDocument(id: String) {
+        check(!disposed && PhoneProtocol.instance.matches(id))
+        val cache = context.cacheDir.canonicalFile
+        val input = File(cache, "office-$id.json")
+        val output = File(cache, "office-$id.bin")
+        require(input.canonicalFile == input && input.length() in 1..1_000_000 && output.createNewFile())
+        val root = synchronized(unpackLock) { unpack() }
+        val task = launch(root, input, output)
+        try {
+            if (BuildConfig.DEBUG) {
+                thread(isDaemon = true, name = "OfficeFailure") {
+                    runCatching {
+                        task.errorStream.bufferedReader().useLines { lines ->
+                            lines.filter { it.contains("Error:") }.forEach { line ->
+                                val kind = line.substringBefore(':').takeIf { it.matches(Regex("[a-zA-Z]+Error")) }
+                                Log.w("HermesDocument", "Converter stopped: ${kind ?: "format"}")
+                            }
+                        }
+                    }
+                }
+            } else {
+                discard(task.errorStream)
+            }
+            check(task.waitFor(90, TimeUnit.SECONDS) && task.exitValue() == 0)
+            check(output.length() in 1..12_000_000)
+        } finally {
+            if (task.isAlive) task.destroyForcibly()
+        }
+    }
+
+    private fun launch(root: File, input: File? = null, output: File? = null): Process {
         val lib = context.applicationInfo.nativeLibraryDir
         val storage = File(context.noBackupFilesDir, "hermes-home")
         check(storage.isDirectory || storage.mkdir())
@@ -281,8 +336,9 @@ internal class RuntimeWorker(
                 "-u",
                 "-X",
                 "utf8",
-                "/runtime/boot.py",
+                if (input == null) "/runtime/boot.py" else "/app/plugins/phone_documents/office.py",
             )
+        if (input != null) command.redirectInput(input).redirectOutput(requireNotNull(output))
         command.directory(root)
         command.environment().apply {
             clear()

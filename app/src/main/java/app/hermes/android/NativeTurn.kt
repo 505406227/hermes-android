@@ -135,7 +135,7 @@ internal fun recoverDesktopDraft(
 internal class DesktopDeliveryUnknown : Exception(DESKTOP_DELIVERY_NOTICE)
 
 internal class NativeSubmissionUnconfirmed(
-    message: String = "网关还未确认是否收到这条消息",
+    message: String = "消息送达情况待确认",
 ) : Exception(message)
 
 internal enum class NativeRecoveryAction { Reconnect, RetryMessage }
@@ -1006,7 +1006,16 @@ internal class NativeTurnStream(
         val status = nativeOutcome(payload.clean("status")) ?: nativeOutcome(payload.clean("outcome")) ?: return null
         turn.sealReasoning(now)
         turn.completeMissingReasoning(payload.nativeText("reasoning"), beforeLastBody = !bodyBoundary)
-        val finalText = payload.nativeText("text").ifEmpty { payload.nativeText("content") }
+        val wireText = payload.nativeText("text").ifEmpty { payload.nativeText("content") }
+        val error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") }
+        val failed = status == "failed"
+        val notice = if (failed) transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText }) else null
+        val finalText =
+            if (failed && (wireText == error || wireText.startsWith("⚠") || transcriptNotice(wireText) != null)) {
+                notice.orEmpty()
+            } else {
+                wireText
+            }
         val lastText = turn.parts.lastOrNull { it is Part.Text } as? Part.Text
         if (lastText == null || !payload.optBoolean("response_reused")) {
             when (val output = finalOutputAction(lastText?.text.orEmpty(), finalText)) {
@@ -1040,7 +1049,7 @@ internal class NativeTurnStream(
         val persisted = ids?.let { (0 until it.length()).map(it::optLong).filter { id -> id > 0L } }.orEmpty()
         return NativeCompletion(
             status = status,
-            error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") },
+            error = notice ?: error,
             userRowId = rows?.optLong("user_row_id", 0L)?.takeIf { it > 0L },
             assistantRowId = answerId,
             persistedRowIds = persisted,

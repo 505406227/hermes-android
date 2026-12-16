@@ -288,6 +288,21 @@ internal class NativeGateway private constructor(
         return directory
     }
 
+    /** Apply the phone owner's explicit MCP changes to its own running profile only. */
+    internal suspend fun refreshPhoneTools(): JSONObject {
+        check(family.phone?.identity != null)
+        val handle = withProfile("default").openScoped(
+            authenticationGeneration, false, false, NativeWorkspaceAccess.PhoneTools,
+        )
+        return try {
+            handle.call("reload.mcp", JSONObject().put("confirm", true)) {
+                check(family.phone.identity != null)
+            }
+        } finally {
+            handle.close()
+        }
+    }
+
     suspend fun callProfile(
         profile: String,
         method: String,
@@ -411,6 +426,7 @@ internal class NativeGateway private constructor(
                 ::notifyMoaEvent,
                 ::notifyReactionEvent,
                 ::notifyModelCatalogChanged,
+                onDevice = family.phone != null,
             )
         return SocketSlot(connection, poolScope.async(start = CoroutineStart.LAZY) { dial(connection) })
     }
@@ -521,7 +537,7 @@ internal class NativeGateway private constructor(
         val ticket = metadata.opt("ticket") as? String
         val lifetime = metadata.nativeInteger("ttl_seconds")
         if (ticket == null || !ticketFormat.matches(ticket) || lifetime == null || lifetime <= 0) {
-            throw ApiException("原生网关票据格式无效")
+            throw ApiException("暂时连不上服务")
         }
         currentCoroutineContext().ensureActive()
         return Request
@@ -579,7 +595,7 @@ internal class NativeGateway private constructor(
             val request = ticketedRequest(socketUrl)
             socket = family.upgradeClient.newWebSocket(request, connection)
             withTimeoutOrNull(openTimeoutMillis) { connection.awaitReady() }
-                ?: throw ApiException("等待原生网关就绪超时", retryable = true)
+                ?: throw ApiException("暂时连不上服务", retryable = true)
         } catch (failure: Exception) {
             connection.close()
             socket?.cancel()
@@ -599,7 +615,7 @@ internal class NativeGateway private constructor(
                     call: Call,
                     e: IOException,
                 ) {
-                    result.completeExceptionally(ApiException("无法连接原生网关", retryable = true))
+                    result.completeExceptionally(ApiException("暂时连不上服务", retryable = true))
                 }
 
                 override fun onResponse(
@@ -615,16 +631,16 @@ internal class NativeGateway private constructor(
                     } catch (failure: ApiException) {
                         result.completeExceptionally(failure)
                     } catch (_: IOException) {
-                        result.completeExceptionally(ApiException("读取原生网关响应失败", retryable = true))
+                        result.completeExceptionally(ApiException("暂时连不上服务", retryable = true))
                     } catch (_: JSONException) {
-                        result.completeExceptionally(ApiException("原生网关响应无效"))
+                        result.completeExceptionally(ApiException("暂时连不上服务"))
                     }
                 }
             },
         )
         return try {
             withTimeoutOrNull(openTimeoutMillis) { result.await() }
-                ?: throw ApiException("等待原生网关响应超时", retryable = true)
+                ?: throw ApiException("暂时连不上服务", retryable = true)
         } finally {
             if (!result.isCompleted) {
                 call.cancel()
@@ -639,7 +655,7 @@ internal class NativeGateway private constructor(
     ): JSONObject {
         if (!response.isSuccessful) throw gatewayHttpError(response.code)
         val body = response.body.source()
-        if (body.request(limit + 1)) throw ApiException("原生网关响应过长")
+        if (body.request(limit + 1)) throw ApiException("暂时连不上服务")
         return JSONObject(body.readUtf8())
     }
 }
@@ -648,15 +664,15 @@ internal class NativeGateway private constructor(
 internal class NativeGatewayRpcException(
     val code: Int,
     val reason: String,
-) : Exception("原生网关拒绝请求（$code）")
+) : Exception("暂时无法使用")
 
 internal fun gatewayHttpError(
     code: Int,
     upgrading: Boolean = false,
 ) = ApiException(
-    "HTTP $code：无法连接原生网关",
+    if (code == 401) "请重新登录" else "暂时连不上服务",
     httpCode = code,
     retryable = code >= 500 || code in setOf(408, 429) || (upgrading && code == 403),
 )
 
-internal fun nativeAuthenticationChanged() = ApiException("原生登录状态已变化")
+internal fun nativeAuthenticationChanged() = ApiException("请重新登录")

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -53,6 +54,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal fun DashboardSessions.phoneSettingsEntry(): List<SettingsServerEntry> {
@@ -109,6 +111,8 @@ private fun phoneFailure(reason: String) =
     }
 
 internal class PhoneEntryDraft {
+    var id: String? = null
+    var label: String? = null
     var address: String? = null
     var model: String? = null
 }
@@ -153,10 +157,10 @@ internal fun PhoneGatewaySheet(
         AlertDialog(
             onDismissRequest = dashboard::dismissPhone,
             title = { Text("本机") },
-            text = { Text("停止后，本机任务会中断，会话仍保留在手机上。") },
+            text = { Text("更改服务或停止运行会中断当前任务。") },
             confirmButton = {
                 TextButton(onClick = { dashboard.leavePhone(true) }, modifier = Modifier.testTag("local-edit")) {
-                    Text("停止并修改模型")
+                    Text("管理模型服务")
                 }
             },
             dismissButton = {
@@ -184,6 +188,11 @@ internal fun PhoneGatewaySheet(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var settings by remember(binding) { mutableStateOf<ProviderSummary?>(null) }
+    var active by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf("") }
+    var details by remember { mutableStateOf(false) }
+    var models by remember { mutableStateOf(emptyList<String>()) }
+    var reading by remember { mutableStateOf(false) }
     var base by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("") }
     // Deliberately excluded from saved instance state, drafts, logs and account exports.
@@ -202,7 +211,48 @@ internal fun PhoneGatewaySheet(
     var problem by remember(binding) { mutableStateOf<String?>(null) }
     var confirmForget by remember { mutableStateOf(false) }
     val endpoint = PhoneProtocol.endpoint(base)
-    val reuse = settings?.hasKey == true && endpoint?.toString() == settings?.address && key.isEmpty()
+    val selected = settings?.profiles?.firstOrNull { it.id == active }
+    val reuse = selected?.hasKey == true && endpoint?.toString() == selected.address && key.isEmpty()
+    val name = label.trim().ifEmpty { endpoint?.let(PhoneProtocol::label) ?: "自定义" }
+
+    fun pick(item: SavedService?, address: String = PhoneProtocol.OLLAMA) {
+        eraseInput()
+        problem = null
+        active = item?.id.orEmpty()
+        base = item?.address ?: address
+        label = item?.label.orEmpty()
+        model = item?.model ?: if (base == PhoneProtocol.OLLAMA) PhoneProtocol.SUGGESTED_MODEL else ""
+        models = emptyList()
+        details = base.isEmpty()
+        draft?.id = active
+        draft?.label = label
+        draft?.model = model
+        draft?.address = base
+    }
+
+    LaunchedEffect(binding, active, base, key, reuse, phase) {
+        models = emptyList()
+        reading = false
+        if (phase.isNotEmpty() || endpoint == null || !PhoneProtocol.validKey(key)) return@LaunchedEffect
+        if (key.isEmpty() && !reuse && base.isNotEmpty() && serviceTemplates.any { it.second == base }) return@LaunchedEffect
+        val original = model
+        delay(if (reuse) 80 else 660)
+        reading = true
+        try {
+            val list = binding.discover(active, base, key, reuse)
+            models = list
+            if (original.isEmpty() && model.isEmpty() && list.isNotEmpty()) {
+                model = list.first()
+                draft?.model = model
+            }
+            reading = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A provider can accept chat completions without exposing its catalog.
+            reading = false
+        }
+    }
 
     suspend fun guarded(block: suspend () -> Unit) {
         problem = null
@@ -237,8 +287,15 @@ internal fun PhoneGatewaySheet(
         guarded {
             val saved = binding.bind()
             settings = saved
-            base = draft?.address ?: saved.address
-            model = draft?.model ?: saved.model
+            if (draft?.address != null) {
+                base = draft.address.orEmpty()
+                label = draft.label.orEmpty()
+                model = draft.model.orEmpty()
+                active = draft.id.orEmpty()
+                details = base.isBlank()
+            } else {
+                pick(saved.profiles.firstOrNull())
+            }
             if (attempt == 0 && saved.configured && saved.home == dashboard.resumeHome) open()
         }
     }
@@ -246,21 +303,17 @@ internal fun PhoneGatewaySheet(
     if (confirmForget) {
         AlertDialog(
             onDismissRequest = { confirmForget = false },
-            title = { Text("清除模型配置？") },
-            text = { Text("删除本机保存的地址、模型名和密钥，保留会话。") },
+            title = { Text("移除 $name？") },
+            text = { Text("将删除这套配置和密钥，保留会话。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmForget = false
                     scope.launch {
                         phase = "清除配置"
                         guarded {
-                            binding.forget()
+                            binding.forget(active)
                             settings = binding.settings()
-                            draft?.address = null
-                            draft?.model = null
-                            base = PhoneProtocol.OLLAMA
-                            model = PhoneProtocol.SUGGESTED_MODEL
-                            eraseInput()
+                            pick(settings?.profiles?.firstOrNull())
                         }
                     }
                 }) { Text("清除") }
@@ -301,41 +354,42 @@ internal fun PhoneGatewaySheet(
                         Text("重新连接")
                     }
                 } else {
-                    Text(
-                        "会话保存在手机上，消息发给所选模型。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     val shape = MaterialTheme.shapes.large
-                    OutlinedTextField(
-                        value = base,
-                        onValueChange = {
-                            if (PhoneProtocol.endpoint(it) != endpoint) eraseInput()
-                            base = it
-                            draft?.address = it
-                            problem = null
-                        },
-                        label = { Text("OpenAI 兼容地址") },
-                        singleLine = true,
-                        isError = base.isNotEmpty() && endpoint == null,
-                        shape = shape,
-                        modifier = Modifier.fillMaxWidth().testTag("local-url"),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    ServiceChoice(
+                        settings?.profiles.orEmpty(),
+                        active,
+                        name,
+                        choose = { pick(it) },
+                        create = { pick(null, it) },
+                        customize = { details = !details },
                     )
-                    OutlinedTextField(
-                        value = model,
-                        onValueChange = {
-                            model = it
-                            draft?.model = it
-                            problem = null
-                        },
-                        label = { Text("模型名") },
-                        singleLine = true,
-                        isError = model.isNotEmpty() && !PhoneProtocol.modelId.matches(model.trim()),
-                        shape = shape,
-                        modifier = Modifier.fillMaxWidth().testTag("local-model"),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
-                    )
+                    if (details) {
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { label = it.take(80); draft?.label = label },
+                            label = { Text("名称") },
+                            placeholder = { Text(name) },
+                            singleLine = true,
+                            shape = shape,
+                            modifier = Modifier.fillMaxWidth().testTag("local-name"),
+                        )
+                        OutlinedTextField(
+                            value = base,
+                            onValueChange = {
+                                if (PhoneProtocol.endpoint(it) != endpoint) eraseInput()
+                                base = it
+                                draft?.address = it
+                                problem = null
+                            },
+                            label = { Text("服务地址") },
+                            placeholder = { Text("https://example.com/v1") },
+                            singleLine = true,
+                            isError = base.isNotEmpty() && endpoint == null,
+                            shape = shape,
+                            modifier = Modifier.fillMaxWidth().testTag("local-url"),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                        )
+                    }
                     OutlinedSecureTextField(
                         state = secret,
                         label = { Text(if (reuse) "API 密钥 · 已保存" else "API 密钥") },
@@ -344,6 +398,13 @@ internal fun PhoneGatewaySheet(
                         modifier = Modifier.fillMaxWidth().testTag("local-key"),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     )
+                    androidx.compose.runtime.key(active, base) {
+                        LocalModelChoice(model, models, reading) {
+                            model = it
+                            draft?.model = model
+                            problem = null
+                        }
+                    }
                     Button(
                         onClick = {
                             focus.clearFocus()
@@ -351,12 +412,11 @@ internal fun PhoneGatewaySheet(
                             scope.launch {
                                 guarded {
                                     val current = settings
-                                    if (current?.configured != true ||
-                                        key.isNotEmpty() ||
-                                        endpoint.toString() != current.address ||
-                                        model.trim() != current.model
+                                    if (selected == null || selected != current?.profiles?.firstOrNull() ||
+                                        key.isNotEmpty() || endpoint.toString() != selected.address ||
+                                        model.trim() != selected.model || name != selected.label
                                     ) {
-                                        binding.configure(base, model, key, reuse)
+                                        binding.configure(active, name, base, model, key, reuse)
                                         eraseInput()
                                         settings = binding.settings()
                                     }
@@ -371,9 +431,9 @@ internal fun PhoneGatewaySheet(
                                 (endpoint.host != "ollama.com" || reuse || key.isNotEmpty()),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
                     ) { Text("启动 Hermes") }
-                    if (settings?.configured == true) {
+                    if (selected != null) {
                         TextButton(onClick = { confirmForget = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text("清除模型配置")
+                            Text("移除这套配置")
                         }
                     }
                 }
@@ -382,7 +442,7 @@ internal fun PhoneGatewaySheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun PhoneEntrySurface(
     standalone: Boolean,
@@ -402,14 +462,16 @@ private fun PhoneEntrySurface(
                     .fillMaxSize()
                     .systemBarsPadding()
                     .imePadding()
-                    .padding(vertical = 20.dp),
+                    .padding(vertical = 12.dp),
             ) {
                 Column(
                     Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.Top,
                 ) { content() }
-                TextButton(onClick = { about = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text("关于 Hermes")
+                if (!androidx.compose.foundation.layout.WindowInsets.isImeVisible) {
+                    TextButton(onClick = { about = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("关于 Hermes")
+                    }
                 }
             }
         }

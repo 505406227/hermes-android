@@ -1544,7 +1544,7 @@ internal class HostedGroups(
             check(!closed) { "登录状态已变化" }
             ensureHost(room.profile)
             check(room.created && !missing(room)) { "群聊已不可访问" }
-            check(manageCapabilities(room).canEditContext) { "当前网关未开放编辑群目标与笔记能力" }
+            check(manageCapabilities(room).canEditContext) { "暂时无法编辑群目标和笔记" }
             val currentRoom = directory[room.profile]?.find { it.key == room.key } ?: room
             val baseline = currentRoomWriteBaseline(room)
             val effectiveRoom =
@@ -1568,7 +1568,7 @@ internal class HostedGroups(
                                 roomVersions[room.key] == roomVersion,
                         ) { "群聊状态已变更，请刷新核对" }
                         if (!writeSent) {
-                            check(manageCapabilities(room).canEditContext) { "当前网关未开放编辑群目标与笔记能力" }
+                            check(manageCapabilities(room).canEditContext) { "暂时无法编辑群目标和笔记" }
                             check(currentRoomWriteBaseline(room).sameRoomStateAs(baseline)) {
                                 "群聊状态已变更，请刷新核对"
                             }
@@ -1746,7 +1746,7 @@ internal class HostedGroups(
             check(!closed) { "登录状态已变化" }
             ensureHost(room.profile)
             check(room.created && !missing(room)) { "群聊已不可访问" }
-            check(manageCapabilities(room).canRename) { "当前网关未开放群聊重命名能力" }
+            check(manageCapabilities(room).canRename) { "暂时无法修改群名" }
             val baseline = currentRoomWriteBaseline(room)
             val hostVersion = profileVersions[room.profile]
             val roomVersion = roomVersions[room.key]
@@ -1762,7 +1762,7 @@ internal class HostedGroups(
                                 roomVersions[room.key] == roomVersion,
                         ) { "群聊状态已变更，请刷新核对" }
                         if (!writeSent) {
-                            check(manageCapabilities(room).canRename) { "当前网关未开放群聊重命名能力" }
+                            check(manageCapabilities(room).canRename) { "暂时无法修改群名" }
                         }
                     },
                 ) { call ->
@@ -1805,7 +1805,7 @@ internal class HostedGroups(
             check(!closed) { "登录状态已变化" }
             ensureHost(room.profile)
             check(room.created && !missing(room)) { "群聊已不可访问" }
-            check(manageCapabilities(room).canStop) { "当前网关未开放停止整群工作能力" }
+            check(manageCapabilities(room).canStop) { "暂时无法停止全组任务" }
             val baseline = currentRoomWriteBaseline(room)
             val hostVersion = profileVersions[room.profile]
             val roomVersion = roomVersions[room.key]
@@ -1821,7 +1821,7 @@ internal class HostedGroups(
                                 roomVersions[room.key] == roomVersion,
                         ) { "群聊状态已变更，请刷新核对" }
                         if (!writeSent) {
-                            check(manageCapabilities(room).canStop) { "当前网关未开放停止整群工作能力" }
+                            check(manageCapabilities(room).canStop) { "暂时无法停止全组任务" }
                         }
                     },
                 ) { call ->
@@ -1875,7 +1875,7 @@ internal class HostedGroups(
             check(!closed) { "登录状态已变化" }
             ensureHost(room.profile)
             check(room.created && !missing(room)) { "群聊已不可访问" }
-            check(manageCapabilities(room).canDisband) { "当前网关未开放解散群聊能力" }
+            check(manageCapabilities(room).canDisband) { "暂时无法解散群聊" }
             val hostVersion = profileVersions[room.profile]
             val roomVersion = roomVersions[room.key]
             var writeSent = false
@@ -1887,7 +1887,7 @@ internal class HostedGroups(
                     if (!writeSent) {
                         check(room.created && !missing(room)) { "群聊已不可访问" }
                         check(roomVersions[room.key] == roomVersion) { "群聊状态已变更，请刷新核对" }
-                        check(manageCapabilities(room).canDisband) { "当前网关未开放解散群聊能力" }
+                        check(manageCapabilities(room).canDisband) { "暂时无法解散群聊" }
                     }
                 },
             ) { call ->

@@ -49,7 +49,7 @@ internal fun sanitizeGroupApproval(info: ApprovalInfo): GroupApprovalPresentatio
     val notice =
         if (!actionable) {
             if (info.editUnavailable) {
-                "网关提供的修改预览不完整，且未提供可用的拒绝选项，暂无法在手机端处理。"
+                "修改内容显示不全，暂时无法审批"
             } else {
                 "此审批仅包含手机群聊不支持的选项，暂无法直接操作。"
             }

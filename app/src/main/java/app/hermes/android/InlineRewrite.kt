@@ -76,21 +76,14 @@ internal fun InlineRewriteComposer(
         if (valid && text.isNotBlank()) failed = !submit(text.trim())
     }
     Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(horizontal = 12.dp, vertical = 8.dp)) {
-        val label =
-            when {
-                !valid -> "会话已更新，重写未发送"
-                failed -> "暂时无法发送，修改已保留"
-                draft.roomEvent != null -> if (draft.hasFiles) "仅重发文字，原群消息和附件保留" else "重写将作为新消息发送，原群记录保留"
-                !draft.rewind -> "以新消息发送，原记录保留"
-                draft.hasFiles -> "重写消息 · 沿用原附件"
-                else -> "重写消息"
-            }
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (valid && !failed) scheme.onSurfaceVariant else scheme.error,
-            modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
-        )
+        if (!valid || failed) {
+            Text(
+                if (!valid) "会话已更新，修改已保留" else "未能发送，修改已保留",
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.error,
+                modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
+            )
+        }
         Box(
             Modifier
                 .fillMaxWidth()
@@ -118,7 +111,7 @@ internal fun InlineRewriteComposer(
                 trailing = {
                     HermesIconButton(
                         AppIconName.Send,
-                        "发送重写消息",
+                        "发送修改",
                         onClick = { if (draft.rewind) confirming = true else send() },
                         enabled = valid && text.isNotBlank(),
                     )

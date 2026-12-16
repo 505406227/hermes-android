@@ -39,7 +39,7 @@ class AboutHermesTest {
         val text = build.diagnostics("14.0", true, server)
         assertTrue(text.contains("1.2.3") && text.contains("55") && text.contains("Debug"))
         assertTrue(text.contains("Android 14\n"))
-        assertTrue(text.contains("网关未运行"))
+        assertTrue(text.contains("服务已停止"))
         assertTrue(text.contains("检测时间"))
         assertTrue(text.contains("登录方式获取失败"))
         assertFalse(text.contains(secret))
@@ -47,7 +47,7 @@ class AboutHermesTest {
         val local = build.diagnostics("14", false, null)
         assertEquals(local, build.diagnostics("14", false, server))
         assertTrue(local.contains("未登录"))
-        assertFalse(local.contains("网关未运行"))
+        assertFalse(local.contains("服务已停止"))
     }
 
     @Test

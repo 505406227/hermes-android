@@ -185,12 +185,6 @@ private fun AssistCapabilities(
             onCheckedChange = { fill -> change { it.copy(fill = fill) } },
         )
     }
-    Text(
-        "应用管理、文件与媒体、设备与环境、系统交互暂未接入自动化。",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 8.dp),
-    )
 }
 
 @Composable

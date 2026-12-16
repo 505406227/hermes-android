@@ -38,7 +38,6 @@ internal enum class PhonePreview(
     FULL_FIRST("首次对话"),
     FIRST("首轮附加"),
     EVERY("每轮对话"),
-    READING("手机阅读说明", PhonePromptField.MOBILE_READING),
     LANGUAGE("界面语言", PhonePromptField.LANGUAGE),
     TIME("时间", PhonePromptField.TIME),
     TIME_ZONE("时区", PhonePromptField.TIME_ZONE),
@@ -53,7 +52,6 @@ private fun PhonePreview.enabledIn(value: PhonePrompts): Boolean =
         PhonePreview.FULL_FIRST -> value.firstEnabled || value.everyEnabled
         PhonePreview.FIRST -> value.firstEnabled
         PhonePreview.EVERY -> value.everyEnabled
-        PhonePreview.READING -> value.firstEnabled && value.mobileReading
         PhonePreview.LANGUAGE -> value.firstEnabled && value.language
         PhonePreview.TIME -> value.everyEnabled && value.time
         PhonePreview.TIME_ZONE -> value.everyEnabled && value.timeZone
@@ -101,7 +99,7 @@ internal fun ProfileSettingsPromptPreview(
         } else {
             val frequency =
                 when (activeItem) {
-                    PhonePreview.FIRST, PhonePreview.READING, PhonePreview.LANGUAGE -> "新私聊首轮"
+                    PhonePreview.FIRST, PhonePreview.LANGUAGE -> "新私聊首轮"
                     else -> "每轮私聊"
                 }
             val status = if (activeItem.enabledIn(value)) "" else "此项当前关闭。"

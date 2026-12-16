@@ -1,0 +1,52 @@
+package app.hermes.android
+
+/** Only deviations from the bundled preset are saved, per Bot. Disabled parts retain their edits. */
+internal enum class ReadingPart(val label: String, val tags: String) {
+    Format(
+        "文字和表格",
+        """<markdown paragraphs="short" tables="max-4-columns" code="fenced+language" math="latex"/>""",
+    ),
+    Graphics(
+        "网页和图表",
+        """<preview fences="html,svg,mermaid" html="self-contained" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
+    ),
+    Cards(
+        "互动卡片",
+        """<chat mode="private">
+  <choices fence="$CARD_CHOICES" lines="2-6" header="title=" action="send-one"/>
+  <callout fence="$CARD_CALLOUT" header="kind=" kinds="info,tip,warn,danger,success"/>
+  <calendar fence="ics" event="VEVENT" fields="SUMMARY,DTSTART,DTEND"/>
+</chat>""",
+    ),
+    Files(
+        "图片和文件",
+        """<input images="10" files="yes" office="docx,xlsx,pptx:if-phone_office" group-attachments="8" group-bytes="25000000"/>
+<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="only-if-available"/>""",
+    ),
+    Device(
+        "手机操作",
+        """<device calendar="ask" location="ask" cross-app="user-initiated" permissions="tool-result-only"/>""",
+    ),
+}
+
+internal const val ReadingTagLimit = 1024
+
+internal fun PhonePrompts.readingPart(part: ReadingPart) = readingOverrides[part] ?: part.tags
+
+internal fun PhonePrompts.withReadingPart(part: ReadingPart, value: String): PhonePrompts {
+    require(value.length <= ReadingTagLimit)
+    val overrides = if (value == part.tags) readingOverrides - part else readingOverrides + (part to value)
+    return copy(readingOverrides = overrides)
+}
+
+internal fun PhonePrompts.toggleReadingPart(part: ReadingPart, enabled: Boolean) =
+    copy(readingDisabled = if (enabled) readingDisabled - part else readingDisabled + part)
+
+internal fun PhonePrompts.restoreReadingPreset() = copy(readingOverrides = emptyMap(), readingDisabled = emptySet())
+
+internal val PhonePrompts.readingTags: String
+    get() {
+        val tags = ReadingPart.entries.filterNot { it in readingDisabled }.map { readingPart(it).trim() }.filter(String::isNotEmpty)
+        if (tags.isEmpty()) return ""
+        return tags.joinToString("\n", "<mobile platform=\"android\" version=\"1\">\n", "\n</mobile>")
+    }

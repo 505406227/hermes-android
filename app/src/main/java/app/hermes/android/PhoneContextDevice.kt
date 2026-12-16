@@ -87,7 +87,7 @@ internal suspend fun previewPhoneField(
             }
             else -> PhoneContextSnapshot(now)
         }
-    return snapshot.text(field) ?: if (field == PhonePromptField.LOCATION) "本轮略过位置，暂未取得可分享的定位。" else "本轮暂无可附加的信息。"
+    return snapshot.text(field, model) ?: if (field == PhonePromptField.LOCATION) "本轮略过位置，暂未取得可分享的定位。" else "本轮暂无可附加的信息。"
 }
 
 private fun phoneLanguage(context: Context): String? {

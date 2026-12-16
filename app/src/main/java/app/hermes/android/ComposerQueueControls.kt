@@ -248,7 +248,7 @@ internal fun steerPrompt(
             val next = if (interrupted) result.queue.copy(paused = true) else result.queue
             if (!session.saveComposer(next, result.draft)) return@launch
             when (delivery) {
-                SteerDelivery.Rejected -> session.queueNotice = "网关未接收插话，原文已保留"
+                SteerDelivery.Rejected -> session.queueNotice = "插话未发出，原文已保留"
                 SteerDelivery.Accepted, SteerDelivery.Unknown -> {
                     val now = System.currentTimeMillis()
                     val confirmed = delivery == SteerDelivery.Accepted

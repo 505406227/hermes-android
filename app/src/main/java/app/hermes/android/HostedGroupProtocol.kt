@@ -571,13 +571,13 @@ private fun verifyGroupContinueReceipt(
     reply: JSONObject,
 ) {
     require(!reply.has("error") || reply.isNull("error")) { "继续讨论失败，请刷新核对群状态" }
-    require(!reply.has("ok") || reply.opt("ok") == true) { "网关未确认继续讨论请求，请刷新核对" }
-    require(!reply.has("continued") || reply.opt("continued") == true) { "网关未确认继续讨论请求，请刷新核对" }
-    require(!reply.has("accepted") || reply.opt("accepted") == true) { "网关未确认继续讨论请求，请刷新核对" }
+    require(!reply.has("ok") || reply.opt("ok") == true) { "请刷新确认讨论是否已继续" }
+    require(!reply.has("continued") || reply.opt("continued") == true) { "请刷新确认讨论是否已继续" }
+    require(!reply.has("accepted") || reply.opt("accepted") == true) { "请刷新确认讨论是否已继续" }
     if (reply.has("status") && !reply.isNull("status")) {
         val status = (reply.opt("status") as? String)?.trim()?.lowercase()
         require(status in positiveContinueStatuses) {
-            "网关未确认继续讨论请求，请刷新核对"
+            "请刷新确认讨论是否已继续"
         }
     }
     if (reply.has("room_id")) {
@@ -611,7 +611,7 @@ private fun verifyGroupContinueReceipt(
             reply.opt("continued") == true ||
             reply.opt("accepted") == true ||
             (reply.opt("status") as? String)?.trim()?.lowercase() in positiveContinueStatuses
-    require(confirmed) { "网关未返回有效的继续讨论确认回执，请刷新核对" }
+    require(confirmed) { "请刷新确认讨论是否已继续" }
 }
 
 internal data class HostedGroupHistory(
@@ -927,6 +927,6 @@ internal suspend fun sendGroupPayload(
             event != null &&
             intent.confirms(event),
     ) {
-        "网关尚未确认这条群消息"
+        "群消息送达情况待确认"
     }
 }

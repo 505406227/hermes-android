@@ -817,7 +817,7 @@ internal class SessionWriteCoordinator(
                 } else {
                     val token = (reply.opt("confirm") as? String)?.trim()
                     if (token == null || !sha256ConfirmPattern.matches(token)) {
-                        SessionMutationOutcome.Rejected("网关返回的模型确认令牌无效")
+                        SessionMutationOutcome.Rejected("暂时无法切换模型")
                     } else {
                         val targetModel = reply.nativeText("target_model").ifBlank { requestedModel }
                         val targetProvider = reply.nativeText("target_provider").ifBlank { requestedProvider }

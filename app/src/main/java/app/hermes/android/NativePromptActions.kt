@@ -150,7 +150,7 @@ private fun submitNativePrompt(
                 NativePromptStatus.Open -> turn.promptFeedback[id] = "还有问题待提交"
                 NativePromptStatus.AwaitingSettlement -> {
                     turn.awaitingClarify[id] = connection
-                    turn.promptFeedback[id] = "已发送，等待网关确认"
+                    turn.promptFeedback[id] = "已发送，等待确认"
                 }
                 else -> settled(status)
             }
@@ -158,7 +158,7 @@ private fun submitNativePrompt(
             throw error
         } catch (_: Exception) {
             if (stillAttached() && pending()) {
-                turn.promptFeedback[id] = if (prompt is Part.Clarify) "提交结果待核实" else "网关尚未确认，请检查连接后重试"
+                turn.promptFeedback[id] = if (prompt is Part.Clarify) "提交结果待核实" else "尚未确认，请检查连接"
             }
         } finally {
             if (session.live === turn && session.approvalBusy == id) session.approvalBusy = null

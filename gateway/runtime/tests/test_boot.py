@@ -1,0 +1,66 @@
+"""Profile expressions seen after upstream model discovery and restart."""
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+if os.name == "nt":
+    sys.modules.setdefault("fcntl", type(sys)("fcntl"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import boot
+
+
+class ConfigTests(unittest.TestCase):
+    def test_reopen_model_directory_written_by_hermes(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            cfg.write_text('{"custom_providers": [{"name": "Cloud", models: {remote:1214: {}, remote:1017: {}}}], '
+                           '"platform_toolsets": {"cli": ["todo"]}, "agent": {"max_turns": 15}}', encoding="utf8")
+            entry = dict(port=42680, grant="a"*64, model="remote:1214", id="1"*32, label="Cloud")
+            settings = {**entry, "profiles": [entry, {**entry, "port": 42567, "id": "2"*32, "label": "备用"}]}
+            for _ in range(2):
+                boot.configure(settings)
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertEqual(saved["agent"]["max_turns"], 15)
+                self.assertEqual(saved["model"]["default"], "remote:1214")
+                self.assertEqual(saved["custom_providers"][1]["name"], "备用")
+                self.assertEqual(saved["custom_providers"][0]["api_key"], entry["grant"])
+                self.assertIn("todo", saved["platform_toolsets"]["cli"])
+                self.assertEqual(saved["plugins"]["enabled"].count("phone_documents"), 1)
+
+    def connect_with(self, *responses):
+        gateway = Mock(pid=4422)
+        gateway.poll.return_value = None
+        state = Mock()
+        state.read_text.return_value = '{"pid":4422,"gateway_state":"running"}'
+        clients = [Mock(stdout=io.BytesIO(json.dumps(reply).encode() + b"\n")) for reply in responses]
+        with patch.object(boot, "STATE", state), patch.object(boot.sp, "Popen", side_effect=clients), \
+                patch.object(boot.time, "sleep"), patch.object(boot, "stop") as stop:
+            result = boot.connect(gateway, None)
+            self.assertEqual(stop.call_count, len(clients) - 1)
+            return result
+
+    def test_slow_phone_can_finish_starting(self):
+        first = {"type": "error", "error": {"code": "inaccessible", "reason_code": "control_timeout"}}
+        ready = {"type": "hello", "protocol": 1,
+                 "endpoint": {"api_origin": "http://127.0.0.1:52013", "profile_id": str(boot.HOME)}}
+        self.assertEqual(self.connect_with(first, ready)[1], 52013)
+
+    def test_untrusted_broker_is_never_retried(self):
+        for reason in ("invalid_control_peer", "profile_mismatch", "access_denied"):
+            with self.assertRaisesRegex(RuntimeError, "broker"):
+                self.connect_with({"type": "error", "error": {"code": "inaccessible", "reason_code": reason}})
+
+    def test_non_loopback_not_configurable(self):
+        entry = dict(id="1"*32, label="Run", grant="b"*64, port=70000, model="one")
+        with self.assertRaises(ValueError):
+            boot.service_profiles(dict(profiles=[entry]))
+
+
+if __name__ == "__main__":
+    unittest.main()

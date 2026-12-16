@@ -164,6 +164,7 @@ private fun SkillRow(
     index: Int,
     count: Int,
     category: String?,
+    remove: (() -> Unit)?,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -180,7 +181,9 @@ private fun SkillRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(item.name, Modifier.weight(1f), color = scheme.onSurface, style = typography.titleSmallEmphasized)
-            HermesTonalBadge(
+            if (remove != null) {
+                HermesIconButton(AppIconName.Trash, "移除${item.name}", onClick = remove, compact = true)
+            } else HermesTonalBadge(
                 text = if (item.enabled) "已启用" else "已停用",
                 tone = if (item.enabled) HermesBadgeTone.Success else HermesBadgeTone.Neutral,
                 tabular = false,
@@ -205,6 +208,7 @@ private fun SkillRow(
 internal fun SkillDirectory(
     profile: String,
     skills: List<SkillCapabilityItem>,
+    local: PhoneSkillActions? = null,
 ) {
     key(profile) {
         val search = rememberTextFieldState()
@@ -240,7 +244,9 @@ internal fun SkillDirectory(
             skill: SkillCapabilityItem,
         ) {
             val label = if (current == null) byKey[skill.category.trim()]?.label else null
-            SkillRow(skill, index, filtered.size, label)
+            val owned = local?.entries?.firstOrNull { it.name == skill.name }
+            val remove: (() -> Unit)? = if (owned != null && local != null) ({ local.remove(owned) }) else null
+            SkillRow(skill, index, filtered.size, label, remove)
         }
 
         if (filtered.isEmpty()) {

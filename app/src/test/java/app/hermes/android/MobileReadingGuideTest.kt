@@ -12,23 +12,33 @@ class MobileReadingGuideTest {
     @Test
     fun readingGuideMatchesThePreviewAndOnlyAppearsOnce() {
         val preview = previewPhonePrompt(prompts, first = true, snapshot = PhoneContextSnapshot(now))
-        assertTrue(preview.text.startsWith("Hermes 安卓客户端"))
-        assertTrue(CARD_CHOICES in preview.text)
-        assertTrue(CARD_CALLOUT in preview.text)
-        assertTrue("点成员名字可以提及该成员，点楼层号可跟进原话题" in preview.text)
-        assertTrue("长按选取文字、双击单条消息阅读原文" in preview.text)
-        assertTrue("在消息流中勾选消息" in preview.text)
-        assertTrue("自动补齐记录" in preview.text)
-        assertTrue("表格和图表可直接预览" in preview.text)
-        assertTrue("html 代码块" in preview.text)
-        assertTrue("边生成边预览" in preview.text)
-        assertTrue("内置浏览器" in preview.text)
-        for (retired in listOf("消息编号旁的箭头", "长按消息保留正文", "独立评审", "查找空档", "任务保存为模板")) {
-            assertTrue(retired !in preview.text)
+        assertEquals(prompts.readingTags, preview.text)
+        assertTrue(preview.text.startsWith("<mobile "))
+        assertTrue(preview.text.endsWith("</mobile>"))
+        assertTrue(preview.text.length < 1024)
+        listOf(CARD_CHOICES, CARD_CALLOUT, "html", "svg", "mermaid", "ics", "tool-result-only").forEach {
+            assertTrue(it in preview.text)
         }
         assertEquals(preview.text, prompts.forTurn(first = true, now = now))
         assertEquals("", prompts.forTurn(first = false, now = now))
         assertEquals("", PhonePrompts().forTurn(first = true, now = now))
+    }
+
+    @Test
+    fun customizeDisableAndRestoreUseTheSameFirstTurnAsSettings() {
+        val snapshot = PhoneContextSnapshot(now)
+        val custom = prompts.withReadingPart(ReadingPart.Format, """<style size="short"/>""")
+        val disabled = custom.toggleReadingPart(ReadingPart.Format, false)
+        assertTrue("<style " in custom.forTurn(true, now))
+        assertTrue("<markdown " !in custom.forTurn(true, now))
+        assertTrue("<style " !in disabled.forTurn(true, now))
+        assertEquals(custom, disabled.toggleReadingPart(ReadingPart.Format, true))
+        assertEquals(custom.forTurn(true, now), snapshot.text(PhonePromptField.MOBILE_READING, custom))
+        assertEquals(prompts, disabled.restoreReadingPreset())
+        assertEquals("", custom.copy(readingDisabled = ReadingPart.entries.toSet()).forTurn(true, now))
+        assertEquals("", custom.copy(firstEnabled = false).forTurn(true, now))
+        assertEquals("", custom.copy(mobileReading = false).forTurn(true, now))
+        assertEquals("", custom.forTurn(false, now))
     }
 
     @Test

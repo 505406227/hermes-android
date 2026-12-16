@@ -75,6 +75,7 @@ internal class NativeGatewaySocket(
     private val onMoaEvent: (NativeGatewaySocket, MoaEventSignal) -> Unit = { _, _ -> },
     private val onReactionEvent: (NativeGatewaySocket, MessageReactionSignal) -> Unit = { _, _ -> },
     private val onModelCatalogChanged: (NativeGatewaySocket) -> Unit = {},
+    internal val onDevice: Boolean = false,
 ) : WebSocketListener() {
     private val lock = Any()
     private val ready = CompletableDeferred<Unit>()
@@ -226,6 +227,8 @@ internal class NativeGatewaySocket(
             val allowed =
                 when (workspace) {
                     null -> chatCallAllowed(handle.contract, method, params)
+                    NativeWorkspaceAccess.PhoneTools ->
+                        profile == "default" && handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     NativeWorkspaceAccess.Groups ->
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     is NativeWorkspaceAccess.InboxRead ->
@@ -263,13 +266,13 @@ internal class NativeGatewaySocket(
                 active.send(frame)
             }
         if (!sent) {
-            val error = ApiException("无法发送原生网关请求", retryable = true)
+            val error = ApiException("连接已中断", retryable = true)
             finish(error)?.cancel()
             throw error
         }
         return try {
             withTimeoutOrNull(rpcTimeoutMillis) { reply.await() }
-                ?: throw ApiException("等待原生网关回执超时", retryable = true, maybeAccepted = true)
+                ?: throw ApiException("连接已中断", retryable = true, maybeAccepted = true)
         } finally {
             synchronized(lock) {
                 pending.remove(id)
@@ -322,7 +325,7 @@ internal class NativeGatewaySocket(
         }
     }
 
-    fun release(handle: NativeGatewayConnection) = release(handle, ApiException("原生网关连接已关闭", retryable = true), discardBuffered = true)
+    fun release(handle: NativeGatewayConnection) = release(handle, ApiException("连接已中断", retryable = true), discardBuffered = true)
 
     private fun release(
         handle: NativeGatewayConnection,
@@ -477,7 +480,7 @@ internal class NativeGatewaySocket(
         response: Response,
     ) {
         if (response.code != 101 || response.headers(WS_PROTOCOL_HEADER) != listOf(GATEWAY_PROTOCOL)) {
-            finish(ApiException("原生网关子协议不匹配"))
+            finish(ApiException("连接已中断"))
             webSocket.cancel()
             return
         }
@@ -1121,7 +1124,7 @@ internal class NativeGatewaySocket(
         frame: JSONObject,
     ) {
         if (!handle.inbox.trySend(frame).isSuccess && handle.inbox.close()) {
-            lifetime.launch { release(handle, ApiException("原生网关事件未能及时读取", retryable = true), discardBuffered = false) }
+            lifetime.launch { release(handle, ApiException("连接已中断", retryable = true), discardBuffered = false) }
         }
     }
 
@@ -1171,7 +1174,7 @@ internal class NativeGatewaySocket(
         response: Response?,
     ) {
         val error = response?.takeIf { it.code != 101 }?.let { gatewayHttpError(it.code, upgrading = true) }
-        finish(error ?: ApiException("原生网关连接中断", retryable = true))
+        finish(error ?: ApiException("连接已中断", retryable = true))
     }
 
     override fun onClosing(
@@ -1179,7 +1182,7 @@ internal class NativeGatewaySocket(
         code: Int,
         reason: String,
     ) {
-        finish(ApiException("原生网关已断开", retryable = true))
+        finish(ApiException("连接已中断", retryable = true))
         webSocket.close(1000, null)
     }
 
@@ -1188,11 +1191,11 @@ internal class NativeGatewaySocket(
         code: Int,
         reason: String,
     ) {
-        finish(ApiException("原生网关已断开", retryable = true))
+        finish(ApiException("连接已中断", retryable = true))
     }
 
     fun close() {
-        val active = finish(ApiException("原生网关连接已关闭", retryable = true)) ?: return
+        val active = finish(ApiException("连接已中断", retryable = true)) ?: return
         if (!active.close(1000, null)) active.cancel()
     }
 
@@ -1392,8 +1395,8 @@ private fun replayGap(
 
 private fun ApiException.unknownAcceptance() = ApiException(message.orEmpty(), httpCode, retryable, maybeAccepted = true)
 
-private fun invalidReply() = ApiException("原生网关回执格式无效", retryable = true, maybeAccepted = true)
+private fun invalidReply() = ApiException("连接已中断", retryable = true, maybeAccepted = true)
 
 private fun permissionDenied() = NativeGatewayRpcException(4003, "permission_denied")
 
-private fun disconnected() = ApiException("原生网关未连接", retryable = true)
+private fun disconnected() = ApiException("连接已中断", retryable = true)

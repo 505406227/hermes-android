@@ -2234,7 +2234,7 @@ internal class SprintWorkspaceController(
                     onPlainDesktop = {
                         if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
                             serverQueueHeld[sessionKey] = false
-                            onHint("当前网关暂不支持恢复队列")
+                            onHint("暂时无法恢复队列")
                         }
                     },
                 ) { handle ->
@@ -2278,7 +2278,7 @@ internal class SprintWorkspaceController(
                         is SessionMutationOutcome.ConfirmationRequired -> serverQueueError[sessionKey] = outcome.summary
                         SessionMutationOutcome.Unavailable -> {
                             serverQueueHeld[sessionKey] = false
-                            onHint("当前网关暂不支持恢复队列")
+                            onHint("暂时无法恢复队列")
                         }
                     }
                 }

@@ -70,7 +70,7 @@ internal fun AssistantProseBlock(
         Column {
             AssistantTableView(p, it, block, visible)
             if (allowTableExport && visible >= block.end) {
-                DeliveryTextAction("保存 CSV", "对比表.csv", "text/csv", it::toCsv)
+                ExportDocument("", it)
             }
         }
         return
