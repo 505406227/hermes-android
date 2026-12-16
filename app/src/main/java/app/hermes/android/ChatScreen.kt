@@ -1709,24 +1709,28 @@ private fun MinimalMessageContainer(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ReadableMessage(speakableBody, onTapMessage) {
-            TimelineParts(
-                p = p,
-                parts = displayedMessage.parts,
-                fold = fold,
-                onTogglePart = onTogglePart,
-            ) { i, part ->
-                HistoryPart(
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TimelineParts(
                     p = p,
-                    part = part,
-                    onRetry = onRetry,
-                    onToggleTool = { onTogglePart(i) },
-                    toolFullOutput = if (part is Part.Tool) toolFullOutputs[part.callId] else null,
-                    onLoadToolFullOutput = if (part is Part.Tool) onLoadToolFullOutput?.let { fn -> { fn(part) } } else null,
-                    externalPreviews = externalPreviews,
-                    onRequestExternalPreview = onRequestExternalPreview,
-                )
+                    parts = displayedMessage.parts,
+                    fold = fold,
+                    onTogglePart = onTogglePart,
+                ) { i, part ->
+                    HistoryPart(
+                        p = p,
+                        part = part,
+                        onRetry = onRetry,
+                        onToggleTool = { onTogglePart(i) },
+                        toolFullOutput = if (part is Part.Tool) toolFullOutputs[part.callId] else null,
+                        onLoadToolFullOutput = if (part is Part.Tool) onLoadToolFullOutput?.let { fn -> { fn(part) } } else null,
+                        externalPreviews = externalPreviews,
+                        onRequestExternalPreview = onRequestExternalPreview,
+                    )
+                }
             }
-
         }
         MissingOfficeAttachments(displayedMessage.parts)
         if (replyBody != null) {
