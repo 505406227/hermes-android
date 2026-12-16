@@ -674,6 +674,7 @@ internal fun ProfileSettingsScreen(
                     status = { ServerConnection(current?.health) },
                     onClick = { page = "servers" },
                 )
+                rememberAppUpdates()?.let { AppUpdateEntry(it, home = true) }
                 if (usageMode == UsageMode.Minimal) {
                     SettingsHomeRow("使用模式", R.drawable.ic_panels_vertical, value = usageMode.label) { page = "mode" }
                     return@ProfileSettingsLayout

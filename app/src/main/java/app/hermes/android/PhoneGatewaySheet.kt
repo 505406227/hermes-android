@@ -470,7 +470,7 @@ private fun PhoneEntrySurface(
                 ) { content() }
                 if (!androidx.compose.foundation.layout.WindowInsets.isImeVisible) {
                     TextButton(onClick = { about = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text("关于 Hermes")
+                        AboutClientLabel()
                     }
                 }
             }

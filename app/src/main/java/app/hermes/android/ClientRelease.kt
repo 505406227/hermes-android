@@ -1,0 +1,199 @@
+package app.hermes.android
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+internal const val UpdateInterval = 60 * 60 * 1000L
+internal const val ClientProject = "https://github.com/505406227/hermes-android"
+private const val Releases = "$ClientProject/releases"
+private const val ReleasesApi = "https://api.github.com/repos/505406227/hermes-android/releases"
+private const val MaxApkBytes = 1024L * 1024 * 1024
+private val sha256Syntax = Regex("[a-f0-9]{64}")
+private val stableSyntax = Regex("""v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([1-9][0-9]{0,9})""")
+
+/** Resume always checks immediately. Background scheduling has a separate, persisted clock. */
+internal class ForegroundUpdateChecks(private val scope: CoroutineScope, private val check: () -> Unit) {
+    private var ticker: Job? = null
+
+    fun resume() {
+        pause()
+        check()
+        ticker = scope.launch {
+            while (isActive) {
+                delay(UpdateInterval)
+                check()
+            }
+        }
+    }
+
+    fun pause() {
+        ticker?.cancel()
+        ticker = null
+    }
+}
+
+@ConsistentCopyVisibility
+internal data class StableBuild private constructor(val version: String, val code: Long) {
+    val tag get() = "v$version-$code"
+    val name get() = "Hermes-Android-$version-$code-arm64.apk"
+    val directory get() = "$Releases/download/$tag"
+
+    companion object {
+        fun from(tag: String): StableBuild? {
+            val (version, code) = stableSyntax.matchEntire(tag)?.destructured ?: return null
+            return StableBuild(version, code.toIntOrNull()?.toLong() ?: return null)
+        }
+    }
+}
+
+internal data class ClientRelease(
+    val build: StableBuild,
+    val bytes: Long,
+    val sha256: String,
+    val notes: String,
+) {
+    init {
+        require(bytes in 1..MaxApkBytes && sha256Syntax.matches(sha256))
+    }
+
+    val version get() = build.version
+    val code get() = build.code
+    val apkUrl get() = "${build.directory}/${build.name}"
+    val page get() = "$Releases/tag/${build.tag}"
+    val fileId get() = "$code-$sha256"
+
+    fun saved(): String = JSONObject()
+        .put("tag", build.tag).put("size", bytes).put("sha", sha256).put("notes", notes).toString()
+
+    companion object {
+        fun restored(value: String): ClientRelease? = runCatching {
+            val row = JSONObject(value)
+            ClientRelease(
+                requireNotNull(StableBuild.from(row.getString("tag"))),
+                row.getLong("size"), row.getString("sha"), row.getString("notes").take(600),
+            )
+        }.getOrNull()
+
+        fun parse(row: JSONObject, tag: String): ClientRelease? {
+            val build = StableBuild.from(tag) ?: return null
+            if (row.opt("prerelease") != false || row.opt("draft") != false || row.optString("tag_name") != tag) return null
+            val assets = row.optJSONArray("assets") ?: return null
+            val file = (0 until assets.length()).mapNotNull(assets::optJSONObject).singleOrNull {
+                it.optString("name") == build.name
+            } ?: return null
+            if (file.optString("state") != "uploaded" ||
+                file.optString("browser_download_url") != "${build.directory}/${build.name}"
+            ) return null
+            val digest = file.optString("digest")
+            val bytes = file.optLong("size", -1)
+            if (!digest.startsWith("sha256:") || !sha256Syntax.matches(digest.drop(7)) || bytes !in 1..MaxApkBytes) return null
+            val notes = row.optString("body").lineSequence().map(String::trim)
+                .filter { it.startsWith("- ") || it.startsWith("* ") }
+                .map { it.drop(2).replace("**", "").trim().take(120) }
+                .filter { it.isNotBlank() && "http" !in it }
+                .take(5).joinToString("\n").take(600)
+            return ClientRelease(build, bytes, digest.drop(7), notes)
+        }
+    }
+}
+
+internal fun isGitHubAsset(value: String): Boolean {
+    val url = value.toHttpUrlOrNull() ?: return false
+    return url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() &&
+        url.host in setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
+}
+
+internal fun interface ReleaseLookup {
+    /** Null means the installed client is current. An unavailable feed must leave a cached update intact. */
+    fun latest(installed: Long, known: ClientRelease?): ClientRelease?
+}
+
+/** This dedicated transport never receives a Dashboard cookie, a model key or any conversation data. */
+internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLookup {
+    private val http = client.newBuilder()
+        .followRedirects(false).followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES)
+        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+
+    private fun request(url: String) = Request.Builder().url(url)
+        .header("User-Agent", "Hermes-Android-Updater")
+        .header("Cache-Control", "no-cache")
+        .header("Accept-Encoding", "identity")
+
+    private fun pointer(): StableBuild? {
+        http.newCall(request("$Releases/latest").head().build()).execute().use { response ->
+            if (!response.isRedirect) return null
+            val location = response.header("Location") ?: return null
+            val target = response.request.url.resolve(location)?.toString() ?: return null
+            val tag = target.removePrefix("$Releases/tag/")
+            return if (tag != target) StableBuild.from(tag) else null
+        }
+    }
+
+    override fun latest(installed: Long, known: ClientRelease?): ClientRelease? {
+        // Avoid spending the shared anonymous API quota for every unlock or app switch.
+        val pointer = try { pointer() } catch (_: IOException) { null }
+        if (pointer != null) {
+            if (pointer.code <= installed) return null
+            if (known?.build == pointer && known.notes.isNotBlank()) return known
+        }
+        val url = if (pointer == null) "$ReleasesApi/latest" else "$ReleasesApi/tags/${pointer.tag}"
+        val metadata = try {
+            http.newCall(request(url).header("Accept", "application/vnd.github+json").build()).execute().use {
+                if (it.code == 403 || it.code == 429) null else JSONObject(it.smallText())
+            }
+        } catch (failure: IOException) {
+            if (pointer == null) throw failure
+            null
+        }
+        if (metadata != null) {
+            val tag = pointer?.tag ?: metadata.getString("tag_name")
+            val release = ClientRelease.parse(metadata, tag) ?: throw IOException("Missing stable artifact")
+            return release.takeIf { it.code > installed }
+        }
+        // The same public release ships a checksum file for networks with an exhausted API quota.
+        val stable = pointer ?: throw IOException("Release metadata unavailable")
+        if (known?.build == stable) return known
+        val line = asset("${stable.directory}/SHA256SUMS.txt").use { it.smallText() }
+            .lineSequence().single { it.endsWith("  ${stable.name}") }
+        val digest = line.removeSuffix("  ${stable.name}")
+        val length = asset("${stable.directory}/${stable.name}", head = true).use {
+            if (it.code != 200) throw IOException("Missing package")
+            it.header("Content-Length")?.toLongOrNull() ?: throw IOException("Missing size")
+        }
+        return ClientRelease(stable, length, digest, "")
+    }
+
+    private fun Response.smallText(): String {
+        if (code != 200 || body.source().request(512 * 1024L + 1)) throw IOException("Unavailable release metadata")
+        return body.string()
+    }
+
+    fun download(release: ClientRelease, offset: Long): Response = asset(release.apkUrl, offset)
+
+    private fun asset(url: String, offset: Long = 0L, head: Boolean = false): Response {
+        var current = url
+        repeat(4) {
+            require(isGitHubAsset(current))
+            val builder = request(current)
+            if (offset > 0L) builder.header("Range", "bytes=$offset-")
+            if (head) builder.head()
+            val response = http.newCall(builder.build()).execute()
+            if (!response.isRedirect) return response
+            current = response.use {
+                it.request.url.resolve(it.header("Location").orEmpty())?.toString() ?: throw IOException("Redirect")
+            }
+        }
+        throw IOException("Too many redirects")
+    }
+}

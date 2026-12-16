@@ -509,7 +509,7 @@ internal fun NousLoginScreen(
                 passwordVisible = false
                 focus.clearFocus()
                 about = true
-            }, modifier = Modifier.fillMaxWidth()) { Text("关于 Hermes") }
+            }, modifier = Modifier.fillMaxWidth()) { AboutClientLabel() }
         }
     }
 }

@@ -1,0 +1,163 @@
+package app.hermes.android
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ClientReleaseTest {
+    private val base = "https://github.com/505406227/hermes-android/releases"
+    private val tag = "v1.0.4-36"
+    private val apk = "Hermes-Android-1.0.4-36-arm64.apk"
+    private val digest = "a".repeat(64)
+    private fun release() = JSONObject()
+        .put("tag_name", tag).put("draft", false).put("prerelease", false)
+        .put("body", "[下载 APK](https://example.org)\n\n- 改进提醒。\n- 支持续传。")
+        .put("assets", JSONArray().put(JSONObject()
+            .put("state", "uploaded").put("size", 207000000L).put("name", apk)
+            .put("digest", "sha256:$digest").put("browser_download_url", "$base/download/$tag/$apk")))
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun coldStartEveryResumeAndEachForegroundHourAreIndependent() = runTest {
+        var checks = 0
+        val trigger = ForegroundUpdateChecks(backgroundScope) { checks++ }
+        trigger.resume()
+        runCurrent()
+        assertEquals(1, checks)
+        advanceTimeBy(3_599_999L)
+        runCurrent()
+        assertEquals(1, checks)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(2, checks)
+        repeat(4) {
+            trigger.pause()
+            trigger.resume()
+            runCurrent()
+        }
+        assertEquals(6, checks)
+        advanceTimeBy(7_200_000L)
+        runCurrent()
+        assertEquals(8, checks)
+        trigger.pause()
+        advanceTimeBy(3_600_001L)
+        runCurrent()
+        assertEquals(8, checks)
+    }
+
+    @Test
+    fun onlyCompletePublishedArm64BuildCanBeOffered() {
+        val result = requireNotNull(ClientRelease.parse(release(), tag))
+        assertEquals(36L, result.code)
+        assertEquals("1.0.4", result.version)
+        assertEquals("改进提醒。\n支持续传。", result.notes)
+        assertEquals("$base/download/$tag/$apk", result.apkUrl)
+        assertEquals(digest, result.sha256)
+        assertNull(ClientRelease.parse(release().put("draft", true), tag))
+        assertNull(ClientRelease.parse(release().put("prerelease", true), tag))
+        assertNull(ClientRelease.parse(release().put("tag_name", "v1.0.4-36-preview.2"), tag))
+        assertNull(ClientRelease.parse(release(), "v1.0.4-37"))
+        for ((key, value) in listOf(
+            "name" to apk.replace("arm64", "x86"), "digest" to "sha256:unknown",
+            "size" to -1, "size" to Long.MAX_VALUE, "state" to "starter",
+            "browser_download_url" to "https://github.com/others/project/releases/download/$tag/$apk",
+        )) {
+            val item = release()
+            item.getJSONArray("assets").getJSONObject(0).put(key, value)
+            assertNull(key, ClientRelease.parse(item, tag))
+        }
+    }
+
+    @Test
+    fun eachWakeChecksTheStablePointerEvenWithinOneSecond() {
+        val calls = mutableListOf<String>()
+        val source = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            assertNull(req.header("Authorization"))
+            assertNull(req.header("Cookie"))
+            calls.add(req.method)
+            when (req.url.host) {
+                "github.com" -> response(req, 302).newBuilder().header("Location", "$base/tag/$tag").build()
+                "api.github.com" -> response(req, 200, release().toString())
+                else -> error("Unexpected host")
+            }
+        }.build())
+        repeat(3) { assertNull(source.latest(36, null)) }
+        assertNull(source.latest(37, null))
+        assertEquals(listOf("HEAD", "HEAD", "HEAD", "HEAD"), calls)
+        val next = requireNotNull(source.latest(35, null))
+        assertEquals(next, source.latest(35, next))
+        assertEquals(listOf("HEAD", "GET", "HEAD"), calls.takeLast(3))
+    }
+
+    @Test
+    fun downloadHostsAndReleaseNamesAreRestricted() {
+        assertTrue(isGitHubAsset("https://release-assets.githubusercontent.com/github-production-release-asset/123"))
+        for (u in listOf("https://evil.com/", "http://github.com/", "https://github.com.evil.com/",
+            "https://x@github.com/", "https://github.com:8000/")) assertFalse(isGitHubAsset(u))
+        for (t in listOf("v1.0.4-36-preview", "v1.0.4-36-alpha.1", "v1.0.4-36/../../foo", "v1.0.4-0", "36")) {
+            assertNull(StableBuild.from(t))
+        }
+    }
+
+    @Test
+    fun anonymousQuotaDoesNotBlockARealStableReleaseOrTrustAThirdPartyRedirect() {
+        var thirdParty = false
+        val hits = mutableListOf<String>()
+        val source = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            hits.add(req.url.host)
+            when {
+                req.url.encodedPath.endsWith("/releases/latest") ->
+                    response(req, 302).newBuilder().header("Location", "$base/tag/$tag").build()
+                req.url.host == "api.github.com" -> response(req, 403)
+                req.url.encodedPath.endsWith("SHA256SUMS.txt") ->
+                    response(req, 200, "$digest  $apk\n$digest  other.zip\n")
+                req.url.host == "github.com" -> response(req, 302).newBuilder().header(
+                    "Location",
+                    if (thirdParty) "https://example.invalid/unsigned.apk" else "https://release-assets.githubusercontent.com/a",
+                ).build()
+                req.url.host == "release-assets.githubusercontent.com" ->
+                    response(req, 200).newBuilder().header("Content-Length", "207000000").build()
+                else -> error("Foreign request")
+            }
+        }.build())
+        val next = requireNotNull(source.latest(35, null))
+        assertEquals(next, ClientRelease.restored(next.saved()))
+        assertEquals(digest, next.sha256)
+        assertEquals(207000000L, next.bytes)
+        thirdParty = true
+        assertTrue(runCatching { source.download(next, 0).close() }.isFailure)
+        assertFalse("example.invalid" in hits)
+    }
+
+    @Test
+    fun unsupportedHeadCanUseLatestMetadataButNeverOffersAPreview() {
+        var preview = false
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            if (req.method == "HEAD") response(req, 405)
+            else response(req, 200, release().put("prerelease", preview).toString())
+        }.build()
+        val source = GitHubUpdates(client)
+        assertEquals(36L, source.latest(35L, null)?.code)
+        preview = true
+        assertTrue(runCatching { source.latest(35L, null) }.getOrNull() == null)
+    }
+
+    private fun response(request: Request, code: Int, text: String = "") = Response.Builder()
+        .protocol(Protocol.HTTP_1_1).request(request).code(code).message("").body(text.toResponseBody()).build()
+}

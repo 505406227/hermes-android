@@ -1896,17 +1896,43 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val updateChecks by lazy {
+        ForegroundUpdateChecks(lifecycleScope) { AndroidUpdates.get(this)?.foreground() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateChecks.resume()
+    }
+
+    override fun onPause() {
+        updateChecks.pause()
+        super.onPause()
+    }
+
     private var networkWake: ConnectivityManager.NetworkCallback? = null
 
     override fun onStart() {
         super.onStart()
         // 回到前台或网络恢复时，叫醒正在退避的实况重连。
         NativeReconnectWake.fire()
+        val manager = getSystemService(ConnectivityManager::class.java)
         val callback =
             object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = NativeReconnectWake.fire()
+                // Registration immediately replays the current route. onResume already covers that case.
+                private var current = runCatching { manager.activeNetwork }.getOrNull()
+
+                override fun onAvailable(network: Network) {
+                    NativeReconnectWake.fire()
+                    if (network != current) AndroidUpdates.get(applicationContext)?.foreground(reconnected = true)
+                    current = network
+                }
+
+                override fun onLost(network: Network) {
+                    if (network == current) current = null
+                }
             }
-        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback) }
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
             .onSuccess { networkWake = callback }
     }
 

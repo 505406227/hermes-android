@@ -137,7 +137,12 @@ internal fun HomeNavigationBar(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                NavigationGlyph(entry, tint, if (reduced) entry.ordinal.toFloat() else motion.value)
+                                Box {
+                                    NavigationGlyph(entry, tint, if (reduced) entry.ordinal.toFloat() else motion.value)
+                                    if (entry == HomeTab.Settings) {
+                                        UpdateDot(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp))
+                                    }
+                                }
                                 if (!compact) {
                                     Text(
                                         entry.label, color = tint, style = MaterialTheme.typography.labelLarge,

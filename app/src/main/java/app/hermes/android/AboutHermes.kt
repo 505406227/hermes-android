@@ -204,6 +204,7 @@ internal fun AboutHermes(
                 SettingsSectionHeader("会发送什么")
                 Text("远端会收到你发送的消息、附件、引用和已启用的提示词。登录信息交给所选站点或登录服务。")
                 Text("本机会话保存在手机上，消息和上下文发给所选模型服务。密钥由 Android Keystore 保护。卸载应用会删除本机会话和模型配置。")
+                Text("正式版向 GitHub 检查更新，在非计费网络下载，不发送聊天内容或密钥。安装由你确认。")
                 Text("生成的网页和 SVG 在本机预览。点播放才会运行网页脚本。打开网址后，浏览器会连接相应网站。")
                 Text("启用设备信息、语音服务或自动化后，可能按你的设置发送设备信息、音频、朗读文字或授权的页面内容。")
                 SettingsSectionHeader("本机留存")
@@ -235,7 +236,9 @@ internal fun AboutHermes(
                     } else {
                         LinkRow("项目主页", repository, 0, 3)
                         LinkRow("Nous Research 官网", NOUS_HOMEPAGE, 1, 3)
-                        LinkRow("查看更新", "$repository/releases/latest", 2, 3)
+                        val updates = rememberAppUpdates()
+                        if (updates == null) LinkRow("查看更新", "$repository/releases/latest", 2, 3)
+                        else AppUpdateEntry(updates, home = false)
                     }
                 }
                 SettingsSegmentedGroup {
