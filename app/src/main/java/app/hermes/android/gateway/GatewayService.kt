@@ -2,19 +2,16 @@ package app.hermes.android.gateway
 
 import android.app.Service
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
-import app.hermes.device.PhoneProtocol
 import org.json.JSONObject
 
 /** No activity, receiver or implicit intent. Each transaction is also bound to the caller and home. */
 class GatewayService : Service() {
     private lateinit var worker: RuntimeWorker
     private val vault by lazy { ProviderVault(applicationContext) }
-    private val clientId = PhoneProtocol.CLIENT + if (BuildConfig.DEBUG) ".debug" else ""
 
     @Synchronized
     override fun onBind(intent: Intent): IBinder {
@@ -28,13 +25,7 @@ class GatewayService : Service() {
                 flags: Int,
             ): Boolean {
                 if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.FORGET || reply == null) return false
-                val caller = getCallingUid()
-                if (caller == Process.myUid() ||
-                    packageManager.checkSignatures(caller, Process.myUid()) != PackageManager.SIGNATURE_MATCH ||
-                    packageManager.getPackagesForUid(caller)?.singleOrNull() != clientId
-                ) {
-                    throw SecurityException()
-                }
+                if (getCallingUid() != Process.myUid()) throw SecurityException()
                 data.enforceInterface(PhoneProtocol.DESCRIPTOR)
                 if (data.dataAvail() > 16384) throw SecurityException()
                 val instance = data.readString().orEmpty()

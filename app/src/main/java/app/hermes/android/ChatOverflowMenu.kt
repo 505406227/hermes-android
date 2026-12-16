@@ -31,6 +31,7 @@ internal fun ChatOverflowMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showTools by remember { mutableStateOf(false) }
+    var showBrowser by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<ChatEdit?>(null) }
     var editingId by remember { mutableStateOf<Pair<String, String>?>(null) }
     // Resolve against the same permission-filtered row as the list only while the menu is in use.
@@ -89,6 +90,10 @@ internal fun ChatOverflowMenu(
                     mutations.onCloudArchive?.invoke(item, !archived)
                 }
             }
+            ContextActionItem("浏览器", R.drawable.ic_browser) {
+                expanded = false
+                showBrowser = true
+            }
             ContextActionItem("会话工具", R.drawable.ic_settings) {
                 expanded = false
                 showTools = true
@@ -102,6 +107,7 @@ internal fun ChatOverflowMenu(
             }
         }
     }
+    if (showBrowser) BrowserDialog { showBrowser = false }
     if (showTools) tools(actions.filterNot { it.id in directActions }) { showTools = false }
     val operation = edit ?: return
     SessionEditDialog(operation, item, editingId, mutations, policy) { edit = null }

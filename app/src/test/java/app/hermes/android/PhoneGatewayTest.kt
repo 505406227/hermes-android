@@ -1,6 +1,6 @@
 package app.hermes.android
 
-import app.hermes.device.PhoneProtocol
+import app.hermes.android.gateway.PhoneProtocol
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals

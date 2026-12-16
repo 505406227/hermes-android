@@ -1,14 +1,11 @@
-package app.hermes.device
+package app.hermes.android.gateway
 
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** The two APKs deliberately have different UIDs. Never send the provider key back to the client. */
-object PhoneProtocol {
-    const val ENGINE = "app.hermes.android.gateway"
-    const val CLIENT = "app.hermes.android.local"
-    const val DESCRIPTOR = "app.hermes.device.Gateway.v1"
-    const val SERVICE = "$ENGINE.GatewayService"
+/** Private protocol between the UI and its non-exported runtime process. */
+internal object PhoneProtocol {
+    const val DESCRIPTOR = "app.hermes.android.gateway.v1"
     const val SETTINGS = 1
     const val CONFIGURE = 2
     const val START = 3

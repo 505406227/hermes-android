@@ -4,15 +4,21 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 ## 上游
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。正式版连接用户指定的 Webapp。预览版还可连接独立安装的本机网关。网关采用 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 的运行代码，按 [MIT 许可和凭据说明](gateway/notices/Hermes.txt) 分发。用户自行配置模型服务，本项目不提供上游的登录凭据。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。同一应用可以连接用户指定的 Webapp，也可以在手机上运行 Hermes。本机模式采用 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 的运行代码，按 [MIT 许可和凭据说明](gateway/notices/Hermes.txt) 分发。用户自行配置模型服务，本项目不提供上游的登录凭据。
 
-## 本机网关预览版
+## 内置运行环境
 
-网关单独安装，使用 [Termux](https://github.com/termux/termux-packages/tree/00564e78050100a7d815e82cb7640270845831b1) 提供的 [PRoot](gateway/notices/PRoot.txt)、[talloc](gateway/notices/talloc.txt) 和 [libandroid-shmem](gateway/notices/libandroid-shmem.txt)。PRoot 以独立进程启动。网关还包含 [CPython](gateway/notices/CPython.txt)、Debian 运行文件和上游锁定的 Python 依赖。
+本机模式使用 [Termux](https://github.com/termux/termux-packages/tree/00564e78050100a7d815e82cb7640270845831b1) 提供的 [PRoot](gateway/notices/PRoot.txt)、[talloc](gateway/notices/talloc.txt) 和 [libandroid-shmem](gateway/notices/libandroid-shmem.txt)。PRoot 以独立进程启动。APK 还包含 [CPython](gateway/notices/CPython.txt)、Debian 运行文件和上游锁定的 Python 依赖。
 
-网关 APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
+APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
 
-[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-33-local.1/Hermes-Gateway-1.0.4-33-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
+[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-34-preview.2/Hermes-Android-1.0.4-34-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
+
+## 内置浏览器
+
+使用 Mozilla 发布的 [GeckoView 162.0.20261214154921](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261214154921/geckoview-arm64-v8a-162.0.20261214154921.pom)，未改动其代码。GeckoView 依照 [MPL 2.0](app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt) 分发。浏览器组件的其他许可与版权声明随引擎提供，见应用内「关于 Hermes → 开源许可与素材来源 → 浏览器组件声明」。
+
+[Mozilla 源码版本](https://hg.mozilla.org/releases/mozilla-release/rev/fdd738b6e67272b321ff9d63b5fe032badd32d90) · [Mozilla 162.0 源码包](https://archive.mozilla.org/pub/firefox/releases/162.0/source/firefox-162.0.source.tar.xz) · [GeckoView Java 源码](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261214154921/geckoview-arm64-v8a-162.0.20261214154921-sources.jar)
 
 ## 图标与图像
 

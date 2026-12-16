@@ -1,4 +1,4 @@
-"""Build the optional phone gateway from pinned public inputs. Python 3.14, git and uv."""
+"""Build the embedded Hermes runtime from public inputs. Python 3.14, git and uv."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -200,9 +201,31 @@ def export_wheels(work, sources, cache, offline):
         raise ValueError("unexpected Python dependency count")
 
 
+def upstream(cache, offline):
+    repo = cache / "hermes-v1.0.4"
+    if not repo.exists():
+        if offline:
+            raise SystemExit("Missing cached Hermes checkout. Supply --repo or build online first.")
+        with tempfile.TemporaryDirectory(dir=cache) as scratch:
+            checkout = Path(scratch) / "source"
+            subprocess.run(
+                [
+                    "git", "clone", "--depth=1", "--no-checkout", "--branch", "v1.0.4",
+                    "https://github.com/NousResearch/hermes-agent.git", str(checkout),
+                ],
+                check=True,
+            )
+            head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True)
+            if head.strip() != REV:
+                raise SystemExit("Unexpected Hermes v1.0.4 commit")
+            checkout.rename(repo)
+    return repo
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--repo", type=Path, help="Existing Git repository containing the pinned Hermes commit")
+    parser.add_argument("--managed", action="store_true", help="Replace only Gradle's generated runtime files")
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--uv-cache", type=Path)
@@ -212,11 +235,24 @@ def main():
     if sys.version_info[:2] != (3, 14) or not __debug__:
         raise SystemExit("Run CPython 3.14 without -O")
     work = a.work.resolve()
-    if work.exists() and any(work.iterdir()):
+    if not a.managed and work.exists() and any(work.iterdir()):
         raise SystemExit("Choose an empty output directory outside the source tree")
     work.mkdir(parents=True, exist_ok=True)
     cache = a.cache.resolve()
     cache.mkdir(exist_ok=True, parents=True)
+    if a.managed:
+        with tempfile.TemporaryDirectory(dir=work.parent) as scratch:
+            output = Path(scratch)
+            build(a, output, cache)
+            (work / "lib").mkdir(exist_ok=True)
+            for name in DIRS.values():
+                os.replace(output / "lib" / name, work / "lib" / name)
+            os.replace(output / "runtime.tar.gz", work / "runtime.tar.gz")
+    else:
+        build(a, work, cache)
+
+
+def build(a, work, cache):
     sources = json.loads((ROOT / "sources.json").read_text())[a.abi]
     if a.offline:
         files = [Path(k).name for k in sources["deb"]] + [k + ".tar.gz" for k in sources["ociLayers"]]
@@ -224,7 +260,7 @@ def main():
             raise SystemExit("Cache missing pinned inputs")
     deb_files(work, cache, sources)
     python_layers(cache, sources)
-    export_hermes(a.repo.resolve(), work)
+    export_hermes(a.repo.resolve() if a.repo else upstream(cache, a.offline), work)
     export_wheels(work, sources, (a.uv_cache or cache / "uv-cache").resolve(), a.offline)
     subprocess.run(
         [sys.executable, "-I", "-B", str(ROOT / "rootfs.py"), str(work), str(cache), a.abi], check=True

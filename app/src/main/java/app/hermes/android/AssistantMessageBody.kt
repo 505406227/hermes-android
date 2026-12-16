@@ -27,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +35,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+
+private class MessagePart(
+    val start: Int,
+    val text: String,
+    val blocks: List<AssistantRichBlock>,
+    val fences: List<AssistantCodeFence>,
+    val document: MessageDocument?,
+)
+
+private fun messageParts(source: String): List<MessagePart> {
+    val parsed = assistantMarkdownParser.parse(source)
+    val docs = messageDocuments(source, parsed)
+    val parts = mutableListOf<MessagePart>()
+    var start = 0
+    fun addMarkdown(end: Int) {
+        val text = source.substring(start, end)
+        if (text.isBlank()) return
+        val tree = if (docs.isEmpty()) parsed else assistantMarkdownParser.parse(text)
+        parts += MessagePart(start, text, assistantRichBlocks(text, tree), assistantCodeFences(text, tree), null)
+    }
+    for (doc in docs) {
+        addMarkdown(doc.start)
+        parts += MessagePart(doc.start, "", emptyList(), emptyList(), doc)
+        start = doc.end
+    }
+    addMarkdown(source.length)
+    return parts
+}
 
 @Composable
 internal fun AssistantMessageBody(
@@ -48,16 +75,12 @@ internal fun AssistantMessageBody(
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
     // Parse incoming text, not the substring shown on each frame of the typing animation.
-    val (blocks, fences) =
-        remember(source) {
-            val document = assistantMarkdownParser.parse(source)
-            assistantRichBlocks(source, document) to assistantCodeFences(source, document)
-        }
+    val parts = remember(source) { messageParts(source) }
     // Enforce single-message cap of 6 unique external preview refs across all prose blocks.
     val allowedExternalRefKeys =
-        remember(blocks) {
+        remember(parts) {
             val keys = LinkedHashSet<String>()
-            for (block in blocks) {
+            for (block in parts.asSequence().flatMap { it.blocks }) {
                 for (ref in block.externalRefs) {
                     if (keys.size >= EXTERNAL_PREVIEW_MAX_PER_MESSAGE) break
                     keys += ref.cacheKey
@@ -66,6 +89,41 @@ internal fun AssistantMessageBody(
             }
             keys.toSet()
         }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (part in parts) {
+            if (visibleCharacters <= part.start) break
+            key(part.start) {
+                val doc = part.document
+                if (doc == null) {
+                    AssistantMarkdownBody(
+                        p, part, visibleCharacters - part.start, animateReveal, allowTableExport,
+                        externalPreviews, onRequestExternalPreview, allowedExternalRefKeys,
+                    )
+                } else {
+                    val code = doc.revealed(source, visibleCharacters)
+                    if (code.isNotBlank()) {
+                        DocumentPreview(p, doc.format, code, doc.end <= visibleCharacters && (doc.complete || !animateReveal))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantMarkdownBody(
+    p: Palette,
+    part: MessagePart,
+    visibleCharacters: Int,
+    animateReveal: Boolean,
+    allowTableExport: Boolean,
+    externalPreviews: Map<String, ExternalIssuePreviewData>,
+    onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)?,
+    allowedExternalRefKeys: Set<String>,
+) {
+    val source = part.text
+    val blocks = part.blocks
+    val fences = part.fences
     val visibleEnd = visibleCharacters.coerceIn(0, source.length)
     if (visibleEnd == 0) return
     // 打开时已显示的段落不动；之后流出的新段落淡入。
@@ -133,14 +191,6 @@ private fun FenceOrCard(
 ) {
     val complete = fence.closed && fence.endExclusive <= visibleEnd
     val card = if (complete) parseAssistantCard(fence.language, fence.visibleCode(source, source.length)) else null
-    val darkInk = if (p.bg.luminance() < 0.5f) "#%06X".format(p.ink.toArgb() and 0xFFFFFF) else null
-    val svg =
-        if (complete && card == null && fence.language.equals("svg", true)) {
-            val code = fence.visibleCode(source, source.length)
-            remember(code, darkInk) { parseAssistantSvg(code, darkInk) }?.let { code to it }
-        } else {
-            null
-        }
     val mermaid =
         if (complete && card == null && fence.isMermaid) {
             val code = fence.visibleCode(source, source.length)
@@ -151,14 +201,10 @@ private fun FenceOrCard(
         }
     when {
         card != null -> AssistantCardView(p, card)
-        svg != null -> AssistantSvgCard(p, svg.second, svg.first)
         mermaid != null -> MermaidDiagramCard(p = p, diagram = mermaid.second, rawCode = mermaid.first)
         else -> {
             val code = fence.visibleCode(source, visibleEnd)
-            Column {
-                AssistantFencedCode(p, fence.language, code, streaming = !complete)
-                if (complete && fence.language.equals("svg", true)) SvgSaveAction(code)
-            }
+            AssistantFencedCode(p, fence.language, code, streaming = !complete)
         }
     }
 }

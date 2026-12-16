@@ -1,0 +1,10 @@
+GeckoView 162.0.20261214154921
+Copyright Mozilla and contributors. Used unmodified.
+Mozilla Public License 2.0 (see public-suffix-list-mpl-2.0.txt)
+The full list of component notices is included in GeckoView at about:license.
+
+Source revision
+https://hg.mozilla.org/releases/mozilla-release/rev/fdd738b6e67272b321ff9d63b5fe032badd32d90
+
+Source archive
+https://archive.mozilla.org/pub/firefox/releases/162.0/source/firefox-162.0.source.tar.xz

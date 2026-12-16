@@ -6,6 +6,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AboutHermesTest {
+    @Test
+    fun numberedPreviewIsNotReportedAsAStableBuild() {
+        assertTrue(ClientBuild("1.0.4-preview.2", 34L, false).version.contains("预览"))
+    }
+
     private val build = ClientBuild("1.2.3", 55L, true)
     private val secret = "secret-EXAMPLE"
 

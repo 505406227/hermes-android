@@ -1,4 +1,4 @@
-"""Collect the unmodified third-party source archives for a gateway binary release."""
+"""Collect the unmodified third-party source archives for the combined Android APK."""
 
 import argparse
 import hashlib

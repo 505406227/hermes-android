@@ -20,6 +20,9 @@ class MobileReadingGuideTest {
         assertTrue("在消息流中勾选消息" in preview.text)
         assertTrue("自动补齐记录" in preview.text)
         assertTrue("表格和图表可直接预览" in preview.text)
+        assertTrue("html 代码块" in preview.text)
+        assertTrue("边生成边预览" in preview.text)
+        assertTrue("内置浏览器" in preview.text)
         for (retired in listOf("消息编号旁的箭头", "长按消息保留正文", "独立评审", "查找空档", "任务保存为模板")) {
             assertTrue(retired !in preview.text)
         }

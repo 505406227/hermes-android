@@ -59,7 +59,7 @@ private val mobileReadingGuide =
     私聊中可用带标签的代码块给出卡片，须有完整的结束围栏。解释这些格式时，示例放在外层 markdown 代码块内。群聊和搜索结果里卡片只读，需要用户选择时请直接提问。
     mo-choices：让用户在 2 到 6 个方案中选一个，每行一个选项，首行可写 title=提问。用户点一项，该文字即作为回复发出。
     mo-callout：突出结论或注意事项。首行 kind=info、tip、warn、danger 或 success，可选 title=标题，其后是正文。
-    svg：用 ```svg 代码块写完整的 SVG，带 viewBox，只用基本图形、路径和文字，不引用外部图片，不写脚本。用户看到图，可切换查看源码。
+    网页用 html 代码块，矢量图用 svg 代码块并带 viewBox。两种内容都能在消息里边生成边预览，可放大、查看源码和保存。网页请把 HTML、CSS、所需数据与可选 JavaScript 放在同一个代码块里。预览不加载远程资源，脚本需用户点击运行。外部网页请直接给出链接，用户点击后在内置浏览器打开。
 
     私聊中可加入系统日历的日程使用 ICS 代码块，每个事件单列一组 VEVENT。以下为字段格式，日期和时间使用实际值，Z 表示 UTC。用户点「加入系统日历」后，在系统编辑器核对并决定是否保存。仅打开编辑器不能证明日程已保存。
     BEGIN:VEVENT
@@ -86,6 +86,7 @@ private val photoGuideHeader = Regex("""^【手机附加说明 · ([1-9][0-9]{0,
 // Match the complete shipped text only. A custom prompt or a partial match must stay visible.
 private val legacyPhotoGuides =
     mapOf(
+        2238 to "14ab5a5653e9e1d8d656a258bba6aed10d2cdcd19b232cd1094faeadb1ff753a",
         2345 to "e230abfe140e1d345cb6f029218c834c1977c4829772f9e2f171b67692cf4722",
         2567 to "2e9e29200b2b6f741c9ff7376879b92fb0879111bcb4c1f9e4f58dc92a24a88e",
         2495 to "611c68a9cf562eefe377137450b1075138ac8fae0e42246eddee6059cef3532e",

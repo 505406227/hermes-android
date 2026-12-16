@@ -13,7 +13,7 @@ internal const val MAX_LIBRARY_ARTIFACTS: Int = 300
 private const val MAX_LIBRARY_PAYLOAD_CHARS: Int = 64_000
 private const val MAX_MERMAID_ARTIFACT_CHARS: Int = 40_000
 
-private val plainHttpsUrlRegex = Regex("""(?i)https?://[^\s<>"'`)\]}，。！？；：]+""")
+internal val plainHttpsUrlRegex = Regex("""(?i)https?://[^\s<>"'`)\]}，。！？；：]+""")
 private val forbiddenArtifactUrlTokens = listOf("/api/files", "/api/fs", "media:", "file:", "javascript:", "data:", "content:")
 private val repeatedSlashRegex = Regex("""/+""")
 private val svgExternalHrefPattern =

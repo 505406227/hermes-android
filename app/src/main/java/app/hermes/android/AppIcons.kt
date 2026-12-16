@@ -57,6 +57,10 @@ internal enum class AppIconName {
     Refresh,
     Edit,
     Close,
+    Browser,
+    Fullscreen,
+    Source,
+    Play,
     More,
 }
 
@@ -88,6 +92,10 @@ internal fun simpleIcon(name: AppIconName): Int =
         AppIconName.Refresh -> R.drawable.ic_refresh
         AppIconName.Edit -> R.drawable.ic_edit
         AppIconName.Close -> R.drawable.ic_session_search_clear
+        AppIconName.Browser -> R.drawable.ic_browser
+        AppIconName.Fullscreen -> R.drawable.ic_fullscreen
+        AppIconName.Source -> R.drawable.ic_source
+        AppIconName.Play -> R.drawable.ic_play
         AppIconName.More -> R.drawable.ic_more_horiz
         AppIconName.SplitH -> R.drawable.ic_panels_horizontal
         AppIconName.SplitV -> R.drawable.ic_panels_vertical

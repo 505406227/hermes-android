@@ -49,6 +49,7 @@ internal data class AssistantMarkdownImage(
     val safeHttpsUrl: String?,
     val displayDomain: String?,
     val blocked: Boolean,
+    val inlineFormat: WebFormat? = null,
 )
 
 /** GFM 表格。[rowEnds] 是表头和每个数据行在原文里的结束位置，流式显示时只露出已到齐的行。 */
@@ -109,7 +110,7 @@ internal fun safeAssistantUrl(value: String): String? {
  * Classifies a Markdown image target strictly without performing any network or DNS operations.
  * Only well-formed `https://` URLs with no userinfo and non-host-file paths are eligible for
  * user-initiated external browser opening; `http://`, `file://`, `content://`, `javascript:`,
- * `data:`, and `/api/files*` / `/api/fs*` paths are blocked.
+ * arbitrary data URLs and `/api/files*` / `/api/fs*` paths are blocked. Base64 raster images render offline.
  */
 internal fun classifyAssistantImage(
     alt: String,
@@ -117,6 +118,9 @@ internal fun classifyAssistantImage(
 ): AssistantMarkdownImage {
     val trimmedAlt = alt.trim()
     val trimmedUrl = rawUrl.trim()
+    inlineImageFormat(trimmedUrl)?.let {
+        return AssistantMarkdownImage(trimmedAlt, trimmedUrl, null, null, blocked = false, inlineFormat = it)
+    }
     if (trimmedUrl.isEmpty() || trimmedUrl.any { it.isWhitespace() || it.isISOControl() }) {
         return AssistantMarkdownImage(trimmedAlt, trimmedUrl, safeHttpsUrl = null, displayDomain = null, blocked = true)
     }

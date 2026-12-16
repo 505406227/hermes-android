@@ -47,7 +47,7 @@ internal class DashboardSessions(
 ) {
     private val store = DashboardServerStore(context)
     private val phonePrefs = context.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
-    internal val canUsePhone get() = BuildConfig.DEVICE_PREVIEW && android.os.Build.VERSION.SDK_INT >= 29
+    internal val canUsePhone get() = android.os.Build.VERSION.SDK_INT >= 29
     internal var phoneSheet by mutableStateOf(false)
         private set
     internal var resumeHome: String? = null
@@ -99,7 +99,7 @@ internal class DashboardSessions(
         phoneSheet = edit
     }
 
-    /** Keep the previous account intact until a signed service and its actual Bot directory answer. */
+    /** Keep the previous account intact until the private service and its actual Bot directory answer. */
     suspend fun enterPhone(
         access: PhoneAccess,
         source: DashboardAccount?,

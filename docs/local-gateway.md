@@ -1,50 +1,48 @@
 # 在手机上运行 Hermes
 
-适用于 ARM64 手机和 Android 10 及以上系统。预览版和正式版可以同时安装。建议先留出 1 GB 空间。
+[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-34-preview.2/Hermes-Android-1.0.4-34-arm64.apk) · ARM64 手机 · 本机模式需要 Android 10 或更高版本
+
+只装一个 APK。本机和远端共用同一个图标。建议留出 1 GB 空间。
 
 ## 第一次使用
 
-1. 安装[本机网关](https://github.com/505406227/hermes-android/releases/download/v1.0.4-33-local.1/Hermes-Gateway-1.0.4-33-arm64.apk)。它没有桌面图标。
-2. 安装并打开 [Hermes 本机预览](https://github.com/505406227/hermes-android/releases/download/v1.0.4-33-local.1/Hermes-Android-1.0.4-33-local.apk)。
-3. 使用 Ollama 云服务时，粘贴[自己的 API 密钥](https://ollama.com/settings/keys)，点「启动并进入」。地址和模型已填好。
-4. 首次启动要展开运行文件。保持应用在前台，等消息列表出现。
-5. 点右上角的「＋」，选择 `default`。试着发送「把明天下午检查报表加到待办」。
+- **本机**　Ollama 云服务默认填入 `deepseek-v4.1-flash:1017`。要试新版，可把模型名改成 `deepseek-v4.1-flash:1214`。填入[自己的 API 密钥](https://ollama.com/settings/keys)，点「启动 Hermes」。第一次启动要展开文件，请等到消息列表出现。点右上角的「＋」，选 `default`，就可以聊天了。
+- **其他模型服务**　在「本机」填写 OpenAI 兼容的 HTTPS 地址、模型名和对应密钥。地址可以以 `/v1` 或 `/chat/completions` 结尾。工具调用需要模型和服务商支持。
+- **远端**　填入自己的 Hermes Webapp 地址，按站点提供的方式登录。
 
-其他服务可填写支持 Chat Completions 的 HTTPS 地址、模型名和对应密钥。地址可以是服务商给出的 `/v1` 地址，也可以是完整的 `/chat/completions` 地址。工具调用需要模型和服务商都支持。
+已经在使用正式版时，直接覆盖安装，再从消息左上角的服务器列表选「本机」。要换模型，点列表里的「本机」，选「停止并修改模型」。修改服务地址后请重新填写密钥。
 
-要换模型，在服务器列表点「本机」，再选「停止并修改模型」。修改服务地址后请重新填写密钥。清除模型配置会保留会话。
+## 在消息里看网页
 
-## 数据放在哪里
+让助手用一个 HTML 代码块画一张图表，或用 SVG 画一幅图。内容会随回复显示。可放大、查看源码或保存。网页的样式、数据和脚本请放在同一个代码块里。生成的页面不加载外部资源，点播放才运行内嵌脚本。内嵌文档的编码后地址上限为 2 MiB，超出时可查看源码或另存文件。
 
-- Hermes 1.0.4、会话库、待办和记忆都在手机上。使用云模型时，消息与模型需要的上下文会发给所选服务商，按其规则计费。安装包不含模型权重或账号密钥。
-- 网关用 Android Keystore 保护保存的密钥。客户端与网关通过签名权限连接。网关只在本机回环地址提供接口，聊天请求和实时连接分别申请临时票据。
-- 本版先开放文字对话、待办、记忆和会话检索。系统回收进程、停止网关或切换服务器时，执行中的任务可能中断。需要长期无人值守的任务仍建议放在常驻服务器上。
-- 同系列更新请覆盖安装两个包。**卸载网关或清除网关数据会删除本机会话、记忆和模型配置。** 卸载预览客户端会删除它自己的草稿、头像和设置。
-- 在[预发布页](https://github.com/505406227/hermes-android/releases/tag/v1.0.4-33-local.1)核对 `SHA256SUMS.txt`。两个 APK 使用[同一公开版签名](android.md#核对安装包)。反馈问题时请只附系统版本、机型、操作步骤及错误文字，请勿提供密钥或对话原文。
+点消息里的网址可直接浏览。也可以从会话菜单打开「浏览器」输入网址。普通网页需要联网。
+
+## 会话与隐私
+
+- 本机模式运行 Hermes Agent 1.0.4。会话、待办和记忆保存在手机里。所选模型服务会收到消息及所需上下文，按其规则计费。应用不含模型权重和个人密钥。
+- 密钥使用 Android Keystore 保护。本机运行进程只接受同一应用的连接。聊天和实时连接使用临时票据。
+- 本机先支持文字对话、待办、记忆和会话检索。切换服务器、停止运行或系统回收进程时，正在执行的任务可能中断。
+- 清除模型配置会保留会话。**卸载应用或清除应用数据会删除本机会话、记忆和模型配置。**
+- 本预览版与正式版同包名、同签名。安装后不能直接降级到版本号较低的正式版。第一个预览版使用独立存储，旧会话不会自动转入本版。需要保留时请勿卸载旧版。
 
 ## 从源码构建
 
-除[安卓构建工具](android.md#从源码构建)外，还要安装 Git、CPython 3.14 和 uv。验证使用 uv 0.11.21。在仓库根目录执行以下命令。请用空目录生成运行文件。
+按[安卓构建说明](android.md#从源码构建)准备 JDK 和 SDK，再安装 Git、CPython 3.14 和 uv。运行以下命令会生成一个包含运行环境和浏览器的 APK。
 
-```sh
-git clone --depth 1 --branch v1.0.4 https://github.com/NousResearch/hermes-agent.git ../hermes-104
-python -I -B gateway/runtime/prepare.py --repo ../hermes-104 --cache ../hermes-cache --work ../hermes-arm64 --abi arm64-v8a
-./gradlew -PdevicePreview=true -PgatewayRuntime=../hermes-arm64 -PgatewayAbi=arm64-v8a :gateway:assembleDebug :app:assembleDebug
-python -I -B gateway/runtime/verify_abi.py gateway/build/outputs/apk/debug/gateway-debug.apk ../gateway-abi.json
+```shell
+./gradlew :app:assembleDebug
 ```
 
-Windows 使用 `.\gradlew.bat`。模拟器使用 `x86_64` 时，将两处 ABI 和输出目录一起换掉。调试版使用同一台构建机的调试签名。正式签名构建按[安卓构建说明](android.md#从源码构建)提供自己的签名，将两个任务改为 `assembleRelease`。自签名包无法覆盖其他签名的应用。
+Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建需要联网，缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.0.4 的固定提交](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
 
-构建脚本只读取 [Hermes 1.0.4 的固定提交](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623)，按其中的 `uv.lock` 校验 Python 依赖。Python 镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。首次构建需要联网，缓存齐备后可给准备命令加 `--offline`。
+如已有上游 Git 仓库，可以加 `-PhermesRepo=/path/to/hermes-agent`。要复用或替换运行环境，也可单独准备。
 
-### 第三方运行库
-
-[第三方源码压缩包](https://github.com/505406227/hermes-android/releases/download/v1.0.4-33-local.1/Hermes-Gateway-1.0.4-33-sources.zip)供开发者查阅，手机无需下载。压缩包包含 Debian 源码包、Termux 构建脚本与补丁、PRoot、talloc、libandroid-shmem、CPython 及部分 Python 库的源码。项目源码从同一发布页的 Source code 下载。详情见[许可与来源](../THIRD_PARTY_NOTICES.md)。
-
-要替换原生组件，可使用压缩包内的 Termux 构建脚本重新构建对应 ABI 的组件，将生成的 `proot`、`loader`、`libandroid-shmem.so` 和 `libtalloc.so.2.5.0` 按 [prepare.py](../gateway/runtime/prepare.py) 中的映射放入生成目录的 `lib`，然后重新构建和签署两个 APK。Debian 源码和补丁按对应的 `.dsc` 文件组合。
-
-用以下命令重新收集并校验第三方源码。已解压的源码包根目录可直接作为缓存并加 `--offline`。
-
-```sh
-python -I -B gateway/runtime/source_archive.py --cache ../gateway-sources --out ../gateway-sources.zip
+```shell
+python -I -B gateway/runtime/prepare.py --abi arm64-v8a --cache build/hermes-cache --work build/prepared
+./gradlew -PgatewayRuntime=build/prepared :app:assembleDebug
 ```
+
+首次准备请选择空目录。可按 [prepare.py](../gateway/runtime/prepare.py) 的文件映射替换 `lib` 下的原生组件，或更改运行环境后重新生成 `runtime.tar.gz`，再用自己的签名构建。
+
+[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-34-preview.2/Hermes-Android-1.0.4-34-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。

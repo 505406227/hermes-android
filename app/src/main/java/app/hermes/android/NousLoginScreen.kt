@@ -274,19 +274,18 @@ internal fun NousLoginScreen(
     ) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.Top,
         ) {
-            LauncherArtwork(64.dp)
-            Spacer(Modifier.height(18.dp))
-            Text(
-                text = appName,
-                color = scheme.onSurface,
-                style = MaterialTheme.typography.headlineMediumEmphasized,
-            )
-            Spacer(Modifier.height(8.dp))
+            ConnectionHeader(false, !pending, onDevice?.let { open ->
+                {
+                    focus.clearFocus()
+                    open()
+                }
+            })
+            Spacer(Modifier.height(14.dp))
             val subtitle =
                 when {
-                    loginSite == null -> "填写 Hermes Webapp 的 HTTPS 根地址"
+                    loginSite == null -> "连接已有的 Hermes 服务器。"
                     discoveryError != null -> discoveryError.orEmpty()
                     providers == null -> "正在获取登录方式…"
                     !modeState.supportsNous && !modeState.supportsPassword -> "此站没有可用的手机登录方式。"
@@ -299,7 +298,7 @@ internal fun NousLoginScreen(
             Text(
                 text = subtitle,
                 color = scheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
             )
             if (sharedCount > 0) {
                 Spacer(Modifier.height(16.dp))
@@ -309,7 +308,7 @@ internal fun NousLoginScreen(
                     iconRes = R.drawable.ic_share,
                 )
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
             if (loginSite == null) {
                 OutlinedTextField(
                     value = address,
@@ -324,8 +323,18 @@ internal fun NousLoginScreen(
                     enabled = !pending,
                     isError = invalid != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    shape = MaterialTheme.shapes.medium,
+                    shape = MaterialTheme.shapes.large,
                 )
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        focus.clearFocus()
+                        error = null
+                        confirmed = target?.originKey
+                    },
+                    enabled = target != null && !pending,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                ) { Text("继续") }
                 if (target != null && !address.startsWith("https://", ignoreCase = true)) {
                     Text(target.display, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -456,33 +465,9 @@ internal fun NousLoginScreen(
             }
         }
         Spacer(Modifier.height(10.dp))
-        if (loginSite == null) {
-            if (onDevice != null) {
-                TextButton(
-                    onClick = {
-                        focus.clearFocus()
-                        onDevice()
-                    },
-                    enabled = !pending,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("local-open"),
-                ) {
-                    AppIcon(AppIconName.Server, size = 20.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("在本机运行")
-                }
-            }
-            Button(
-                onClick = {
-                    focus.clearFocus()
-                    error = null
-                    confirmed = target?.originKey
-                },
-                enabled = target != null && !pending,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-            ) { Text("继续") }
-        } else if (discoveryError != null || (providers != null && !modeState.supportsPassword && !modeState.supportsNous)) {
+        if (loginSite != null && (discoveryError != null || (providers != null && !modeState.supportsPassword && !modeState.supportsNous))) {
             Button(onClick = { retry++ }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) { Text("重试") }
-        } else if (activeTab == LoginAuthTab.PASSWORD) {
+        } else if (loginSite != null && activeTab == LoginAuthTab.PASSWORD) {
             val canSubmit = canSubmitPasswordLogin(target, username, password, pending, modeState)
             Button(
                 onClick = { startPassword(loginSite) },
@@ -499,7 +484,7 @@ internal fun NousLoginScreen(
                     style = MaterialTheme.typography.labelLargeEmphasized,
                 )
             }
-        } else if (modeState.supportsNous) {
+        } else if (loginSite != null && modeState.supportsNous) {
             Button(
                 onClick = { startNous(loginSite) },
                 enabled = !pending,

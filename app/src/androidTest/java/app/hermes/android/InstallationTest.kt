@@ -57,6 +57,18 @@ class InstallationTest {
         val id = context.packageName
         assertEquals("app.hermes.android.debug", id)
         assertEquals(ComponentName(context, MainActivity::class.java), manager.getLaunchIntentForPackage(id)?.component)
+        val launcher =
+            android.content
+                .Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                .setPackage(id)
+        assertEquals(1, manager.queryIntentActivities(launcher, 0).size)
+        val service = manager.getServiceInfo(ComponentName(context, app.hermes.android.gateway.GatewayService::class.java), 0)
+        assertFalse(service.exported)
+        assertEquals(id, service.packageName)
+        assertEquals(context.applicationInfo.uid, service.applicationInfo.uid)
+        assertTrue(context.assets.open("runtime.tgz").use { it.read() == 0x1f })
+        assertTrue(context.assets.open("omni.ja").use { it.read() >= 0 })
         val provider = requireNotNull(manager.resolveContentProvider("$id.composer", 0))
         assertEquals(id, provider.packageName)
         assertFalse(provider.exported)

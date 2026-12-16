@@ -2,17 +2,17 @@
 
 ## 安装和更新
 
-以下说明适用于正式版。要直接在手机上运行 Hermes，请看[本机网关预览版](local-gateway.md)。
+[下载预览版](https://github.com/505406227/hermes-android/releases/tag/v1.0.4-34-preview.2) · [下载正式版](https://github.com/505406227/hermes-android/releases/latest)
 
-从[发布页](https://github.com/505406227/hermes-android/releases/latest)下载 APK。Android 8.0 及以上可安装。
+预览版将本机、远端和浏览器装在同一个 APK 里。ARM64 手机可安装，远端需要 Android 8.0 及以上，本机需要 Android 10 及以上。[第一次使用](local-gateway.md)
 
-更新时保留原应用。卸载会清除草稿、头像和设置。
+更新时请覆盖安装。预览版和正式版使用相同的包名和签名，无法直接安装较低的版本。卸载会清除本机会话、草稿、头像和设置。
 
 ## 核对安装包
 
 每个版本都附带 `SHA256SUMS.txt`。下载 APK 后，对照文件中的摘要。
 
-- Windows PowerShell 用 `Get-FileHash .\Hermes-Android-1.0.4-32.apk`。
+- Windows PowerShell 用 `Get-FileHash .\Hermes-Android-1.0.4-34-arm64.apk`。
 - Linux 用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
 
 公开版应用 ID 为 `app.hermes.android`。签名证书的 SHA-256 指纹如下，可用 Android SDK 的 `apksigner verify --print-certs` 检查。证书指纹用于识别签名，APK 文件摘要随版本变化。
@@ -24,16 +24,16 @@
 ## 数据与权限
 
 - 基础文字聊天无需照片、录音、日历、定位或无障碍权限。使用相应功能时再决定是否授权。手动读屏与跨应用填入分别由用户控制，请只处理获准共享的内容。
-- 登录信息交给所选站点或登录服务。发送的文字、附件、引用和启用的提示词会提交给当前站点。设备信息、语音、位置和屏幕文字的共享以实际操作和设置为准。
+- 远端登录信息交给所选站点或登录服务。使用远端时，发送的文字、附件、引用和启用的提示词会提交给当前站点。本机模式将消息与上下文发给你选择的模型服务，会话记录保存在手机中。内置浏览器在你打开网站后连接相应网站。设备信息、语音、位置和屏幕文字的共享以实际操作和设置为准。
 - 设备上可能保留登录凭据、草稿、消息预览、待发内容、附件及偏好。自行设置的 Bot 头像只保存在应用私有目录，按站点、账号和 Bot 分开，不随主题和个人配置导出。
 - 「关于 Hermes」中的项目主页、Nous Research 官网、更新与反馈入口由浏览器打开。应用不会自动提交诊断摘要。在公开 Issue 中请删去站点地址、令牌、账号、会话内容和私人图片。
 
 ## 从源码构建
 
-本地验证环境使用 JDK 25、Android SDK Platform 37.2 和 Build Tools 37.0.0。工程使用 Gradle Wrapper 9.9.2，最低 Android API 26。通过 `ANDROID_HOME` 指定 SDK，或在本机的 `local.properties` 填写 `sdk.dir`。首次运行需要下载 Gradle 和 Maven 依赖。依赖已缓存时可加 `--offline`。
+本地验证环境使用 JDK 25、Android SDK Platform 37.2 和 Build Tools 37.0.0。工程使用 Gradle Wrapper 9.9.2，最低 Android API 26。通过 `ANDROID_HOME` 指定 SDK，或在本机的 `local.properties` 填写 `sdk.dir`。另需 Git、CPython 3.14 和 uv。首次构建会下载 Gradle、Maven 依赖和[内置运行环境](local-gateway.md#从源码构建)。全部缓存后可加 `--offline`。
 
 ```shell
-./gradlew :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:ktlintCheck
+./gradlew :app:assembleDebug
 ./gradlew -PenablePreview=true :app:assemblePreview
 ```
 
@@ -45,6 +45,6 @@ Windows PowerShell 将 `./gradlew` 换成 `.\gradlew.bat`。Unix 解压后若未
 | 本地预览 | `app.hermes.android.preview` | `preview/app-preview.apk` |
 | 发布 | `app.hermes.android` | `release/app-release.apk` |
 
-调试与预览使用本机调试证书，预览关闭可调试标志。上述安装的本地数据和权限彼此独立。登录同一账号后，服务器上的会话仍然共享。
+表里的本地预览只供开发用。GitHub 预发布使用发布包。调试与本地预览使用本机调试证书，预览关闭可调试标志。上述安装的本地数据和权限彼此独立。登录同一账号后，服务器上的会话仍然共享。
 
 自行构建发布包时，在本地构建环境中提供 `KEYSTORE_FILE`、`KEYSTORE_PASS` 和 `KEYSTORE_ALIAS`，运行 `./gradlew :app:assembleRelease`。密钥与密钥库使用同一口令。请勿将密钥和口令写入源码、命令行参数或公开构建日志。不同签名的同包名应用无法直接覆盖安装。日常自编译建议使用调试或预览变体。

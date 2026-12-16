@@ -1,4 +1,4 @@
-"""Check ELF architecture and PT_LOAD segment alignment without executing any APK payload."""
+"""Validate the combined Android client, Hermes runtime and Gecko in one installable package."""
 
 import argparse
 import hashlib
@@ -72,9 +72,21 @@ def main():
     a = ap.parse_args()
     rows = []
     with zipfile.ZipFile(a.apk) as f:
+        names = set(f.namelist())
+        required = {"classes.dex", "assets/runtime.tgz", "assets/omni.ja", "AndroidManifest.xml"}
+        if required - names:
+            raise ValueError("incomplete APK " + str(sorted(required - names)))
+        native_dirs = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
+        if len(native_dirs) != 1 or not native_dirs <= {"arm64-v8a", "x86_64"}:
+            raise ValueError("ship one complete ABI per APK")
+        abi = next(iter(native_dirs))
+        for lib in ("libxul.so", "libmozglue.so", "libproot.so", "libtalloc.so", "libloader.so", "libandroid-shmem.so"):
+            if f"lib/{abi}/{lib}" not in names:
+                raise ValueError("missing native component " + lib)
         for file in f.namelist():
             if file.startswith("lib/") and file.endswith(".so"):
-                examine("", file, f.read(file), rows)
+                with f.open(file) as stream:
+                    examine("", file, stream.read(65536), rows)
         with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode="r|*") as tar:
             scan_tar(tar, rows)
     with a.apk.open("rb") as f:
@@ -103,7 +115,7 @@ def main():
     assert (
         {r["arch"] for r in rows} == {expected_arch}
         and len(rows) > 60
-        and sum(r["path"].startswith(("lib/arm64-v8a/", "lib/x86_64/")) for r in rows) == 4
+        and sum(r["path"].startswith("lib/" + abi + "/") for r in rows) >= 6
     )
     if expected_arch == 183 and any(not row["offsets16K"] or row["alignment"] < 16384 for row in rows):
         raise ValueError("ARM64 library not aligned for 16 KB pages")

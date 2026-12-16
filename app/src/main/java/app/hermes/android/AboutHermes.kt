@@ -45,7 +45,7 @@ internal class ClientBuild(
             val kind =
                 when {
                     debug -> "Debug"
-                    name.endsWith("-preview") -> "预览"
+                    name.contains("-preview") -> "预览"
                     else -> "正式构建"
                 }
             return "$name（$code） · $kind"
@@ -118,7 +118,7 @@ private fun packagedNotices(context: Context): List<Notice> {
                 val name = file.name
                 val label =
                     when {
-                        name.startsWith("assets/licenses/") && name.endsWith(".txt") ->
+                        (name.startsWith("assets/licenses/") || name.startsWith("assets/notices/")) && name.endsWith(".txt") ->
                             name.substringAfterLast('/').removeSuffix(".txt")
                         name.startsWith("META-INF/") && name.substringAfterLast('/') in setOf("LICENSE.txt", "NOTICE.txt") ->
                             name.substringAfter('/').substringBeforeLast('/').replace('/', ':')
@@ -202,7 +202,9 @@ internal fun AboutHermes(
         "privacy" ->
             ProfileSettingsLayout("隐私与数据", back) {
                 SettingsSectionHeader("会发送什么")
-                Text("登录信息交给所选站点或登录服务。发送消息时，文字、附件、引用和已启用的提示词会交给当前服务器。")
+                Text("远端会收到你发送的消息、附件、引用和已启用的提示词。登录信息交给所选站点或登录服务。")
+                Text("本机会话保存在手机上，消息和上下文发给所选模型服务。密钥由 Android Keystore 保护。卸载应用会删除本机会话和模型配置。")
+                Text("生成的网页和 SVG 在本机预览。点播放才会运行网页脚本。打开网址后，浏览器会连接相应网站。")
                 Text("启用设备信息、语音服务或自动化后，可能按你的设置发送设备信息、音频、朗读文字或授权的页面内容。")
                 SettingsSectionHeader("本机留存")
                 Text("本机会保存登录凭据和偏好，并保留消息预览、搜索记录、阅读位置、草稿、待发内容和部分附件。")
@@ -252,9 +254,13 @@ private fun NoticesScreen(onBack: () -> Unit) {
         value = withContext(Dispatchers.IO) { runCatching { packagedNotices(app) }.getOrDefault(emptyList()) }
     }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    var browserNotices by remember { mutableStateOf(false) }
+    if (browserNotices) BrowserDialog(BROWSER_NOTICES) { browserNotices = false }
     ProfileSettingsLayout("开源许可与素材来源", onBack) {
         Text("本客户端是个人项目，与 Nous Research 及 Hermes Agent 项目无隶属关系，未获其背书。")
         LinkRow("Hermes Agent 上游项目", UPSTREAM_HERMES)
+        ProfileSettingsRow("浏览器组件声明", "GeckoView") { browserNotices = true }
+        LinkRow("浏览器源码", "https://archive.mozilla.org/pub/firefox/releases/162.0/source/")
         SettingsSectionHeader("随安装包提供的声明")
         val current = notices
         when {

@@ -4,12 +4,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
-import android.os.Process
-import app.hermes.device.PhoneProtocol
+import app.hermes.android.gateway.GatewayService
+import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -41,14 +40,13 @@ internal class ProviderSummary(
     val hasKey: Boolean,
 )
 
-/** One lease on the signed companion. A service restart creates a new lease, never a second submit. */
+/** One binding to this app's private runtime. A service restart creates a new lease, never a second submit. */
 internal class PhoneBinding(
     context: Context,
 ) : ServiceConnection,
     Closeable {
     private val app = context.applicationContext
-    private val serviceId = PhoneProtocol.ENGINE + if (BuildConfig.DEBUG) ".debug" else ""
-    private val component = ComponentName(serviceId, PhoneProtocol.SERVICE)
+    private val component = ComponentName(app, GatewayService::class.java)
     private val connected = CompletableDeferred<Unit>()
     private var registered = false
 
@@ -61,29 +59,13 @@ internal class PhoneBinding(
 
     val alive: Boolean get() = remote?.isBinderAlive == true && !closed
 
-    private fun verify() {
-        if (!BuildConfig.DEVICE_PREVIEW || Build.VERSION.SDK_INT < 29) throw GatewayIssue("system")
-        val pm = app.packageManager
-        try {
-            val uid = pm.getPackageUid(serviceId, 0)
-            if (uid == Process.myUid() ||
-                pm.checkSignatures(serviceId, app.packageName) != PackageManager.SIGNATURE_MATCH ||
-                pm.getServiceInfo(component, 0).permission != "$serviceId.permission.CONNECT"
-            ) {
-                throw GatewayIssue("signature")
-            }
-        } catch (_: PackageManager.NameNotFoundException) {
-            throw GatewayIssue("install")
-        }
-    }
-
     suspend fun bind(): ProviderSummary {
         withContext(Dispatchers.IO) {
-            verify()
+            if (Build.VERSION.SDK_INT < 29) throw GatewayIssue("system")
             synchronized(this@PhoneBinding) {
                 if (registered || closed) throw GatewayIssue("closed")
                 registered = app.bindService(Intent().setComponent(component), this@PhoneBinding, Context.BIND_AUTO_CREATE)
-                if (!registered) throw GatewayIssue("install")
+                if (!registered) throw GatewayIssue("closed")
             }
         }
         withTimeout(15_000) { connected.await() }

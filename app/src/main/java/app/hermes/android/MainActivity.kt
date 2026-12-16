@@ -1738,12 +1738,16 @@ class MainActivity : ComponentActivity() {
                 val dark = LocalHermesAppearance.current.resolveDarkTheme(isSystemInDarkTheme())
                 val windowAppearance = remember(scheme, dark) { resolveWindowAppearance(scheme, dark) }
                 SideEffect { applyWindowAppearance(windowAppearance) }
-                if (current == null && !dashboard.phoneSheet) {
-                    Login()
-                } else if (current != null) {
+                if (current == null) {
+                    val entry = rememberSaveableStateHolder()
+                    val draft = remember { PhoneEntryDraft() }
+                    entry.SaveableStateProvider(if (dashboard.phoneSheet) "phone" else "remote") {
+                        if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard, draft) else Login()
+                    }
+                } else {
                     key(current) { AccountContent(current) }
+                    if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard)
                 }
-                if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard)
             }
         }
     }

@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +21,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,7 +32,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -97,17 +98,16 @@ internal fun AssistantProseBlock(
         return
     }
 
-    val resolver = LocalUriHandler.current
+    var page by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val openExternalUrl: (String) -> Unit =
-        remember(resolver, context) {
+        remember(context) {
             { url ->
-                try {
-                    resolver.openUri(url)
-                } catch (_: ActivityNotFoundException) {
+                val address = browserUrl(url)
+                if (address == null) {
                     Toast.makeText(context, "无法打开此链接", Toast.LENGTH_SHORT).show()
-                } catch (_: IllegalArgumentException) {
-                    Toast.makeText(context, "此链接无法打开", Toast.LENGTH_SHORT).show()
+                } else {
+                    page = address
                 }
             }
         }
@@ -118,6 +118,7 @@ internal fun AssistantProseBlock(
             block.images.forEach { image ->
                 AssistantSafeImageCard(p = p, image = image, onOpenBrowser = openExternalUrl)
             }
+            page?.let { WebsitePreview(p, it) { page = null } }
         }
         return
     }
@@ -210,6 +211,7 @@ internal fun AssistantProseBlock(
                 AssistantSafeImageCard(p = p, image = image, onOpenBrowser = openExternalUrl)
             }
         }
+        page?.let { WebsitePreview(p, it) { page = null } }
         val refsReady = visible >= block.end && block.externalRefs.isNotEmpty()
         if (refsReady) {
             val activeRefs =
@@ -278,7 +280,7 @@ private fun ReadOnlyTaskCheckbox(
 
 /**
  * Zero-network Markdown image card: never fetches third-party URLs.
- * Valid `https://` URLs offer a manual "打开" action opening the system browser;
+ * Valid HTTPS URLs open in the feed on tap.
  * non-HTTPS and host-file schemes render a neutral non-clickable blocked chip.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -290,6 +292,10 @@ internal fun AssistantSafeImageCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    image.inlineFormat?.let { format ->
+        DocumentPreview(p, format, image.rawUrl, complete = true, title = image.alt.ifBlank { format.label })
+        return
+    }
     val safeUrl = image.safeHttpsUrl
     if (safeUrl == null || image.blocked) {
         val chipShape = RoundedCornerShape(12.dp)
@@ -333,12 +339,7 @@ internal fun AssistantSafeImageCard(
 
     val cardShape = RoundedCornerShape(16.dp)
     val title = image.alt.ifBlank { image.displayDomain ?: "图片链接" }
-    val subtitle =
-        if (!image.displayDomain.isNullOrBlank() && image.alt.isNotBlank()) {
-            "${image.displayDomain} · HTTPS 图片链接"
-        } else {
-            "HTTPS 图片链接 · 点右侧在浏览器查看"
-        }
+    val subtitle = image.displayDomain?.takeIf { image.alt.isNotBlank() }
     Row(
         modifier =
             Modifier
@@ -373,8 +374,8 @@ internal fun AssistantSafeImageCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = subtitle,
+        if (subtitle != null) Text(
+            text = subtitle,
                 color = p.ink2,
                 style = typography.bodySmall,
                 maxLines = 1,
@@ -436,6 +437,17 @@ internal fun assistantAnnotatedText(
                     }
                 val linkStyle = TextLinkStyles(SpanStyle(color = p.accent, textDecoration = combinedDecoration))
                 withLink(LinkAnnotation.Url(url, linkStyle) { open(url) }) { append(text) }
+            } else if (linksReady && !style.code && url == null && text.contains("://")) {
+                var start = 0
+                for (match in plainHttpsUrlRegex.findAll(text)) {
+                    val label = match.value.trimEnd('.', ',', ';', '!', '?')
+                    val safe = browserUrl(label) ?: continue
+                    append(text.substring(start, match.range.first))
+                    val linkStyle = TextLinkStyles(SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline))
+                    withLink(LinkAnnotation.Url(safe, linkStyle) { open(safe) }) { append(label) }
+                    start = match.range.first + label.length
+                }
+                append(text.substring(start))
             } else if (!style.code && url == null && ('$' in text || "\\(" in text)) {
                 val segments = splitInlineLatexSegments(text)
                 for (segment in segments) {

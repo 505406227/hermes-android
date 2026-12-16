@@ -11,6 +11,9 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        maven("https://maven.mozilla.org/maven2/") {
+            content { includeGroup("org.mozilla.geckoview") }
+        }
         google()
         mavenCentral()
         maven("https://maven.aliyun.com/repository/google")
@@ -19,4 +22,3 @@ dependencyResolutionManagement {
 }
 rootProject.name = "HermesAndroid"
 include(":app")
-if (providers.gradleProperty("gatewayRuntime").isPresent) include(":gateway")

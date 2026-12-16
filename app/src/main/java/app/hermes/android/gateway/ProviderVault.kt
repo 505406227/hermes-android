@@ -4,7 +4,6 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import app.hermes.device.PhoneProtocol
 import okhttp3.HttpUrl
 import org.json.JSONObject
 import java.security.KeyStore

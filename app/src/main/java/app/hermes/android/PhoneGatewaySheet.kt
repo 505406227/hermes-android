@@ -1,10 +1,9 @@
 package app.hermes.android
 
-import android.content.Intent
-import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -50,7 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
-import app.hermes.device.PhoneProtocol
+import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
@@ -96,32 +96,64 @@ internal fun PhoneServerRow(
 
 private fun phoneFailure(reason: String) =
     when (reason) {
-        "install" -> "先安装同一预发布版的本机网关，再回到这里。"
-        "system" -> "本机网关需要 Android 10 或更高版本。"
-        "signature", "protocol" -> "两个安装包不匹配，请从同一预发布版重新安装。"
+        "system" -> "在本机运行需要 Android 10 或更高版本。"
         "storage" -> "可用空间不足，请至少留出 500 MB。"
-        "archive" -> "运行文件准备失败，请检查空间或重新安装网关。"
+        "archive" -> "准备失败，请检查手机剩余空间后重试。"
         "config" -> "未能保存，请检查接口地址、模型名和密钥。"
         "changed" -> "本机运行环境已更换，请重新连接。"
         "directory" -> "本机已启动，暂时无法读取 Bot。"
-        "launch" -> "系统未能运行本机网关。"
+        "launch" -> "系统未能启动 Hermes。"
         "timeout" -> "启动时间过长，请重试。"
-        "startup", "exited" -> "网关启动中断，请重试。"
-        else -> "未能连接本机网关，请重新连接。"
+        "startup", "exited" -> "启动中断，请重试。"
+        else -> "本机服务暂时不可用，请重试。"
     }
 
-private const val GATEWAY_DOWNLOAD =
-    "https://github.com/505406227/hermes-android/releases/download/v1.0.4-33-local.1/Hermes-Gateway-1.0.4-33-arm64.apk"
+internal class PhoneEntryDraft {
+    var address: String? = null
+    var model: String? = null
+}
+
+@Composable
+internal fun ConnectionHeader(
+    local: Boolean,
+    enabled: Boolean,
+    switch: (() -> Unit)?,
+) {
+    val inset = (LocalConfiguration.current.screenHeightDp / 7 - 48).coerceIn(0, 88).dp
+    Column(
+        Modifier.fillMaxWidth().padding(top = inset),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            LauncherArtwork(52.dp)
+            Text("Hermes", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
+        }
+        if (switch != null) {
+            val index = if (local) 0 else 1
+            HermesSegmentedControl(
+                options = listOf("本机", "远端"),
+                selectedIndex = index,
+                onSelect = { if (it != index) switch() },
+                modifier = Modifier.fillMaxWidth().testTag("connection-mode"),
+                enabled = enabled,
+                large = true,
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
+internal fun PhoneGatewaySheet(
+    dashboard: DashboardSessions,
+    draft: PhoneEntryDraft? = null,
+) {
     val source = remember { dashboard.account }
     if (source?.api?.phone != null) {
         AlertDialog(
             onDismissRequest = dashboard::dismissPhone,
             title = { Text("本机") },
-            text = { Text("停止网关会中断运行中的任务，会话保留在手机上。") },
+            text = { Text("停止后，本机任务会中断，会话仍保留在手机上。") },
             confirmButton = {
                 TextButton(onClick = { dashboard.leavePhone(true) }, modifier = Modifier.testTag("local-edit")) {
                     Text("停止并修改模型")
@@ -129,7 +161,7 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
             },
             dismissButton = {
                 TextButton(onClick = { dashboard.leavePhone(false) }, modifier = Modifier.testTag("local-stop")) {
-                    Text("停止网关")
+                    Text("停止运行")
                 }
             },
         )
@@ -163,10 +195,10 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
         val window = (context as? android.app.Activity)?.window
         val flag = WindowManager.LayoutParams.FLAG_SECURE
         val protect = key.isNotEmpty() && window?.attributes?.flags?.and(flag) == 0
-        if (protect) window?.addFlags(flag)
-        onDispose { if (protect) window?.clearFlags(flag) }
+        if (protect) window.addFlags(flag)
+        onDispose { if (protect) window.clearFlags(flag) }
     }
-    var phase by remember(binding) { mutableStateOf("连接本机网关") }
+    var phase by remember(binding) { mutableStateOf("打开本机配置") }
     var problem by remember(binding) { mutableStateOf<String?>(null) }
     var confirmForget by remember { mutableStateOf(false) }
     val endpoint = PhoneProtocol.endpoint(base)
@@ -205,8 +237,8 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
         guarded {
             val saved = binding.bind()
             settings = saved
-            base = saved.address
-            model = saved.model
+            base = draft?.address ?: saved.address
+            model = draft?.model ?: saved.model
             if (attempt == 0 && saved.configured && saved.home == dashboard.resumeHome) open()
         }
     }
@@ -224,6 +256,8 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
                         guarded {
                             binding.forget()
                             settings = binding.settings()
+                            draft?.address = null
+                            draft?.model = null
                             base = PhoneProtocol.OLLAMA
                             model = PhoneProtocol.SUGGESTED_MODEL
                             eraseInput()
@@ -241,8 +275,14 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
             Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (standalone) LauncherArtwork(56.dp)
-            Text("在本机运行", style = MaterialTheme.typography.headlineSmall)
+            if (standalone) {
+                ConnectionHeader(true, phase.isEmpty()) {
+                    focus.clearFocus()
+                    dashboard.dismissPhone()
+                }
+            } else {
+                Text("在本机运行", style = MaterialTheme.typography.headlineSmall)
+            }
             if (phase.isNotEmpty()) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 68.dp).testTag("local-progress"),
@@ -257,21 +297,12 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
                     Text(phoneFailure(it), Modifier.testTag("local-error"), color = MaterialTheme.colorScheme.error)
                 }
                 if (settings == null || problem in listOf("closed", "changed", "directory")) {
-                    if (problem == "install") {
-                        Button(
-                            onClick = {
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GATEWAY_DOWNLOAD))) }
-                                    .onFailure { problem = "closed" }
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                        ) { Text("下载本机网关 · ARM64") }
-                    }
                     TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("重新连接")
                     }
                 } else {
                     Text(
-                        "会话保存在手机上，消息发给所选模型服务。",
+                        "会话保存在手机上，消息发给所选模型。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -281,6 +312,7 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
                         onValueChange = {
                             if (PhoneProtocol.endpoint(it) != endpoint) eraseInput()
                             base = it
+                            draft?.address = it
                             problem = null
                         },
                         label = { Text("OpenAI 兼容地址") },
@@ -294,6 +326,7 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
                         value = model,
                         onValueChange = {
                             model = it
+                            draft?.model = it
                             problem = null
                         },
                         label = { Text("模型名") },
@@ -337,7 +370,7 @@ internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
                                 PhoneProtocol.validKey(key) &&
                                 (endpoint.host != "ollama.com" || reuse || key.isNotEmpty()),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
-                    ) { Text("启动并进入") }
+                    ) { Text("启动 Hermes") }
                     if (settings?.configured == true) {
                         TextButton(onClick = { confirmForget = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text("清除模型配置")
@@ -357,6 +390,11 @@ private fun PhoneEntrySurface(
     content: @Composable () -> Unit,
 ) {
     if (standalone) {
+        var about by remember { mutableStateOf(false) }
+        if (about) {
+            Box(Modifier.fillMaxSize().systemBarsPadding()) { AboutHermes(onBack = { about = false }, signedIn = false) }
+            return
+        }
         BackHandler(onBack = leave)
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(
@@ -364,14 +402,14 @@ private fun PhoneEntrySurface(
                     .fillMaxSize()
                     .systemBarsPadding()
                     .imePadding()
-                    .padding(vertical = 14.dp),
+                    .padding(vertical = 20.dp),
             ) {
                 Column(
                     Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.Top,
                 ) { content() }
-                TextButton(onClick = leave, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text("连接已有服务器")
+                TextButton(onClick = { about = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("关于 Hermes")
                 }
             }
         }

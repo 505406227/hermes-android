@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -7,7 +9,64 @@ plugins {
 // ---------------------------------------------------------------------------
 // Release 密钥只从构建环境读取。Debug 与预览版无需发布密钥。
 // ---------------------------------------------------------------------------
-val localPreview = providers.gradleProperty("devicePreview").orNull == "true"
+val abi = providers.gradleProperty("gatewayAbi").orElse("arm64-v8a").get()
+require(abi == "arm64-v8a" || abi == "x86_64")
+val prepared = providers.gradleProperty("gatewayRuntime").orNull
+val payload = rootProject.file(prepared ?: "build/hermes-$abi")
+val archive = payload.resolve("runtime.tar.gz")
+val runtimeFiles = layout.buildDirectory.dir("embedded/$abi")
+
+// Development builds may reuse checked inputs. The installed app never needs a downloader.
+val provisionRuntime = tasks.register<Exec>("provisionRuntime") {
+    onlyIf { prepared == null }
+    inputs.files(rootProject.fileTree("gateway/runtime") { include("*.py", "sources.json") })
+    inputs.property("abi", abi)
+    if (prepared == null) {
+        outputs.file(archive)
+        outputs.dir(payload.resolve("lib"))
+    }
+    workingDir(rootProject.projectDir)
+    commandLine(
+        providers.gradleProperty("python").orElse("python").get(),
+        "-I", "-B", "gateway/runtime/prepare.py", "--managed",
+        "--cache", "build/hermes-cache", "--work", payload.path, "--abi", abi,
+    )
+    if (gradle.startParameter.isOffline) args("--offline")
+    providers.gradleProperty("hermesRepo").orNull?.let { args("--repo", it) }
+}
+val embedRuntime = tasks.register<Sync>("embedRuntime") {
+    dependsOn(provisionRuntime)
+    into(runtimeFiles)
+    from(archive) {
+        into("assets")
+        rename { "runtime.tgz" }
+    }
+    from(payload.resolve("lib")) {
+        include("libproot.so", "libloader.so", "libandroid-shmem.so", "libtalloc.so")
+        into("jni/$abi")
+    }
+    from(rootProject.file("gateway/notices")) { into("assets/notices") }
+    doFirst {
+        require(archive.isFile) { "Missing runtime.tar.gz for $abi" }
+        val elf = payload.resolve("lib/libproot.so").inputStream().use { it.readNBytes(20) }
+        require(elf.size == 20 && elf[18].toInt().and(255) == if (abi == "arm64-v8a") 183 else 62)
+    }
+    doLast {
+        val digest = MessageDigest.getInstance("SHA-256")
+        archive.inputStream().buffered().use { input ->
+            val buf = ByteArray(128 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val id = digest.digest().joinToString("") { "%02x".format(it) }
+        destinationDir.resolve("assets/runtime.sha256").writeText(id)
+    }
+}
+
+tasks.named("preBuild") { dependsOn(embedRuntime) }
 
 val releaseKeystoreFile: String? =
     providers
@@ -73,18 +132,23 @@ android {
         version = release(37) { minorApiLevel = 2 }
     }
     buildToolsVersion = "37.0.0"
-    sourceSets.getByName("main").kotlin.directories.add(rootProject.file("device/src/main/java").path)
+    sourceSets.getByName("main") {
+        assets.directories.add(runtimeFiles.get().dir("assets").asFile.path)
+        jniLibs.directories.add(runtimeFiles.get().dir("jni").asFile.path)
+    }
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += "**/*.so"
+    }
+    androidResources { noCompress += listOf("tgz", "ja") }
 
     defaultConfig {
-        applicationId = if (localPreview) "app.hermes.android.local" else "app.hermes.android"
+        applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = if (localPreview) 33 else 32
-        versionName = if (localPreview) "1.0.4-local.1" else "1.0.4"
-        buildConfigField("boolean", "DEVICE_PREVIEW", localPreview.toString())
-        manifestPlaceholders["clientLabel"] = if (localPreview) "Hermes 本机预览" else "@string/app_name"
-        manifestPlaceholders["networkPolicy"] = if (localPreview) "@xml/local_network" else "@xml/remote_network"
-        manifestPlaceholders["gatewayId"] = "app.hermes.android.gateway"
+        versionCode = 34
+        versionName = "1.0.4-preview.2"
+        ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -99,7 +163,6 @@ android {
 
     buildTypes {
         debug {
-            manifestPlaceholders["gatewayId"] = "app.hermes.android.gateway.debug"
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
@@ -155,6 +218,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.okhttp)
+    implementation("org.mozilla.geckoview:geckoview-$abi:162.0.20261214154921")
     implementation(libs.commonmark)
     implementation(libs.commonmark.tables)
     implementation(libs.commonmark.strikethrough)
