@@ -1,0 +1,267 @@
+{
+  "debian/bzip2_1.0.8-6.debian.tar.bz2": {
+    "length": 26991,
+    "sha256": "648ed0dac9a041ba6951e0cca521628aa39947cefee78139f7b934a5dc502095",
+    "url": "https://deb.debian.org/debian/pool/main/b/bzip2/bzip2_1.0.8-6.debian.tar.bz2"
+  },
+  "debian/bzip2_1.0.8-6.dsc": {
+    "length": 1604,
+    "sha256": "cd3bfd77254a6b5ef1be144bdc90a0dd374bc8206afd98ba4abf828741b79820",
+    "url": "https://deb.debian.org/debian/pool/main/b/bzip2/bzip2_1.0.8-6.dsc"
+  },
+  "debian/bzip2_1.0.8.orig.tar.gz": {
+    "length": 810029,
+    "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+    "url": "https://deb.debian.org/debian/pool/main/b/bzip2/bzip2_1.0.8.orig.tar.gz"
+  },
+  "debian/ca-certificates_20250419+deb13u1.dsc": {
+    "length": 1924,
+    "sha256": "347487e99c0b9f09150c8d78ad03e3552545c3904d5e0d7f731ef2ef79d484d4",
+    "url": "https://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1.dsc"
+  },
+  "debian/ca-certificates_20250419+deb13u1.tar.xz": {
+    "length": 277284,
+    "sha256": "1b2e3d0b90cfc62ac8033d64e18ea4649fbb2a01c937c9ac9d36e762da6b9446",
+    "url": "https://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1.tar.xz"
+  },
+  "debian/dash_0.5.12-12.debian.tar.xz": {
+    "length": 47300,
+    "sha256": "a278acb5d9a1f5d9a086d36a547287cbf3105b8f33c0e62d86d264decf5ba1ad",
+    "url": "https://deb.debian.org/debian/pool/main/d/dash/dash_0.5.12-12.debian.tar.xz"
+  },
+  "debian/dash_0.5.12-12.dsc": {
+    "length": 1460,
+    "sha256": "589efc4d87a4ae4745c273bdb33198d7c4f28a71736a8ece81d3677cf9c6e5ce",
+    "url": "https://deb.debian.org/debian/pool/main/d/dash/dash_0.5.12-12.dsc"
+  },
+  "debian/dash_0.5.12.orig.tar.gz": {
+    "length": 246054,
+    "sha256": "6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a",
+    "url": "https://deb.debian.org/debian/pool/main/d/dash/dash_0.5.12.orig.tar.gz"
+  },
+  "debian/gcc-14_14.2.0-19.debian.tar.xz": {
+    "length": 2577016,
+    "sha256": "31cbab4bafa48aa1c540497bd8098cbcf98e673778f927651ed944709f687781",
+    "url": "https://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0-19.debian.tar.xz"
+  },
+  "debian/gcc-14_14.2.0-19.dsc": {
+    "length": 47347,
+    "sha256": "7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847",
+    "url": "https://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0-19.dsc"
+  },
+  "debian/gcc-14_14.2.0.orig.tar.gz": {
+    "length": 94299633,
+    "sha256": "e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29",
+    "url": "https://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0.orig.tar.gz"
+  },
+  "debian/glibc_2.41-12+deb13u6.debian.tar.xz": {
+    "length": 538464,
+    "sha256": "04dbed3792de0b90cef921e4c52720f62b1706703943dc3883d8249ecc2bf1e0",
+    "url": "https://deb.debian.org/debian/pool/main/g/glibc/glibc_2.41-12+deb13u6.debian.tar.xz"
+  },
+  "debian/glibc_2.41-12+deb13u6.dsc": {
+    "length": 7576,
+    "sha256": "9d517f8d3de5e02723cae4a72cecb6716c12124650a1a5b64512cea6b5193bb3",
+    "url": "https://deb.debian.org/debian/pool/main/g/glibc/glibc_2.41-12+deb13u6.dsc"
+  },
+  "debian/glibc_2.41.orig.tar.xz": {
+    "length": 20323540,
+    "sha256": "f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998",
+    "url": "https://deb.debian.org/debian/pool/main/g/glibc/glibc_2.41.orig.tar.xz"
+  },
+  "debian/libffi_3.4.8-2.debian.tar.xz": {
+    "length": 11220,
+    "sha256": "f23ac79a19895ebb6bbb539263d0d945ebc2d3e91217a597f5819777f08b401c",
+    "url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi_3.4.8-2.debian.tar.xz"
+  },
+  "debian/libffi_3.4.8-2.dsc": {
+    "length": 1948,
+    "sha256": "4424defe3f37c0084f062e03330b2ba3d3f927367c33be455cfacf7f85a78161",
+    "url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi_3.4.8-2.dsc"
+  },
+  "debian/libffi_3.4.8.orig.tar.gz": {
+    "length": 595051,
+    "sha256": "cbb7f0b3b095dc506387ec1e35b891bfb4891d05b90a495bc69a10f2293f80ff",
+    "url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi_3.4.8.orig.tar.gz"
+  },
+  "debian/libzstd_1.5.7+dfsg-1+deb13u1.debian.tar.xz": {
+    "length": 24276,
+    "sha256": "adc44c628b74a7a4eff4fbed4681e8fdc8ffe8e4bc31aa9ea6a41a07a2281d23",
+    "url": "https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd_1.5.7+dfsg-1+deb13u1.debian.tar.xz"
+  },
+  "debian/libzstd_1.5.7+dfsg-1+deb13u1.dsc": {
+    "length": 2403,
+    "sha256": "32f2d49685864a4f03f639ac59cfd19674b650e1f2b007705b01342cb0fd5cc3",
+    "url": "https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd_1.5.7+dfsg-1+deb13u1.dsc"
+  },
+  "debian/libzstd_1.5.7+dfsg.orig.tar.xz": {
+    "length": 1834780,
+    "sha256": "0c092ef267edce57ba7f3f2645c861f72eaf5e76273c6c3632869423464b90a5",
+    "url": "https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd_1.5.7+dfsg.orig.tar.xz"
+  },
+  "debian/openssl_3.5.10-1~deb13u1.debian.tar.xz": {
+    "length": 55316,
+    "sha256": "f7070b93df6b523fedf2c54e1e4e9d7081e01d9bc1d34f8a305ba82390648d50",
+    "url": "https://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.10-1~deb13u1.debian.tar.xz"
+  },
+  "debian/openssl_3.5.10-1~deb13u1.dsc": {
+    "length": 2717,
+    "sha256": "6f27da43277909bd1552ee6b8e3b004d42d49f3482366fb5a87338f354771b8f",
+    "url": "https://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.10-1~deb13u1.dsc"
+  },
+  "debian/openssl_3.5.10.orig.tar.gz": {
+    "length": 53337293,
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "url": "https://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.10.orig.tar.gz"
+  },
+  "debian/openssl_3.5.10.orig.tar.gz.asc": {
+    "length": 931,
+    "sha256": "4e5d2a47208b18db1859b1c612bdb09b57a53c2941b643ace215081a0582798d",
+    "url": "https://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.10.orig.tar.gz.asc"
+  },
+  "debian/sqlite3_3.46.1-7+deb13u2.debian.tar.xz": {
+    "length": 37084,
+    "sha256": "59d33bc436258603702bb051d645743ab03612b82f79e7c7d638c65127c21261",
+    "url": "https://deb.debian.org/debian/pool/main/s/sqlite3/sqlite3_3.46.1-7+deb13u2.debian.tar.xz"
+  },
+  "debian/sqlite3_3.46.1-7+deb13u2.dsc": {
+    "length": 2673,
+    "sha256": "46e1eec171e11108fc436e45309b635b601029726b6ffd3bf435bb474e511638",
+    "url": "https://deb.debian.org/debian/pool/main/s/sqlite3/sqlite3_3.46.1-7+deb13u2.dsc"
+  },
+  "debian/sqlite3_3.46.1.orig-www.tar.xz": {
+    "length": 5861820,
+    "sha256": "648df41a8e532882b1905df45919aae4bafaf74c455f66bc86f1f52f45c8b8f0",
+    "url": "https://deb.debian.org/debian/pool/main/s/sqlite3/sqlite3_3.46.1.orig-www.tar.xz"
+  },
+  "debian/sqlite3_3.46.1.orig.tar.xz": {
+    "length": 8456776,
+    "sha256": "d0cdd2ece271b29e7ce18095745d892517ee26d0f270065b3a25c2e9eb11639c",
+    "url": "https://deb.debian.org/debian/pool/main/s/sqlite3/sqlite3_3.46.1.orig.tar.xz"
+  },
+  "debian/tzdata_2026f-0+deb13u1.debian.tar.xz": {
+    "length": 128876,
+    "sha256": "1e591c778ef71dc461cdc3d16841edb48872c536cd04a27bf2ad86187126388c",
+    "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026f-0+deb13u1.debian.tar.xz"
+  },
+  "debian/tzdata_2026f-0+deb13u1.dsc": {
+    "length": 2466,
+    "sha256": "5b054ca653d94f5c26e8485f002915cff2e542bd5be473b224708ae301c2f9df",
+    "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026f-0+deb13u1.dsc"
+  },
+  "debian/tzdata_2026f.orig.tar.gz": {
+    "length": 483310,
+    "sha256": "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d",
+    "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026f.orig.tar.gz"
+  },
+  "debian/tzdata_2026f.orig.tar.gz.asc": {
+    "length": 833,
+    "sha256": "21d673c017910cf47e392e2e8e23a855ed22456da16a9a26ae714bd1e723255d",
+    "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026f.orig.tar.gz.asc"
+  },
+  "debian/util-linux_2.41.5-0+deb13u1.debian.tar.xz": {
+    "length": 107604,
+    "sha256": "5b327ccd22f0f4ed28a389870aa51d04ecedb8693e52a1d122850f2b3188cbf6",
+    "url": "https://deb.debian.org/debian/pool/main/u/util-linux/util-linux_2.41.5-0+deb13u1.debian.tar.xz"
+  },
+  "debian/util-linux_2.41.5-0+deb13u1.dsc": {
+    "length": 4988,
+    "sha256": "43e9b2cbebd10fdc598c4ad10217c8202c28de53af6eafc892c8e9b5cbf3a3a5",
+    "url": "https://deb.debian.org/debian/pool/main/u/util-linux/util-linux_2.41.5-0+deb13u1.dsc"
+  },
+  "debian/util-linux_2.41.5.orig.tar.xz": {
+    "length": 9474992,
+    "sha256": "f586e35d320ff537aab3ffeca37e9ecd482ccbe013590db4429a414d8aa6a728",
+    "url": "https://deb.debian.org/debian/pool/main/u/util-linux/util-linux_2.41.5.orig.tar.xz"
+  },
+  "debian/xz-utils_5.8.1-1+deb13u2.debian.tar.xz": {
+    "length": 28044,
+    "sha256": "7dfcff43a8035561c4860a4893f7cf9de5e977e79a90aee4d101053e21912cb0",
+    "url": "https://deb.debian.org/debian/pool/main/x/xz-utils/xz-utils_5.8.1-1+deb13u2.debian.tar.xz"
+  },
+  "debian/xz-utils_5.8.1-1+deb13u2.dsc": {
+    "length": 2562,
+    "sha256": "f02574465dcb7da3d5b7bdfc20ea350248c3371b0df36bb005152af80d61cdfc",
+    "url": "https://deb.debian.org/debian/pool/main/x/xz-utils/xz-utils_5.8.1-1+deb13u2.dsc"
+  },
+  "debian/xz-utils_5.8.1.orig.tar.xz": {
+    "length": 1461872,
+    "sha256": "0b54f79df85912504de0b14aec7971e3f964491af1812d83447005807513cd9e",
+    "url": "https://deb.debian.org/debian/pool/main/x/xz-utils/xz-utils_5.8.1.orig.tar.xz"
+  },
+  "debian/xz-utils_5.8.1.orig.tar.xz.asc": {
+    "length": 833,
+    "sha256": "4138f4ceca1aa7fd2085fb15a23f6d495d27bca6d3c49c429a8520ea622c27ae",
+    "url": "https://deb.debian.org/debian/pool/main/x/xz-utils/xz-utils_5.8.1.orig.tar.xz.asc"
+  },
+  "debian/zlib_1.3.dfsg+really1.3.1-1+deb13u1.debian.tar.xz": {
+    "length": 17836,
+    "sha256": "4e99de80447700cf16ecf8ed3e77fabb39f085a5fffc66713466ccf07397cc04",
+    "url": "https://deb.debian.org/debian/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1+deb13u1.debian.tar.xz"
+  },
+  "debian/zlib_1.3.dfsg+really1.3.1-1+deb13u1.dsc": {
+    "length": 3271,
+    "sha256": "7954224611bd043d62c094abf81cefcf9d97276479fc495767fcbc92cc6552f2",
+    "url": "https://deb.debian.org/debian/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1+deb13u1.dsc"
+  },
+  "debian/zlib_1.3.dfsg+really1.3.1.orig.tar.gz": {
+    "length": 1325737,
+    "sha256": "60dd315c07f616887caa029408308a018ace66e3d142726a97db164b3b8f69fb",
+    "url": "https://deb.debian.org/debian/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1.orig.tar.gz"
+  },
+  "python/Python-3.14.11.tar.xz": {
+    "length": 24249692,
+    "sha256": "700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335",
+    "url": "https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz"
+  },
+  "python/certifi-2026.10.19.tar.gz": {
+    "length": 137598,
+    "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+    "url": "https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz"
+  },
+  "python/fetch_use-0.4.0.tar.gz": {
+    "length": 8974,
+    "sha256": "9511987d4907ec6dac501e21d66946d10098f66b5d21bc2aba4189cd81ba189a",
+    "url": "https://files.pythonhosted.org/packages/5d/2d/66784fa8b66a04f170ad8f6598688b30b3a194dad4185b36d53da4ae1505/fetch_use-0.4.0.tar.gz"
+  },
+  "python/firecrawl_anydoc-0.2.4.tar.gz": {
+    "length": 270706,
+    "sha256": "3e29460272fea81cde08fd5af11f6b0f1ff05919214ddc939867f72362c83032",
+    "url": "https://files.pythonhosted.org/packages/35/54/ee43b1661a954e53eaed85878a7ccc37ed73e02e6577bb26437ec5f9de94/firecrawl_anydoc-0.2.4.tar.gz"
+  },
+  "python/pathspec-1.1.1.tar.gz": {
+    "length": 135180,
+    "sha256": "17db5ecd524104a120e173814c90367a96a98d07c45b2e10c2f3919fff91bf5a",
+    "url": "https://files.pythonhosted.org/packages/5a/82/42f767fc1c1143d6fd36efb827202a2d997a375e160a71eb2888a925aac1/pathspec-1.1.1.tar.gz"
+  },
+  "python/pillow-13.0.0.tar.gz": {
+    "length": 47058631,
+    "sha256": "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510",
+    "url": "https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz"
+  },
+  "python/tqdm-4.70.1.tar.gz": {
+    "length": 171846,
+    "sha256": "cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4",
+    "url": "https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz"
+  },
+  "termux/libandroid-shmem-0.7.tar.gz": {
+    "length": 8891,
+    "sha256": "1e5ff8459bc0a8c229dd8a94b27d119987e09ef3414331c2b5ebfff20b98e867",
+    "url": "https://codeload.github.com/termux/libandroid-shmem/tar.gz/refs/tags/v0.7"
+  },
+  "termux/proot-5.1.107.105.zip": {
+    "length": 646222,
+    "sha256": "d41ccba799f2998b19f13b89cf1bcc756cdd1f264f8d74f41fbf6bcf77990971",
+    "url": "https://codeload.github.com/termux/proot/zip/refs/tags/v5.1.107.105"
+  },
+  "termux/talloc-2.5.0.tar.gz": {
+    "length": 690172,
+    "sha256": "912afa237510ae542a7733998eb18a12bcda35ab6729c8e2ddb43e8d0ebab007",
+    "url": "https://www.samba.org/ftp/talloc/talloc-2.5.0.tar.gz"
+  },
+  "termux/termux-packages.tar.gz": {
+    "length": 9741319,
+    "sha256": "1bc0431934667c1b830e7d0c2d7430fe164da450b5e6da15c90cfd6c0fbcae3a",
+    "url": "https://codeload.github.com/termux/termux-packages/tar.gz/00564e78050100a7d815e82cb7640270845831b1"
+  }
+}

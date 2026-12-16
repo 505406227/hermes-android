@@ -50,9 +50,13 @@ sealed interface SessionMessagesOutcome {
 class Api internal constructor(
     val origin: HttpUrl,
     transport: OkHttpClient,
-    private val auth: HermesNativeAuth,
+    private val auth: HermesNativeAuth?,
     private val photoContext: Context? = null,
+    internal val phone: PhoneAccess? = null,
 ) {
+    internal constructor(ctx: Context, bridge: PhoneAccess) :
+        this(phoneOrigin, bridge.client, null, ctx.applicationContext, bridge)
+
     constructor(ctx: Context, origin: HttpUrl) : this(ctx, origin, OkHttpClient())
 
     private constructor(ctx: Context, origin: HttpUrl, transport: OkHttpClient) :
@@ -62,7 +66,7 @@ class Api internal constructor(
         fun newIdempotencyKey(): String = UUID.randomUUID().toString().replace("-", "")
     }
 
-    internal val identity: NativeAccountIdentity? get() = auth.account
+    internal val identity: NativeAccountIdentity? get() = phone?.identity ?: auth?.account
     internal val photoAccount: String? get() = identity?.let { AccountStorageScope.forAccount(origin, it).identity }
 
     internal fun sentPhotos(): SentPhotoStore? {
@@ -70,17 +74,18 @@ class Api internal constructor(
         return photoAccount?.let { SentPhotoStore(context, it) }
     }
 
-    internal val upgradeOwner get() = auth.upgradeOwner
-    val userId: String? get() = auth.userId
-    val authProvider: String? get() = auth.provider
+    internal val upgradeOwner get() = auth?.upgradeOwner
+    val userId: String? get() = identity?.userId
+    val authProvider: String? get() = identity?.provider
 
     init {
+        require((phone == null) == (auth != null) && (phone != null) == (origin == phoneOrigin))
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
         require(origin.username.isEmpty() && origin.password.isEmpty())
     }
 
     private val client =
-        auth.authenticated(
+        phone?.client ?: requireNotNull(auth).authenticated(
             transport
                 .newBuilder()
                 .connectTimeout(20, TimeUnit.SECONDS)
@@ -90,9 +95,9 @@ class Api internal constructor(
         )
 
     internal val nativeGateway =
-        NativeGateway(origin, client, socketTransport = transport) {
-            auth.account?.let { AccountStorageScope.forAccount(origin, it).identity }
-        }.also(auth::register)
+        NativeGateway(origin, client, socketTransport = transport, phone = phone) {
+            identity?.let { AccountStorageScope.forAccount(origin, it).identity }
+        }.also { auth?.register(it) }
 
     internal fun scheduledTasks(
         profile: String,
@@ -143,7 +148,7 @@ class Api internal constructor(
 
     internal fun cloudDiscovery(): MultiServerAndCloudClient = MultiServerAndCloudClient(origin, client)
 
-    internal val capabilities = MobileCapabilitiesClient(origin, client) { auth.account }
+    internal val capabilities = MobileCapabilitiesClient(origin, client) { identity }
     internal val authenticatedHttpClient: OkHttpClient get() = client
     private val sessionsEndpoint = requireNotNull(origin.resolve("/api/sessions"))
     private val recentDirectory = RecentDirectoryClient(sessionsEndpoint, client) { nativeGateway.currentProfile }
@@ -173,17 +178,28 @@ class Api internal constructor(
             capabilityCache = capabilityCache,
         )
 
-    fun hasSession(): Boolean = auth.hasSession()
+    fun hasSession(): Boolean = identity != null
 
-    fun cancelLogin() = auth.cancelLogin()
+    fun cancelLogin() {
+        auth?.cancelLogin()
+    }
 
-    fun deactivate() = auth.deactivate()
+    fun deactivate() {
+        auth?.deactivate()
+        if (phone != null) {
+            nativeGateway.invalidateAuthentication()
+            phone.release()
+        }
+    }
 
-    fun clearSession() = auth.clear()
+    fun clearSession() {
+        auth?.clear()
+        if (phone != null) deactivate()
+    }
 
     suspend fun signInWithNous(openBrowser: (Uri) -> Unit): String? =
         try {
-            auth.signIn { openBrowser(Uri.parse(it.toString())) }
+            requireNotNull(auth).signIn { openBrowser(Uri.parse(it.toString())) }
             null
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -199,7 +215,7 @@ class Api internal constructor(
 
     internal suspend fun fetchAuthProviders(): List<DashboardAuthProviderOption> =
         try {
-            auth.fetchAuthProviders()
+            requireNotNull(auth).fetchAuthProviders()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -212,7 +228,7 @@ class Api internal constructor(
         password: CharArray,
     ): String? =
         try {
-            auth.signInWithPassword(provider, username, password)
+            requireNotNull(auth).signInWithPassword(provider, username, password)
             null
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -231,6 +247,8 @@ class Api internal constructor(
         includeExternal: Boolean,
         preview: (String, List<DirectorySession>) -> Unit,
     ): Map<String, DirectoryResponse>? {
+        // The desktop HTTP grant is scoped to one Bot. Returning null selects the per-Bot loader.
+        if (phone != null) return null
         val generation = nativeGateway.authenticationGeneration
         return recentDirectory.profileHistory(owners, includeExternal, preview) {
             if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")

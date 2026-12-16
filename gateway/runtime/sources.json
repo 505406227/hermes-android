@@ -1,0 +1,34 @@
+{
+  "x86_64": {
+    "cpTarget": "x86_64-manylinux_2_36",
+    "termuxPackagesSha256": "9c3c057b5f7ce613727745b9d1e2619bf20456746e86429c6189655e3dd93359",
+    "deb": {
+      "pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_x86_64.deb": "ffa9e4c87467b158b148d0ff92dda796aa038276c2075af3269cdcdb06f25797",
+      "pool/main/libt/libtalloc/libtalloc_2.5.0_x86_64.deb": "b8c6d95f20075dc1f9ec6573575b2444e8d526e48e0d8d6d5cf4e071e6e06530",
+      "pool/main/p/proot/proot_5.1.107.105_x86_64.deb": "34ffe5451db21351365202c4932b0713d668628c34aad4a04046fe2dacc9e388"
+    },
+    "ociManifest": "sha256:fdf871d39d588d384e803adde1436664fd3edef1edee65e75385d6336ab6f55b",
+    "ociLayers": [
+      "40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861",
+      "fbad06553ea45f4dfc271051c64bbb56649f6102dac28054135077f661ab1234",
+      "a5a6967a7392ae8d5500840a564c0e9d837dbb947b0ec6e5e3add1632168a609",
+      "7e02df976815715a223d4d96b514a84beebefa63dbc5a4c0aea364a85e0b8ed4"
+    ]
+  },
+  "arm64-v8a": {
+    "cpTarget": "aarch64-manylinux_2_36",
+    "termuxPackagesSha256": "678d215e9ddbaa06a1d3595925c83ebdb4e6745eb50832e4fbaa71963d548511",
+    "deb": {
+      "pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.deb": "0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6",
+      "pool/main/libt/libtalloc/libtalloc_2.5.0_aarch64.deb": "556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7",
+      "pool/main/p/proot/proot_5.1.107.105_aarch64.deb": "da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439"
+    },
+    "ociManifest": "sha256:43563e7576dd8e2cf3dc78d604c1cc09b0c3d7e1c0d344ec64ded97e8dd9a338",
+    "ociLayers": [
+      "48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6",
+      "3f2bf87385c0abdf2ee17d94d5f95a269aae0d0ae8f349a95321b1b99fbb1956",
+      "30956b39d068587215e43a90b92adb68cf04a49aaa0e9a62fa3a6a32402e9444",
+      "b6bc45017ce74ae74f2edb2d847d65af0181bb4258589874ca90c68168b36aa3"
+    ]
+  }
+}

@@ -1,0 +1,308 @@
+package app.hermes.android
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.IBinder
+import android.os.Parcel
+import android.os.Process
+import app.hermes.device.PhoneProtocol
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.Closeable
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+
+/** A stable storage/URL namespace. Never discovered, saved as a remote host or resolved by DNS. */
+internal val phoneOrigin = "https://on-device.hermes.invalid/".toHttpUrl()
+
+internal class GatewayIssue(
+    val reason: String,
+) : IOException(reason)
+
+internal class ProviderSummary(
+    val home: String,
+    val configured: Boolean,
+    val address: String,
+    val model: String,
+    val hasKey: Boolean,
+)
+
+/** One lease on the signed companion. A service restart creates a new lease, never a second submit. */
+internal class PhoneBinding(
+    context: Context,
+) : ServiceConnection,
+    Closeable {
+    private val app = context.applicationContext
+    private val serviceId = PhoneProtocol.ENGINE + if (BuildConfig.DEBUG) ".debug" else ""
+    private val component = ComponentName(serviceId, PhoneProtocol.SERVICE)
+    private val connected = CompletableDeferred<Unit>()
+    private var registered = false
+
+    @Volatile private var closed = false
+
+    @Volatile private var remote: IBinder? = null
+
+    @Volatile var onLost: (() -> Unit)? = null
+    private var home = ""
+
+    val alive: Boolean get() = remote?.isBinderAlive == true && !closed
+
+    private fun verify() {
+        if (!BuildConfig.DEVICE_PREVIEW || Build.VERSION.SDK_INT < 29) throw GatewayIssue("system")
+        val pm = app.packageManager
+        try {
+            val uid = pm.getPackageUid(serviceId, 0)
+            if (uid == Process.myUid() ||
+                pm.checkSignatures(serviceId, app.packageName) != PackageManager.SIGNATURE_MATCH ||
+                pm.getServiceInfo(component, 0).permission != "$serviceId.permission.CONNECT"
+            ) {
+                throw GatewayIssue("signature")
+            }
+        } catch (_: PackageManager.NameNotFoundException) {
+            throw GatewayIssue("install")
+        }
+    }
+
+    suspend fun bind(): ProviderSummary {
+        withContext(Dispatchers.IO) {
+            verify()
+            synchronized(this@PhoneBinding) {
+                if (registered || closed) throw GatewayIssue("closed")
+                registered = app.bindService(Intent().setComponent(component), this@PhoneBinding, Context.BIND_AUTO_CREATE)
+                if (!registered) throw GatewayIssue("install")
+            }
+        }
+        withTimeout(15_000) { connected.await() }
+        return settings()
+    }
+
+    suspend fun settings(): ProviderSummary =
+        withContext(Dispatchers.IO) {
+            val info = JSONObject(call(PhoneProtocol.SETTINGS))
+            val next = info.getString("instance")
+            if (!PhoneProtocol.instance.matches(next) || home.isNotEmpty() && home != next) throw GatewayIssue("changed")
+            home = next
+            ProviderSummary(home, info.getBoolean("configured"), info.getString("base"), info.getString("model"), info.getBoolean("hasKey"))
+        }
+
+    suspend fun configure(
+        base: String,
+        model: String,
+        token: String,
+        reuse: Boolean,
+    ) {
+        stop()
+        withContext(Dispatchers.IO) {
+            val data =
+                JSONObject()
+                    .put("base", base)
+                    .put("key", token)
+                    .put("model", model)
+                    .put("reuse", reuse)
+            call(PhoneProtocol.CONFIGURE, data.toString())
+        }
+    }
+
+    suspend fun forget() {
+        stop()
+        withContext(Dispatchers.IO) { call(PhoneProtocol.FORGET) }
+    }
+
+    private suspend fun stop() =
+        withContext(Dispatchers.IO) {
+            call(PhoneProtocol.STOP)
+            withTimeout(45_000) {
+                while (JSONObject(call(PhoneProtocol.STATE)).getString("state") == PhoneProtocol.STOPPING) delay(300)
+            }
+        }
+
+    suspend fun start(progress: (String) -> Unit): PhoneAccess {
+        withContext(Dispatchers.IO) { call(PhoneProtocol.START) }
+        val port =
+            withTimeout(320_000) {
+                var result = 0
+                while (result == 0) {
+                    val info = withContext(Dispatchers.IO) { JSONObject(call(PhoneProtocol.STATE)) }
+                    when (val state = info.getString("state")) {
+                        PhoneProtocol.UNPACKING, PhoneProtocol.STARTING -> progress(state)
+                        PhoneProtocol.RUNNING -> result = info.getInt("port")
+                        else -> throw GatewayIssue(state)
+                    }
+                    if (result == 0) delay(450)
+                }
+                result
+            }
+        return PhoneAccess(home, port, this)
+    }
+
+    override fun onServiceConnected(
+        name: ComponentName,
+        service: IBinder,
+    ) {
+        synchronized(this) {
+            if (name != component || closed || connected.isCompleted) return
+            remote = service
+            connected.complete(Unit)
+        }
+    }
+
+    private fun lost() {
+        remote = null
+        connected.completeExceptionally(GatewayIssue("closed"))
+        if (!closed) onLost?.invoke()
+    }
+
+    override fun onServiceDisconnected(name: ComponentName) = lost()
+
+    override fun onBindingDied(name: ComponentName) = lost()
+
+    override fun onNullBinding(name: ComponentName) = lost()
+
+    fun grant(socket: Boolean): String =
+        call(if (socket) PhoneProtocol.SOCKET else PhoneProtocol.HTTP).also {
+            if (!PhoneProtocol.ticket.matches(it)) throw IOException("invalid grant")
+        }
+
+    private fun call(
+        code: Int,
+        input: String? = null,
+    ): String {
+        val binder = remote ?: throw GatewayIssue("closed")
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(PhoneProtocol.DESCRIPTOR)
+            data.writeString(home)
+            if (input != null) data.writeString(input)
+            if (closed || !binder.transact(code, data, reply, 0)) throw GatewayIssue("closed")
+            reply.readException()
+            if (closed || binder !== remote) throw GatewayIssue("closed")
+            return reply.readString()?.takeIf { it.length <= 4096 } ?: throw GatewayIssue("protocol")
+        } catch (_: Exception) {
+            throw GatewayIssue(if (code == PhoneProtocol.CONFIGURE) "config" else "closed")
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    @Synchronized override fun close() {
+        if (closed) return
+        closed = true
+        onLost = null
+        remote = null
+        if (registered) app.unbindService(this)
+        registered = false
+    }
+}
+
+/** The virtual URL gives existing request builders a stable origin even when a port changes. */
+internal fun localTarget(
+    request: HttpUrl,
+    port: Int,
+): HttpUrl {
+    if (port !in 1..65535 ||
+        request.resolve("/") != phoneOrigin ||
+        request.fragment != null ||
+        !request.encodedPath.startsWith("/api/") ||
+        request.encodedPath.startsWith("/api/auth/")
+    ) {
+        throw IOException("invalid gateway route")
+    }
+    return request
+        .newBuilder()
+        .scheme("http")
+        .host("127.0.0.1")
+        .port(port)
+        .build()
+}
+
+internal class PhoneAccess(
+    home: String,
+    private val port: Int,
+    val binding: PhoneBinding,
+) {
+    private val owner = NativeAccountIdentity(home, "device")
+    private val transport =
+        OkHttpClient
+            .Builder()
+            .proxy(Proxy.NO_PROXY)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+
+    @Volatile private var active = true
+    val identity: NativeAccountIdentity? get() = owner.takeIf { active }
+    val client: OkHttpClient =
+        transport
+            .newBuilder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val url = localTarget(request.url, port)
+                if (!active ||
+                    request.header("Authorization") != null ||
+                    request.header("Cookie") != null ||
+                    request.header("Host") != null ||
+                    request.header("Upgrade") != null
+                ) {
+                    throw IOException("invalid local context")
+                }
+                val token = binding.grant(false)
+                val next =
+                    request
+                        .newBuilder()
+                        .url(url)
+                        .header("Connection", "close")
+                        .header("X-Hermes-Gateway-Ticket", token)
+                        .build()
+                if (!active) throw IOException("gateway closed")
+                val response = chain.proceed(next)
+                if (!active || response.code == 401) {
+                    response.close()
+                    throw IOException("gateway grant expired")
+                }
+                response.newBuilder().request(request).build()
+            }.addNetworkInterceptor { chain ->
+                if (!active) throw IOException("gateway closed")
+                verifyNativeWriteGuard(chain.request())
+                chain.proceed(chain.request())
+            }.build()
+
+    suspend fun socket(endpoint: HttpUrl): Request =
+        withContext(Dispatchers.IO) {
+            val url = localTarget(endpoint, port)
+            if (!active) throw nativeAuthenticationChanged()
+            val token = binding.grant(true)
+            if (!active) throw nativeAuthenticationChanged()
+            Request
+                .Builder()
+                .url(url)
+                .header(WS_PROTOCOL_HEADER, "$GATEWAY_PROTOCOL, hermes-gateway-ticket.$token")
+                .build()
+        }
+
+    fun release() {
+        active = false
+        transport.dispatcher.cancelAll()
+        transport.connectionPool.evictAll()
+        binding.close()
+    }
+}

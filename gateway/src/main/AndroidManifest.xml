@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <permission android:name="${applicationId}.permission.CONNECT" android:protectionLevel="signature" />
+    <queries>
+        <package android:name="${clientId}" />
+    </queries>
+    <application
+        android:label="Hermes 本机网关"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false">
+        <service
+            android:name=".GatewayService"
+            android:exported="true"
+            android:permission="${applicationId}.permission.CONNECT" />
+    </application>
+</manifest>

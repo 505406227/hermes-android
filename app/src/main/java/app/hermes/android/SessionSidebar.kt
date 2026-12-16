@@ -1707,7 +1707,7 @@ internal fun SidebarServerQuickSwitcherPanel(
                         .clip(rowShape)
                         .background(if (server.isCurrent) scheme.primaryContainer else Color.Transparent, rowShape)
                         .clickable(role = Role.Button) {
-                            if (!server.isCurrent) {
+                            if (!server.isCurrent || server.originKey == phoneOrigin.toString()) {
                                 onSelectServer(server.originKey)
                             }
                         }.padding(horizontal = 12.dp, vertical = 6.dp),

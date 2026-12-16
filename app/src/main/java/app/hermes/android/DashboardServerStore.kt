@@ -64,6 +64,7 @@ internal fun parseDashboardServer(input: String): DashboardServerInput {
     val invalidHost = DashboardServerInput.Invalid("请输入有效的主机名或 IP 地址，端口须在 1 到 65535 之间。")
     if (!serverAuthority.matches(authority)) return invalidHost
     val root = "https://$authority/".toHttpUrlOrNull() ?: return invalidHost
+    if (root == phoneOrigin) return invalidHost
     if (':' !in root.host) {
         val host = root.host.removeSuffix(".")
         val labels = host.split('.')

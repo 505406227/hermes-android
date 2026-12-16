@@ -463,33 +463,35 @@ internal fun ProfileSettingsScreen(
                     val addRowIndex = serverEntries.size
                     serverEntries.forEachIndexed { idx, entry ->
                         key(entry.originKey) {
-                            val expanded = expandedServerKey == entry.originKey
-                            SettingsServerExpandableCard(
-                                entry = entry,
-
-                                expanded = expanded,
-                                index = idx,
-                                totalCount = totalServerCards,
-                                canRemove = onRemoveServer != null,
-                                onToggleExpand = {
-                                    expandedServerKey = if (expanded) null else entry.originKey
-                                    useServer = expandedServerKey?.takeUnless { entry.signedIn }
-                                },
-                                onSwitchToServer = { onSelectSavedServer?.invoke(entry.originKey) },
-                                onStartNousLogin = onStartNousLogin?.takeIf { entry.authProviders.any { it.name == "nous" } },
-                                onRetryDiscovery = onRetryDiscovery?.let { retry -> { retry(entry.originKey) } },
-                                onPasswordLogin = onPasswordLogin,
-                                onRename =
-                                    if (onRenameServer == null) {
-                                        null
-                                    } else {
-                                        { editingServer = entry }
+                            if (entry.originKey == phoneOrigin.toString()) {
+                                PhoneServerRow(entry, idx, totalServerCards) { onSelectSavedServer?.invoke(entry.originKey) }
+                            } else {
+                                val expanded = expandedServerKey == entry.originKey
+                                SettingsServerExpandableCard(
+                                    entry = entry,
+                                    expanded = expanded,
+                                    index = idx,
+                                    totalCount = totalServerCards,
+                                    canRemove = onRemoveServer != null,
+                                    onToggleExpand = {
+                                        expandedServerKey = if (expanded) null else entry.originKey
+                                        useServer = expandedServerKey?.takeUnless { entry.signedIn }
                                     },
-
-                                onSignOutCurrent = { signingOut = entry },
-                                useAfterLogin = useServer == entry.originKey,
-                                onRequestRemove = { pendingRemoveServer = entry },
-                            )
+                                    onSwitchToServer = { onSelectSavedServer?.invoke(entry.originKey) },
+                                    onStartNousLogin = onStartNousLogin?.takeIf { entry.authProviders.any { it.name == "nous" } },
+                                    onRetryDiscovery = onRetryDiscovery?.let { retry -> { retry(entry.originKey) } },
+                                    onPasswordLogin = onPasswordLogin,
+                                    onRename =
+                                        if (onRenameServer == null) {
+                                            null
+                                        } else {
+                                            { editingServer = entry }
+                                        },
+                                    onSignOutCurrent = { signingOut = entry },
+                                    useAfterLogin = useServer == entry.originKey,
+                                    onRequestRemove = { pendingRemoveServer = entry },
+                                )
+                            }
                         }
                     }
                     Column(

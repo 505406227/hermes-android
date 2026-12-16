@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -45,6 +46,12 @@ internal class DashboardSessions(
     private val createApi: (Context, HttpUrl) -> Api = ::Api,
 ) {
     private val store = DashboardServerStore(context)
+    private val phonePrefs = context.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+    internal val canUsePhone get() = BuildConfig.DEVICE_PREVIEW && android.os.Build.VERSION.SDK_INT >= 29
+    internal var phoneSheet by mutableStateOf(false)
+        private set
+    internal var resumeHome: String? = null
+        private set
     val migration = LocalDataMigration(context)
     var servers by mutableStateOf(store.servers)
         private set
@@ -66,7 +73,64 @@ internal class DashboardSessions(
 
     init {
         selected?.let(::select)
+        if (selected == null && canUsePhone) {
+            resumeHome = phonePrefs.getString("active", null)
+            phoneSheet = resumeHome != null || servers.isEmpty()
+        }
         if (account == null) ResultReminders.schedule(context, null)
+    }
+
+    fun showPhone() {
+        if (!canUsePhone || switching != null) return
+        resumeHome = null
+        phoneSheet = true
+    }
+
+    fun dismissPhone() {
+        if (account?.api?.phone == null) phonePrefs.edit { remove("active") }
+        resumeHome = null
+        phoneSheet = false
+    }
+
+    fun leavePhone(edit: Boolean) {
+        if (account?.api?.phone == null) return
+        chooseAnother()
+        resumeHome = null
+        phoneSheet = edit
+    }
+
+    /** Keep the previous account intact until a signed service and its actual Bot directory answer. */
+    suspend fun enterPhone(
+        access: PhoneAccess,
+        source: DashboardAccount?,
+    ) {
+        check(canUsePhone && phoneSheet && source === account && switching == null)
+        val target = Api(context, access)
+        try {
+            val identity = checkNotNull(target.identity)
+            val directory = target.nativeGateway.profileDirectory()
+            if (directory.defaultProfile !in directory.profiles) throw GatewayIssue("directory")
+            val storage = AccountStorageScope.forAccount(phoneOrigin, identity)
+            currentCoroutineContext().ensureActive()
+            if (!phoneSheet || source !== account || switching != null || !access.binding.alive) throw GatewayIssue("changed")
+            release()
+            store.deselect()
+            selected = null
+            api = target
+            enter(DashboardAccount(target, storage, identity.userId))
+            phonePrefs.edit { putString("active", identity.userId) }
+            access.binding.onLost = {
+                if (api === target) {
+                    chooseAnother()
+                    resumeHome = identity.userId
+                    phoneSheet = true
+                }
+            }
+            phoneSheet = false
+            resumeHome = null
+        } finally {
+            if (api !== target) target.deactivate()
+        }
     }
 
     private fun connect(server: DashboardServer): Api? {
@@ -341,7 +405,10 @@ internal class DashboardSessions(
         legacyOffer = null
         error = null
         account = next
-        next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
+        if (next.api.phone == null) {
+            phonePrefs.edit { remove("active") }
+            next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
+        }
         ResultInboxStore.get(context, next.storage.key).activate(next.reminderOwner)
     }
 
@@ -462,6 +529,7 @@ internal class DashboardSessions(
     }
 
     private fun suspendAccount() {
+        if (account?.api?.phone != null) phonePrefs.edit { remove("active") }
         switchSequence++
         switching = null
         val retired = secondary.values.toList()

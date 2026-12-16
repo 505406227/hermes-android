@@ -1,0 +1,25 @@
+Android gateway components
+
+Kotlin and Kotlin annotations, JetBrains and contributors
+https://github.com/JetBrains/kotlin
+
+OkHttp and Okio, Square and contributors
+https://github.com/square/okhttp
+https://github.com/square/okio
+
+These components are distributed under the Apache License 2.0 in apache-2.0.txt.
+The Public Suffix List used by OkHttp is distributed under the Mozilla Public
+License 2.0. See public-suffix-list-mpl-2.0.txt and https://publicsuffix.org/list/.
+
+Hermes Agent is provided by Nous Research and its contributors under the MIT
+license in Hermes.txt. This is an independent project without endorsement.
+
+The runtime uses PRoot as a separate executable from the Termux project.
+PRoot, talloc and libandroid-shmem carry their respective notices in this
+directory. Debian copyright files and common licenses are in the runtime
+archive under usr/share/doc and usr/share/common-licenses. Python package
+notices are under deps/*.dist-info in the same archive.
+
+Source code, corresponding third-party source archives and build instructions
+https://github.com/505406227/hermes-android/releases/tag/v1.0.4-33-local.1
+https://github.com/505406227/hermes-android/blob/v1.0.4-33-local.1/docs/local-gateway.md

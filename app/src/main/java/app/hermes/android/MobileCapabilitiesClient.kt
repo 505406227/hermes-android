@@ -50,6 +50,9 @@ internal class MobileCapabilitiesClient(
 
     suspend fun accountInfo(): AuthAccountInfo? {
         val owner = identity() ?: throw ApiException("请重新登录", 401)
+        if (base == phoneOrigin && owner.provider == "device") {
+            return AuthAccountInfo(true, "本机", null, owner.userId, "本机")
+        }
         return try {
             getJson("/api/auth/me") { value ->
                 val json = value as? JSONObject ?: throw invalidCapabilityData()

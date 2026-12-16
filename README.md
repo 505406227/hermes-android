@@ -6,9 +6,11 @@
 > 本项目与 [Nous Research](https://nousresearch.com/) 及 Hermes Agent 团队无隶属关系，未获官方背书。
 > 应用图标取自 [Hermes 桌面版](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/desktop/assets/icon.icon/Assets/art-light.png)。其他素材见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-**[下载最新版 APK](https://github.com/505406227/hermes-android/releases/latest)** · Android 8.0 及以上
+**[下载正式版](https://github.com/505406227/hermes-android/releases/latest)** · Android 8.0 及以上
 
-## 首次连接
+没有自己的 Hermes 服务器？试用[本机网关预览版](https://github.com/505406227/hermes-android/releases/tag/v1.0.4-33-local.1)。在 ARM64 手机上运行 Hermes，填入自己的模型服务密钥即可聊天。[安装与限制](docs/local-gateway.md)
+
+## 正式版首次连接
 
 1. 安装 APK。
 2. 输入你的 Hermes Webapp 的 HTTPS 地址。

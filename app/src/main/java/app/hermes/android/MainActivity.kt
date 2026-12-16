@@ -1738,11 +1738,12 @@ class MainActivity : ComponentActivity() {
                 val dark = LocalHermesAppearance.current.resolveDarkTheme(isSystemInDarkTheme())
                 val windowAppearance = remember(scheme, dark) { resolveWindowAppearance(scheme, dark) }
                 SideEffect { applyWindowAppearance(windowAppearance) }
-                if (current == null) {
+                if (current == null && !dashboard.phoneSheet) {
                     Login()
-                } else {
+                } else if (current != null) {
                     key(current) { AccountContent(current) }
                 }
+                if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard)
             }
         }
     }
@@ -1758,6 +1759,7 @@ class MainActivity : ComponentActivity() {
             sharedCount = unassigned.unassignedCount,
             initialError = dashboard.error,
             activeServer = dashboard.selected,
+            onDevice = if (dashboard.canUsePhone) dashboard::showPhone else null,
             servers = dashboard.servers,
             onSelectServer = dashboard::select,
             onRemoveServer = dashboard::remove,
@@ -2447,6 +2449,10 @@ internal fun Root(
     }
 
     fun selectSavedServer(key: String) {
+        if (key == phoneOrigin.toString() && activity.dashboard.canUsePhone) {
+            activity.dashboard.showPhone()
+            return
+        }
         val target = activity.dashboard.servers.firstOrNull { it.originKey == key }
         if (target != null && target.origin != api.origin) switchDashboard(target)
     }
@@ -6317,15 +6323,16 @@ internal fun Root(
                 )
             val currentServerOriginKey = api.origin.toString()
             val savedSidebarServers =
-                activity.dashboard.servers.map { srv ->
-                    SidebarServerQuickOption(
-                        originKey = srv.originKey,
-                        name = activity.dashboard.label(srv) ?: srv.display.removePrefix("https://"),
-                        address = srv.display,
-                        health = wave2.serverHealthByOrigin[srv.originKey],
-                        isCurrent = srv.originKey == currentServerOriginKey,
-                    )
-                }
+                activity.dashboard.phoneQuickEntry() +
+                    activity.dashboard.servers.map { srv ->
+                        SidebarServerQuickOption(
+                            originKey = srv.originKey,
+                            name = activity.dashboard.label(srv) ?: srv.display.removePrefix("https://"),
+                            address = srv.display,
+                            health = wave2.serverHealthByOrigin[srv.originKey],
+                            isCurrent = srv.originKey == currentServerOriginKey,
+                        )
+                    }
             val switcher =
                 ServerSwitcher(
                     savedSidebarServers,
@@ -8629,22 +8636,23 @@ internal fun Root(
                             }
                         }
                         val settingsServerEntries =
-                            activity.dashboard.servers.map { srv ->
-                                val isCurrent = srv.originKey == activeOriginKey
-                                val savedUid = activity.dashboard.savedServerCredentialUserId(srv)
-                                SettingsServerEntry(
-                                    originKey = srv.originKey,
-                                    name = activity.dashboard.label(srv) ?: srv.display.removePrefix("https://"),
-                                    address = srv.display,
-                                    health = wave2.serverHealthByOrigin[srv.originKey],
-                                    isCurrent = isCurrent,
-                                    signedIn = isCurrent || savedUid != null,
-                                    authProviders = wave2.authProvidersByOrigin[srv.originKey].orEmpty(),
-                                    discoveryPending = srv.originKey !in wave2.authProvidersByOrigin,
-                                    discoveryError = wave2.authDiscoveryErrors[srv.originKey],
-                                    lastProvider = activity.dashboard.lastProvider(srv),
-                                )
-                            }
+                            activity.dashboard.phoneSettingsEntry() +
+                                activity.dashboard.servers.map { srv ->
+                                    val isCurrent = srv.originKey == activeOriginKey
+                                    val savedUid = activity.dashboard.savedServerCredentialUserId(srv)
+                                    SettingsServerEntry(
+                                        originKey = srv.originKey,
+                                        name = activity.dashboard.label(srv) ?: srv.display.removePrefix("https://"),
+                                        address = srv.display,
+                                        health = wave2.serverHealthByOrigin[srv.originKey],
+                                        isCurrent = isCurrent,
+                                        signedIn = isCurrent || savedUid != null,
+                                        authProviders = wave2.authProvidersByOrigin[srv.originKey].orEmpty(),
+                                        discoveryPending = srv.originKey !in wave2.authProvidersByOrigin,
+                                        discoveryError = wave2.authDiscoveryErrors[srv.originKey],
+                                        lastProvider = activity.dashboard.lastProvider(srv),
+                                    )
+                                }
                         ProfileSettingsScreen(
                             store = profiles,
                             botCreator = botCreator,
@@ -8679,7 +8687,7 @@ internal fun Root(
                                     }
                                 },
                             onSignOut = { endSession(pageAuth, null) },
-                            serverAddress = api.origin.toString().removeSuffix("/"),
+                            serverAddress = if (api.phone != null) "本机" else api.origin.toString().removeSuffix("/"),
                             connectionStatus = connectionStatus,
                             onSwitchServer = { leaveWorkspace(onSwitchServer) },
                             onClaimLegacy = onClaimLegacy?.let { claim -> { leaveWorkspace(claim) } },

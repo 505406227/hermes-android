@@ -45,6 +45,7 @@ private val ticketFormat = Regex("[a-zA-Z0-9_-]+")
 private class GatewayFamily(
     transport: OkHttpClient,
     val accountIdentity: () -> String?,
+    val phone: PhoneAccess?,
 ) {
     // Preserve the host's TLS/DNS configuration, without inheriting HTTP credentials or header loggers.
     val upgradeClient =
@@ -85,8 +86,9 @@ internal class NativeGateway private constructor(
         openTimeoutMillis: Long = 15_000L,
         rpcTimeoutMillis: Long = 45_000L,
         socketTransport: OkHttpClient = client,
+        phone: PhoneAccess? = null,
         accountIdentity: () -> String?,
-    ) : this(base, client, openTimeoutMillis, rpcTimeoutMillis, GatewayFamily(socketTransport, accountIdentity), null)
+    ) : this(base, client, openTimeoutMillis, rpcTimeoutMillis, GatewayFamily(socketTransport, accountIdentity, phone), null)
 
     init {
         require(base.isHttps && base.encodedPath == "/" && base.query == null && base.fragment == null)
@@ -508,6 +510,7 @@ internal class NativeGateway private constructor(
     }
 
     private suspend fun ticketedRequest(endpoint: HttpUrl): Request {
+        family.phone?.let { return it.socket(endpoint) }
         val mint =
             Request
                 .Builder()

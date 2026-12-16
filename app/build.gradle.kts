@@ -7,6 +7,8 @@ plugins {
 // ---------------------------------------------------------------------------
 // Release 密钥只从构建环境读取。Debug 与预览版无需发布密钥。
 // ---------------------------------------------------------------------------
+val localPreview = providers.gradleProperty("devicePreview").orNull == "true"
+
 val releaseKeystoreFile: String? =
     providers
         .environmentVariable("KEYSTORE_FILE")
@@ -71,13 +73,18 @@ android {
         version = release(37) { minorApiLevel = 2 }
     }
     buildToolsVersion = "37.0.0"
+    sourceSets.getByName("main").kotlin.directories.add(rootProject.file("device/src/main/java").path)
 
     defaultConfig {
-        applicationId = "app.hermes.android"
+        applicationId = if (localPreview) "app.hermes.android.local" else "app.hermes.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 32
-        versionName = "1.0.4"
+        versionCode = if (localPreview) 33 else 32
+        versionName = if (localPreview) "1.0.4-local.1" else "1.0.4"
+        buildConfigField("boolean", "DEVICE_PREVIEW", localPreview.toString())
+        manifestPlaceholders["clientLabel"] = if (localPreview) "Hermes 本机预览" else "@string/app_name"
+        manifestPlaceholders["networkPolicy"] = if (localPreview) "@xml/local_network" else "@xml/remote_network"
+        manifestPlaceholders["gatewayId"] = "app.hermes.android.gateway"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -92,6 +99,7 @@ android {
 
     buildTypes {
         debug {
+            manifestPlaceholders["gatewayId"] = "app.hermes.android.gateway.debug"
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
@@ -115,6 +123,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 

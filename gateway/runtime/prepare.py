@@ -1,0 +1,235 @@
+"""Build the optional phone gateway from pinned public inputs. Python 3.14, git and uv."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+REV = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
+SOURCE_DIRS = """acp_adapter agent approval bots browser cron gateway hermes_agent hermes_cli hermes_platform
+locales persistence plugin-catalog plugins pm providers session_rules speech terminal_backends tools tui_gateway utils""".split()
+INDEX = "https://registry-1.docker.io/v2/library/python/"
+DIRS = {
+    "libandroid-shmem.so": "libandroid-shmem.so",
+    "libtalloc.so.2.5.0": "libtalloc.so",
+    "proot": "libproot.so",
+    "loader": "libloader.so",
+}
+
+
+def get(url, headers=None, limit=90_000_000):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=90) as resp:
+        if not resp.url.startswith("https://"):
+            raise ValueError("HTTPS required")
+        data = resp.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("oversized artifact")
+        return data
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_or_fetch(file, expected, fetch):
+    data = file.read_bytes() if file.is_file() else fetch()
+    if digest(data) != expected:
+        raise ValueError(f"digest mismatch for {file.name}")
+    if not file.exists():
+        file.write_bytes(data)
+    return data
+
+
+def deb_files(work, cache, sources):
+    lib = work / "lib"
+    lib.mkdir()
+    for filename, expected in sources["deb"].items():
+        raw = read_or_fetch(
+            cache / Path(filename).name,
+            expected,
+            lambda: get("https://packages.termux.dev/apt/termux-main/" + filename, limit=350000),
+        )
+        if raw[:8] != b"!<arch>\n":
+            raise ValueError("invalid Debian archive")
+        offset = 8
+        while offset < len(raw):
+            header = raw[offset : offset + 60]
+            n = int(header[48:58].strip())
+            if header.startswith(b"data.tar"):
+                with tarfile.open(fileobj=io.BytesIO(raw[offset + 60 : offset + 60 + n])) as tf:
+                    for item in tf:
+                        name = DIRS.get(Path(item.name).name)
+                        if name and item.isfile():
+                            (lib / name).write_bytes(tf.extractfile(item).read())
+            offset += 60 + n + n % 2
+    if {p.name for p in lib.iterdir()} != set(DIRS.values()):
+        raise ValueError("incomplete native runtime")
+
+
+def python_layers(cache, sources):
+    token = None
+    for sha in sources["ociLayers"]:
+        dest = cache / (sha + ".tar.gz")
+        if not dest.exists() and not token:
+            token = json.loads(
+                get(
+                    "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull"
+                )
+            )["token"]
+            m = sources["ociManifest"]
+            raw = get(
+                INDEX + "manifests/" + m,
+                {
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json",
+                },
+            )
+            if (
+                "sha256:" + digest(raw) != m
+                or [x["digest"][7:] for x in json.loads(raw)["layers"]] != sources["ociLayers"]
+            ):
+                raise ValueError("image changed")
+        read_or_fetch(
+            dest, sha, lambda: get(INDEX + "blobs/sha256:" + sha, {"Authorization": "Bearer " + token})
+        )
+
+
+def export_hermes(repo, work):
+    git = ["git", "-C", str(repo)]
+    names = subprocess.check_output([*git, "ls-tree", "--name-only", REV], text=True).splitlines()
+    wanted = (
+        SOURCE_DIRS
+        + [p for p in names if p.endswith(".py")]
+        + ["pyproject.toml", "uv.lock", "README.md", "LICENSE"]
+    )
+    # These are the selected runtime paths from the immutable commit, never files in a local checkout.
+    blob = work / "hermes.zip"
+    subprocess.run([*git, "archive", "--format=zip", "--output", str(blob), REV, "--", *wanted], check=True)
+    with zipfile.ZipFile(blob) as z:
+        for f in z.infolist():
+            if f.is_dir():
+                continue
+            p = Path(f.filename)
+            if p.is_absolute() or p.drive or ".." in p.parts or p.name == ".env":
+                raise ValueError("unexpected source path")
+            loc = work / "source" / p
+            loc.parent.mkdir(parents=True, exist_ok=True)
+            loc.write_bytes(z.read(f))
+    if not (work / "source/hermes_cli/main.py").is_file():
+        raise ValueError("no CLI")
+    # Packaged builds have no .git. Use the upstream install-stamp schema so
+    # Hermes can identify this exact release and leave updates to Android.
+    timestamp = int(subprocess.check_output([*git, "show", "-s", "--format=%ct", REV]))
+    stamp = {
+        "schemaVersion": 2,
+        "commit": REV,
+        "commitDate": timestamp,
+        "source": "local",
+        "dirty": False,
+        "updateMechanism": "external",
+        "baseVersion": "1.0.4",
+        "displayVersion": "1.0.4",
+        "distance": 0,
+        "payload": "bootstrap",
+        "tag": None,
+    }
+    (work / "source/install-stamp.json").write_bytes(json.dumps(stamp, indent=2).encode() + b"\n")
+
+
+def export_wheels(work, sources, cache, offline):
+    env = dict(os.environ)
+    env.update(
+        UV_CACHE_DIR=str(cache),
+        UV_NO_CONFIG="1",
+        UV_PYTHON_DOWNLOADS="never",
+        UV_LINK_MODE="copy",
+        UV_SYSTEM_CERTS="1",
+    )
+
+    def run(*args):
+        subprocess.run(["uv", *args], env=env, check=True, stdout=subprocess.DEVNULL)
+
+    dest = work / "requirements.txt"
+    run(
+        "export",
+        "--directory",
+        str(work / "source"),
+        "--frozen",
+        "--no-default-groups",
+        "--no-emit-project",
+        "--no-header",
+        "--no-annotate",
+        "--extra",
+        "mcp",
+        "--offline",
+        "--no-config",
+        "-o",
+        str(dest),
+    )
+    run(
+        "pip",
+        "install",
+        "--python",
+        sys.executable,
+        "--no-config",
+        "--default-index",
+        "https://pypi.org/simple",
+        "--require-hashes",
+        "--only-binary",
+        ":all:",
+        "--no-deps",
+        "--python-platform",
+        sources["cpTarget"],
+        "--python-version",
+        "3.14",
+        "--target",
+        str(work / "wheels"),
+        "-r",
+        str(dest),
+        *(["--offline"] if offline else []),
+    )
+    if len(list((work / "wheels").glob("*.dist-info"))) != 86:
+        raise ValueError("unexpected Python dependency count")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--uv-cache", type=Path)
+    parser.add_argument("--abi", choices=("x86_64", "arm64-v8a"), required=True)
+    parser.add_argument("--offline", action="store_true")
+    a = parser.parse_args()
+    if sys.version_info[:2] != (3, 14) or not __debug__:
+        raise SystemExit("Run CPython 3.14 without -O")
+    work = a.work.resolve()
+    if work.exists() and any(work.iterdir()):
+        raise SystemExit("Choose an empty output directory outside the source tree")
+    work.mkdir(parents=True, exist_ok=True)
+    cache = a.cache.resolve()
+    cache.mkdir(exist_ok=True, parents=True)
+    sources = json.loads((ROOT / "sources.json").read_text())[a.abi]
+    if a.offline:
+        files = [Path(k).name for k in sources["deb"]] + [k + ".tar.gz" for k in sources["ociLayers"]]
+        if any(not (cache / k).is_file() for k in files):
+            raise SystemExit("Cache missing pinned inputs")
+    deb_files(work, cache, sources)
+    python_layers(cache, sources)
+    export_hermes(a.repo.resolve(), work)
+    export_wheels(work, sources, (a.uv_cache or cache / "uv-cache").resolve(), a.offline)
+    subprocess.run(
+        [sys.executable, "-I", "-B", str(ROOT / "rootfs.py"), str(work), str(cache), a.abi], check=True
+    )
+
+
+if __name__ == "__main__":
+    main()

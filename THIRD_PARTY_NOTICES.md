@@ -4,7 +4,15 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 ## 上游
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。本项目通过用户选择的网关 Webapp 接入，未打包 Hermes Agent 服务器、上游桌面应用或登录凭据。接口对照参见 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 和[该版本的许可与凭据说明](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/LICENSE)。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。正式版连接用户指定的 Webapp。预览版还可连接独立安装的本机网关。网关采用 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 的运行代码，按 [MIT 许可和凭据说明](gateway/notices/Hermes.txt) 分发。用户自行配置模型服务，本项目不提供上游的登录凭据。
+
+## 本机网关预览版
+
+网关单独安装，使用 [Termux](https://github.com/termux/termux-packages/tree/00564e78050100a7d815e82cb7640270845831b1) 提供的 [PRoot](gateway/notices/PRoot.txt)、[talloc](gateway/notices/talloc.txt) 和 [libandroid-shmem](gateway/notices/libandroid-shmem.txt)。PRoot 以独立进程启动。网关还包含 [CPython](gateway/notices/CPython.txt)、Debian 运行文件和上游锁定的 Python 依赖。
+
+网关 APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
+
+[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-33-local.1/Hermes-Gateway-1.0.4-33-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
 
 ## 图标与图像
 

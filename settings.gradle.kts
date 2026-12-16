@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "HermesAndroid"
 include(":app")
+if (providers.gradleProperty("gatewayRuntime").isPresent) include(":gateway")

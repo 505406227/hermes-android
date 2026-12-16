@@ -1,0 +1,115 @@
+"""Check ELF architecture and PT_LOAD segment alignment without executing any APK payload."""
+
+import argparse
+import hashlib
+import json
+import posixpath
+import struct
+import tarfile
+import zipfile
+from collections import Counter
+from pathlib import Path
+
+
+def examine(prefix, name, data, rows):
+    if data[:4] != b"\x7fELF":
+        return
+    assert data[4:6] == b"\x02\x01", name
+    arch = struct.unpack_from("<H", data, 18)[0]
+    off = struct.unpack_from("<Q", data, 32)[0]
+    size, num = struct.unpack_from("<HH", data, 54)
+    aligns = []
+    consistent = True
+    for i in range(num):
+        kind, flags, offset, address, _, _, _, a = struct.unpack_from("<IIQQQQQQ", data, off + size * i)
+        if kind != 1:
+            continue
+        aligns.append(a)
+        if (address - offset) % 16384:
+            consistent = False
+    if aligns:
+        rows.append(dict(path=prefix + name, arch=arch, alignment=min(aligns), offsets16K=consistent))
+
+
+def scan_tar(tf, rows):
+    expected = {"runtime/cli.py", "runtime/boot.py", "app/LICENSE", "app/hermes_cli/main.py",
+                "app/install-stamp.json", "usr/local/bin/python3.14"}
+    names = set()
+    links = set()
+    for entry in tf:
+        name = entry.name.rstrip("/")
+        if (name in names or name.startswith("/") or ".." in name.split("/") or "\\" in name
+                or not (entry.isfile() or entry.isdir() or entry.issym())):
+            raise ValueError("invalid guest entry " + name)
+        names.add(name)
+        if entry.issym():
+            links.add(posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.linkname)))
+        if name == "app/install-stamp.json":
+            stamp = json.loads(tf.extractfile(entry).read())
+            if stamp["baseVersion"] != "1.0.4" or stamp["updateMechanism"] != "external":
+                raise ValueError("unexpected Hermes release")
+            continue
+        if not entry.isfile() or entry.size < 64:
+            continue
+        if not (
+            ".so" in entry.name
+            or entry.mode & 0o111
+            or entry.name.rsplit("/", 1)[-1].startswith(("python", "ld-linux"))
+        ):
+            continue
+        data = tf.extractfile(entry).read(65536)
+        examine("", entry.name, data, rows)
+    if (expected | links) - names:
+        raise ValueError("missing guest files " + str(sorted((expected | links) - names)))
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Do not disable validation with -O")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("apk", type=Path)
+    ap.add_argument("out", type=Path)
+    a = ap.parse_args()
+    rows = []
+    with zipfile.ZipFile(a.apk) as f:
+        for file in f.namelist():
+            if file.startswith("lib/") and file.endswith(".so"):
+                examine("", file, f.read(file), rows)
+        with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode="r|*") as tar:
+            scan_tar(tar, rows)
+    with a.apk.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    d = {"bytes": a.apk.stat().st_size, "sha256": digest, "checks": {}}
+    for name, prefix in [
+        ("android", "lib/arm64-v8a/"),
+        ("android-x64", "lib/x86_64/"),
+        ("python_guest", "usr/"),
+        ("guest_core", "lib/"),
+        ("wheels", "deps/"),
+    ]:
+        items = [
+            r
+            for r in rows
+            if r["path"].startswith(prefix)
+            and not (name == "guest_core" and r["path"].startswith(("lib/arm64-v8a/", "lib/x86_64/")))
+        ]
+        if items:
+            d["checks"][name] = {
+                k: dict(Counter(r[k] for r in items)) for k in ("arch", "alignment", "offsets16K")
+            }
+    d["all"] = len(rows)
+    d["example4K"] = [r["path"] for r in rows if r["alignment"] < 16384][:8]
+    expected_arch = 183 if "android" in d["checks"] else 62
+    assert (
+        {r["arch"] for r in rows} == {expected_arch}
+        and len(rows) > 60
+        and sum(r["path"].startswith(("lib/arm64-v8a/", "lib/x86_64/")) for r in rows) == 4
+    )
+    if expected_arch == 183 and any(not row["offsets16K"] or row["alignment"] < 16384 for row in rows):
+        raise ValueError("ARM64 library not aligned for 16 KB pages")
+    print(d)
+    a.out.write_text(json.dumps(d, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,388 @@
+package app.hermes.android
+
+import android.content.Intent
+import android.net.Uri
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
+import app.hermes.device.PhoneProtocol
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
+
+internal fun DashboardSessions.phoneSettingsEntry(): List<SettingsServerEntry> {
+    if (!canUsePhone) return emptyList()
+    val current =
+        account
+            ?.api
+            ?.phone
+            ?.binding
+            ?.alive == true
+    val origin = phoneOrigin.toString()
+    val health = if (current) ServerHealthSnapshot(origin, ServerHealthState.HEALTHY) else null
+    return listOf(SettingsServerEntry(origin, "本机", "本机", health, isCurrent = current, signedIn = current))
+}
+
+internal fun DashboardSessions.phoneQuickEntry() =
+    phoneSettingsEntry().map { SidebarServerQuickOption(it.originKey, it.name, "", it.health, it.isCurrent) }
+
+@Composable
+internal fun PhoneServerRow(
+    entry: SettingsServerEntry,
+    index: Int,
+    count: Int,
+    open: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().hermesSegmentedCard(index, count).padding(horizontal = 4.dp, vertical = 2.dp)) {
+        HermesListRow(
+            title = if (entry.isCurrent) "本机" else "在本机运行",
+            icon = AppIconName.Server,
+            trailingContent = {
+                if (entry.isCurrent) {
+                    Text("运行中", color = MaterialTheme.colorScheme.primary)
+                } else {
+                    AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            onClick = open,
+        )
+    }
+}
+
+private fun phoneFailure(reason: String) =
+    when (reason) {
+        "install" -> "先安装同一预发布版的本机网关，再回到这里。"
+        "system" -> "本机网关需要 Android 10 或更高版本。"
+        "signature", "protocol" -> "两个安装包不匹配，请从同一预发布版重新安装。"
+        "storage" -> "可用空间不足，请至少留出 500 MB。"
+        "archive" -> "运行文件准备失败，请检查空间或重新安装网关。"
+        "config" -> "未能保存，请检查接口地址、模型名和密钥。"
+        "changed" -> "本机运行环境已更换，请重新连接。"
+        "directory" -> "本机已启动，暂时无法读取 Bot。"
+        "launch" -> "系统未能运行本机网关。"
+        "timeout" -> "启动时间过长，请重试。"
+        "startup", "exited" -> "网关启动中断，请重试。"
+        else -> "未能连接本机网关，请重新连接。"
+    }
+
+private const val GATEWAY_DOWNLOAD =
+    "https://github.com/505406227/hermes-android/releases/download/v1.0.4-33-local.1/Hermes-Gateway-1.0.4-33-arm64.apk"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PhoneGatewaySheet(dashboard: DashboardSessions) {
+    val source = remember { dashboard.account }
+    if (source?.api?.phone != null) {
+        AlertDialog(
+            onDismissRequest = dashboard::dismissPhone,
+            title = { Text("本机") },
+            text = { Text("停止网关会中断运行中的任务，会话保留在手机上。") },
+            confirmButton = {
+                TextButton(onClick = { dashboard.leavePhone(true) }, modifier = Modifier.testTag("local-edit")) {
+                    Text("停止并修改模型")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dashboard.leavePhone(false) }, modifier = Modifier.testTag("local-stop")) {
+                    Text("停止网关")
+                }
+            },
+        )
+        return
+    }
+    val context = LocalContext.current
+    var attempt by remember { mutableIntStateOf(0) }
+    val binding = remember(attempt) { PhoneBinding(context) }
+    DisposableEffect(binding) {
+        onDispose {
+            if (dashboard.account
+                    ?.api
+                    ?.phone
+                    ?.binding !== binding
+            ) {
+                binding.close()
+            }
+        }
+    }
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    var settings by remember(binding) { mutableStateOf<ProviderSummary?>(null) }
+    var base by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf("") }
+    // Deliberately excluded from saved instance state, drafts, logs and account exports.
+    val secret = remember { TextFieldState() }
+    val key = secret.text.toString().trim()
+
+    fun eraseInput() = secret.edit { replace(0, length, "") }
+    DisposableEffect(context, key.isNotEmpty()) {
+        val window = (context as? android.app.Activity)?.window
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        val protect = key.isNotEmpty() && window?.attributes?.flags?.and(flag) == 0
+        if (protect) window?.addFlags(flag)
+        onDispose { if (protect) window?.clearFlags(flag) }
+    }
+    var phase by remember(binding) { mutableStateOf("连接本机网关") }
+    var problem by remember(binding) { mutableStateOf<String?>(null) }
+    var confirmForget by remember { mutableStateOf(false) }
+    val endpoint = PhoneProtocol.endpoint(base)
+    val reuse = settings?.hasKey == true && endpoint?.toString() == settings?.address && key.isEmpty()
+
+    suspend fun guarded(block: suspend () -> Unit) {
+        problem = null
+        try {
+            block()
+        } catch (_: TimeoutCancellationException) {
+            problem = "timeout"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: GatewayIssue) {
+            problem = failure.reason
+        } catch (_: ApiException) {
+            problem = "directory"
+        } catch (_: Exception) {
+            problem = "closed"
+        } finally {
+            phase = ""
+        }
+    }
+
+    suspend fun open() {
+        phase = "启动 Hermes"
+        val access =
+            binding.start {
+                phase = if (it == PhoneProtocol.UNPACKING) "准备运行环境" else "启动 Hermes"
+            }
+        phase = "打开会话"
+        dashboard.enterPhone(access, source)
+    }
+
+    LaunchedEffect(binding) {
+        guarded {
+            val saved = binding.bind()
+            settings = saved
+            base = saved.address
+            model = saved.model
+            if (attempt == 0 && saved.configured && saved.home == dashboard.resumeHome) open()
+        }
+    }
+
+    if (confirmForget) {
+        AlertDialog(
+            onDismissRequest = { confirmForget = false },
+            title = { Text("清除模型配置？") },
+            text = { Text("删除本机保存的地址、模型名和密钥，保留会话。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmForget = false
+                    scope.launch {
+                        phase = "清除配置"
+                        guarded {
+                            binding.forget()
+                            settings = binding.settings()
+                            base = PhoneProtocol.OLLAMA
+                            model = PhoneProtocol.SUGGESTED_MODEL
+                            eraseInput()
+                        }
+                    }
+                }) { Text("清除") }
+            },
+            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("取消") } },
+        )
+    }
+
+    val standalone = source == null
+    PhoneEntrySurface(standalone, dashboard::dismissPhone) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (standalone) LauncherArtwork(56.dp)
+            Text("在本机运行", style = MaterialTheme.typography.headlineSmall)
+            if (phase.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 68.dp).testTag("local-progress"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text(phase)
+                }
+            } else {
+                problem?.let {
+                    Text(phoneFailure(it), Modifier.testTag("local-error"), color = MaterialTheme.colorScheme.error)
+                }
+                if (settings == null || problem in listOf("closed", "changed", "directory")) {
+                    if (problem == "install") {
+                        Button(
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GATEWAY_DOWNLOAD))) }
+                                    .onFailure { problem = "closed" }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                        ) { Text("下载本机网关 · ARM64") }
+                    }
+                    TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("重新连接")
+                    }
+                } else {
+                    Text(
+                        "会话保存在手机上，消息发给所选模型服务。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val shape = MaterialTheme.shapes.large
+                    OutlinedTextField(
+                        value = base,
+                        onValueChange = {
+                            if (PhoneProtocol.endpoint(it) != endpoint) eraseInput()
+                            base = it
+                            problem = null
+                        },
+                        label = { Text("OpenAI 兼容地址") },
+                        singleLine = true,
+                        isError = base.isNotEmpty() && endpoint == null,
+                        shape = shape,
+                        modifier = Modifier.fillMaxWidth().testTag("local-url"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    )
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = {
+                            model = it
+                            problem = null
+                        },
+                        label = { Text("模型名") },
+                        singleLine = true,
+                        isError = model.isNotEmpty() && !PhoneProtocol.modelId.matches(model.trim()),
+                        shape = shape,
+                        modifier = Modifier.fillMaxWidth().testTag("local-model"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
+                    )
+                    OutlinedSecureTextField(
+                        state = secret,
+                        label = { Text(if (reuse) "API 密钥 · 已保存" else "API 密钥") },
+                        shape = shape,
+                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        modifier = Modifier.fillMaxWidth().testTag("local-key"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    )
+                    Button(
+                        onClick = {
+                            focus.clearFocus()
+                            phase = "保存模型配置"
+                            scope.launch {
+                                guarded {
+                                    val current = settings
+                                    if (current?.configured != true ||
+                                        key.isNotEmpty() ||
+                                        endpoint.toString() != current.address ||
+                                        model.trim() != current.model
+                                    ) {
+                                        binding.configure(base, model, key, reuse)
+                                        eraseInput()
+                                        settings = binding.settings()
+                                    }
+                                    open()
+                                }
+                            }
+                        },
+                        enabled =
+                            endpoint != null &&
+                                PhoneProtocol.modelId.matches(model.trim()) &&
+                                PhoneProtocol.validKey(key) &&
+                                (endpoint.host != "ollama.com" || reuse || key.isNotEmpty()),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
+                    ) { Text("启动并进入") }
+                    if (settings?.configured == true) {
+                        TextButton(onClick = { confirmForget = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text("清除模型配置")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PhoneEntrySurface(
+    standalone: Boolean,
+    leave: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (standalone) {
+        BackHandler(onBack = leave)
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .imePadding()
+                    .padding(vertical = 14.dp),
+            ) {
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.Center,
+                ) { content() }
+                TextButton(onClick = leave, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("连接已有服务器")
+                }
+            }
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = leave,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        ) {
+            Column(Modifier.imePadding().verticalScroll(rememberScrollState())) { content() }
+        }
+    }
+}

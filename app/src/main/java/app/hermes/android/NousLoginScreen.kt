@@ -126,6 +126,7 @@ internal fun NousLoginScreen(
     onSignedIn: () -> Unit,
     discoverProviders: suspend (DashboardServer) -> List<DashboardAuthProviderOption>,
     lastProvider: (DashboardServer) -> String? = { null },
+    onDevice: (() -> Unit)? = null,
     signInWithPassword: (suspend (DashboardServer, provider: String, username: String, password: CharArray) -> String?)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -456,6 +457,20 @@ internal fun NousLoginScreen(
         }
         Spacer(Modifier.height(10.dp))
         if (loginSite == null) {
+            if (onDevice != null) {
+                TextButton(
+                    onClick = {
+                        focus.clearFocus()
+                        onDevice()
+                    },
+                    enabled = !pending,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("local-open"),
+                ) {
+                    AppIcon(AppIconName.Server, size = 20.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("在本机运行")
+                }
+            }
             Button(
                 onClick = {
                     focus.clearFocus()

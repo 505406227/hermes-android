@@ -2,6 +2,8 @@
 
 ## 安装和更新
 
+以下说明适用于正式版。要直接在手机上运行 Hermes，请看[本机网关预览版](local-gateway.md)。
+
 从[发布页](https://github.com/505406227/hermes-android/releases/latest)下载 APK。Android 8.0 及以上可安装。
 
 更新时保留原应用。卸载会清除草稿、头像和设置。
