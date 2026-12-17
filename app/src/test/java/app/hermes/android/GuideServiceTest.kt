@@ -5,22 +5,33 @@ import org.junit.Test
 
 class GuideServiceTest {
     @Test
-    fun onlyAnExpectedVirtualTapCanBeIgnoredAndOnlyOnce() {
+    fun delayedVirtualClicksBelongToJustOneMatchingReadback() {
         val echo = GuideTapEcho()
-        assertFalse(echo.consume(501L))
-        echo.expect(700L)
-        assertTrue(echo.consume(730L))
-        assertFalse(echo.consume(731L))
-        echo.expect(800L)
-        assertFalse(echo.consume(null))
-        assertFalse(echo.consume(802L))
-        echo.expect(900L)
-        assertFalse(echo.consume(899L))
-        echo.expect(1000L)
-        assertFalse(echo.consume(1701L))
-        echo.expect(1702L)
-        echo.reset()
-        assertFalse(echo.consume(1702L))
+        for (kind in GuideTapKind.entries) {
+            val event = GuideVirtualTap(kind, 2600L)
+            assertFalse(echo.consume(event, true))
+            echo.expect(kind, 900L)
+            assertTrue(echo.consume(event, true))
+            assertFalse(echo.consume(event, true))
+            echo.expect(kind, 2400L)
+            assertFalse(echo.consume(event, false))
+            echo.expect(kind, 2400L)
+            assertFalse(echo.consume(null, true))
+            assertFalse(echo.consume(event, true))
+            echo.expect(kind, 2700L)
+            assertFalse(echo.consume(event, true))
+            echo.expect(kind, 2500L)
+            echo.reset()
+            assertFalse(echo.consume(event, true))
+        }
+    }
+
+    @Test
+    fun anUnrelatedVirtualInputIsAlsoATakeover() {
+        val echo = GuideTapEcho()
+        echo.expect(GuideTapKind.Control, 200L)
+        assertFalse(echo.consume(GuideVirtualTap(GuideTapKind.Gesture, 201L), true))
+        assertFalse(echo.consume(GuideVirtualTap(GuideTapKind.Control, 202L), true))
     }
 
     private val all = GuideGrant(readAll = true, controls = setOf("notes"))

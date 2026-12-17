@@ -38,7 +38,7 @@ class GuideVisualDeviceTest {
     @Test
     fun bothKindsOfVirtualClickReachTheBubbleButFingerAndPenAlwaysTakeOver() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val events = mutableListOf<Long?>()
+        val events = mutableListOf<GuideVirtualTap?>()
         instrumentation.runOnMainSync {
             val overlay = AssistOverlayWindow(instrumentation.targetContext, true, {}) { events.add(it) }
             fun send(id: Int, tool: Int, time: Long) {
@@ -62,6 +62,13 @@ class GuideVisualDeviceTest {
             send(-1, MotionEvent.TOOL_TYPE_STYLUS, 104L)
             send(12, MotionEvent.TOOL_TYPE_UNKNOWN, 105L)
         }
-        assertEquals(listOf(101L, 102L, null, null, null), events)
+        assertEquals(
+            listOf(
+                GuideVirtualTap(GuideTapKind.Control, 101L),
+                GuideVirtualTap(GuideTapKind.Gesture, 102L),
+                null, null, null,
+            ),
+            events,
+        )
     }
 }

@@ -183,7 +183,7 @@ internal class GuideVisual(
                         if (waiting.isActive) waiting.resume(false)
                     }
                 }
-                client.onTapDispatched()
+                client.onTapDispatched(GuideTapKind.Gesture)
                 if (!service.dispatchGesture(gesture, response, null)) waiting.resume(false)
             }
         } == true

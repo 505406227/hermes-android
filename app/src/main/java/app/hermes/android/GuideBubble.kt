@@ -18,7 +18,7 @@ import android.widget.TextView
 /** New words change the paper, never the controls. Only a tap opens the small toolbar. */
 internal class GuideBubble(
     context: Context,
-    onOutside: (Long?) -> Unit,
+    onOutside: (GuideVirtualTap?) -> Unit,
     private val pause: () -> Unit,
     private val resume: () -> Unit,
     private val stop: () -> Unit,

@@ -18,7 +18,7 @@ internal class AssistOverlayWindow(
     private val context: Context,
     initialTop: Boolean,
     private val unavailable: () -> Unit,
-    private val onOutside: ((Long?) -> Unit)? = null,
+    private val onOutside: ((GuideVirtualTap?) -> Unit)? = null,
 ) {
     private val manager = context.getSystemService(WindowManager::class.java)
     private val params =
@@ -58,11 +58,16 @@ internal class AssistOverlayWindow(
                 if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                     // Android can send the overlay an OUTSIDE for both a node click (0)
                     // and a dispatched gesture (-1). Never pass touch coordinates.
-                    val virtual = (event.deviceId == 0 || event.deviceId == -1) && event.pointerCount == 1 &&
+                    val kind = when (event.deviceId) {
+                        0 -> GuideTapKind.Control
+                        -1 -> GuideTapKind.Gesture
+                        else -> null
+                    }
+                    val virtual = event.pointerCount == 1 &&
                         event.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN &&
                         event.source == android.view.InputDevice.SOURCE_TOUCHSCREEN &&
                         event.downTime == event.eventTime
-                    onOutside?.invoke(if (virtual) event.eventTime else null)
+                    onOutside?.invoke(if (kind != null && virtual) GuideVirtualTap(kind, event.eventTime) else null)
                     return false
                 }
                 return super.dispatchTouchEvent(event)

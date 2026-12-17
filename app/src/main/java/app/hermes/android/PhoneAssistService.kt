@@ -30,7 +30,7 @@ internal interface PhoneTaskControl {
     val inInstruction: Boolean get() = false
     val followsWindows: Boolean get() = !inInstruction
     fun onInstructionReturned() = Unit
-    fun onTapDispatched() = Unit
+    fun onTapDispatched(kind: GuideTapKind) = Unit
 
     fun onArrived()
 

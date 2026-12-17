@@ -376,6 +376,7 @@ internal class ScreenGuideSession(
                     executing = true
                     val result = executor.confirm(next)
                     if (!isActive || active != generation) return@launch
+                    tapEcho.reset()
                     executing = false
                     when (result) {
                         PhoneOutcome.Verified -> {
@@ -395,14 +396,14 @@ internal class ScreenGuideSession(
         }
     }
 
-    override fun onTapDispatched() {
-        tapEcho.expect(SystemClock.uptimeMillis())
+    override fun onTapDispatched(kind: GuideTapKind) {
+        tapEcho.expect(kind, SystemClock.uptimeMillis())
     }
 
-    private fun outside(virtualClickTime: Long?) {
+    private fun outside(event: GuideVirtualTap?) {
         if (closed || paused || dialog) return
         if (regions.selecting) return
-        if (tapEcho.consume(virtualClickTime)) return
+        if (tapEcho.consume(event, handsOn)) return
         if (request?.intent == GuideIntent.Do) finishTask(if (executing) "请看一下上一步的结果" else null)
         if (pointing) {
             marker.hide()

@@ -22,23 +22,28 @@ internal data class GuideGrant(
     override fun toString() = "GuideGrant(redacted)"
 }
 
-/** At most one matching virtual OUTSIDE. Hardware input always means that the user took over. */
-internal class GuideTapEcho {
-    private var sent: Long? = null
+internal enum class GuideTapKind { Control, Gesture }
 
-    fun expect(uptime: Long) {
-        sent = uptime
+internal data class GuideVirtualTap(val kind: GuideTapKind, val uptime: Long)
+
+/** At most one virtual OUTSIDE belonging to the outstanding tap. Never suppress physical input. */
+internal class GuideTapEcho {
+    private var sent: GuideVirtualTap? = null
+
+    fun expect(kind: GuideTapKind, uptime: Long) {
+        sent = GuideVirtualTap(kind, uptime)
     }
 
     fun reset() {
         sent = null
     }
 
-    fun consume(virtualEventTime: Long?): Boolean {
+    fun consume(event: GuideVirtualTap?, readingBack: Boolean): Boolean {
         val previous = sent ?: return false
         reset()
-        // Event timestamps and uptimeMillis use the same clock. A busy main thread may
-        // receive the callback much later than the event itself.
-        return virtualEventTime != null && virtualEventTime - previous in 0L..700L
+        // Android timestamps a control's OUTSIDE when our UI thread handles the notification.
+        // A busy target can block performAction until well after the actual click. Match this
+        // one dispatch and its bounded readback instead of guessing a delivery time.
+        return readingBack && event != null && event.kind == previous.kind && event.uptime >= previous.uptime
     }
 }

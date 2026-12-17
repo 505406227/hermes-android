@@ -53,7 +53,7 @@ internal class ScreenGuideReader(
         fun allowed() = service.permitsControl(client, step, pkg, current.window) && owner() != null
         fun submit(action: Int, receipt: PhoneSubmission): PhoneSubmission {
             if (node.actionList.none { it.id == action } || !allowed()) return PhoneSubmission.Stale
-            if (action == Node.ACTION_CLICK) client.onTapDispatched()
+            if (action == Node.ACTION_CLICK) client.onTapDispatched(GuideTapKind.Control)
             return if (node.performAction(action)) receipt else PhoneSubmission.Unconfirmed
         }
         when (step) {
@@ -74,7 +74,7 @@ internal class ScreenGuideReader(
                     if (!area.contains(x, y) || service.visualEvidence(client, area, x to y) == null ||
                         !allowed() || covered(bounds)
                     ) return@visit PhoneSubmission.Stale
-                    client.onTapDispatched()
+                    client.onTapDispatched(GuideTapKind.Gesture)
                     return@visit if (service.dispatchGesture(guideTapGesture(x, y), null, null)) {
                         PhoneSubmission.Opened
                     } else PhoneSubmission.Unconfirmed
