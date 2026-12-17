@@ -164,6 +164,29 @@ def stop(child, is_broker):
             child.wait(5)
 
 
+def ticket(broker, seq, purpose):
+    """Only the ticket exchange may be retried. No user operation has been sent yet."""
+    for attempt in range(2):
+        request_id = 2 * seq + attempt
+        broker.stdin.write(json.dumps(dict(id=request_id, purpose=purpose)).encode() + b"\n")
+        broker.stdin.flush()
+        response = json.loads(broker.stdout.readline(32768))
+        if type(response.get("id")) is not int or response["id"] != request_id:
+            raise ValueError("mismatched grant")
+        if response.get("ok") is False and isinstance(response.get("error"), dict):
+            # A well-formed refusal affects this request only. The broker continues
+            # to serve requests. Never retry policy refusals or identity changes.
+            error = response["error"]
+            if (attempt == 0 and error.get("code") == "ticket_unavailable"
+                    and error.get("message") == "gateway refused the ticket: TimeoutError"):
+                continue
+            return None
+        token = response.get("ticket")
+        if response.get("ok") is not True or not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,4096}", token):
+            raise ValueError("invalid grant")
+        return token
+
+
 def main():
     os.umask(0o077)
     HOME.mkdir(mode=0o700, exist_ok=True)
@@ -187,13 +210,8 @@ def main():
                 break
             if purpose not in ("native-http", "interactive") or gateway.poll() is not None:
                 raise ValueError("grant")
-            broker.stdin.write(json.dumps(dict(id=seq, purpose=purpose)).encode() + b"\n")
-            broker.stdin.flush()
-            response = json.loads(broker.stdout.readline(32768))
-            if (response.get("ok") is not True or response.get("id") != seq or
-                    not re.fullmatch(r"[a-zA-Z0-9_-]{1,4096}", response["ticket"])):
-                raise ValueError("no grant")
-            emit("GRANT " + response["ticket"])
+            token = ticket(broker, seq, purpose)
+            emit("GRANT " + token if token else "UNAVAILABLE")
     finally:
         stop(broker, True)
         stop(gateway, False)

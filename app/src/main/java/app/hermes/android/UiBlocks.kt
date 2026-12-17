@@ -623,6 +623,12 @@ fun ToolBlock(
     val reading = remember(link, part.result, fullOutputText, failed, open) {
         if (link && (open || failed)) readingResult(fullOutputText ?: part.result, failed) else null
     }
+    if (link && open && !failed && truncated && fullOutputText == null && onLoadFullOutput != null) {
+        // Expanding a saved link requests the stored result once. Never visit the site again.
+        LaunchedEffect(part.callId, part.serverMessageId) {
+            if (!fullOutputLoading && !fullOutputTooLarge) onLoadFullOutput()
+        }
+    }
     var fullOutputSheetOpen by remember(part.callId) { mutableStateOf(false) }
     var copiedFlash by remember(part.callId) { mutableIntStateOf(0) }
     LaunchedEffect(copiedFlash) {
@@ -753,13 +759,22 @@ fun ToolBlock(
                 }
                 val activeOutput = fullOutputText ?: part.result
                 val expandedFull = fullOutputText != null
-                if (reading != null) {
-                    Text(
-                        text = reading,
-                        color = if (failed) semantic.danger else p.ink,
-                        style = typography.bodySmall,
-                        modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
-                    )
+                if (link) {
+                    if (reading != null) {
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(
+                                text = reading,
+                                color = if (failed) semantic.danger else p.ink,
+                                style = typography.bodySmall,
+                                modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+                            )
+                        }
+                    }
+                    if (fullOutputLoading) {
+                        RunningDotOrIndicator(p)
+                    } else if (!running && reading == null) {
+                        Text("这条记录里没有可显示的正文。", color = p.ink2, style = typography.bodySmall)
+                    }
                 } else if (activeOutput.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -870,7 +885,7 @@ fun ToolBlock(
                         }
                     }
                 }
-                if (part.preview.isBlank() && activeOutput.isBlank()) {
+                if (!link && part.preview.isBlank() && activeOutput.isBlank()) {
                     Text("（无输出）", color = p.ink2, style = typography.labelSmall)
                 }
             }

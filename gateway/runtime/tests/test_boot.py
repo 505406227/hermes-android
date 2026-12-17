@@ -74,6 +74,36 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "broker"):
                 self.connect_with({"type": "error", "error": {"code": "inaccessible", "reason_code": reason}})
 
+    def test_refusal_does_not_discard_next_request_or_retry_denied_access(self):
+        broker = Mock(stdin=io.BytesIO())
+        broker.stdout.readline.side_effect = [
+            b'{"id":2,"ok":false,"error":{"code":"ticket_unavailable","message":"refused"}}',
+            b'{"id":4,"ok":true,"ticket":"fresh-only"}',
+        ]
+        self.assertIsNone(boot.ticket(broker, 1, "interactive"))
+        self.assertEqual(boot.ticket(broker, 2, "native-http"), "fresh-only")
+        self.assertEqual([json.loads(line)["purpose"] for line in broker.stdin.getvalue().splitlines()],
+                         ["interactive", "native-http"])
+
+    def test_timeout_retries_only_the_ticket_once(self):
+        broker = Mock(stdin=io.BytesIO())
+        broker.stdout.readline.side_effect = [
+            json.dumps(dict(id=i, ok=False, error=dict(code="ticket_unavailable",
+                       message="gateway refused the ticket: TimeoutError"))) for i in (2, 3)
+        ] + [b'{"id":4,"ok":true,"ticket":"next"}']
+        self.assertIsNone(boot.ticket(broker, 1, "native-http"))
+        self.assertEqual(boot.ticket(broker, 2, "interactive"), "next")
+        self.assertEqual([json.loads(line)["id"] for line in broker.stdin.getvalue().splitlines()], [2, 3, 4])
+
+    def test_invalid_or_mismatched_replies_do_not_produce_grants(self):
+        for answer in (dict(id=1, ok=True, ticket="old"), dict(id=2, ok=True, ticket="x\nextra"),
+                       dict(id=2, ok=True, ticket=""), dict(id=2, ok="yes", ticket="wrong_type")):
+            broker = Mock(stdin=io.BytesIO())
+            broker.stdout.readline.return_value = json.dumps(answer)
+            with self.assertRaises(ValueError):
+                boot.ticket(broker, 1, "interactive")
+            self.assertEqual(broker.stdout.readline.call_count, 1)
+
     def test_non_loopback_not_configurable(self):
         entry = dict(id="1"*32, label="Run", grant="b"*64, port=70000, model="one")
         with self.assertRaises(ValueError):

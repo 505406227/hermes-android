@@ -148,18 +148,23 @@ internal class RuntimeWorker(
 
     fun grant(socket: Boolean): String {
         check(!disposed && state == PhoneProtocol.RUNNING)
-        val job =
-            io.submit<String> {
-                check(!cancelled() && child?.isAlive == true)
+        return awaitTicket(io) {
+            val active = checkNotNull(child)
+            check(!cancelled() && active.isAlive)
+            // A timed-out caller leaves the exchange running on the serial worker, so
+            // its late ticket can never be handed to the next caller. A wedged pipe
+            // must still release the worker for stop/restart.
+            val deadline = watchdog.schedule({ if (active.isAlive) active.destroy() }, 45, TimeUnit.SECONDS)
+            try {
                 send(if (socket) "interactive" else "native-http")
-                receive("GRANT ").also { check(PhoneProtocol.ticket.matches(it)) }
+                val response = reader.readLine() ?: throw IOException("gateway stopped")
+                if (response == "UNAVAILABLE") null else {
+                    check(response.startsWith("GRANT ") && response.length <= 4200)
+                    response.substring(6).also { check(PhoneProtocol.ticket.matches(it)) }
+                }
+            } finally {
+                deadline.cancel(false)
             }
-        return try {
-            job.get(12, TimeUnit.SECONDS)
-        } catch (e: Exception) {
-            job.cancel(true)
-            child?.destroy()
-            throw IOException("grant unavailable")
         }
     }
 

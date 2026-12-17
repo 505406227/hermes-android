@@ -65,6 +65,16 @@ class LinkReadingTest {
     }
 
     @Test
+    fun clippedHistoryOnlyShowsCompleteHumanReadableHeadings() {
+        val page = """{"title": "News \"today\"", "untrusted_text": "${"x".repeat(1800)}", "truncated": false}"""
+        assertEquals("News \"today\"", readingResult(page.take(DEFAULT_HISTORY_TOOL_PREVIEW_CHARS), false))
+        assertTrue(readingResult(page, false).orEmpty().contains("x".repeat(1800)))
+        assertEquals("Blog", readingResult("""{"feed":"Blog","untrusted_entries":[{"title":"cut""", false))
+        assertNull(readingResult("""{"title":"unfinished""", false))
+        assertNull(readingResult("""{"output":"internal"}""", false))
+    }
+
+    @Test
     fun neverPresentsAnOldAmbiguousErrorAsEvidenceOfBlocking() {
         val old = """{"error":"Unable to read this public feed. Check that it is a direct HTTPS feed URL."}"""
         assertEquals("这次没能读到内容。", readingResult(old, true))
