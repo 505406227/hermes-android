@@ -13,6 +13,15 @@ internal fun GuideGrant.allowsStep(pkg: String, step: PhoneStep): Boolean =
         PhoneStep.Forward, PhoneStep.Backward, PhoneStep.Open -> true
     }
 
+/** A partially detached tree cannot supply any data. Only an existing readback may wait for it. */
+internal sealed interface GuideTreeRead<out T : Any> {
+    class Ready<T : Any>(val value: T) : GuideTreeRead<T>
+    object Detached : GuideTreeRead<Nothing>
+    object Blocked : GuideTreeRead<Nothing>
+
+    fun waitForRedraw(readingBack: Boolean): Boolean = this === Detached && readingBack
+}
+
 /** Android nodes are borrowed only during one main-thread read. The model never supplies display coordinates. */
 internal class ScreenGuideReader(
     private val service: PhoneAssistService,
@@ -101,26 +110,30 @@ internal class ScreenGuideReader(
         if (owner() == null) return null
         if (Build.VERSION.SDK_INT >= 33) service.clearCache()
         return service.withTargetRoot(client) { root ->
-            val pkg = root.packageName?.toString() ?: return@withTargetRoot null
+            val pkg = root.packageName?.toString() ?: return@withTargetRoot GuideTreeRead.Blocked
             val grant = client.grant
-            if (grant?.canRead(pkg) == false || !root.refresh() || !root.belongs(root.windowId, pkg)) return@withTargetRoot null
+            if (grant?.canRead(pkg) != true) return@withTargetRoot GuideTreeRead.Blocked
+            val window = root.windowId
+            if (!root.refresh()) return@withTargetRoot GuideTreeRead.Detached
+            if (!root.belongs(window, pkg)) return@withTargetRoot GuideTreeRead.Blocked
             val display = service.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-                ?: return@withTargetRoot null
+                ?: return@withTargetRoot GuideTreeRead.Blocked
             val focused = root.findFocus(Node.FOCUS_INPUT)
             if (focused != null) {
                 val confidential = !focused.belongs(root.windowId, pkg) || privateGuideLabel(focused.hintText?.toString().orEmpty())
                 focused.recycle()
-                if (confidential) return@withTargetRoot null
+                if (confidential) return@withTargetRoot GuideTreeRead.Blocked
             }
             val borrowed = mutableListOf<Node>()
             val selected = mutableListOf<Node>()
             val items = mutableListOf<PhoneElement>()
             val pageLabels = mutableListOf<String>()
             var limited = false
+            var detached = false
             var confidentialPage = false
-            val canControl = grant?.canControl(pkg) ?: true
+            val canControl = grant.canControl(pkg)
             val coordinateLabel = if (canControl && Build.VERSION.SDK_INT >= 34) requestedLabel() else null
-            val canFill = grant?.allowsStep(pkg, PhoneStep.Insert) ?: PhoneAssist.policy(service).canFill
+            val canFill = grant.allowsStep(pkg, PhoneStep.Insert)
             fun collect(node: Node, path: String, depth: Int): String? {
                 if (limited || confidentialPage || depth > 40 || borrowed.size > 380 || items.size > 100) {
                     limited = true
@@ -158,7 +171,7 @@ internal class ScreenGuideReader(
                         }
                         val child = node.getChild(i)
                         if (child == null) {
-                            limited = true
+                            detached = true
                             break
                         }
                         borrowed.add(child)
@@ -207,7 +220,8 @@ internal class ScreenGuideReader(
                 collect(root, "0", 0)
                 if (limited || confidentialPage || privateGuidePage(pageLabels.asSequence()) ||
                     privateGuidePage(items.asSequence().map { it.label })
-                ) return@withTargetRoot null
+                ) return@withTargetRoot GuideTreeRead.Blocked
+                if (detached) return@withTargetRoot GuideTreeRead.Detached
                 // Only a permitted editor on a fully checked page may supply a local proof.
                 if (canFill) {
                     for ((i, item) in items.withIndex()) {
@@ -222,7 +236,8 @@ internal class ScreenGuideReader(
                         items[i] = item.copy(editor = proof, steps = item.steps + PhoneStep.Insert)
                     }
                 }
-                block(root, PhoneFrame(root.windowId, display.displayId, display.rotation, items, packageName = pkg), selected)
+                val frame = PhoneFrame(window, display.displayId, display.rotation, items, packageName = pkg)
+                GuideTreeRead.Ready(block(root, frame, selected))
             } finally {
                 borrowed.forEach { it.recycle() }
             }

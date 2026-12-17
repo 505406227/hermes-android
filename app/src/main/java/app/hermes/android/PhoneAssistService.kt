@@ -366,38 +366,40 @@ class PhoneAssistService : AccessibilityService() {
 
     internal fun <T : Any> withTargetRoot(
         client: PhoneTaskControl,
-        use: (AccessibilityNodeInfo) -> T?,
+        use: (AccessibilityNodeInfo) -> GuideTreeRead<T>,
     ): T? {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val current = task?.takeIf { it.client === client && it.reachedTarget } ?: return null
+        val current = task?.takeIf { it.client === client && it.grant != null && it.reachedTarget } ?: return null
         if (!permitted(current)) {
             finishSession()
             return null
         }
-        if (client.inInstruction) return null
+        if (client.inInstruction || !client.followsWindows) return null
+        // A redraw never authorizes a second action. Wait until the service has a settled
+        // foreground before reading the result of the original action.
+        if (client.handsOn && current.pages.invalidated) return null
         val root = activeRoot(strict = true)
         if (root == null) {
             if (!refreshScheduled) scheduleRefresh(160L)
             return null
         }
         return try {
-            if (current.grant != null) {
-                val page = approved(current, root)
-                if (page == null || page != current.pages.window) {
-                    if (page == null || page.pkg != current.pages.window?.pkg) unavailable(current)
-                    if (page != null && task === current && !refreshScheduled) scheduleRefresh(160L)
-                    return null
-                }
-                val result = use(root)
-                if (result == null) unavailable(current)
-                return result?.takeIf { permitted(current) && current.pages.window == page }
-            }
-            if (root.packageName?.toString() != current.target?.pkg || root.sensitive()) {
-                finishSession()
+            val page = approved(current, root)
+            if (page == null || page != current.pages.window) {
+                if (page == null || page.pkg != current.pages.window?.pkg) unavailable(current)
+                if (page != null && task === current && !refreshScheduled) scheduleRefresh(160L)
                 return null
             }
-            if (root.windowId != current.approvedWindow) return null
-            use(root).takeIf { permitted(current) }
+            val result = use(root)
+            if (result is GuideTreeRead.Ready) {
+                result.value.takeIf { permitted(current) && current.pages.window == page }
+            } else {
+                if (result.waitForRedraw(client.handsOn)) {
+                    if (current.pages.invalidate()) client.onInvalidated()
+                    if (!refreshScheduled) scheduleRefresh(160L)
+                } else unavailable(current)
+                null
+            }
         } finally {
             root.recycle()
         }

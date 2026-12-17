@@ -90,6 +90,15 @@ class GuideServiceTest {
         assertTrue(pages.invalidate())
     }
 
+    @Test fun onlyADetachedTreeDuringReadbackCanWait() {
+        assertTrue(GuideTreeRead.Detached.waitForRedraw(readingBack = true))
+        assertFalse(GuideTreeRead.Detached.waitForRedraw(readingBack = false))
+        for (checking in listOf(true, false)) {
+            assertFalse(GuideTreeRead.Blocked.waitForRedraw(checking))
+            assertFalse(GuideTreeRead.Ready("visible").waitForRedraw(checking))
+        }
+    }
+
     @Test fun idleTimeoutNeverCutsOffAReadbackOrKeepsAClearedWindowAlive() {
         val pages = GuidePageEvents()
         assertFalse(pages.waitForRoot(1500L, readingBack = true))
