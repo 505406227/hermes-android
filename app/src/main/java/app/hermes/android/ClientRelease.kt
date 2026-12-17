@@ -5,7 +5,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.CookieJar
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,17 +25,20 @@ private const val MaxApkBytes = 1024L * 1024 * 1024
 private val sha256Syntax = Regex("[a-f0-9]{64}")
 private val stableSyntax = Regex("""v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([1-9][0-9]{0,9})""")
 
-/** Resume always checks immediately. Background scheduling has a separate, persisted clock. */
+/** After opt-in, check on resume and then hourly. Background scheduling has its own clock. */
 internal class ForegroundUpdateChecks(private val scope: CoroutineScope, private val check: () -> Unit) {
     private var ticker: Job? = null
 
-    fun resume() {
+    fun resume(automatic: StateFlow<Boolean>) {
         pause()
-        check()
         ticker = scope.launch {
-            while (isActive) {
-                delay(UpdateInterval)
-                check()
+            automatic.collectLatest { enabled ->
+                if (enabled) {
+                    while (isActive) {
+                        check()
+                        delay(UpdateInterval)
+                    }
+                }
             }
         }
     }
@@ -114,9 +120,30 @@ internal fun isGitHubAsset(value: String): Boolean {
         url.host in setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
 }
 
+/** One lookup or transfer, including its redirects. Closing the switch only cancels automatic work. */
+internal class UpdateRequest(val automatic: Boolean = false) {
+    @Volatile var stopped = false
+        private set
+    private var active: Call? = null
+
+    @Synchronized fun stop() {
+        stopped = true
+        active?.cancel()
+        active = null
+    }
+
+    fun execute(call: Call): Response {
+        synchronized(this) {
+            if (stopped) throw IOException("Stopped")
+            active = call
+        }
+        return call.execute()
+    }
+}
+
 internal fun interface ReleaseLookup {
     /** Null means the installed client is current. An unavailable feed must leave a cached update intact. */
-    fun latest(installed: Long, known: ClientRelease?): ClientRelease?
+    fun latest(installed: Long, known: ClientRelease?, operation: UpdateRequest): ClientRelease?
 }
 
 /** This dedicated transport never receives a Dashboard cookie, a model key or any conversation data. */
@@ -130,8 +157,8 @@ internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLoo
         .header("Cache-Control", "no-cache")
         .header("Accept-Encoding", "identity")
 
-    private fun pointer(): StableBuild? {
-        http.newCall(request("$Releases/latest").head().build()).execute().use { response ->
+    private fun pointer(operation: UpdateRequest): StableBuild? {
+        operation.execute(http.newCall(request("$Releases/latest").head().build())).use { response ->
             if (!response.isRedirect) return null
             val location = response.header("Location") ?: return null
             val target = response.request.url.resolve(location)?.toString() ?: return null
@@ -140,17 +167,18 @@ internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLoo
         }
     }
 
-    override fun latest(installed: Long, known: ClientRelease?): ClientRelease? {
+    override fun latest(installed: Long, known: ClientRelease?, operation: UpdateRequest): ClientRelease? {
         // Avoid spending the shared anonymous API quota for every unlock or app switch.
-        val pointer = try { pointer() } catch (_: IOException) { null }
+        val pointer = try { pointer(operation) } catch (_: IOException) { null }
         if (pointer != null) {
             if (pointer.code <= installed) return null
             if (known?.build == pointer && known.notes.isNotBlank()) return known
         }
         val url = if (pointer == null) "$ReleasesApi/latest" else "$ReleasesApi/tags/${pointer.tag}"
         val metadata = try {
-            http.newCall(request(url).header("Accept", "application/vnd.github+json").build()).execute().use {
-                if (it.code == 403 || it.code == 429) null else JSONObject(it.smallText())
+            operation.execute(http.newCall(request(url).header("Accept", "application/vnd.github+json").build())).use {
+                if ((it.code == 403 || it.code == 429) && pointer != null) null
+                else try { JSONObject(it.smallText()) } catch (_: org.json.JSONException) { throw UpdateFailure(UpdateIssue.Metadata) }
             }
         } catch (failure: IOException) {
             if (pointer == null) throw failure
@@ -158,42 +186,45 @@ internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLoo
         }
         if (metadata != null) {
             val tag = pointer?.tag ?: metadata.getString("tag_name")
-            val release = ClientRelease.parse(metadata, tag) ?: throw IOException("Missing stable artifact")
+            val release = ClientRelease.parse(metadata, tag) ?: throw UpdateFailure(UpdateIssue.Metadata)
             return release.takeIf { it.code > installed }
         }
         // The same public release ships a checksum file for networks with an exhausted API quota.
-        val stable = pointer ?: throw IOException("Release metadata unavailable")
+        val stable = pointer ?: throw UpdateFailure(UpdateIssue.Metadata)
         if (known?.build == stable) return known
-        val line = asset("${stable.directory}/SHA256SUMS.txt").use { it.smallText() }
-            .lineSequence().single { it.endsWith("  ${stable.name}") }
+        val line = asset(operation, "${stable.directory}/SHA256SUMS.txt").use { it.smallText() }
+            .lineSequence().singleOrNull { it.endsWith("  ${stable.name}") } ?: throw UpdateFailure(UpdateIssue.Metadata)
         val digest = line.removeSuffix("  ${stable.name}")
-        val length = asset("${stable.directory}/${stable.name}", head = true).use {
-            if (it.code != 200) throw IOException("Missing package")
-            it.header("Content-Length")?.toLongOrNull() ?: throw IOException("Missing size")
+        val length = asset(operation, "${stable.directory}/${stable.name}", head = true).use {
+            if (it.code != 200) throw UpdateFailure(UpdateIssue.Http, it.code)
+            it.header("Content-Length")?.toLongOrNull() ?: throw UpdateFailure(UpdateIssue.Metadata)
         }
+        if (!sha256Syntax.matches(digest) || length !in 1..MaxApkBytes) throw UpdateFailure(UpdateIssue.Metadata)
         return ClientRelease(stable, length, digest, "")
     }
 
     private fun Response.smallText(): String {
-        if (code != 200 || body.source().request(512 * 1024L + 1)) throw IOException("Unavailable release metadata")
+        if (code != 200) throw UpdateFailure(UpdateIssue.Http, code)
+        if (body.source().request(512 * 1024L + 1)) throw UpdateFailure(UpdateIssue.Metadata)
         return body.string()
     }
 
-    fun download(release: ClientRelease, offset: Long): Response = asset(release.apkUrl, offset)
+    fun download(release: ClientRelease, offset: Long, operation: UpdateRequest): Response =
+        asset(operation, release.apkUrl, offset)
 
-    private fun asset(url: String, offset: Long = 0L, head: Boolean = false): Response {
+    private fun asset(operation: UpdateRequest, url: String, offset: Long = 0L, head: Boolean = false): Response {
         var current = url
         repeat(4) {
-            require(isGitHubAsset(current))
+            if (!isGitHubAsset(current)) throw UpdateFailure(UpdateIssue.Redirect)
             val builder = request(current)
             if (offset > 0L) builder.header("Range", "bytes=$offset-")
             if (head) builder.head()
-            val response = http.newCall(builder.build()).execute()
+            val response = operation.execute(http.newCall(builder.build()))
             if (!response.isRedirect) return response
             current = response.use {
-                it.request.url.resolve(it.header("Location").orEmpty())?.toString() ?: throw IOException("Redirect")
+                it.request.url.resolve(it.header("Location").orEmpty())?.toString() ?: throw UpdateFailure(UpdateIssue.Redirect)
             }
         }
-        throw IOException("Too many redirects")
+        throw UpdateFailure(UpdateIssue.Redirect)
     }
 }

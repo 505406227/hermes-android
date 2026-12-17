@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -16,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,6 +29,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
@@ -83,7 +88,7 @@ internal class ClientBuild(
         }
 }
 
-private fun Context.versionInfo(): ClientBuild {
+internal fun Context.versionInfo(): ClientBuild {
     val info = packageManager.getPackageInfo(packageName, 0)
     val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     return ClientBuild(info.versionName.orEmpty(), PackageInfoCompat.getLongVersionCode(info), debug)
@@ -167,12 +172,13 @@ internal fun AboutHermes(
     val build = remember(ctx) { ctx.versionInfo() }
     val repository = stringResource(R.string.client_repository).takeIf { it.isNotBlank() }
     val diagnosticsTitle = if (repository == null) "诊断信息" else "诊断与反馈"
-    val diagnosticActions = if (repository == null) 1 else 2
+    val diagnosticActions = if (repository == null) 2 else 3
     var page by rememberSaveable { mutableStateOf("") }
     val back = { page = "" }
     when (page) {
         "diagnostics" -> {
             val summary = build.diagnostics(Build.VERSION.RELEASE, signedIn, server)
+            val export = rememberDiagnosticExport(summary)
             ProfileSettingsLayout(diagnosticsTitle, back) {
                 SettingsSectionHeader("诊断摘要")
                 SelectionContainer { Text(summary) }
@@ -188,11 +194,12 @@ internal fun AboutHermes(
                     ProfileSettingsRow("复制诊断摘要", index = 0, count = diagnosticActions) {
                         ctx.copyForUser("诊断摘要", summary)
                     }
-                    if (repository != null) LinkRow("反馈问题", "$repository/issues", 1, 2)
+                    ProfileSettingsRow("导出诊断日志", index = 1, count = diagnosticActions, showChevron = false, onClick = export)
+                    if (repository != null) LinkRow("反馈问题", "$repository/issues", 2, 3)
                 }
                 if (repository != null) {
                     Text(
-                        "反馈链接由浏览器打开，不会自动附上摘要或提交问题。",
+                        "日志含诊断摘要和更新记录，不含聊天内容或密钥。只保存到你选择的位置。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -204,11 +211,12 @@ internal fun AboutHermes(
                 SettingsSectionHeader("会发送什么")
                 Text("远端会收到你发送的消息、附件、引用和已启用的提示词。登录信息交给所选站点或登录服务。")
                 Text("本机会话保存在手机上，消息和上下文发给所选模型服务。密钥由 Android Keystore 保护。卸载应用会删除本机会话和模型配置。")
-                Text("正式版向 GitHub 检查更新，在非计费网络下载，不发送聊天内容或密钥。安装由你确认。")
+                Text("默认手动检查更新。打开自动更新后，应用会向 GitHub 检查版本，在不计费网络下载，安装前由你确认。")
                 Text("生成的网页和 SVG 在本机预览。点播放才会运行网页脚本。打开网址后，浏览器会连接相应网站。")
                 Text("启用设备信息、语音服务或自动化后，可能按你的设置发送设备信息、音频、朗读文字或授权的页面内容。")
                 SettingsSectionHeader("本机留存")
                 Text("本机会保存登录凭据和偏好，并保留消息预览、搜索记录、阅读位置、草稿、待发内容和部分附件。")
+                Text("本机最多保留 32 条更新成功记录和 32 条失败记录。诊断日志由你选择是否导出。")
                 Text("导出文件和主动保存的副本由你管理。个人配置文件含模板原文，请妥善保存。")
                 SettingsSectionHeader("权限和清理")
                 Text("可在系统设置撤销相机、照片、麦克风、定位等权限。在自动化中检查共享和设备协助，停止使用前先确认登记状态。")
@@ -279,6 +287,42 @@ private fun NoticesScreen(onBack: () -> Unit) {
                     ) { expanded = if (open) null else notice.modules }
                     if (open) SelectionContainer { Text(notice.body, style = MaterialTheme.typography.bodySmall) }
                 }
+        }
+    }
+}
+
+/** The system picker is the only destination. The app never attaches logs to a feedback URL. */
+@Composable
+internal fun rememberDiagnosticExport(summary: String? = null, updates: AppUpdates? = rememberAppUpdates()): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val base = summary ?: remember(context) {
+        "Hermes Android  ${context.versionInfo().version}\nAndroid ${Build.VERSION.RELEASE.substringBefore('.').toIntOrNull() ?: "未知"}"
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val status = try {
+                withContext(Dispatchers.IO) {
+                    val log = AndroidUpdates.journal(context).report()
+                    val mode = updates?.automatic?.value?.let { if (it) "自动" else "手动" } ?: "不可用"
+                    val content = "$base\nAPI ${Build.VERSION.SDK_INT}\n应用更新　$mode\n\n更新记录（UTC）\n$log\n"
+                    context.contentResolver.writeSettingsDocument(uri, content)
+                }
+                "诊断日志已保存"
+            } catch (stop: CancellationException) {
+                throw stop
+            } catch (_: Exception) {
+                "未能保存，请重新选择位置"
+            }
+            Toast.makeText(context, status, Toast.LENGTH_SHORT).show()
+        }
+    }
+    return {
+        try {
+            save.launch("Hermes-${BuildConfig.VERSION_CODE}-${System.currentTimeMillis()}.txt")
+        } catch (_: RuntimeException) {
+            Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
         }
     }
 }

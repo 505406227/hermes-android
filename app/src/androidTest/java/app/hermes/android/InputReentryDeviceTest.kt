@@ -1,0 +1,95 @@
+package app.hermes.android
+
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
+import org.junit.Test
+
+class InputReentryDeviceTest {
+    @get:Rule val ui = createComposeRule()
+
+    @Test fun oneUserBubbleAndOneProcessWhenRunningHistoryReloads() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val state = ChatState()
+        val intake = AttachmentIntake(state, ComposerAttachmentStore(context)) { _, _ -> false }
+        val queueActions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {})
+        val session = state.composer
+        val text = "把刚才的结果整理一下"
+        val checkpoint = NativeCheckpoint("epoch", 3, "active", maybeAccepted = true, inputAfterRow = 20L)
+        val open = mutableStateOf(true)
+        fun restore() {
+            val saved = NativeCheckpoint.decode(checkpoint.encode())
+            session.nativePending = saved
+            session.pendingText = text
+            session.live = LiveTurn("new").also { turn ->
+                turn.native = NativeTurnStream(saved).also {
+                    it.userMessage = ChatMsg("user", listOf(Part.Text(text)), localSubmissionId = "new")
+                }
+                turn.toolStarted("call-45", "read", "正在整理")
+                turn.toolCompleted("call-45", "read", 0.8, false, "已完成")
+            }
+            session.reconcileLiveInput()
+        }
+        session.noMore = true
+        restore()
+        val history = HistoryPage(
+            listOf(SessionMessage("user", text, serverId = 21L)) + (22L..45L).map { id ->
+                SessionMessage("tool", "已完成", serverId = id, toolName = "read", toolCallId = "call-$id")
+            },
+            false,
+        )
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.setContent {
+                if (open.value) HermesTheme {
+                    ChatScreen(
+                        LocalPalette.current, session, hint = null, loadScope = rememberCoroutineScope(),
+                        loadPage = { _, _ -> null }, onSend = {}, onStop = {},
+                        queue = ComposerQueue(), queueActions = queueActions,
+                        attachmentIntake = intake, onSendDroppedPhoto = { _, _ -> false },
+                        onBranch = {}, onApproval = { _, _, _ -> }, onClarify = { _, _, _ -> },
+                        onRetry = {}, onRetryHistory = {}, onTogglePart = { _, _ -> }, onSettled = {},
+                    )
+                }
+            }
+            ui.mainClock.advanceTimeBy(500)
+            ui.onAllNodesWithText(text).assertCountEquals(1)
+            repeat(3) { visit ->
+                ui.runOnIdle { open.value = false }
+                ui.mainClock.advanceTimeBy(300)
+                ui.onNodeWithText(text).assertDoesNotExist()
+                ui.runOnIdle {
+                    session.live = null
+                    if (visit == 0) session.applyLatestPage(history)
+                    restore()
+                    if (visit == 1) session.applyLatestPage(history)
+                    open.value = true
+                }
+                ui.mainClock.advanceTimeBy(300)
+                if (visit == 2) ui.runOnIdle { session.applyLatestPage(history) }
+                ui.mainClock.advanceTimeBy(300)
+                ui.onAllNodesWithText(text).assertCountEquals(1)
+                ui.onNodeWithText(text).assertIsDisplayed()
+                ui.onNodeWithText("恢复的消息").assertDoesNotExist()
+                ui.onAllNodesWithText("执行过程 · 24 步").assertCountEquals(1)
+                if (visit == 2) {
+                    ui.runOnIdle { session.live!!.toolStarted("call-46", "terminal", "private-command-argument") }
+                    ui.mainClock.advanceTimeBy(500)
+                    ui.onAllNodesWithText(text).assertCountEquals(1)
+                    ui.onNodeWithText("正在执行命令").assertIsDisplayed()
+                    ui.onNodeWithText("private-command-argument", substring = true).assertDoesNotExist()
+                    ui.onNodeWithText("执行过程 · 25 步").performClick()
+                } else {
+                    ui.onNodeWithText("执行过程 · 24 步").performClick()
+                }
+                ui.mainClock.advanceTimeBy(500)
+                ui.onAllNodesWithText("read").assertCountEquals(24)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+}

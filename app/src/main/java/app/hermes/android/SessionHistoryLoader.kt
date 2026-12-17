@@ -564,6 +564,8 @@ internal class SessionHistoryLoader(
                             sameMessageForStitch(cur[i], fetched[i])
                         }
                 s.messages = if (prefixSame) cur + fetched.drop(cur.size) else fetched
+                val kept = fetched.mapNotNull { it.serverId }.toSet()
+                s.reconcileLiveInput(page.messages.mapNotNull { it.serverId }.toSet() - kept)
                 s.forkPreview = emptyList()
                 val pageCount = maxOf(page.messages.size, knownServerCount(fetched))
                 if (prefixSame) {

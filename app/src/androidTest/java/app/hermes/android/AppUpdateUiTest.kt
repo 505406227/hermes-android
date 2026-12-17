@@ -3,6 +3,11 @@ package app.hermes.android
 import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -45,11 +50,11 @@ class AppUpdateUiTest {
 
     @Test fun onlyAnAvailableReleaseAddsAQuietShortcutAndItOpensOnDemand() {
         var latest: ClientRelease? = null
-        val store = AppUpdateStore(root, { target, _ ->
+        val store = AppUpdateStore(root, { target, _, _ ->
             Response.Builder().request(Request.Builder().url(target.apkUrl).build())
                 .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
         }) { _, _ -> true }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _ -> latest }, store, { false }, {})
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> latest }, store, { false }, {}, initialAutomatic = true)
         ui.setContent {
             HermesTheme {
                 Column {
@@ -66,24 +71,95 @@ class AppUpdateUiTest {
         ui.onNodeWithText("立即安装").assertDoesNotExist()
         ui.onNodeWithText("有新版本").performClick()
         ui.onNodeWithText("更新可在后台准备。").assertIsDisplayed()
-        ui.onNodeWithText("用流量下载并安装", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("用流量下载", substring = true).assertIsDisplayed()
         assertFalse(runBlocking { updates.backgroundDownload() })
         assertTrue(runBlocking { updates.request(offered, true).await() })
         ui.onNodeWithText("立即安装").assertIsDisplayed()
         latest = null
         assertTrue(runBlocking { updates.check().await() })
         ui.onNodeWithTag("update-dot").assertDoesNotExist()
-        ui.onNodeWithTag("update-sheet").assertDoesNotExist()
+        ui.onNodeWithTag("update-sheet").assertIsDisplayed()
+        ui.onNodeWithText("立即安装").assertDoesNotExist()
+    }
+
+    @Test fun invalidPackageHasOneClearRecoveryActionAndAnExportShortcut() {
+        val store = AppUpdateStore(root, { target, _, _ ->
+            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
+                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(ByteArray(data.size).toResponseBody()).build()
+        }) { _, _ -> error("corrupt package") }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, { true }, {})
+        ui.setContent { HermesTheme { AppUpdateEntry(updates, home = false) } }
+        ui.onNodeWithText("应用更新").performClick()
+        ui.onNodeWithText("检查更新").performClick()
+        ui.waitUntil(5000) { updates.state.value.release == offered }
+        ui.onNodeWithTag("update-install").performScrollTo().performClick()
+        ui.waitUntil(5000) { updates.state.value.stage == UpdateStage.Retry }
+        ui.onNodeWithText("安装包校验未通过，请重新下载").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("导出诊断日志").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("立即安装").assertDoesNotExist()
+        ui.onNodeWithText("SHA", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun aDifferentSignerOffersNeitherInstallNorAPointlessLocalRecheck() {
+        val store = AppUpdateStore(root, { target, _, _ ->
+            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
+                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
+        }) { _, _ -> false }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, { true }, {})
+        ui.setContent { HermesTheme { AppUpdateEntry(updates, home = false) } }
+        ui.onNodeWithText("应用更新").performClick()
+        ui.onNodeWithText("检查更新").performClick()
+        ui.waitUntil(5000) { updates.state.value.release == offered }
+        ui.onNodeWithTag("update-install").performScrollTo().performClick()
+        ui.waitUntil(5000) { updates.state.value.stage == UpdateStage.Blocked }
+        ui.onNodeWithText("签名不匹配，无法安装").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("检查更新").assertExists()
+        ui.onNodeWithTag("update-install").assertDoesNotExist()
+        ui.onNodeWithText("导出诊断日志").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun manualCheckReportsCurrentOnlyAfterARealCheck() {
-        val store = AppUpdateStore(root, { _, _ -> error("no download") }) { _, _ -> false }
-        val updates = AppUpdates(scope, 36, ReleaseLookup { _, _ -> null }, store, { false }, {})
+        val store = AppUpdateStore(root, { _, _, _ -> error("no download") }) { _, _ -> false }
+        val updates = AppUpdates(scope, 36, ReleaseLookup { _, _, _ -> null }, store, { false }, {})
         ui.setContent { HermesTheme { AppUpdateEntry(updates, home = false) } }
         ui.onNodeWithText("已是最新版本").assertDoesNotExist()
+        ui.onNodeWithText("应用更新").performClick()
+        ui.onNode(isToggleable() and hasText("自动更新")).assertIsOff()
         ui.onNodeWithText("检查更新").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("已是最新版本").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("已是最新版本").assertIsDisplayed()
-        ui.onNodeWithTag("update-sheet").assertDoesNotExist()
+        ui.onNodeWithTag("update-sheet").assertIsDisplayed()
+    }
+
+    @Test fun noNetworkFromOpeningAboutAndChoosingManualHidesOnlyTheShortcut() {
+        var lookups = 0
+        val store = AppUpdateStore(root, { _, _, _ -> error("Unexpected download") }) { _, _ -> false }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> lookups++; offered }, store, { true }, {})
+        ui.setContent {
+            HermesTheme {
+                Column {
+                    UpdateDot(updates = updates)
+                    AppUpdateEntry(updates, home = true)
+                    AppUpdateEntry(updates, home = false)
+                }
+            }
+        }
+        ui.onNodeWithText("手动").assertIsDisplayed()
+        ui.onNodeWithText("应用更新").performClick()
+        val toggle = ui.onNode(isToggleable() and hasText("自动更新"))
+        toggle.assertIsOff()
+        ui.runOnIdle { check(lookups == 0) }
+        ui.onNodeWithText("检查更新").performClick()
+        ui.waitUntil(5000) { updates.state.value.release == offered }
+        ui.onNodeWithTag("update-dot").assertDoesNotExist()
+        ui.onNodeWithTag("update-install").performScrollTo().assertIsDisplayed()
+        toggle.performScrollTo().performClick()
+        toggle.assertIsOn()
+        ui.onNodeWithTag("update-dot").assertIsDisplayed()
+        toggle.performClick()
+        toggle.assertIsOff()
+        ui.onNodeWithTag("update-dot").assertDoesNotExist()
+        ui.onNodeWithTag("update-sheet").assertIsDisplayed()
+        ui.runOnIdle { check(lookups == 1) }
     }
 }

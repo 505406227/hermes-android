@@ -99,3 +99,28 @@ internal fun List<ChatMsg>.matchNativeTurns(rows: List<ChatMsg>): NativeHistoryU
         }
     return NativeHistoryUpdate(remaining, tools)
 }
+
+/** Retire only an entire ordered group of acknowledged steers in this question's interval. */
+internal fun List<ChatMsg>.withoutConsumedSteers(admission: String, question: ChatMsg): List<ChatMsg> {
+    val questionId = question.serverId ?: return this
+    if (admission.isBlank()) return this
+    val start = indexOfFirst { it.serverId == questionId && it.role == "user" }
+    if (start < 0) return this
+    val tail = subList(start + 1, size)
+    val waiting = tail.filter { it.localInterjectionOf == admission }
+    if (waiting.isEmpty() || waiting.any { it.role != "user" || it.serverId != null || it.interjectionLabel != INTERJECT_LABEL }) return this
+    val floor = maxOf(questionId, waiting.first().interjectionAfterRow ?: 0L)
+    val saved = tail.filter { it.role == "user" && (it.serverId ?: 0L) > floor }
+    if (saved.size != waiting.size) return this
+    for (i in saved.indices) {
+        val physical = saved[i]
+        val echo = waiting[i]
+        if (physical.interjectionLabel != INTERJECT_LABEL ||
+            physical.nativeAdmissionId?.let { it != admission } == true ||
+            (physical.serverId ?: 0L) <= maxOf(echo.interjectionAfterRow ?: 0L, saved.getOrNull(i - 1)?.serverId ?: floor) ||
+            !physical.sameInputKind(echo) ||
+            physical.plainText.trim() != echo.plainText.trim()
+        ) return this
+    }
+    return filterIndexed { i, row -> i <= start || row.localInterjectionOf != admission }
+}

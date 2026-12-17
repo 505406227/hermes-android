@@ -1902,7 +1902,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        updateChecks.resume()
+        AndroidUpdates.get(this)?.let { updateChecks.resume(it.automatic) }
     }
 
     override fun onPause() {
@@ -3014,26 +3014,17 @@ internal fun Root(
         ) {
             return
         }
-        val parts = turn.historyParts()
+        val recorded = turn.historyParts()
         val native = turn.native
         val notice = native?.delegationNoticeMessage(turn.startedAt)
         s.messages = s.messages.withDelegationNotice(notice)
         val user = native?.userMessage
-        val userRow = native?.completion?.userRowId
+        val userRow = native?.confirmedInputRow
         val admission = native?.admissionId?.ifBlank { null }
-        if (user != null && userRow != null) {
-            val withoutEcho = s.messages.filterNot { it === user }
-            s.messages =
-                if (withoutEcho.any { it.serverId == userRow }) {
-                    withoutEcho
-                } else if (s.messages.any { it === user }) {
-                    s.messages.map { if (it === user) user.copy(serverId = userRow, nativeAdmissionId = admission) else it }
-                } else {
-                    withoutEcho + user.copy(serverId = userRow, nativeAdmissionId = admission)
-                }
-        } else if (user != null && admission != null && native.completion?.status == "failed") {
-            s.messages = s.messages.map { if (it === user) user.copy(nativeAdmissionId = admission) else it }
-        }
+        if (native != null) s.messages = s.messages.commitInput(native)
+        val replayed = s.messages.runningTools(native, recorded.filterIsInstance<Part.Tool>())
+        s.messages = s.messages.settleRunningTools(replayed)
+        val parts = if (replayed.isEmpty()) recorded else recorded.filterNot { it is Part.Tool && it.callId in replayed }
         val searchEntry =
             s.searchEntry(state.directory)?.takeIf { canDisplayProfile(s.botProfile) && !isSessionDenied(s) }
         val expectedSearchEpoch =
@@ -3273,6 +3264,7 @@ internal fun Root(
             return
         }
         native.completion = result
+        if (native.confirmedInputRow != null) s.reconcileLiveInput()
         val referenceRow = result.userRowId
         val reads = native.referenceReads
         if (referenceRow != null && reads != null && native.admissionId.isNotBlank()) {
@@ -3340,7 +3332,7 @@ internal fun Root(
             unsentTurnForNewSession = QueuedPrompt(submissionId, s.pendingText, returnedFiles, unsent.references)
             unsentFromQueueForNewSession = unsent.fromQueue
             s.queueNotice = recoveredNotice
-            s.messages = s.messages.filterNot { it === native.userMessage }
+            s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
         } else if (hasUnsentContent) {
             val recovered = recoverUnsubmittedNativeTurn(unsent, submissionId, s.pendingText, finishedQueue, draft, files)
             finishedQueue = recovered.queue
@@ -3348,7 +3340,7 @@ internal fun Root(
             files = recovered.files
             recoveredNotice = recovered.notice
             s.queueNotice = recovered.notice
-            s.messages = s.messages.filterNot { it === native.userMessage }
+            s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
         }
         if (native.admissionId.isNotBlank()) {
             s.localMessageActivityAt = System.currentTimeMillis()
@@ -3408,7 +3400,7 @@ internal fun Root(
         s.lastCreateKey = ""
         if (persist(sync = true) { s.writeComposerCheckpoint(it, paused, keep.draft, keep.files) }) {
             s.setSavedComposer(paused, keep.draft, keep.files)
-            s.messages = s.messages.filterNot { it === turn?.native?.userMessage }
+            s.messages = s.messages.filterNot { it.isLocalCopyOf(turn?.native?.userMessage) }
             s.live = null
             clearDraft(key)
             historyLoader.requestSessionHistory(s, force = true)
@@ -3565,11 +3557,13 @@ internal fun Root(
                         s.placeholderSid = false
                         s.stale = false
                         val recovery = checkpoint.epoch.isNotBlank()
+                        val anchored = checkpoint.beforeSubmit(attached.snapshot)
+                        s.nativePending = anchored
                         if (!recovery && connection.contract == NativeChatContract.SessionAuthority) {
                             val epoch = attached.snapshot.clean("replay_epoch")
                             val seq = attached.snapshot.optLong("last_sequence")
                             native.beginAt(epoch, seq)
-                            s.nativePending = checkpoint.copy(epoch = epoch, firstSequence = seq)
+                            s.nativePending = anchored.copy(epoch = epoch, firstSequence = seq)
                         }
                         if (!readyToConnect(attached)) return@launch
                         if (!canChat(target)) throw NativeReconnectNeeded()
@@ -3628,6 +3622,7 @@ internal fun Root(
                                 },
                                 onSubmitAccepted = {
                                     if (canReceive()) {
+                                        s.reconcileLiveInput()
                                         reportOutcome(Result.success(Unit))
                                     } else {
                                         reportOutcome(
@@ -4318,7 +4313,9 @@ internal fun Root(
             ChatMsg(
                 "user",
                 listOf(Part.Text(visibleUserText)),
-                sentAt = now,
+                localSubmissionId = key,
+                sentAt = s.nativePending?.inputSentAt?.takeIf { it > 0L }
+                    ?: s.updatedAt.takeIf { restoring && it > 0L } ?: now,
                 attachmentNames = attachments.map { it.name },
                 attachmentIds = attachments.map { it.id },
             )
@@ -4337,6 +4334,8 @@ internal fun Root(
                 references = sources,
                 placement = ready?.start?.placement,
                 firstTurn = firstTurn,
+                inputSentAt = now,
+                inputAfterRow = if (newSession) 0L else s.messages.maxOfOrNull { it.serverId ?: 0L }?.takeIf { it > 0L },
             )
         s.nativePending = checkpoint
         if (ready != null) {
@@ -4359,11 +4358,14 @@ internal fun Root(
         s.pendingInquiry = null
         if (!restoring) s.localMessageActivityAt = now
         if (attachments.isNotEmpty()) sprint.rememberSentAttachments(s.key, attachments, attachmentStore, s.botProfile)
-        if (!restoring || s.messages.isEmpty()) s.messages = s.messages + user
-        s.updatedAt = now
+        if (!restoring) s.updatedAt = now
         val turn = LiveTurn(createKey = key)
-        turn.native = NativeTurnStream(checkpoint).also { it.userMessage = user }
+        turn.native = NativeTurnStream(checkpoint).also { stream ->
+            stream.userMessage = user
+            stream.onInputEvidence = { if (s.live === turn) s.reconcileLiveInput() }
+        }
         s.live = turn
+        s.reconcileLiveInput()
         foregroundReplies.started(s, turn, restoring)
         s.queueIdleConfirmed = false
         connectNative(s, turn, onAdmissionOutcome = onAdmissionOutcome, expectedSessionEpoch = startSessionEpoch, prepared = ready)
@@ -5178,10 +5180,13 @@ internal fun Root(
                             return@history
                         }
                         val historySid = s.historySessionId ?: return@history
+                        val epoch = s.historyEpoch
+                        val request = s.historyRequestToken
                         val version = historyLoader.fingerprint(profileSessionKey(s.botProfile, historySid))
                         val res = transcripts.load(version)
                         if (gen != state.authGeneration ||
                             state.sessions[s.key] !== s ||
+                            s.historyEpoch != epoch || s.historyRequestToken != request ||
                             isSessionDenied(s) ||
                             s.historySessionId != historySid
                         ) {
@@ -5213,7 +5218,9 @@ internal fun Root(
                             if (state.sessions[s.key] !== s || isSessionDenied(s)) return@withContext
                             // 不再按“已有内容”整段跳过：恢复期间用户可能已经发了新消息，
                             // 历史要合并进来，否则这条会话本次进程内永远看不到旧消息（P2-4）
-                            if (s.historySessionId != historySid || gen != state.authGeneration) return@withContext
+                            if (s.historySessionId != historySid || gen != state.authGeneration ||
+                                s.historyEpoch != epoch || s.historyRequestToken != request
+                            ) return@withContext
                             val newlyConfirmed = s.confirmedRealSid == null
                             historyLoader.applyHistory(s, version, HistoryPage(history, page.hasMore))
                             if (newlyConfirmed && s.confirmedRealSid != null) persist()

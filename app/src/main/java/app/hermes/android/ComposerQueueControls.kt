@@ -211,6 +211,7 @@ internal fun steerPrompt(
     val remaining = if (index == null) previous else previous.remove(item.id)
     val draft = if (index == null) draftWithoutQueuedText(session.input, raw) else session.input
     if (!session.saveComposer(remaining.copy(steering = staged), draft)) return
+    val afterRow = session.messages.maxOfOrNull { it.serverId ?: 0L }
     native.steering = true
     state.appScope.launch {
         try {
@@ -261,7 +262,9 @@ internal fun steerPrompt(
                             listOf(Part.Text(item.text), Part.Note(label)),
                             sentAt = now,
                             localInterjectionOf = native.admissionId.ifBlank { null },
+                            interjectionAfterRow = afterRow,
                         )
+                    if (confirmed && session.live === turn) session.reconcileLiveInput()
                 }
             }
         } finally {

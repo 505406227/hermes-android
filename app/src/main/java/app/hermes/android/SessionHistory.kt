@@ -86,6 +86,7 @@ private fun mapHistoryMessage(m: SessionMessage): ChatMsg? {
                     hasHiddenOriginalAttachments = m.hasHiddenOriginalAttachments,
                     structuredSearchText = m.structuredSearchText,
                     photoPreview = m.photoPreview,
+                    inputFilesDigest = m.inputFilesDigest,
                 )
             }
         "assistant" -> {
@@ -176,6 +177,7 @@ internal fun SessionState.applyLatestPage(
             messages.none { it.replyBodyForActions() != null }
         cachedPreview = emptyList()
         previewUnavailable = false
+        reconcileLiveInput(hiddenOrDroppedIds)
         serverLoaded = page.messages.size
         noMore = !page.hasMore
         historyError = null
@@ -193,6 +195,7 @@ internal fun SessionState.applyLatestPage(
         awaitingEarlierReply = false
         cachedPreview = emptyList()
         previewUnavailable = false
+        reconcileLiveInput(hiddenOrDroppedIds)
         serverLoaded = 0
         noMore = true
         historyError = null
@@ -227,6 +230,7 @@ internal fun SessionState.applyLatestPage(
     }
     if (!awaitingEarlierReply || cachedPreview.none { it.replyBodyForActions() != null }) cachedPreview = emptyList()
     previewUnavailable = false
+    reconcileLiveInput(hiddenOrDroppedIds)
     // offset 计数包含被投影过滤的服务端记录。
     serverLoaded = merged.serverLoaded + (page.messages.size - knownServerCount(rows)).coerceAtLeast(0)
     noMore = !page.hasMore
@@ -371,7 +375,7 @@ internal fun sameMessageForStitch(
     b: ChatMsg,
 ): Boolean {
     if (a.serverId != null && b.serverId != null) return a.serverId == b.serverId
-    if (a.role != b.role) return false
+    if (a.role != b.role || b.localSubmissionId != null || !a.sameInputKind(b)) return false
     if (a.role == DELEGATION_NOTICE_ROLE) return a.sameDelegationNotice(b)
     if (a.plainText.isNotBlank() || b.plainText.isNotBlank()) return a.plainText == b.plainText
     val ids = a.toolCallIds
@@ -400,6 +404,7 @@ private fun sameEchoTail(
     local: ChatMsg,
 ): Boolean {
     if (local.serverId != null || local.localInterjectionOf != null || fetched.serverId == null || local.nativeFailure != null) return false
+    if (local.localSubmissionId != null || !local.sameInputKind(fetched)) return false
     if (fetched.role != local.role) return false
     val ft = fetched.plainText
     val lt = local.plainText
@@ -567,7 +572,8 @@ internal fun mergeWithoutIds(
     fun same(
         a: ChatMsg,
         b: ChatMsg,
-    ) = if (a.role == DELEGATION_NOTICE_ROLE) a.sameDelegationNotice(b) else a.role == b.role && a.plainText == b.plainText
+    ) = if (a.role == DELEGATION_NOTICE_ROLE) a.sameDelegationNotice(b)
+        else b.localSubmissionId == null && a.role == b.role && a.sameInputKind(b) && a.plainText == b.plainText
     val max = minOf(fetched.size, local.size)
     for (n in max downTo 1) {
         if ((0 until n).all { i -> same(fetched[fetched.size - n + i], local[i]) }) {

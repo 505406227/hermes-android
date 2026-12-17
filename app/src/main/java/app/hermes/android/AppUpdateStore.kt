@@ -7,12 +7,14 @@ import okio.ByteString.Companion.toByteString
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /** Only validated packages enter the FileProvider directory. Partials stay private and survive a stopped job. */
 internal class AppUpdateStore(
     private val root: File,
-    private val open: (ClientRelease, Long) -> Response,
+    private val open: (ClientRelease, Long, UpdateRequest) -> Response,
     private val matchesInstalledApp: (File, ClientRelease) -> Boolean,
 ) {
     private val installedFiles = File(root, "ready")
@@ -33,14 +35,26 @@ internal class AppUpdateStore(
         root.mkdirs()
         val pending = File(root, "release.tmp")
         pending.writeText(target.saved())
-        if (!pending.renameTo(metadata)) throw IOException("Update cache")
+        Files.move(pending.toPath(), metadata.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
     private val paused = File(root, "paused")
-    fun paused(target: ClientRelease) = runCatching { paused.readText() == target.fileId }.getOrDefault(false)
-    fun pause(target: ClientRelease) {
+    // Old pause markers contained only the file ID. An unknown reason still blocks automatic retries.
+    fun pauseReason(target: ClientRelease): UpdateIssue? = runCatching {
+        if (paused.length() !in 1..512L) return null
+        val marker = paused.readText()
+        if (marker.substringBefore('\n') != target.fileId) return null
+        val name = marker.substringAfter('\n', "")
+        UpdateIssue.entries.find { it.name == name } ?: UpdateIssue.Unavailable
+    }.getOrNull()
+
+    fun pause(target: ClientRelease, issue: UpdateIssue) {
         root.mkdirs()
-        runCatching { paused.writeText(target.fileId) }
+        runCatching { paused.writeText("${target.fileId}\n${issue.name}") }
+        if (issue.incompatible) {
+            apk(target).delete()
+            partial(target).delete()
+        }
     }
 
     fun spaceLow(target: ClientRelease): Boolean {
@@ -48,13 +62,15 @@ internal class AppUpdateStore(
         return root.isDirectory && !ready(target) && remaining > 0 && root.usableSpace < remaining
     }
 
+    fun received(target: ClientRelease) = if (ready(target)) target.bytes else partial(target).length()
+
     fun progress(target: ClientRelease) =
-        (100L * partial(target).length() / target.bytes).coerceIn(0L, 100L).toInt()
+        (100L * received(target) / target.bytes).coerceIn(0L, 100L).toInt()
 
     fun staged(target: ClientRelease) = partial(target).length() == target.bytes || ready(target)
 
     fun prune(keep: ClientRelease?) {
-        if (keep == null || !paused(keep)) paused.delete()
+        if (keep == null || pauseReason(keep) == null) paused.delete()
         val retained = keep?.let { setOf(apk(it), partial(it)) }.orEmpty()
         for (dir in listOf(root, installedFiles)) {
             dir.listFiles()?.forEach { file ->
@@ -65,8 +81,13 @@ internal class AppUpdateStore(
 
     fun ready(target: ClientRelease): Boolean = apk(target).length() == target.bytes
 
-    private fun valid(file: File, target: ClientRelease): Boolean {
-        if (!file.isFile || file.length() != target.bytes) return false
+    private fun verify(file: File, target: ClientRelease) {
+        if (!file.isFile) throw UpdateFailure(UpdateIssue.Missing)
+        val length = file.length()
+        if (length != target.bytes) {
+            file.delete()
+            throw UpdateFailure(UpdateIssue.Size, actual = length)
+        }
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { stream ->
             val buffer = ByteArray(128 * 1024)
@@ -76,34 +97,36 @@ internal class AppUpdateStore(
                 digest.update(buffer, 0, n)
             }
         }
-        if (digest.digest().toByteString().hex() != target.sha256) return false
+        val actual = digest.digest().toByteString().hex()
+        if (actual != target.sha256) {
+            file.delete()
+            throw UpdateFailure(UpdateIssue.Digest, actual = length, digest = actual)
+        }
         // The OS can fail to inspect an intact file. Keep it private for a local recheck.
-        if (!matchesInstalledApp(file, target)) throw IOException("Package not verified")
-        return true
+        if (!matchesInstalledApp(file, target)) throw UpdateFailure(UpdateIssue.Signer)
     }
 
     fun checked(target: ClientRelease): File? {
         val file = apk(target)
-        if (valid(file, target)) {
-            paused.delete()
-            return file
-        }
-        file.delete()
-        return null
+        if (!file.exists()) return null
+        verify(file, target)
+        paused.delete()
+        return file
     }
 
     suspend fun fetch(
         target: ClientRelease,
         allowed: () -> Boolean,
+        operation: UpdateRequest = UpdateRequest(),
+        localOnly: Boolean = false,
         progress: (Int) -> Unit,
     ): File {
-        val complete = staged(target)
         checked(target)?.let { return it }
-        if (complete && !staged(target)) throw IOException("Invalid cache")
+        if (localOnly && !staged(target)) throw UpdateFailure(UpdateIssue.Missing)
         val context = currentCoroutineContext()
         fun checkTransfer() {
             context.ensureActive()
-            if (!allowed()) throw IOException("Transfer paused")
+            if (operation.stopped || !allowed()) throw IOException("Transfer paused")
         }
 
         context.ensureActive()
@@ -113,30 +136,30 @@ internal class AppUpdateStore(
         val offset = part.length()
         if (offset < target.bytes) {
             checkTransfer()
-            if (spaceLow(target)) throw IOException("Storage full")
-            open(target, offset).use { response ->
+            if (spaceLow(target)) throw UpdateFailure(UpdateIssue.Storage, actual = root.usableSpace)
+            open(target, offset, operation).use { response ->
                 val resume = when (response.code) {
                     200 -> false // Servers may ignore Range and return the entire file.
                     206 -> {
                         val expected = "bytes $offset-${target.bytes - 1}/${target.bytes}"
                         if (response.header("Content-Range") != expected) {
-                            throw IOException("Unexpected range")
+                            throw UpdateFailure(UpdateIssue.Range, response.code)
                         }
                         true
                     }
                     416 -> {
                         part.delete()
-                        throw IOException("Range unavailable")
+                        throw UpdateFailure(UpdateIssue.Range, response.code)
                     }
-                    else -> throw IOException("Package unavailable")
+                    else -> throw UpdateFailure(UpdateIssue.Http, response.code)
                 }
                 var done = offset
                 val length = response.body.contentLength()
                 if (length >= 0 && length != target.bytes - (if (resume) offset else 0L) && (resume || length > target.bytes)) {
-                    throw IOException("Unexpected size")
+                    throw UpdateFailure(UpdateIssue.Size, response.code, length)
                 }
                 checkTransfer()
-                if (!resume && offset > 0 && length != target.bytes) throw IOException("Cannot resume")
+                if (!resume && offset > 0 && length != target.bytes) throw UpdateFailure(UpdateIssue.Range, response.code, length)
                 val input = response.body.source()
                 // A server may ignore Range. Do not truncate the saved prefix if the full response also stalls.
                 if (!resume && offset > 0) {
@@ -156,7 +179,7 @@ internal class AppUpdateStore(
                         context.ensureActive()
                         val n = input.read(buffer)
                         if (n == -1) break
-                        if (done + n > target.bytes) throw IOException("Package overflow")
+                        if (done + n > target.bytes) throw UpdateFailure(UpdateIssue.Size, response.code, done + n)
                         output.write(buffer, 0, n)
                         done += n
                         sincePolicyCheck += n
@@ -169,19 +192,16 @@ internal class AppUpdateStore(
                         }
                     }
                 }
-                if (done != target.bytes) throw IOException("Incomplete package")
+                if (done != target.bytes) throw UpdateFailure(UpdateIssue.Incomplete, response.code, done)
             }
         }
         progress(100)
         context.ensureActive()
-        if (!valid(part, target)) {
-            part.delete()
-            throw IOException("Invalid update")
-        }
+        verify(part, target)
         context.ensureActive()
         installedFiles.mkdirs()
         return apk(target).also {
-            if (!part.renameTo(it)) throw IOException("Package unavailable")
+            if (!part.renameTo(it)) throw UpdateFailure(UpdateIssue.Move)
             paused.delete()
         }
     }

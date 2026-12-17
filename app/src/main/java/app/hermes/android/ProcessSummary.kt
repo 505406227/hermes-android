@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -55,6 +57,13 @@ internal fun ProcessSummary(
     ) {
         Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp).hermesChevron(open), tint = p.ink2)
         val failure = if (group.failed) " · 有步骤失败" else ""
-        Text("执行过程 · ${group.steps} 步$failure", color = p.ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("执行过程 · ${group.steps} 步$failure", color = p.ink2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val activity = group.activity.takeUnless { open }
+        if (activity != null) {
+            val duration = if (rememberReducedMotion()) 0 else HermesMotion.REVEAL_MS
+            Crossfade(activity, modifier = Modifier.weight(1f), animationSpec = tween(duration), label = "当前动作") {
+                Text(it, color = p.accent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }

@@ -662,6 +662,10 @@ internal fun readHistoryRows(
                         historyAttachments.names.map(::officeAttachmentLabel)
                     },
                 photoPreview = preview,
+                inputFilesDigest = if (role == "user" && display == null && (album != null || historyAttachments.names.isNotEmpty())) {
+                    val files = buildList { scanLeadingAtFileLines(content) { add(it) } }
+                    inputFilesDigest(files, album?.images.orEmpty())
+                } else null,
                 attachmentIds = historyAttachments.ids,
                 hasHiddenOriginalAttachments = album != null || omittedImages || historyAttachments.hasHiddenOriginalAttachments,
                 reactions = parseMessageReactions(o.optJSONArray("reactions")).map { it.toMessageReaction() },

@@ -14,7 +14,7 @@ internal fun SessionState.referencesFor(message: ChatMsg): SentReferences? {
     val stream = live?.native
     val evidence = stream?.referenceReads
     val active =
-        if (stream?.userMessage === message && evidence != null) {
+        if (stream?.ownsInput(message) == true && evidence != null) {
             stream.completion
                 ?.userRowId
                 ?.let { sentReferences[it] }

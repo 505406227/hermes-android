@@ -32,9 +32,10 @@ class ClientReleaseTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun coldStartEveryResumeAndEachForegroundHourAreIndependent() = runTest {
+        val mode = kotlinx.coroutines.flow.MutableStateFlow(true)
         var checks = 0
         val trigger = ForegroundUpdateChecks(backgroundScope) { checks++ }
-        trigger.resume()
+        trigger.resume(mode)
         runCurrent()
         assertEquals(1, checks)
         advanceTimeBy(3_599_999L)
@@ -45,7 +46,7 @@ class ClientReleaseTest {
         assertEquals(2, checks)
         repeat(4) {
             trigger.pause()
-            trigger.resume()
+            trigger.resume(mode)
             runCurrent()
         }
         assertEquals(6, checks)
@@ -56,6 +57,38 @@ class ClientReleaseTest {
         advanceTimeBy(3_600_001L)
         runCurrent()
         assertEquals(8, checks)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun noForegroundPollBeforeOptInOrAfterOptOut() = runTest {
+        val mode = kotlinx.coroutines.flow.MutableStateFlow(false)
+        var checks = 0
+        val ticker = ForegroundUpdateChecks(backgroundScope) { checks++ }
+        ticker.resume(mode)
+        advanceTimeBy(3 * UpdateInterval)
+        runCurrent()
+        assertEquals(0, checks)
+        mode.value = true
+        runCurrent()
+        assertEquals(1, checks)
+        mode.value = false
+        runCurrent()
+        advanceTimeBy(2 * UpdateInterval)
+        runCurrent()
+        assertEquals(1, checks)
+        ticker.pause()
+    }
+
+    @Test fun stoppedRequestCannotSendAnApiFallbackOrRedirect() {
+        val operation = UpdateRequest(automatic = true)
+        var calls = 0
+        val source = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            operation.stop()
+            response(chain.request(), 404)
+        }.build())
+        assertTrue(runCatching { source.latest(35, null, operation) }.isFailure)
+        assertEquals(1, calls)
     }
 
     @Test
@@ -95,11 +128,11 @@ class ClientReleaseTest {
                 else -> error("Unexpected host")
             }
         }.build())
-        repeat(3) { assertNull(source.latest(36, null)) }
-        assertNull(source.latest(37, null))
+        repeat(3) { assertNull(source.latest(36, null, UpdateRequest())) }
+        assertNull(source.latest(37, null, UpdateRequest()))
         assertEquals(listOf("HEAD", "HEAD", "HEAD", "HEAD"), calls)
-        val next = requireNotNull(source.latest(35, null))
-        assertEquals(next, source.latest(35, next))
+        val next = requireNotNull(source.latest(35, null, UpdateRequest()))
+        assertEquals(next, source.latest(35, next, UpdateRequest()))
         assertEquals(listOf("HEAD", "GET", "HEAD"), calls.takeLast(3))
     }
 
@@ -135,12 +168,12 @@ class ClientReleaseTest {
                 else -> error("Foreign request")
             }
         }.build())
-        val next = requireNotNull(source.latest(35, null))
+        val next = requireNotNull(source.latest(35, null, UpdateRequest()))
         assertEquals(next, ClientRelease.restored(next.saved()))
         assertEquals(digest, next.sha256)
         assertEquals(207000000L, next.bytes)
         thirdParty = true
-        assertTrue(runCatching { source.download(next, 0).close() }.isFailure)
+        assertTrue(runCatching { source.download(next, 0, UpdateRequest()).close() }.isFailure)
         assertFalse("example.invalid" in hits)
     }
 
@@ -153,9 +186,9 @@ class ClientReleaseTest {
             else response(req, 200, release().put("prerelease", preview).toString())
         }.build()
         val source = GitHubUpdates(client)
-        assertEquals(36L, source.latest(35L, null)?.code)
+        assertEquals(36L, source.latest(35L, null, UpdateRequest())?.code)
         preview = true
-        assertTrue(runCatching { source.latest(35L, null) }.getOrNull() == null)
+        assertTrue(runCatching { source.latest(35L, null, UpdateRequest()) }.getOrNull() == null)
     }
 
     private fun response(request: Request, code: Int, text: String = "") = Response.Builder()

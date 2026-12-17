@@ -43,11 +43,15 @@ class AppUpdatesTest {
 
     private fun controller(
         installed: Long = 35,
+        auto: Boolean = true,
+        journal: UpdateJournal? = null,
+        save: (Boolean) -> Unit = {},
+        cancel: () -> Unit = {},
         beforeLookup: () -> Unit = {},
         accepted: () -> Boolean = { true },
         beforeDownload: () -> Unit = {},
     ): AppUpdates {
-        val store = AppUpdateStore(folder.root, { item, _ ->
+        val store = AppUpdateStore(folder.root, { item, _, _ ->
             downloads.incrementAndGet()
             beforeDownload()
             Response.Builder().request(Request.Builder().url(item.apkUrl).build())
@@ -55,12 +59,13 @@ class AppUpdatesTest {
         }) { _, _ -> accepted() }
         return AppUpdates(
             scope, installed,
-            ReleaseLookup { _, _ ->
+            ReleaseLookup { _, _, _ ->
                 beforeLookup()
                 if (offline) throw IOException()
                 latest
             },
-            store, { free }, { queued = it },
+            store, { free }, { queued = it }, initialAutomatic = auto,
+            persistAutomatic = save, cancelSchedule = cancel, journal = journal,
         )
     }
 
@@ -68,7 +73,7 @@ class AppUpdatesTest {
     fun skipVersionsAndRecheckIntactPackageOfflineWithoutDownloadingTwice() = runBlocking {
         latest = build(39)
         free = true
-        val old = controller(36, accepted = { false })
+        val old = controller(36, accepted = { throw UpdateFailure(UpdateIssue.Archive) })
         old.foreground()
         withTimeout(5000) { old.state.first { it.stage == UpdateStage.Recheck } }
         assertNull(old.forInstaller(latest!!))
@@ -108,6 +113,185 @@ class AppUpdatesTest {
         assertTrue(restored.backgroundDownload())
         assertEquals(1, downloads.get())
         assertTrue(restored.request(release, false).await())
+        assertEquals(2, downloads.get())
+    }
+
+    @Test
+    fun manualDefaultCancelsOldJobsAndChecksOnlyOnDemand() = runBlocking {
+        free = true
+        var clears = 0
+        var calls = 0
+        val app = controller(auto = false, cancel = { clears++ }, beforeLookup = { calls++ })
+        assertFalse(app.automatic.value)
+        assertEquals(1, clears)
+        app.foreground()
+        app.foreground(reconnected = true)
+        assertFalse(app.check(automatic = true).await())
+        assertTrue(app.backgroundDownload())
+        assertEquals(0, calls)
+        assertTrue(app.check().await())
+        assertEquals(1, calls)
+        assertEquals(release, app.state.value.release)
+        assertNull(queued)
+        assertTrue(app.backgroundDownload())
+        assertEquals(0, downloads.get())
+        assertTrue(app.request(release, false).await())
+        assertEquals(1, downloads.get())
+        assertTrue(app.forInstaller(release)?.isFile == true)
+    }
+
+    @Test
+    fun turningOffWhileCheckingCannotScheduleOrDownloadFromLateResults() = runBlocking {
+        val start = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        val changes = mutableListOf<Boolean>()
+        val app = controller(auto = false, save = { changes += it }, beforeLookup = {
+            start.countDown()
+            check(releaseLookup.await(5, TimeUnit.SECONDS))
+        })
+        app.setAutomatic(true)
+        val check = app.check(automatic = true)
+        assertTrue(start.await(5, TimeUnit.SECONDS))
+        app.setAutomatic(false)
+        releaseLookup.countDown()
+        assertFalse(check.await())
+        assertEquals(listOf(true, false), changes)
+        assertNull(app.state.value.release)
+        assertNull(queued)
+        assertEquals(0, downloads.get())
+        assertTrue(app.check().await())
+        assertNull(queued)
+    }
+
+    @Test
+    fun autoTransferStopsOnOptOutAndManualRetryRemainsAvailable() = runBlocking {
+        val start = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        free = true
+        val app = controller {
+            start.countDown()
+            check(finish.await(5, TimeUnit.SECONDS))
+        }
+        app.foreground()
+        assertTrue(start.await(5, TimeUnit.SECONDS))
+        app.setAutomatic(false)
+        finish.countDown()
+        withTimeout(5000) { app.state.first { it.release == release && it.stage == UpdateStage.Available } }
+        assertTrue(app.backgroundDownload())
+        assertEquals(1, downloads.get())
+        assertTrue(app.request(release, false).await())
+        assertEquals(UpdateStage.Ready, app.state.value.stage)
+    }
+
+    @Test
+    fun explicitDownloadSurvivesSwitchingToManual() = runBlocking {
+        val start = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val app = controller {
+            start.countDown()
+            check(finish.await(5, TimeUnit.SECONDS))
+        }
+        assertTrue(app.check().await())
+        val manual = app.request(release, true)
+        assertTrue(start.await(5, TimeUnit.SECONDS))
+        app.setAutomatic(false)
+        finish.countDown()
+        assertTrue(manual.await())
+        assertEquals(UpdateStage.Ready, app.state.value.stage)
+    }
+
+    @Test
+    fun damagedReadyFileOnColdStartPausesInsteadOfSilentlyStartingAgain() = runBlocking {
+        val log = folder.newFile("test-events")
+        val app = controller(auto = false)
+        assertTrue(app.check().await())
+        assertTrue(app.request(release, true).await())
+        requireNotNull(app.forInstaller(release)).writeBytes(ByteArray(data.size))
+        free = true
+        val restarted = controller(journal = UpdateJournal(log, 35))
+        assertTrue(restarted.check(automatic = true).await())
+        assertEquals(UpdateStage.Retry, restarted.state.value.stage)
+        assertEquals(UpdateIssue.Digest, restarted.state.value.issue)
+        assertTrue(restarted.backgroundDownload())
+        assertNull(queued)
+        assertEquals(1, downloads.get())
+        val report = UpdateJournal(log, 36).report()
+        assertTrue(report.contains("恢复更新") && report.contains("[Digest]"))
+        assertTrue(report.contains(release.sha256) && report.contains("实际SHA256"))
+    }
+
+    @Test
+    fun failuresIncludeOriginAndNeverInstallAnUnverifiedPackage() = runBlocking {
+        val journal = UpdateJournal(folder.newFile(), 35)
+        val app = controller(auto = false, journal = journal, accepted = { throw UpdateFailure(UpdateIssue.Archive) })
+        app.check().await()
+        assertFalse(app.request(release, true).await())
+        assertEquals(UpdateStage.Recheck, app.state.value.stage)
+        assertFalse(app.request(release, false).await())
+        assertNull(app.forInstaller(release))
+        val report = journal.report()
+        assertTrue(report.contains("手动下载  系统无法解析安装包"))
+        assertTrue(report.contains("复查安装包  系统无法解析安装包"))
+        assertTrue(report.contains("35 → 36"))
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun recheckCannotSpendDataEvenIfAndroidReclaimsTheFileBeforeTheTap() = runBlocking {
+        free = true
+        val app = controller(auto = false, accepted = { throw UpdateFailure(UpdateIssue.Archive) })
+        assertTrue(app.check().await())
+        assertFalse(app.request(release, true).await())
+        val restored = controller(auto = false)
+        assertTrue(restored.check().await())
+        assertEquals(UpdateIssue.Archive, restored.state.value.issue)
+        assertEquals(UpdateStage.Recheck, restored.state.value.stage)
+        assertTrue(folder.root.resolve("${release.fileId}.part.apk").delete())
+        assertFalse(restored.request(release, false).await())
+        assertEquals(UpdateIssue.Missing, restored.state.value.issue)
+        assertEquals(UpdateStage.Retry, restored.state.value.stage)
+        assertEquals(1, downloads.get())
+        assertTrue(restored.request(release, true).await())
+        assertNull(restored.state.value.issue)
+        assertEquals(UpdateStage.Ready, restored.state.value.stage)
+    }
+
+    @Test
+    fun aLegacyPauseMustStillBlockAutomaticRetryAfterUpgrade() = runBlocking {
+        val legacy = controller(auto = false)
+        assertTrue(legacy.check().await())
+        folder.root.resolve("paused").writeText(release.fileId)
+        free = true
+        val restored = controller(auto = true)
+        assertTrue(restored.check(automatic = true).await())
+        assertTrue(restored.backgroundDownload())
+        assertEquals(UpdateStage.Retry, restored.state.value.stage)
+        assertEquals(0, downloads.get())
+        assertTrue(restored.request(release, false).await())
+        assertEquals(1, downloads.get())
+        assertNull(restored.state.value.issue)
+    }
+
+    @Test
+    fun wrongSignerIsNeverRetriedUntilADifferentPackageArrives() = runBlocking {
+        free = true
+        val bad = controller(auto = false, accepted = { false })
+        assertTrue(bad.check().await())
+        assertFalse(bad.request(release, true).await())
+        assertEquals(UpdateStage.Blocked, bad.state.value.stage)
+        assertEquals(UpdateIssue.Signer, bad.state.value.issue)
+        assertFalse(folder.root.resolve("${release.fileId}.part.apk").exists())
+        val restored = controller()
+        assertTrue(restored.check().await())
+        assertEquals(UpdateStage.Blocked, restored.state.value.stage)
+        assertTrue(restored.backgroundDownload())
+        assertFalse(restored.request(release, true).await())
+        assertEquals(1, downloads.get())
+        val fixed = build(38)
+        latest = fixed
+        assertTrue(restored.check().await())
+        assertTrue(restored.backgroundDownload())
+        assertTrue(restored.forInstaller(fixed)?.isFile == true)
         assertEquals(2, downloads.get())
     }
 

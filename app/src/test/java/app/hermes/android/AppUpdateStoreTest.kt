@@ -31,14 +31,14 @@ class AppUpdateStoreTest {
     fun aPartialDownloadSurvivesRestartAndResumesBeforeBecomingInstallable() = runBlocking {
         val dir = folder.newFolder()
         val offsets = mutableListOf<Long>()
-        val store = AppUpdateStore(dir, { _, offset ->
+        val store = AppUpdateStore(dir, { _, offset, _ ->
             offsets += offset
             response(bytes.copyOfRange(0, 9))
         }) { _, _ -> true }
         store.save(release)
         assertTrue(runCatching { store.fetch(release, { true }) {} }.isFailure)
         assertFalse(store.ready(release))
-        val next = AppUpdateStore(dir, { _, offset ->
+        val next = AppUpdateStore(dir, { _, offset, _ ->
             offsets += offset
             response(bytes.copyOfRange(9, bytes.size), 9)
         }) { _, _ -> true }
@@ -56,7 +56,7 @@ class AppUpdateStoreTest {
     fun tamperedContentWrongSignerAndCorruptedCacheNeverReachInstaller() = runBlocking {
         var valid = false
         var correctSigner = false
-        val store = AppUpdateStore(folder.newFolder(), { _, _ ->
+        val store = AppUpdateStore(folder.newFolder(), { _, _, _ ->
             response(if (valid) bytes else ByteArray(bytes.size))
         }) { _, _ -> correctSigner }
         repeat(2) {
@@ -68,7 +68,7 @@ class AppUpdateStoreTest {
         val downloaded = store.fetch(release, { true }) {}
         assertEquals(downloaded, store.checked(release))
         downloaded.writeBytes(ByteArray(bytes.size))
-        assertNull(store.checked(release))
+        assertEquals(UpdateIssue.Digest, (runCatching { store.checked(release) }.exceptionOrNull() as UpdateFailure).issue)
         assertFalse(store.ready(release))
     }
 
@@ -77,7 +77,7 @@ class AppUpdateStoreTest {
         val payload = ByteArray(720_000) { it.toByte() }
         val target = release.copy(bytes = payload.size.toLong(), sha256 = payload.toByteString().sha256().hex())
         val offsets = mutableListOf<Long>()
-        val store = AppUpdateStore(folder.newFolder(), { _, offset ->
+        val store = AppUpdateStore(folder.newFolder(), { _, offset, _ ->
             offsets += offset
             response(
                 payload.copyOfRange(offset.toInt(), payload.size), offset,
@@ -97,7 +97,7 @@ class AppUpdateStoreTest {
     fun ignoredRangeAndAnInterruptedReplacementPreserveTheSavedPrefix() = runBlocking {
         val dir = folder.newFolder()
         val offsets = mutableListOf<Long>()
-        val store = AppUpdateStore(dir, { _, offset ->
+        val store = AppUpdateStore(dir, { _, offset, _ ->
             offsets += offset
             when (offsets.size) {
                 1 -> response(bytes.copyOf(9))
@@ -116,7 +116,7 @@ class AppUpdateStoreTest {
             override fun getUsableSpace(): Long = 0
         }
         var calls = 0
-        val store = AppUpdateStore(directory, { _, _ -> calls++; response(bytes) }) { _, _ -> true }
+        val store = AppUpdateStore(directory, { _, _, _ -> calls++; response(bytes) }) { _, _ -> true }
         assertTrue(runCatching { store.fetch(release, { true }) {} }.isFailure)
         assertEquals(0, calls)
         assertTrue(store.spaceLow(release))
@@ -125,7 +125,7 @@ class AppUpdateStoreTest {
     @Test
     fun meteringAndWrongRangeCannotAppendBadBytes() = runBlocking {
         var opened = 0
-        val store = AppUpdateStore(folder.newFolder(), { _, offset ->
+        val store = AppUpdateStore(folder.newFolder(), { _, offset, _ ->
             when (++opened) {
                 1 -> response(bytes.copyOfRange(0, 4))
                 2 -> response(bytes.copyOfRange(4, bytes.size), offset, "bytes 3-22/23")

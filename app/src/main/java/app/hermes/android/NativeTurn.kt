@@ -29,6 +29,9 @@ internal data class NativeCheckpoint(
     val references: ReferenceSelection? = null,
     val placement: ProjectPlacement? = null,
     val firstTurn: FirstTurnModel? = null,
+    val inputSentAt: Long = 0L,
+    val inputAfterRow: Long? = null,
+    val inputQueued: Boolean = false,
 ) {
     fun encode(): JSONObject =
         JSONObject()
@@ -49,6 +52,9 @@ internal data class NativeCheckpoint(
                 writeReferences(references)
                 placement?.let { put("placement", it.encode()) }
                 writeFirstTurn(firstTurn)
+                if (inputSentAt > 0L) put("inputSentAt", inputSentAt)
+                inputAfterRow?.let { put("inputAfterRow", it) }
+                if (inputQueued) put("inputQueued", true)
             }
 
     companion object {
@@ -87,6 +93,9 @@ internal data class NativeCheckpoint(
                 references = value.readReferences(),
                 placement = ProjectPlacement.decode(value),
                 firstTurn = value.readFirstTurn(),
+                inputSentAt = value.nativeInteger("inputSentAt")?.takeIf { it > 0L } ?: 0L,
+                inputAfterRow = value.nativeInteger("inputAfterRow")?.takeIf { it >= 0L },
+                inputQueued = value.optBoolean("inputQueued"),
             )
         }
     }
@@ -339,6 +348,28 @@ internal class NativeTurnStream(
     initial: NativeCheckpoint,
 ) {
     var userMessage: ChatMsg? = null
+    var submittedRowId: Long? = null
+        private set
+    var projectedRowId by mutableStateOf<Long?>(null)
+    var inputEvidence: NativeInputEvidence? = null
+    private var hiddenRows by mutableStateOf<Set<Long>>(emptySet())
+    val hiddenInputRow: Long? get() = (confirmedInputRow ?: projectedRowId)?.takeIf { it in hiddenRows }
+
+    fun rememberHiddenRows(evicted: Set<Long>, messages: List<ChatMsg>) {
+        if (evicted.isEmpty() && hiddenRows.isEmpty()) return
+        val retained = (hiddenRows + evicted).toMutableSet()
+        for (row in messages) {
+            if (row.role == "user") row.serverId?.let { retained.remove(it) }
+        }
+        hiddenRows = retained
+    }
+
+    var queuedThroughRow: Long? = null
+    var queueConfirmed = false
+        private set
+    var onInputEvidence: (() -> Unit)? = null
+    var inputQueued by mutableStateOf(initial.inputQueued)
+        private set
     val referenceReads = initial.references?.let(::ReferenceReads)
     var completion: NativeCompletion? = null
     var delegationNotice by mutableStateOf<Part.DelegationNotice?>(null)
@@ -381,12 +412,16 @@ internal class NativeTurnStream(
         checkReceipt.trySend(Unit)
     }
 
-    fun inputMissingFromHistory(messages: List<ChatMsg>): String {
-        val user = userMessage ?: return ""
-        val rowId = completion?.userRowId
-        val alreadyVisible = messages.any { it === user || (rowId != null && it.serverId == rowId && it.role == "user") }
-        return if (alreadyVisible) "" else user.plainText
+    val confirmedInputRow: Long? get() = completion?.userRowId ?: submittedRowId
+
+    fun ownsInput(row: ChatMsg): Boolean {
+        val user = userMessage ?: return false
+        val id = confirmedInputRow ?: projectedRowId
+        return row.isLocalCopyOf(user) || (row.role == "user" && id != null && row.serverId == id)
     }
+
+    fun inputMissingFromHistory(messages: List<ChatMsg>): String =
+        if (userMessage == null || hiddenInputRow != null || messages.any(::ownsInput)) "" else userMessage?.plainText.orEmpty()
 
     fun beginAt(
         replayEpoch: String,
@@ -399,8 +434,13 @@ internal class NativeTurnStream(
     fun bind(
         admission: String,
         execution: Long?,
+        queued: Boolean? = null,
     ) {
         check(admission.isNotBlank() && (admissionId.isBlank() || admissionId == admission))
+        if (queued != null) {
+            inputQueued = queued
+            queueConfirmed = queued
+        }
         admissionId = admission
         if (generation == null) generation = execution
     }
@@ -575,8 +615,8 @@ internal class NativeTurnStream(
         ) {
             throw NativeTurnUnconfirmed()
         }
-        bind(receiptAdmissionId, receipt.executionGeneration())
-        save(submitCheckpoint.copy(admissionId = admissionId, maybeAccepted = true))
+        bind(receiptAdmissionId, receipt.executionGeneration(), queued = receiptStatus == "queued")
+        save(submitCheckpoint.copy(admissionId = admissionId, maybeAccepted = true, inputQueued = inputQueued))
         onSubmitAccepted()
         restorePrompts(turn, attached)
         restoreBatches(connection, attached.sessionId, turn, attached.snapshot)
@@ -659,6 +699,7 @@ internal class NativeTurnStream(
                 throw DesktopDeliveryUnknown()
             }
         if (reply.nativeText("status") != "streaming") throw DesktopDeliveryUnknown()
+        submittedRowId = reply.nativeInteger("user_row_id")?.takeIf { it > 0L }
         onSubmitAccepted()
         connection = link
         notice = null
@@ -784,6 +825,10 @@ internal class NativeTurnStream(
         val execution = event.generation ?: return null
         if (generation != null && generation != execution) return null
         generation = execution
+        if (inputQueued) {
+            inputQueued = false
+            onInputEvidence?.invoke()
+        }
         when (event.type) {
             "tool.start" -> referenceReads?.start(event.payload)
             "tool.complete" -> referenceReads?.complete(event.payload)
@@ -831,6 +876,7 @@ internal class NativeTurnStream(
                         .ifBlank { payload.nativeText("args_text") }
                         .ifBlank { payload.optJSONObject("args")?.toString().orEmpty() }
                 turn.toolStarted(payload.clean("tool_id"), payload.clean("name"), preview)
+                if (projectedRowId == null) onInputEvidence?.invoke()
             }
             "tool.complete" -> {
                 turn.sealReasoning(now)
@@ -838,6 +884,7 @@ internal class NativeTurnStream(
                 val name = payload.clean("name")
                 val failed = nativeToolFailed(name, payload.opt("result"), payload.opt("is_error") as? Boolean)
                 turn.toolCompleted(payload.clean("tool_id"), name, payload.optDouble("duration_s", 0.0), failed, result)
+                if (projectedRowId == null) onInputEvidence?.invoke()
                 if (event.nativeSubagentDispatch().isNotEmpty()) onSubagentEvent(event)
             }
             "tool.progress" -> {

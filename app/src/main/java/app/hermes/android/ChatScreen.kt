@@ -231,7 +231,7 @@ internal fun ChatScreen(
                 showUnanchored = showUnanchored,
             ).withLiveDelegationNotice(liveNotice).withSearchMatch(visibleCachedMatch)
         }
-    val timeline =
+    val completeTimeline =
         remember(forkPreview, childTimeline, editing) {
             val complete = if (forkPreview.isEmpty()) childTimeline else forkPreview + childTimeline
             val target = editing?.message?.serverId
@@ -241,7 +241,14 @@ internal fun ChatScreen(
                 complete.takeWhile { it.message.role != "user" || it.message.serverId != target }
             }
         }
-    val folds = rememberProcessFolds(displayChoice, timeline, live)
+    // Keep stored calls in chronological order, even when only one of them is replayed.
+    val currentTools = live?.parts?.filterIsInstance<Part.Tool>().orEmpty()
+    val matches = remember(messages, live, live?.native?.projectedRowId, live?.native?.inputQueued, liveAdmission, currentTools) {
+        messages.runningTools(live?.native, currentTools)
+    }
+    val timeline = remember(completeTimeline, matches) { completeTimeline.showRunningTools(matches) }
+    val projection = remember(live?.parts, matches) { LivePartProjection(live?.parts.orEmpty(), matches) }
+    val folds = rememberProcessFolds(displayChoice, timeline, live, projection.parts)
     val historyError =
         if (!allowHistory) {
             REVOKED_BOT_HISTORY_ERROR
@@ -1026,7 +1033,13 @@ internal fun ChatScreen(
                                 }
                                 previousRole = m.role
                                 val local = m.takeIf { m.sentAt == 0L && m.serverId == null }
-                                val position = row.readingRow()
+                                val position = row.readingRow().let { original ->
+                                    val stream = live?.native
+                                    val sentAt = stream?.userMessage?.sentAt
+                                    if (m.serverId != null && stream != null && sentAt != null && sentAt > 0L && stream.ownsInput(m)) {
+                                        original.copy(time = sentAt)
+                                    } else original
+                                }
                                 val isLastAssistant = idx == lastCompletedAssistantIndex
                                 val userSubsequentTurns =
                                     if (m.role == "user" && m.serverId != null) {
@@ -1089,7 +1102,15 @@ internal fun ChatScreen(
                                             references = references,
                                             sent = if (references == null) null else session.referencesFor(m),
                                             onRetry = onRetry,
-                                            onTogglePart = { partIndex -> onTogglePart(row, partIndex) },
+                                            onTogglePart = { partIndex ->
+                                                val tool = m.parts.getOrNull(partIndex) as? Part.Tool
+                                                if (tool != null && live != null && row !== completeTimeline[idx]) {
+                                                    val source = live.parts.indexOfFirst {
+                                                        it is Part.Tool && it.callId == tool.callId && it.name == tool.name
+                                                    }
+                                                    if (source >= 0) live.toggleDetail(source, displayChoice)
+                                                } else onTogglePart(row, partIndex)
+                                            },
                                             onTapMessage = { if (dock.open) dock.close() },
                                             attachments = if (m.role == "user") messageAttachments(m) else emptyList(),
                                             toolFullOutputs = toolFullOutputs,
@@ -1180,6 +1201,7 @@ internal fun ChatScreen(
                                     LiveItem(
                                         p = p,
                                         live = live,
+                                        projection = projection,
                                         fold = fold,
                                         recoveredInput = recovered,
                                         moaProgress = moaProgress,
@@ -1551,7 +1573,6 @@ private fun TimelineParts(
 ) {
     var index = 0
     var bodyNumber = 0
-    val awaitingReplyText = live && parts.none { it is Part.Text && it.text.isNotBlank() }
     while (index < parts.size) {
         val start = index
         val part = parts[start]
@@ -1562,9 +1583,7 @@ private fun TimelineParts(
             fold.header(start)?.let { group ->
                 ReadingSection("process:${group.key}") {
                     val open = fold.showsDetail(start)
-                    val tail = parts.subList(start, parts.size)
-                    val running = live && !open && tail.all(Part::isProcessPart) && (awaitingReplyText || tail.any(Part::isRunningProcess))
-                    LiveProcessGroup(p, group, tail, running, open) { fold.toggle(group) }
+                    ProcessSummary(p, group, open) { fold.toggle(group) }
                 }
             }
             if (!fold.showsDetail(start)) continue
@@ -1904,6 +1923,7 @@ private fun HistoryPart(
 private fun LiveItem(
     p: Palette,
     live: LiveTurn,
+    projection: LivePartProjection,
     fold: FoldedProcessRow?,
     recoveredInput: String,
     moaProgress: MoaTurnProgress,
@@ -1913,7 +1933,7 @@ private fun LiveItem(
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
-    val parts = live.parts
+    val parts = projection.parts
     Column(Modifier.fillMaxWidth().hermesEnter(!live.finished), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (moaProgress.active) {
             MoaProgressStrip(progress = moaProgress)
@@ -1932,11 +1952,11 @@ private fun LiveItem(
             parts = parts,
             fold = fold,
             live = !live.finished,
-            onTogglePart = { live.toggleDetail(it, display) },
+            onTogglePart = { live.toggleDetail(projection.sourceIndex(it), display) },
         ) { i, part ->
             when (part) {
                 is Part.Text -> {
-                    val visible = live.visibleTextLength(i, part)
+                    val visible = live.visibleTextLength(projection.sourceIndex(i), part)
                     if (visible > 0 && part.text.isNotBlank()) {
                         AssistantMessageBody(
                             p = p,
@@ -1955,7 +1975,7 @@ private fun LiveItem(
                         ToolBlock(
                             p = p,
                             part = part,
-                            onToggle = { live.toggleDetail(i, display) },
+                            onToggle = { live.toggleDetail(projection.sourceIndex(i), display) },
                             truncated = toolState?.truncated == true,
                             truncatedSizeHint = toolState?.sizeHint,
                             fullOutputText = toolState?.fullText,
@@ -2077,6 +2097,7 @@ internal suspend fun loadEarlierMessages(
             stillValid = { session.historyEpoch == epoch && session.historySessionId == sid },
             stillOwnsLock = { session.historyEpoch == epoch },
             onEvictHidden = { evicted ->
+                session.reconcileLiveInput(evicted)
                 if (session.cachedPreview.isNotEmpty()) {
                     session.cachedPreview =
                         session.cachedPreview.filterNot { item -> item.serverId != null && item.serverId in evicted }
@@ -2084,6 +2105,7 @@ internal suspend fun loadEarlierMessages(
             },
         )
     if (session.historyEpoch != epoch) return false
+    if (inserted) session.reconcileLiveInput()
     if (inserted || session.noMore) {
         if (session.awaitingEarlierReply && (session.noMore || session.messages.any { it.replyBodyForActions() != null })) {
             session.awaitingEarlierReply = false

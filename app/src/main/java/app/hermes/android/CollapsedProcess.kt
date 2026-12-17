@@ -10,6 +10,7 @@ internal data class ProcessGroup(
     val firstPart: Int,
     val steps: Int,
     val failed: Boolean,
+    val activity: String?,
 )
 
 internal class FoldedProcessRow(
@@ -64,11 +65,13 @@ private data class ProcessSource(
     val user: Boolean = false,
 )
 
-private fun SubagentTimelineMessage.processSource(index: Int): ProcessSource {
+private fun SubagentTimelineMessage.processSource(index: Int, pending: NativeTurnStream?): ProcessSource {
     val m = message
     val user = m.role == "user"
+    val submission = if (user && pending?.ownsInput(m) == true) pending.userMessage?.localSubmissionId else null
     val key =
-        m.serverId?.let { "row/$it" }
+        submission?.let { "submission/$it" }
+            ?: m.serverId?.let { "row/$it" }
             ?: (m.nativeAdmissionId ?: admissionId)?.takeIf { it.isNotBlank() }?.let { "turn/$it" }
             ?: if (m.sentAt > 0) "time/${m.sentAt}" else "local/$index"
     val parts = if (user) listOf(null) else m.parts.map(Part::processStep)
@@ -80,17 +83,22 @@ internal fun rememberProcessFolds(
     display: TranscriptDisplayChoice,
     history: List<SubagentTimelineMessage>,
     live: LiveTurn?,
+    liveParts: List<Part> = live?.parts.orEmpty(),
 ): List<FoldedProcessRow> {
     if (display.mode != TranscriptDisplayMode.Collapsed) return emptyList()
     val opened = remember(display.revision) { mutableStateMapOf<String, Boolean>() }
-    val stored = remember(history) { history.mapIndexed { index, row -> row.processSource(index) } }
+    val pending = live?.native
+    val stored = remember(history, pending, pending?.projectedRowId, pending?.confirmedInputRow) {
+        history.mapIndexed { index, row -> row.processSource(index, pending) }
+    }
     val current =
         live?.let {
             val key = it.native?.admissionId?.let { id -> "turn/$id" } ?: "time/${it.startedAt}"
-            ProcessSource("assistant/$key", it.parts.map(Part::processStep))
+            ProcessSource("assistant/$key", liveParts.map(Part::processStep))
         }
-    return remember(stored, current, display.revision) {
-        foldProcessRows(if (current == null) stored else stored + current, opened)
+    val activity = live?.takeUnless { it.finished }?.let { liveProcessLabel(liveParts) }
+    return remember(stored, current, activity, display.revision) {
+        foldProcessRows(if (current == null) stored else stored + current, opened, activity)
     }
 }
 
@@ -98,13 +106,14 @@ internal fun rememberProcessFolds(
 private fun foldProcessRows(
     sources: List<ProcessSource>,
     opened: MutableMap<String, Boolean>,
+    activity: String?,
 ): List<FoldedProcessRow> {
     val cells = sources.map { MutableList<ProcessGroup?>(it.parts.size) { null } }
     val pending = mutableListOf<Pair<Int, Int>>()
     var question: String? = null
     var section = 0
 
-    fun finish() {
+    fun finish(current: String? = null) {
         val (firstRow, firstPart) = pending.firstOrNull() ?: return
         val tools = mutableSetOf<String>()
         var failures = false
@@ -116,7 +125,7 @@ private fun foldProcessRows(
         }
         // The same answer can change from one live row to many saved tool rows.
         val key = question?.let { "$it/process/${section++}" } ?: "${sources[firstRow].key}/$firstPart"
-        val group = ProcessGroup(key, firstRow, firstPart, count, failures)
+        val group = ProcessGroup(key, firstRow, firstPart, count, failures, current)
         pending.forEach { (row, part) -> cells[row][part] = group }
         pending.clear()
     }
@@ -133,6 +142,7 @@ private fun foldProcessRows(
             if (step == null) finish() else pending.add(row to part)
         }
     }
-    finish()
+    // The disclosure may live on the first saved row, even while the last step is still streaming.
+    finish(activity)
     return cells.mapIndexed { index, parts -> FoldedProcessRow(index, parts, opened) }
 }

@@ -482,7 +482,7 @@ private fun PhoneEntrySurface(
     content: @Composable () -> Unit,
 ) {
     if (standalone) {
-        var about by remember { mutableStateOf(false) }
+        var about by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
         if (about) {
             Box(Modifier.fillMaxSize().systemBarsPadding()) { AboutHermes(onBack = { about = false }, signedIn = false) }
             return

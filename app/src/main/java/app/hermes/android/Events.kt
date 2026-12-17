@@ -142,6 +142,10 @@ data class ChatMsg(
     internal val photoPreview: SentPhotoPreview? = null,
     /** Local echo while the authority has not yet returned the typed steer in a history page. */
     internal val localInterjectionOf: String? = null,
+    internal val interjectionAfterRow: Long? = null,
+    /** Non-null only for the pending local bubble, never copied to the wire. */
+    internal val localSubmissionId: String? = null,
+    internal val inputFilesDigest: String? = null,
 ) {
     /** 只取正文；旁白/思考/工具/错误/注记都不回传 */
     val plainText: String
@@ -269,6 +273,7 @@ data class SessionMessage(
     internal val photoPreview: SentPhotoPreview? = null,
     /** Explicit server verdict, or a result object whose metadata would be lost when rendering its text. */
     internal val toolFailed: Boolean? = null,
+    internal val inputFilesDigest: String? = null,
 ) {
     /** 已有会话中的内部通知标记。 */
     val isInternalNotification: Boolean
