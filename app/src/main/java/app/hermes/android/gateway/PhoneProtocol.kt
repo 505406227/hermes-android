@@ -26,7 +26,7 @@ internal object PhoneProtocol {
     const val GUIDE_IMAGE_SIDE = 1280
     const val GUIDE_IMAGE_BYTES = 192 * 1024
     const val OLLAMA = "https://ollama.com/v1"
-    const val SUGGESTED_MODEL = "deepseek-v4.1-flash:1017"
+    const val SUGGESTED_MODEL = "deepseek-v4.1-flash:1214"
     const val RUNNING = "running"
     const val UNPACKING = "unpacking"
     const val STARTING = "starting"
