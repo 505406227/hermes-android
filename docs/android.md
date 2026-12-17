@@ -19,7 +19,7 @@
 
 每个版本都附带 `SHA256SUMS.txt`。下载 APK 后，对照文件中的摘要。
 
-- Windows PowerShell 用 `Get-FileHash .\Hermes-Android-1.0.4-44-arm64.apk`。
+- Windows PowerShell 用 `Get-FileHash .\Hermes-Android-1.0.4-45-arm64.apk`。
 - Linux 用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
 
 公开版应用 ID 为 `app.hermes.android`。签名证书的 SHA-256 指纹如下，可用 Android SDK 的 `apksigner verify --print-certs` 检查。证书指纹用于识别签名，APK 文件摘要随版本变化。

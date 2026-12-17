@@ -176,10 +176,8 @@ internal class AppUpdates(
         if (!enabled.value) return true
         restored.await()
         if (state.value.release == null || state.value.stage != UpdateStage.Available) return true
-        // A persisted download can wake a new process before the next hourly check.
-        // Share any live lookup; on a cold start first confirm which release is current.
-        val lookup = synchronized(this) { pending ?: check(automatic = true) }
-        if (!lookup.await() || !enabled.value) return true
+        // Wi-Fi can arrive hours later. Share a live request, never an old completed lookup.
+        if (!check(automatic = true).await() || !enabled.value) return true
         val current = state.value
         if (current.release == null || current.stage != UpdateStage.Available) return true
         return prepare(current.release) || !enabled.value || state.value.stage != UpdateStage.Available

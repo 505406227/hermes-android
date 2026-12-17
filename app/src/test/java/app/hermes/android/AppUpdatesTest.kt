@@ -200,6 +200,19 @@ class AppUpdatesTest {
     }
 
     @Test
+    fun delayedDownloadRechecksEvenWhenTheAppProcessSurvived() = runBlocking {
+        val app = controller()
+        assertTrue(app.check().await())
+        assertEquals(release, queued)
+        latest = build(40)
+        free = true
+        assertTrue(app.backgroundDownload())
+        assertEquals(latest, app.state.value.release)
+        assertTrue(app.forInstaller(latest!!)?.isFile == true)
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
     fun persistedDownloadChecksLatestBeforeSpendingDataAndKeepsTheOfflineNotice() = runBlocking {
         assertTrue(controller().check().await())
         assertEquals(release, queued)

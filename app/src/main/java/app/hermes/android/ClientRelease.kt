@@ -151,8 +151,13 @@ internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLoo
         .header("Cache-Control", "no-cache")
         .header("Accept-Encoding", "identity")
 
+    // Some networks replay an old /latest redirect even with no-cache. Use a new,
+    // anonymous URL for discovery only. Never change asset URLs or resume identities.
+    private fun lookup(url: String) = request("$url?check=${java.util.UUID.randomUUID()}")
+        .header("Cache-Control", "no-cache, no-store")
+
     private fun pointer(operation: UpdateRequest): StableBuild? {
-        operation.execute(http.newCall(request("$Releases/latest").head().build())).use { response ->
+        operation.execute(http.newCall(lookup("$Releases/latest").head().build())).use { response ->
             if (!response.isRedirect) return null
             val location = response.header("Location") ?: return null
             val target = response.request.url.resolve(location)?.toString() ?: return null
@@ -170,7 +175,7 @@ internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLoo
         }
         val url = if (pointer == null) "$ReleasesApi/latest" else "$ReleasesApi/tags/${pointer.tag}"
         val metadata = try {
-            operation.execute(http.newCall(request(url).header("Accept", "application/vnd.github+json").build())).use {
+            operation.execute(http.newCall(lookup(url).header("Accept", "application/vnd.github+json").build())).use {
                 if ((it.code == 403 || it.code == 429) && pointer != null) null
                 else try { JSONObject(it.smallText()) } catch (_: org.json.JSONException) { throw UpdateFailure(UpdateIssue.Metadata) }
             }

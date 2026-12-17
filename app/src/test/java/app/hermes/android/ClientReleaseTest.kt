@@ -131,6 +131,42 @@ class ClientReleaseTest {
     }
 
     @Test
+    fun aCacheIgnoringHeadersCannotHideANewReleaseAcrossWakes() {
+        val seen = mutableMapOf<String, String>()
+        var published = "v1.0.4-35"
+        val lookup = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            if (req.method == "HEAD") {
+                val tagAtFirstCheck = seen.getOrPut(req.url.toString()) { published }
+                response(req, 302).newBuilder().header("Location", "$base/tag/$tagAtFirstCheck").build()
+            } else {
+                assertEquals("api.github.com", req.url.host)
+                response(req, 200, release().toString())
+            }
+        }.build())
+        assertNull(lookup.latest(35, null, UpdateRequest()))
+        published = tag
+        val found = lookup.latest(35, null, UpdateRequest())
+        assertEquals(36L, found?.code)
+        assertEquals(2, seen.size)
+        assertEquals("$base/download/$tag/$apk", found?.apkUrl)
+    }
+
+    @Test
+    fun fallbackChecksAlsoRefreshTheLatestMetadata() {
+        val prior = mutableSetOf<String>()
+        val lookup = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            if (req.method == "HEAD") response(req, 405) else {
+                assertEquals("api.github.com", req.url.host)
+                assertTrue(prior.add(req.url.toString()))
+                response(req, 200, release().toString())
+            }
+        }.build())
+        repeat(2) { assertEquals(36L, lookup.latest(35, null, UpdateRequest())?.code) }
+    }
+
+    @Test
     fun downloadHostsAndReleaseNamesAreRestricted() {
         assertTrue(isGitHubAsset("https://release-assets.githubusercontent.com/github-production-release-asset/123"))
         for (u in listOf("https://evil.com/", "http://github.com/", "https://github.com.evil.com/",

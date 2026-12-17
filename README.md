@@ -6,7 +6,7 @@
 > 本项目与 [Nous Research](https://nousresearch.com/) 及 Hermes Agent 团队无隶属关系，未获官方背书。
 > 应用图标取自 [Hermes 桌面版](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/desktop/assets/icon.icon/Assets/art-light.png)。其他素材见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-**[下载 APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-44/Hermes-Android-1.0.4-44-arm64.apk)** · [最近更新](https://github.com/505406227/hermes-android/releases/latest) · [安装说明](docs/local-gateway.md)
+**[下载 APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-45/Hermes-Android-1.0.4-45-arm64.apk)** · [最近更新](https://github.com/505406227/hermes-android/releases/latest) · [安装说明](docs/local-gateway.md)
 
 ARM64 手机只装一个 APK。直接覆盖安装，保留原有数据。有新版时，设置图标会显示小圆点。默认由你点下载，可在「关于 Hermes → 应用更新」开启自动更新。
 
