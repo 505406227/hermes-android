@@ -111,6 +111,7 @@ internal class ModelRelay(
         val method = source.readUtf8LineStrict(128)
         val chat = method == "POST /v1/chat/completions HTTP/1.1"
         val feed = method == "POST /phone/feed HTTP/1.1"
+        if (provider.account != null && !feed) return sink.reject(404)
         if (!chat && !feed && method != "GET /v1/models HTTP/1.1") return sink.reject(404)
         val headers = mutableMapOf<String, String>()
         var length = 0
@@ -127,9 +128,12 @@ internal class ModelRelay(
         if (feed) {
             val size = headers["content-length"]?.toLongOrNull() ?: return sink.reject(411)
             if (size !in 8..4096L) return sink.reject(413)
-            val bytes = runCatching { PublicLinks.feed(source.readUtf8(size)) }.getOrElse { return sink.reject(400) }
-            sink.writeUtf8("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${bytes.size}\r\n\r\n")
-            sink.write(bytes).flush()
+            val reading = PublicLinks.read(source.readUtf8(size))
+            val status = if (reading.status == 200) "200 OK" else "${reading.status} Error"
+            sink.writeUtf8(
+                "HTTP/1.1 $status\r\nConnection: close\r\nContent-Type: ${reading.type}\r\nContent-Length: ${reading.bytes.size}\r\n\r\n",
+            )
+            sink.write(reading.bytes).flush()
             return
         }
         val request = if (chat) {

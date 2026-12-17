@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +26,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,11 +44,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -61,12 +67,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val webShape = RoundedCornerShape(20.dp)
-private val scripted = Regex("""(?i)<script\b|\bon[a-z]+\s*=""")
 private val svgViewport = Regex("""(?i)\bviewBox\s*=\s*['"]\s*[-+.\deE]+[\s,]+[-+.\deE]+[\s,]+([-+.\deE]+)[\s,]+([-+.\deE]+)""")
 
 private fun svgAspect(source: String): Float {
@@ -84,6 +96,7 @@ private fun PreviewFrame(
     bodySize: Modifier,
     keepPlace: Boolean = true,
     tools: @Composable () -> Unit,
+    rail: (@Composable () -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     if (expanded) {
@@ -105,15 +118,20 @@ private fun PreviewFrame(
                     controller.isAppearanceLightNavigationBars = p.bg.luminance() > 0.5f
                 }
             }
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .background(p.bg)
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .imePadding(),
-            ) {
-                tools()
-                Box(Modifier.fillMaxWidth().weight(1f), content = content)
+            val size = LocalWindowInfo.current.containerSize
+            val surface =
+                Modifier.fillMaxSize().background(p.bg)
+                    .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+            if (rail != null && size.width > size.height) {
+                Row(surface) {
+                    Box(Modifier.fillMaxHeight().weight(1f), content = content)
+                    Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Center) { rail() }
+                }
+            } else {
+                Column(surface) {
+                    tools()
+                    Box(Modifier.fillMaxWidth().weight(1f), content = content)
+                }
             }
         }
     } else {
@@ -131,124 +149,219 @@ private fun PreviewFrame(
 }
 
 @Composable
+internal fun PendingDocument(p: Palette) {
+    Box(
+        Modifier.fillMaxWidth().height(148.dp).clip(webShape).background(p.surface)
+            .border(1.dp, p.line, webShape).testTag("document-pending"),
+        contentAlignment = Alignment.Center,
+    ) {
+        ResponseWaitingDots(p, "正在生成预览")
+    }
+}
+
+@Composable
 internal fun DocumentPreview(
     p: Palette,
     format: WebFormat,
     code: String,
-    complete: Boolean,
     title: String = format.label,
+    partIndex: Int = 0,
+    offset: Int = 0,
+) {
+    val message = LocalPreviewMessage.current
+    val book = LocalPreviewBook.current ?: remember { PreviewBook(UUID.randomUUID().toString()) }
+    val scope = message?.id ?: remember { UUID.randomUUID().toString() }
+    val id = remember(book, scope, partIndex, offset, code) { previewId(book.owner, scope, partIndex, offset, code) }
+    key(id) {
+        ReadingSection("page:$id") {
+            DocumentCard(p, format, code, title, message, book, id)
+        }
+    }
+}
+
+@Composable
+private fun DocumentCard(
+    p: Palette,
+    format: WebFormat,
+    code: String,
+    title: String,
+    message: PreviewMessage?,
+    book: PreviewBook,
+    id: String,
 ) {
     var showSource by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    var runningCode by remember { mutableStateOf<String?>(null) }
     var link by remember { mutableStateOf<String?>(null) }
-    val scripts = runningCode == code && complete
-    val runnable = complete && format == WebFormat.HTML && remember(code) { scripted.containsMatchIn(code) }
+    var retry by remember { mutableIntStateOf(0) }
+    var visible by remember { mutableStateOf<Boolean?>(null) }
+    var width by remember { mutableIntStateOf(0) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val foreground = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val reduced = rememberReducedMotion()
+    var cover by remember { mutableStateOf(book.cover(id)) }
+    var measured by remember { mutableStateOf(cover?.size) }
+    val latest = message?.latest == true
+    var wasLatest by remember { mutableStateOf(latest) }
+    var play by remember {
+        mutableStateOf(if (message?.fresh == true && !book.wasPresented(id)) InlinePlayback.Auto else InlinePlayback.Still)
+    }
+    SideEffect {
+        if (message?.fresh == true) book.markPresented(id)
+        if (wasLatest && !latest) play = InlinePlayback.Still
+        wasLatest = latest
+    }
+    val typing = message?.typing == true
+    val inline = play.update(visible, foreground, latest, typing || (wasLatest && !latest), reduced)
+    val shown = foreground && !showSource && (visible == true || expanded)
+    val playing = expanded || inline != InlinePlayback.Still
+    val runnable = remember(format, code) {
+        format == WebFormat.HTML || format == WebFormat.GIF || format == WebFormat.WEBP ||
+            (format == WebFormat.SVG && Regex("(?i)<(?:animate|set)\\b|<animate(?:Motion|Transform)|@keyframes").containsMatchIn(code))
+    }
     val save = currentDeliverySaver()
+    val actionsScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val window = LocalWindowInfo.current.containerSize
+    val widthDp = width / density.density
+    val screenHeight = window.height / density.density
+    val layout = when {
+        format == WebFormat.HTML -> {
+            val height = measured?.inlineHeight(widthDp, screenHeight) ?: (screenHeight * .55f).coerceIn(188f, 480f)
+            Modifier.height(height.dp)
+        }
+        format == WebFormat.SVG -> Modifier.heightIn(min = 124.dp, max = (screenHeight * 1.2f).dp).aspectRatio(svgAspect(code))
+        else -> Modifier.heightIn(min = 124.dp, max = 540.dp).aspectRatio(1.2f)
+    }
+    val body = Modifier.fillMaxWidth().then(layout).onGloballyPositioned {
+        visible = !it.boundsInWindow().isEmpty
+        width = it.size.width
+    }.testTag("document-preview")
+
+    // An auto start is consumed by the first pause, including typing, scrolling off screen or backgrounding.
+    // A foreground change must not silently re-enter the expanded player.
+    LaunchedEffect(inline, foreground, expanded) {
+        if (!foreground) expanded = false
+        if (!expanded && inline == InlinePlayback.Still) play = InlinePlayback.Still
+    }
+    LaunchedEffect(shown) {
+        if (!shown) cover = null
+    }
+    val still = if (shown) cover ?: book.cover(id) else null
+    // Static history gets a single script-free photograph. After that it owns no running web content.
+    val tab =
+        if (shown && (playing || still == null)) {
+            key(retry) {
+                val scripts = playing && format == WebFormat.HTML
+                val session = rememberBrowserTab(document = id, scripts = scripts) { link = it }
+                LaunchedEffect(session) { session.render(format, code, scripts) }
+                LaunchedEffect(session, session.painted, session.failed) {
+                    if (!session.painted && !session.failed) {
+                        delay(30_000)
+                        if (!session.painted) session.captureFailed()
+                    }
+                }
+                LaunchedEffect(session, expanded, session.dimensions) {
+                    if (!expanded) session.dimensions?.let { measured = it }
+                }
+                LaunchedEffect(session, expanded, session.painted, session.failed, playing, measured) {
+                    if (session.painted && !session.failed && !expanded) {
+                        delay(220)
+                        repeat(5) { attempt ->
+                            val image = session.frame()
+                            if (image != null && (attempt == 4 || !image.awaitingPixels())) {
+                                cover = book.remember(id, image, measured)
+                                return@LaunchedEffect
+                            }
+                            delay(230)
+                        }
+                        if (!playing) session.captureFailed()
+                    }
+                }
+                session
+            }
+        } else {
+            null
+        }
+    fun closePlayer() {
+        actionsScope.launch {
+            if (tab != null && playing && !expanded) {
+                withTimeoutOrNull(180) { tab.frame() }?.let { cover = book.remember(id, it, measured) }
+            }
+            play = InlinePlayback.Still
+            expanded = false
+        }
+    }
+    val actions: @Composable () -> Unit = {
+        if (!expanded && runnable && !showSource) {
+            HermesIconButton(
+                if (playing) AppIconName.Stop else AppIconName.Play,
+                if (playing) "暂停预览" else "播放预览",
+                { if (playing) closePlayer() else play = InlinePlayback.Manual },
+                compact = true,
+            )
+        }
+        if (!expanded && !format.bitmap) {
+            HermesIconButton(
+                if (showSource) AppIconName.Browser else AppIconName.Source,
+                if (showSource) "显示预览" else "查看源码",
+                { closePlayer(); showSource = !showSource },
+                compact = true,
+            )
+        }
+        if (save != null) {
+            HermesIconButton(
+                AppIconName.Download,
+                "保存" + format.label,
+                { save(format.file, format.mime) { withContext(Dispatchers.Default) { format.fileBytes(code) } } },
+                compact = true,
+            )
+        }
+        if (!showSource) {
+            HermesIconButton(
+                if (expanded) AppIconName.Close else AppIconName.Fullscreen,
+                if (expanded) "收起预览" else "放大预览",
+                { if (expanded) closePlayer() else expanded = true },
+                compact = true,
+            )
+        }
+    }
     val tools: @Composable () -> Unit = {
         Row(
             Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                title,
-                color = p.ink,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                title, color = p.ink, fontWeight = FontWeight.Medium, fontSize = 14.sp,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (runnable && !showSource) {
-                HermesIconButton(
-                    if (scripts) AppIconName.Stop else AppIconName.Play,
-                    if (scripts) "停止网页脚本" else "运行网页脚本",
-                    { runningCode = if (scripts) null else code },
-                    compact = true,
-                )
-            }
-            if (!expanded && !format.bitmap) {
-                HermesIconButton(
-                    if (showSource) AppIconName.Browser else AppIconName.Source,
-                    if (showSource) "显示预览" else "查看源码",
-                    { showSource = !showSource },
-                    compact = true,
-                )
-            }
-            if (complete && save != null) {
-                HermesIconButton(
-                    AppIconName.Download,
-                    "保存" + format.label,
-                    { save(format.file, format.mime) { withContext(Dispatchers.Default) { format.fileBytes(code) } } },
-                    compact = true,
-                )
-            }
-            if (!showSource) {
-                HermesIconButton(
-                    if (expanded) AppIconName.Close else AppIconName.Fullscreen,
-                    if (expanded) "收起预览" else "放大预览",
-                    { expanded = !expanded },
-                    compact = true,
-                )
-            }
+            actions()
         }
     }
     if (showSource) {
         Column(Modifier.fillMaxWidth()) {
             tools()
-            AssistantFencedCode(p, format.name.lowercase(), code, streaming = !complete)
+            AssistantFencedCode(p, format.name.lowercase(), code, streaming = false)
         }
         return
     }
-    // A long single assistant message may contain many documents in the same LazyColumn item.
-    // Keep only on-screen content processes alive and retain each item's measured place.
-    var visible by remember { mutableStateOf(false) }
-    var retry by remember { mutableIntStateOf(0) }
-    val size = if (format == WebFormat.SVG) Modifier.aspectRatio(svgAspect(code)) else Modifier.height(310.dp)
-    val body =
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 124.dp, max = 420.dp)
-            .then(size)
-            .onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
-            .testTag("document-preview")
-    val tab =
-        if (visible || expanded) {
-            key(retry) {
-                val tab = rememberBrowserTab(offline = true, scripts = scripts) { link = it }
-                LiveDocument(tab, format, code, scripts, complete)
-                tab
-            }
-        } else {
-            null
+    PreviewFrame(p, expanded, ::closePlayer, body, tools = tools, rail = actions) {
+        if (tab != null && !tab.failed) {
+            BrowserSurface(tab, Modifier.fillMaxSize().testTag(if (playing) "document-running" else "document-capture"))
         }
-    PreviewFrame(p, expanded, { expanded = false }, body, tools = tools) {
-        if (tab != null) {
-            BrowserSurface(tab, Modifier.fillMaxSize())
-            if (!tab.painted && !tab.failed && !tab.oversized) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center).size(24.dp),
-                    color = p.accent,
-                    strokeWidth = 2.dp,
-                )
+        if (tab?.failed == true) {
+            Box(Modifier.fillMaxSize().background(p.surface), contentAlignment = Alignment.Center) {
+                HermesIconButton(AppIconName.Refresh, "重新预览", { retry++ })
             }
-            if (tab.oversized || tab.failed) {
+        } else if (tab?.painted != true || !playing) {
+            if (still != null) {
+                Image(
+                    still.bitmap.asImageBitmap(), contentDescription = "打开$title",
+                    modifier = Modifier.fillMaxSize().clickable { expanded = true }.testTag("document-still"),
+                    contentScale = ContentScale.FillWidth, alignment = Alignment.TopCenter,
+                )
+            } else {
                 Box(Modifier.fillMaxSize().background(p.surface), contentAlignment = Alignment.Center) {
-                    if (tab.oversized && format.bitmap) {
-                        Text("图片太大，可保存后查看", color = p.ink2)
-                    } else if (tab.oversized) {
-                        Text(
-                            "内容太大，查看源码",
-                            Modifier
-                                .clickable {
-                                    expanded = false
-                                    showSource = true
-                                }.padding(16.dp),
-                            color = p.accent,
-                        )
-                    } else {
-                        HermesIconButton(AppIconName.Refresh, "重新预览", { retry++ })
-                    }
+                    if (shown) ResponseWaitingDots(p, "正在打开预览")
                 }
             }
         }
@@ -294,7 +407,9 @@ private fun BrowserFrame(
         p,
         expanded,
         onDismiss = { if (tab.canGoBack) tab.back() else onClose() },
-        bodySize = Modifier.fillMaxWidth().height(330.dp).testTag("web-preview"),
+        bodySize = Modifier.fillMaxWidth()
+            .height((LocalWindowInfo.current.containerSize.height / LocalDensity.current.density * .72f).coerceIn(248f, 844f).dp)
+            .testTag("web-preview"),
         keepPlace = !standalone,
         tools = {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {

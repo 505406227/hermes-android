@@ -25,14 +25,15 @@ class GatewayService : Service() {
                 reply: Parcel?,
                 flags: Int,
             ): Boolean {
-                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.DOCUMENT || reply == null) return false
+                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.ACCOUNT_FINISH || reply == null) return false
                 if (getCallingUid() != Process.myUid()) throw SecurityException()
                 data.enforceInterface(PhoneProtocol.DESCRIPTOR)
                 if (data.dataAvail() > 16384) throw SecurityException()
                 val instance = data.readString().orEmpty()
                 val input =
                     when (code) {
-                        PhoneProtocol.CONFIGURE, PhoneProtocol.MODELS, PhoneProtocol.FORGET, PhoneProtocol.DOCUMENT -> data.readString()
+                        PhoneProtocol.CONFIGURE, PhoneProtocol.MODELS, PhoneProtocol.FORGET, PhoneProtocol.DOCUMENT,
+                        PhoneProtocol.ACCOUNT_START, PhoneProtocol.ACCOUNT_POLL, PhoneProtocol.ACCOUNT_FINISH -> data.readString()
                         else -> null
                     }
                 if (data.dataAvail() != 0) throw SecurityException()
@@ -45,7 +46,11 @@ class GatewayService : Service() {
                         } else if (code == PhoneProtocol.MODELS) {
                             check(current === worker && instance == vault.instance)
                             val profile = vault.resolve(JSONObject(requireNotNull(input)))
-                            JSONArray(ProviderModels.list(profile)).toString()
+                            val models = profile.account?.let {
+                                check(current.idle())
+                                current.accounts.models(it)
+                            } ?: ProviderModels.list(profile)
+                            JSONArray(models).toString()
                         } else {
                             handle(current, code, instance, input)
                         }
@@ -77,6 +82,12 @@ class GatewayService : Service() {
             if (opcode == PhoneProtocol.SETTINGS) return@synchronized vault.summary()
             require(home == vault.instance)
             when (opcode) {
+                PhoneProtocol.ACCOUNT_START -> {
+                    check(current.idle())
+                    return@synchronized current.accounts.start(JSONObject(requireNotNull(input)), vault::rememberAccount)
+                }
+                PhoneProtocol.ACCOUNT_POLL -> return@synchronized current.accounts.poll(requireNotNull(input))
+                PhoneProtocol.ACCOUNT_FINISH -> current.accounts.finish(requireNotNull(input))
                 PhoneProtocol.CONFIGURE -> {
                     check(current.idle())
                     vault.save(JSONObject(requireNotNull(input)))
@@ -87,6 +98,7 @@ class GatewayService : Service() {
                 PhoneProtocol.STOP -> current.stop()
                 PhoneProtocol.FORGET -> {
                     check(current.idle())
+                    vault.read().single { it.id == input }.account?.let(current.accounts::forget)
                     vault.forget(requireNotNull(input))
                 }
                 else -> throw SecurityException()

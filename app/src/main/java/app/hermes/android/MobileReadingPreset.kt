@@ -8,7 +8,7 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Graphics(
         "网页和图表",
-        """<preview fences="html,svg,mermaid" html="self-contained" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
+        """<preview fences="html,svg,mermaid" html="self-contained" layout="responsive" storage="localStorage" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
     ),
     Cards(
         "互动卡片",
@@ -21,7 +21,8 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     Files(
         "图片和文件",
         """<input images="10" files="yes" office="docx,xlsx,pptx:if-phone_office" group-attachments="8" group-bytes="25000000"/>
-<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="only-if-available"/>""",
+<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="only-if-available"/>
+<read url="https" formats="html,rss,atom,jsonfeed" tool="if-phone_feed"/>""",
     ),
     Device(
         "手机操作",

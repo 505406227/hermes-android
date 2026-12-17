@@ -222,12 +222,80 @@ internal fun browserUrl(
     return url.toString()
 }
 
+// The title callback carries only the layout dimensions. It gives a page no access to Android.
+// Use the actual visible width, including on rotation. A fixed-width two-page spread gets
+// a wider CSS viewport, while fluid layouts keep the device width and their own breakpoints.
+private const val documentSizing = """
+(() => {
+    const viewport = document.querySelector('meta[name=viewport]');
+    let scheduled = false, last = '', fixed = 0, savedTitle = '', previous = null;
+    function measure() {
+        scheduled = false;
+        const body = document.body, root = document.documentElement;
+        if (!body || !root.clientWidth) return;
+        const width = Math.ceil(Math.max(root.scrollWidth, body.scrollWidth));
+        if (width > root.clientWidth + 3 && width > fixed && width <= 10000) {
+            fixed = width;
+            viewport.content = 'width=' + fixed;
+            return schedule();
+        }
+        const view = root.clientHeight;
+        const height = Math.ceil(Math.max(body.getBoundingClientRect().bottom + scrollY,
+            body.scrollHeight, root.scrollHeight > view + 1 ? root.scrollHeight : 0));
+        // A 100vh panel plus a footer grows with its own parent. Once the parent
+        // honored a measurement, let the browser scroll the viewport-dependent remainder.
+        const prior = previous;
+        if (prior && prior.width === root.clientWidth && view === prior.view && height === prior.height) return;
+        previous = {width: root.clientWidth, view, height};
+        if (prior && prior.width === root.clientWidth && prior.height > prior.view &&
+            view > prior.view && height > view && height - prior.height >= (view - prior.view) * 0.8) return;
+        const report = 'hermes-size:' + root.clientWidth + ':' + Math.max(1, height);
+        if (report !== last) {
+            last = report;
+            if (!document.title.startsWith('hermes-size:')) savedTitle = document.title;
+            document.title = report;
+            setTimeout(() => { if (document.title === report) document.title = savedTitle; }, 80);
+        }
+    }
+    function schedule() {
+        if (!scheduled) { scheduled = true; requestAnimationFrame(measure); }
+    }
+    function reset() {
+        fixed = 0;
+        previous = null;
+        viewport.content = 'width=device-width,initial-scale=1';
+        schedule();
+    }
+    addEventListener('DOMContentLoaded', () => {
+        for (const meta of document.querySelectorAll('meta[name=viewport i]')) {
+            if (meta !== viewport) meta.remove();
+        }
+        const observer = new ResizeObserver(schedule);
+        observer.observe(document.body);
+        observer.observe(document.documentElement);
+        addEventListener('resize', () => {
+            if (fixed && innerWidth > fixed + 2) reset();
+            else schedule();
+        });
+        addEventListener('orientationchange', reset);
+        addEventListener('load', schedule);
+        reset();
+    }, {once: true});
+})();
+"""
+
 internal fun offlinePreviewHtml(
     format: WebFormat,
     source: String,
     scripts: Boolean,
+    metricsNonce: String? = null,
 ): String {
-    val script = if (scripts && format == WebFormat.HTML) "'unsafe-inline'" else "'none'"
+    val script =
+        when {
+            scripts && format == WebFormat.HTML -> "'unsafe-inline'"
+            format == WebFormat.HTML && metricsNonce != null -> "'nonce-$metricsNonce'"
+            else -> "'none'"
+        }
     val policy =
         "default-src 'none'; script-src $script; style-src 'unsafe-inline'; img-src data: blob:; " +
             "font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; " +
@@ -238,7 +306,7 @@ internal fun offlinePreviewHtml(
         } else if (format == WebFormat.SVG) {
             "html,body{margin:0;width:100%;height:100%;overflow:hidden}body>svg{display:block;width:100%;height:100%}"
         } else {
-            "body{margin:0;overflow-wrap:anywhere}img,video,canvas,svg{max-width:100%}"
+            "body{display:flow-root;margin:0;overflow-wrap:anywhere}img,video,canvas,svg{max-width:100%}html{overflow:auto}"
         }
     val clean = source.trimStart('\uFEFF').replaceFirst(Regex("""(?is)^\s*(?:<\?xml.*?\?>\s*)?(?:<!doctype[^>]*>\s*)?"""), "")
     val input =
@@ -250,7 +318,14 @@ internal fun offlinePreviewHtml(
             format == WebFormat.SVG -> scalableSvg(clean)
             else -> clean
         }
+    val sizing =
+        if (format == WebFormat.HTML && metricsNonce != null) {
+            require(metricsNonce.matches(Regex("[a-f0-9-]{36}")))
+            """<script nonce="$metricsNonce">$documentSizing</script>"""
+        } else {
+            ""
+        }
     return "<!doctype html><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\">" +
         "<meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">" +
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>$css</style>$input"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>$css</style>$sizing$input"
 }

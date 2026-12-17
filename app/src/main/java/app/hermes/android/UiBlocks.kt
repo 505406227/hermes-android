@@ -617,7 +617,12 @@ fun ToolBlock(
     val failed = toolIsFailed(part)
     val running = toolIsRunning(part)
     val mcp = remember(part.name, part.preview) { part.mcpLabel() }
-    val toolName = mcp ?: part.name.ifBlank { "工具" }
+    val link = part.name == LinkReaderTool
+    val toolName = if (link) LinkReaderLabel else mcp ?: part.name.ifBlank { "工具" }
+    val sourceHost = remember(link, part.preview) { if (link) linkHost(part.preview) else null }
+    val reading = remember(link, part.result, fullOutputText, failed, open) {
+        if (link && (open || failed)) readingResult(fullOutputText ?: part.result, failed) else null
+    }
     var fullOutputSheetOpen by remember(part.callId) { mutableStateOf(false) }
     var copiedFlash by remember(part.callId) { mutableIntStateOf(0) }
     LaunchedEffect(copiedFlash) {
@@ -643,6 +648,7 @@ fun ToolBlock(
         when {
             open -> ""
             display.mode != TranscriptDisplayMode.Partial || mcp != null -> ""
+            link -> reading ?: sourceHost.orEmpty()
             failed && part.result.isNotBlank() -> transcriptPreviewLine(part.result)
             running && part.progress.isNotBlank() -> transcriptPreviewLine(part.progress, tail = true)
             else -> transcriptPreviewLine(part.preview)
@@ -735,7 +741,9 @@ fun ToolBlock(
                     DetailLabel(p, "工具名称")
                     Text(part.name, color = p.ink2, style = typography.bodySmall)
                 }
-                if (part.preview.isNotBlank()) {
+                if (sourceHost != null) {
+                    Text(sourceHost, color = p.ink2, style = typography.labelSmall)
+                } else if (!link && part.preview.isNotBlank()) {
                     DetailLabel(p, "参数")
                     CodeBox(p, part.preview, maxHeightDp = 120, muted = true)
                 }
@@ -745,7 +753,14 @@ fun ToolBlock(
                 }
                 val activeOutput = fullOutputText ?: part.result
                 val expandedFull = fullOutputText != null
-                if (activeOutput.isNotBlank()) {
+                if (reading != null) {
+                    Text(
+                        text = reading,
+                        color = if (failed) semantic.danger else p.ink,
+                        style = typography.bodySmall,
+                        modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+                    )
+                } else if (activeOutput.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,

@@ -115,6 +115,10 @@ internal class ProviderVault(
     fun resolve(config: JSONObject): Provider {
         val id = config.optString("id")
         val original = id.takeIf { it.isNotEmpty() }?.let { selected -> read().single { it.id == selected } }
+        if (original?.account != null) {
+            require(config.optString("key").isEmpty() && config.optString("base") == original.url.toString())
+            return original.copy(model = config.optString("model", original.model).trim())
+        }
         val base = requireNotNull(PhoneProtocol.endpoint(config.getString("base")))
         val model = config.optString("model").trim()
         val name = config.optString("label").trim().ifEmpty { PhoneProtocol.label(base) }
@@ -128,6 +132,16 @@ internal class ProviderVault(
             }
         require(PhoneProtocol.validKey(secret) && (base.host != "ollama.com" || secret.isNotEmpty()))
         return original?.edit(base, model, secret, name) ?: Provider(base, model, secret, label = name)
+    }
+
+    @Synchronized
+    fun rememberAccount(provider: AccountProvider, model: String): String {
+        val saved = read()
+        val entry = saved.firstOrNull { it.account == provider }?.let {
+            it.copy(model = model.ifEmpty { it.model })
+        } ?: Provider(provider.url, model, "", label = provider.label, account = provider)
+        store(listOf(entry) + saved.filterNot { it.account == provider })
+        return entry.id
     }
 
     fun save(config: JSONObject) {

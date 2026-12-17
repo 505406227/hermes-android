@@ -456,6 +456,9 @@ internal class SprintWorkspaceController(
     fun clearPrivateAuthorityCachesForProfile(profile: String) {
         profileEpochs[profile] = (profileEpochs[profile] ?: 0L) + 1L
         writeCoordinator.invalidateProfile(accountKey, profile)
+        modelCatalogs.remove(profile)
+        modelCatalogLoading.remove(profile)
+        modelCatalogErrors.remove(profile)
         subagentRosters.remove(profile)
         teammateWaits.remove(profile)
         if (pendingModelConfirmScope?.profile == profile) {
@@ -1415,6 +1418,7 @@ internal class SprintWorkspaceController(
         profile: String,
         authGen: Int,
         force: Boolean = false,
+        readFirstTurnDefault: Boolean = false,
         onUnauthorized: (Int) -> Unit,
     ) {
         // Bypass only the in-memory snapshot. Normal opens keep the server's provider cache.
@@ -1426,7 +1430,20 @@ internal class SprintWorkspaceController(
         modelCatalogErrors.remove(profile)
         scope.launch {
             try {
-                val snapshot = sessionControl.fetchModelCatalog(profile)
+                val publishModels: ((ModelCatalogSnapshot) -> Unit)? =
+                    if (readFirstTurnDefault) {
+                        { fresh ->
+                            if (!isAllowedFor(authGen, profile, epoch)) throw CancellationException()
+                            val previous = modelCatalogs[profile]
+                            val cached = previous?.takeIf {
+                                it.currentProvider.equals(fresh.currentProvider, true) && it.currentModel == fresh.currentModel
+                            }?.defaultReasoningEffort
+                            modelCatalogs[profile] = fresh.copy(defaultReasoningEffort = cached)
+                        }
+                    } else {
+                        null
+                    }
+                val snapshot = sessionControl.fetchModelCatalog(profile, onFirstTurnModels = publishModels)
                 if (!isAllowedFor(authGen, profile, epoch)) return@launch
                 modelCatalogs[profile] = snapshot
                 modelCatalogErrors.remove(profile)

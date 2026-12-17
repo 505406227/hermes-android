@@ -94,7 +94,11 @@ private fun interimLine(
 }
 
 private fun toolLine(part: Part.Tool): TickerLine {
-    val summary = part.mcpLabel() ?: firstLine(part.preview).let { if (it.isEmpty()) part.name else "${part.name} · $it" }
+    val summary = if (part.name == LinkReaderTool) {
+        listOfNotNull(LinkReaderLabel, linkHost(part.preview)).joinToString(" · ")
+    } else {
+        part.mcpLabel() ?: firstLine(part.preview).let { if (it.isEmpty()) part.name else "${part.name} · $it" }
+    }
     val state =
         when {
             toolIsFailed(part) -> TickerState.Failed

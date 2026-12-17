@@ -1389,12 +1389,14 @@ class LiveTurn(
         parts = list
     }
 
+    private val documents = DocumentReveal()
+
     fun advance(n: Int) {
         var remaining = n
         while (remaining > 0 && displayedPartIndex >= 0) {
             val text = (parts.getOrNull(displayedPartIndex) as? Part.Text)?.text.orEmpty()
             if (displayedChars < text.length) {
-                val end = text.revealEnd(displayedChars + remaining.coerceAtMost(text.length - displayedChars))
+                val end = documents.end(text, displayedChars + remaining.coerceAtMost(text.length - displayedChars))
                 remaining -= end - displayedChars
                 displayedChars = end
                 if (end < text.length) break
@@ -1790,6 +1792,7 @@ class MainActivity : ComponentActivity() {
             if (dashboard.account === account) current.inbox.acceptUnassigned(unassigned, storage.identity)
         }
         CompositionLocalProvider(
+            LocalPreviewBook provides remember(storage.key) { PreviewBook(storage.key) },
             LocalAvatarBook provides current.avatars,
             LocalPhoneApi provides account.api.takeIf { it.phone != null },
         ) {
@@ -7124,6 +7127,7 @@ internal fun Root(
                                     sprint,
                                     profiles,
                                     uiAuth,
+                                    networkRevision,
                                     ::handle401,
                                 )
                             } else if (!minimal &&

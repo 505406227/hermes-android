@@ -689,6 +689,7 @@ internal fun GroupMessageList(
                     onFollowUp = onFollowUp?.takeIf { event.canFollowUp }?.let { choose -> { choose(event) } },
                     topic = topics[event.threadId]?.takeIf { event.id != it.id && event.seq > it.seq },
                     onOpenTopic = onOpenTopic,
+                    latest = event.seq == messages.lastOrNull()?.seq,
                     onRevealed = if (next != null && event.seq == rows.last().seq) {
                         { historyThrough = maxOf(historyThrough ?: 0L, event.seq) }
                     } else null,

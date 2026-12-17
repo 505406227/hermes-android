@@ -1,17 +1,19 @@
 # 在手机上运行 Hermes
 
-[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-36/Hermes-Android-1.0.4-36-arm64.apk) · ARM64 手机 · 本机模式需要 Android 10 或更高版本
+[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-37/Hermes-Android-1.0.4-37-arm64.apk) · ARM64 手机 · 本机模式需要 Android 10 或更高版本
 
 只装一个 APK。本机和远端共用同一个图标。建议留出 1 GB 空间。
 
 ## 第一次使用
 
-- **本机**　选模型服务，填入密钥，从列表选模型，点「启动 Hermes」。首次启动需要展开文件。进入消息后，点「＋」选 Bot。
+- **本机**　登录账号或填写密钥，选好模型后点「启动 Hermes」。首次启动需要展开文件。进入消息后，点「＋」选 Bot。
 - **远端**　填入自己的 Hermes Webapp 地址，按站点提供的方式登录。
 
-例如，选择 Ollama，填入[自己的云端密钥](https://ollama.com/settings/keys)，搜索 `deepseek-v4.1-flash:1214`。也可以选择其他服务，或填写兼容 OpenAI 的 HTTPS 地址。如果服务没有提供模型列表，可直接输入模型名。
+**用账号登录**　选择 ChatGPT / Codex、Nous Portal、MiniMax 国际版或 Grok。点「打开授权页」，按服务商提示确认，必要时复制授权码。回到应用后选模型。可用模型取决于你的账号。
 
-从消息左上角打开服务器列表，点「本机 → 管理模型服务」可添加和移除配置。每套配置单独保存密钥。要在聊天里切换模型，点输入框下方的模型名。
+**用 API 密钥**　例如，选择 Ollama，填入[自己的云端密钥](https://ollama.com/settings/keys)，搜索 `deepseek-v4.1-flash:1214`。也可以选择其他服务，或填写兼容 OpenAI 的 HTTPS 地址。如果服务没有提供模型列表，可直接输入模型名。
+
+从消息左上角打开服务器列表，点「本机 → 管理模型服务」可添加和移除配置。账号和密钥配置可以同时保留。要在聊天里切换模型，点输入框下方的模型名。
 
 ## 聊天和文件
 
@@ -24,18 +26,20 @@
 
 - 在默认 Bot 的「技能」点「＋」，选带有 `name` 和 `description` 的文字版 `SKILL.md`，核对内容后导入。脚本和依赖不会随文件安装。
 - 在「MCP」点「＋」，填写 HTTPS 工具服务地址。需要认证时填写访问密钥。点服务名可查看工具。
-- 把公开的 HTTPS 订阅地址发给助手，可以让它读取 RSS、Atom 或 JSON Feed。
+- 把公开的 HTTPS 链接发给助手，可以读取网页正文、表格或 RSS、Atom、JSON Feed。读取时不会登录网站或执行网页脚本。
 
 ## 在消息里看网页
 
-让助手用一个 HTML 代码块画一张图表，或用 SVG 画一幅图。内容会随回复显示。右上角的三个图标依次用于查看源码、保存文件和放大预览。网页的样式、数据和脚本请放在同一个代码块里。生成的页面不加载外部资源，点播放才运行内嵌脚本。内嵌文档的编码后地址上限为 2 MiB，超出时可查看源码或另存文件。
+让助手用一个 HTML 代码块做交互图表，或用 SVG 画图。网页生成时显示等待动画，写完后在最新回复里自动播放。开始输入、滑出屏幕或收起放大的页面，预览就会停下。点静态画面可再次打开。
+
+长页面会向下展开，超长内容可在页内滚动。双页内容可横屏查看。网页可以用 `localStorage` 保存进度。请把样式、数据和脚本放在同一个代码块里，预览不加载外部资源。
 
 点消息里的网址可直接浏览。也可以从会话菜单打开「浏览器」输入网址。普通网页需要联网。
 
 ## 会话与隐私
 
 - 本机模式运行 Hermes Agent 1.0.4。会话、待办和记忆保存在手机里。所选模型服务会收到消息及所需上下文，按其规则计费。应用不含模型权重和个人密钥。
-- 模型密钥使用 Android Keystore 保护。本机运行进程只接受同一应用的连接。聊天和实时连接使用临时票据。
+- API 密钥使用 Android Keystore 保护。账号授权由 Hermes 保存在应用私有目录并负责续期。本机运行进程只接受同一应用的连接。聊天和实时连接使用临时票据。
 - 切换服务器、停止运行或系统回收进程时，正在执行的任务可能中断。
 - 清除模型配置会保留会话。**卸载应用或清除应用数据会删除本机会话、记忆和模型配置。**
 - [更新应用](android.md#安装和更新)时请直接覆盖安装。早期单独安装的测试应用使用独立存储，需要保留旧记录时请勿卸载。
@@ -59,4 +63,4 @@ python -I -B gateway/runtime/prepare.py --abi arm64-v8a --cache build/hermes-cac
 
 首次准备请选择空目录。可按 [prepare.py](../gateway/runtime/prepare.py) 的文件映射替换 `lib` 下的原生组件，或更改运行环境后重新生成 `runtime.tar.gz`，再用自己的签名构建。
 
-[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-36/Hermes-Android-1.0.4-36-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。
+[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-37/Hermes-Android-1.0.4-37-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。

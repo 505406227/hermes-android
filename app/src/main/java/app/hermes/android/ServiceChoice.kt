@@ -52,7 +52,7 @@ internal fun ServiceChoice(
     title: String,
     choose: (SavedService) -> Unit,
     create: (String) -> Unit,
-    customize: () -> Unit,
+    customize: (() -> Unit)?,
 ) {
     val focus = LocalFocusManager.current
     var expanded by remember { mutableStateOf(false) }
@@ -73,11 +73,11 @@ internal fun ServiceChoice(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AppIcon(AppIconName.Cloud, tint = colors.primary)
+                    AppIcon(if (customize == null) AppIconName.Shield else AppIconName.Cloud, tint = colors.primary)
                     Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     AppIcon(AppIconName.ChevronDown, size = 18.dp)
                 }
-                HermesIconButton(AppIconName.Edit, "名称和地址", customize)
+                if (customize != null) HermesIconButton(AppIconName.Edit, "名称和地址", customize)
             }
         }
         DropdownMenu(
@@ -88,7 +88,7 @@ internal fun ServiceChoice(
         ) {
             services.forEach { item ->
                 DropdownMenuItem(
-                    leadingIcon = { AppIcon(AppIconName.Cloud) },
+                    leadingIcon = { AppIcon(if (item.account != null) AppIconName.Shield else AppIconName.Cloud) },
                     text = {
                         Column {
                             Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis)

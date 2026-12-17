@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.withFrameNanos
@@ -63,6 +64,7 @@ internal fun GroupEventRow(
     onKeep: ((HostedGroupEvent, HostedGroupFile?) -> Unit)? = null,
     onShare: ((ShareAnchor) -> Unit)? = null,
     onRevealed: (() -> Unit)? = null,
+    latest: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -122,8 +124,14 @@ internal fun GroupEventRow(
             val body = reply?.readableText ?: event.text
             val visible = if (onRevealed == null) body.length else groupReplyLength(event.id, body, onRevealed)
             val complete = visible == body.length
-            ReadableMessage(body) {
-                AssistantMessageBody(p, body, visibleCharacters = visible, animateReveal = !complete)
+            val fresh = remember(event.id) { onRevealed != null }
+            val preview = PreviewMessage(
+                "room:${room?.key}:${event.id}", fresh = fresh && latest, latest = latest, typing = LocalGroupTyping.current,
+            )
+            CompositionLocalProvider(LocalPreviewMessage provides preview) {
+                ReadableMessage(body) {
+                    AssistantMessageBody(p, body, visibleCharacters = visible, animateReveal = !complete)
+                }
             }
             GroupEventFiles(p, event, download, retain, share)
             if (complete && body.isNotBlank()) {
@@ -196,9 +204,10 @@ private fun groupReplyLength(id: String, body: String, onRevealed: () -> Unit): 
     var visible by remember(id, body) { mutableIntStateOf(0) }
     LaunchedEffect(id, body) {
         val pace = ReplyPace()
+        val documents = DocumentReveal()
         while (visible < body.length) {
             withFrameNanos { time ->
-                visible = body.revealEnd(visible + pace.step(time, body.length - visible))
+                visible = documents.end(body, visible + pace.step(time, body.length - visible))
             }
         }
         onRevealed()

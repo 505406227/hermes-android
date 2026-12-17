@@ -293,7 +293,7 @@ internal fun AssistantSafeImageCard(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     image.inlineFormat?.let { format ->
-        DocumentPreview(p, format, image.rawUrl, complete = true, title = image.alt.ifBlank { format.label })
+        DocumentPreview(p, format, image.rawUrl, title = image.alt.ifBlank { format.label })
         return
     }
     val safeUrl = image.safeHttpsUrl

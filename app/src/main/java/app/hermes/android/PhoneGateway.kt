@@ -8,9 +8,12 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 import app.hermes.android.gateway.GatewayService
+import app.hermes.android.gateway.AccountChallenge
+import app.hermes.android.gateway.AccountProvider
 import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -39,13 +42,14 @@ internal class SavedService(
     val address: String,
     val model: String,
     val hasKey: Boolean,
+    val account: AccountProvider? = null,
 )
 
 internal class ProviderSummary(
     val home: String,
     val profiles: List<SavedService>,
 ) {
-    val configured get() = profiles.isNotEmpty()
+    val configured get() = profiles.firstOrNull()?.model?.isNotBlank() == true
 }
 
 /** One binding to this app's private runtime. A service restart creates a new lease, never a second submit. */
@@ -96,6 +100,7 @@ internal class PhoneBinding(
                         item.getString("base"),
                         item.getString("model"),
                         item.getBoolean("hasKey"),
+                        AccountProvider.forId(item.optString("account")),
                     )
                 }
             ProviderSummary(home, saved)
@@ -128,6 +133,32 @@ internal class PhoneBinding(
             val result = JSONArray(call(PhoneProtocol.MODELS, data.toString()))
             List(result.length()) { result.getString(it) }
         }
+
+    suspend fun signIn(provider: AccountProvider, onCode: (AccountChallenge) -> Unit): String {
+        stop()
+        val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        val request = JSONObject().put("id", id).put("provider", provider.slug).toString()
+        var shown = false
+        try {
+            var response = withContext(Dispatchers.IO) { JSONObject(call(PhoneProtocol.ACCOUNT_START, request)) }
+            while (true) {
+                when (val status = response.getString("status")) {
+                    "starting" -> Unit
+                    "code" -> if (!shown) {
+                        onCode(AccountChallenge.read(provider, response))
+                        shown = true
+                    }
+                    "approved" -> return response.getString("id").also { check(PhoneProtocol.instance.matches(it)) }
+                    "denied", "expired" -> throw GatewayIssue(status)
+                    else -> throw GatewayIssue("login")
+                }
+                delay(if (shown) 850 else 420)
+                response = withContext(Dispatchers.IO) { JSONObject(call(PhoneProtocol.ACCOUNT_POLL, id)) }
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { call(PhoneProtocol.ACCOUNT_FINISH, id) } }
+        }
+    }
 
     suspend fun configure(
         id: String,

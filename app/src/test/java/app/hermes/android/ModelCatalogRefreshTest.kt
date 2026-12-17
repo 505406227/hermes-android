@@ -175,6 +175,34 @@ class ModelCatalogRefreshTest {
                             assertEquals("alpha", params.getString("profile"))
                             assertEquals(false, params.get("include_unconfigured"))
                         }
+                        assertTrue(peer.requests.isEmpty())
+                        suspend fun draft(reply: String, expected: String?) {
+                            peer.reasoning = reply
+                            var modelsReady = false
+                            val snapshot = controls.fetchModelCatalog("alpha", onFirstTurnModels = {
+                                assertTrue(it.offers("one", "before"))
+                                assertEquals(null, it.defaultReasoningEffort)
+                                modelsReady = true
+                            })
+                            assertTrue(modelsReady)
+                            val params = firstTurnParameters("alpha", FirstTurnCapabilities(true, true), snapshot, null)
+                            assertEquals(expected, params.reasoningEffort)
+                            assertEquals("before", params.model)
+                            assertTrue(params.canSwitchReasoning)
+                            assertEquals("model.options", peer.requests.remove().getString("method"))
+                            val config = peer.requests.remove()
+                            assertEquals("config.get", config.getString("method"))
+                            val keys = config.getJSONObject("params")
+                            assertEquals(setOf("profile", "key"), keys.keys().asSequence().toSet())
+                            assertEquals("alpha", keys.getString("profile"))
+                            assertEquals("reasoning", keys.getString("key"))
+                            assertTrue(peer.requests.isEmpty())
+                        }
+                        draft("""{"value":"high","display":"hide"}""", "high")
+                        draft("""{"value":"none","display":"show"}""", "none")
+                        draft("""{"value":"ultra","profile":"beta"}""", null)
+                        draft("""{"value":"unsupported"}""", null)
+                        draft("""{"display":"show"}""", null)
                     } finally {
                         other.cancel()
                         picker.cancelAndJoin()
@@ -200,6 +228,7 @@ class ModelCatalogRefreshTest {
         val requests = LinkedBlockingQueue<JSONObject>()
         val closed = CompletableDeferred<Unit>()
         private lateinit var peer: WebSocket
+        @Volatile var reasoning = "{}"
 
         fun signal(extra: String = "") {
             peer.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"model_catalog.changed","payload":{}$extra}}""")
@@ -224,7 +253,12 @@ class ModelCatalogRefreshTest {
             val request = JSONObject(text)
             val model = if (requests.isEmpty()) "before" else "after"
             requests.add(request)
-            val result = """{"model":"$model","provider":"one","providers":[{"slug":"one","models":["$model"]}]}"""
+            val result = when (request.getString("method")) {
+                "model.options" -> """{"model":"$model","provider":"one","providers":[
+                    {"slug":"one","models":["$model"],"capabilities":{"$model":{"reasoning":true}}}]}"""
+                "config.get" -> reasoning
+                else -> error("Unexpected RPC")
+            }
             webSocket.send("""{"jsonrpc":"2.0","id":${request.getLong("id")},"result":$result}""")
         }
 

@@ -14,7 +14,7 @@ USER = Path("/home/phone")
 HOME = USER / ".hermes"
 STATE = HOME / "gateway_state.json"
 CLI = [sys.executable, "-I", "-B", "-S", "-u", "-X", "utf8", "/runtime/cli.py", "gateway"]
-sys.path.insert(0, "/deps")
+sys.path[:0] = ["/runtime", "/deps"]
 
 
 def emit(line):
@@ -86,10 +86,20 @@ def configure(data):
     roots = cfg.setdefault("skills", {}).setdefault("external_dirs", [])
     if "/app/skills" not in roots:
         roots.append("/app/skills")
+    login = data.get("login")
+    if login is not None:
+        from phone_accounts import PROVIDERS
+        if login not in PROVIDERS:
+            raise ValueError("provider")
+        # Hermes selects the native provider adapter and owns token refresh. No relay credential
+        # or previous custom endpoint may override the provider's actual transport.
+        model = dict(default=name, provider=login)
+    else:
+        model = dict(default=name, provider="custom", base_url=f"http://127.0.0.1:{port}/v1",
+                     api_key=grant, api_mode="chat_completions")
     cfg.update(
         custom_providers=service_profiles(data),
-        model=dict(default=name, provider="custom", base_url=f"http://127.0.0.1:{port}/v1",
-                   api_key=grant, api_mode="chat_completions"),
+        model=model,
         gateway=dict(managed_workers=False, multiplex_profiles=True),
         webapp=dict(enabled=False),
     )

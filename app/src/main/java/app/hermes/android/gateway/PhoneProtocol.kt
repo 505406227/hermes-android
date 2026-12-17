@@ -16,6 +16,9 @@ internal object PhoneProtocol {
     const val FORGET = 8
     const val MODELS = 9
     const val DOCUMENT = 10
+    const val ACCOUNT_START = 11
+    const val ACCOUNT_POLL = 12
+    const val ACCOUNT_FINISH = 13
     const val OLLAMA = "https://ollama.com/v1"
     const val SUGGESTED_MODEL = "deepseek-v4.1-flash:1017"
     const val RUNNING = "running"

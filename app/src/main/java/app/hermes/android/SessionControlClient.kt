@@ -530,6 +530,10 @@ internal fun projectDesensitizedModelCatalog(
         throw ApiException("模型目录与所选 Bot 不一致", 502)
     }
     val rawProviders = json.optJSONArray("providers") ?: throw ApiException("模型目录格式无效", 502)
+    val reported =
+        (json.opt("provider") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (json.opt("current_provider") as? String)?.trim().orEmpty()
+    val aliases = mutableListOf<String>()
     val providers =
         buildList {
             for (index in 0 until rawProviders.length()) {
@@ -537,6 +541,12 @@ internal fun projectDesensitizedModelCatalog(
                 val slug = (row.opt("slug") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                 val name = (row.opt("name") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: slug
                 val isCurrent = row.opt("is_current") == true
+                val names = row.optJSONArray("aliases")
+                if (reported.isNotEmpty() && names != null &&
+                    (0 until names.length()).any { reported.equals(names.opt(it) as? String, ignoreCase = true) }
+                ) {
+                    aliases += slug
+                }
                 val authenticated = if (row.has("authenticated")) row.opt("authenticated") == true else true
                 val rawModels = row.optJSONArray("models")
                 val models =
@@ -573,9 +583,14 @@ internal fun projectDesensitizedModelCatalog(
             }
         }
     val currentProvider =
-        (json.opt("provider") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: (json.opt("current_provider") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: providers.firstOrNull { it.isCurrent }?.slug.orEmpty()
+        // Native "custom" names a route whose actual slug is on the unique is_current row.
+        // Never infer it from a model name, or work around a disabled exact match.
+        providers.firstOrNull { it.slug.equals(reported, true) }?.slug
+            ?: when (reported.lowercase()) {
+                "", "auto", "custom" -> providers.singleOrNull { it.isCurrent }?.slug
+                else -> aliases.singleOrNull()
+            }
+            ?: reported
     val currentModel =
         (json.opt("model") as? String)?.trim()?.takeIf { it.isNotEmpty() }
             ?: (json.opt("current_model") as? String)?.trim()?.takeIf { it.isNotEmpty() }
@@ -2011,60 +2026,84 @@ internal class SessionControlClient(
     // WS Session Controls (Authority gated + Capability cached + Desensitized)
     // ------------------------------------------------------------------------
 
+    /**
+     * A fresh draft reads the catalog and its Bot's default on the same profile lease.
+     * Publish the models first so an optional config read cannot hold up the picker.
+     * Session-bound reads and plain catalog consumers never borrow a draft default.
+     */
     suspend fun fetchModelCatalog(
         profile: String,
         connection: NativeGatewayConnection? = null,
         sessionId: String? = null,
         connectionGeneration: Long = gateway.withProfile(profile).currentConnectionGeneration,
+        onFirstTurnModels: ((ModelCatalogSnapshot) -> Unit)? = null,
     ): ModelCatalogSnapshot {
         checkProfile(profile)
         val startAuth = gateway.authenticationGeneration
-        val params =
-            JSONObject().put("include_unconfigured", false).apply {
-                if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+        fun checkAuth() {
+            if (gateway.authenticationGeneration != startAuth) throw CancellationException("登录状态已变化")
+        }
+
+        suspend fun read(handle: NativeGatewayConnection, generation: Long, sid: String?): CachedProbeResult<JSONObject> {
+            val key = capabilityKey(profile, generation, "model.options")
+            return capabilityCache.probeWsOnce(key, handle.contract) {
+                val params = JSONObject().put("include_unconfigured", false)
+                if (!sid.isNullOrBlank()) params.put("session_id", sid)
+                handle.call("model.options", params)
             }
-        val key = capabilityKey(profile, connectionGeneration, "model.options")
-        val wsOutcome =
-            if (connection != null) {
-                capabilityCache.probeWsOnce(key, connection.contract) {
-                    connection.call("model.options", params)
-                }
-            } else {
-                try {
-                    gateway.withProfileWorkspace(profile, expectedAuthentication = startAuth) { handle, connGen ->
-                        val wsKey = capabilityKey(profile, connGen, "model.options")
-                        capabilityCache.probeWsOnce(wsKey, handle.contract) {
-                            handle.call("model.options", JSONObject().put("include_unconfigured", false))
-                        }
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    if (gateway.authenticationGeneration != startAuth) throw CancellationException("登录状态已变化")
-                    GatewayCapabilityCache.classifyWsException("model.options", error)
-                }
+        }
+
+        suspend fun resolve(result: CachedProbeResult<JSONObject>): ModelCatalogSnapshot {
+            checkAuth()
+            return when (result) {
+                is CachedProbeResult.Available -> projectDesensitizedModelCatalog(result.value, expectedProfile = profile)
+                is CachedProbeResult.Denied -> throw ApiException("当前账号无权读取该 Bot 的模型目录", 403)
+                CachedProbeResult.Unsupported,
+                is CachedProbeResult.ResourceUnavailable,
+                is CachedProbeResult.TransientFailure,
+                -> fetchModelCatalogHttp(profile).also { checkAuth() }
             }
-        if (gateway.authenticationGeneration != startAuth) throw CancellationException("登录状态已变化")
-        return when (wsOutcome) {
-            is CachedProbeResult.Available -> projectDesensitizedModelCatalog(wsOutcome.value, expectedProfile = profile)
-            is CachedProbeResult.Denied -> throw ApiException("当前账号无权读取该 Bot 的模型目录", 403)
-            CachedProbeResult.Unsupported,
-            is CachedProbeResult.ResourceUnavailable,
-            is CachedProbeResult.TransientFailure,
-            -> fetchModelCatalogHttp(profile)
+        }
+
+        if (connection != null) return resolve(read(connection, connectionGeneration, sessionId))
+        var opened = false
+        return try {
+            gateway.withProfileWorkspace(profile, expectedAuthentication = startAuth) { handle, generation ->
+                opened = true
+                val catalog = resolve(read(handle, generation, null))
+                if (onFirstTurnModels == null || handle.contract != NativeChatContract.SessionAuthority ||
+                    catalog.effortsFor(catalog.currentProvider, catalog.currentModel).isEmpty()
+                ) {
+                    return@withProfileWorkspace catalog
+                }
+                onFirstTurnModels(catalog)
+                val result = withTimeoutOrNull(5_000L) { readReasoningEffort(handle, profile, null, generation) }
+                checkAuth()
+                val effort = (result as? CachedProbeResult.Available)?.value
+                catalog.copy(defaultReasoningEffort = effort)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (opened) throw error
+            resolve(GatewayCapabilityCache.classifyWsException("model.options", error))
         }
     }
 
     suspend fun readReasoningEffort(
         connection: NativeGatewayConnection,
         profile: String,
-        sessionId: String,
+        sessionId: String?,
         connectionGeneration: Long,
     ): CachedProbeResult<String?> {
-        val key = capabilityKey(profile, connectionGeneration, "config.get", configKey = "reasoning")
+        // A server can support session-bound reads but reject profile defaults. Cache those separately.
+        val key = capabilityKey(profile, connectionGeneration, "config.get", configKey = "reasoning", sessionId = sessionId)
         return capabilityCache.probeWsOnce(key, connection.contract) {
-            val reply = connection.call("config.get", JSONObject().put("session_id", sessionId).put("key", "reasoning"))
+            val params = JSONObject().put("key", "reasoning")
+            if (sessionId != null) params.put("session_id", sessionId)
+            val reply = connection.call("config.get", params)
             // Only read `value`; never overwrite local `show_reasoning` using `display`.
+            if (reply.has("profile") && reply.opt("profile") != profile) return@probeWsOnce null
             (reply.opt("value") as? String)?.trim()?.takeIf { it in allowedReasoningEfforts }
         }
     }

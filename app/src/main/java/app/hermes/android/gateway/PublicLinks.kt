@@ -6,6 +6,8 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.UnknownHostException
@@ -61,30 +63,75 @@ internal object PublicLinks : Dns {
     override fun lookup(hostname: String): List<InetAddress> =
         addresses(Dns.SYSTEM.lookup(hostname)) { Dns.SYSTEM.lookup("hermes-android.invalid") }
 
-    private val feeds = OkHttpClient.Builder().dns(this).proxy(Proxy.NO_PROXY)
+    private val reader = OkHttpClient.Builder().dns(this).proxy(Proxy.NO_PROXY)
         .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
         .callTimeout(18, TimeUnit.SECONDS).build()
 
-    fun feed(raw: String): ByteArray {
-        var target = requireNotNull(url(raw))
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18)
-        repeat(4) { hop ->
-            val req = Request.Builder().url(target)
-                .header("Accept", "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml")
-                .header("User-Agent", "Hermes-Android/1.0 (feed reader)")
-                .build()
-            val call = feeds.newCall(req)
-            call.timeout().deadlineNanoTime(deadline)
-            call.execute().use { res ->
-                if (res.isRedirect && hop < 3) {
-                    val next = target.resolve(requireNotNull(res.header("Location")))
-                    target = requireNotNull(next?.toString()?.let(::url))
-                } else {
-                    require(res.isSuccessful && !res.body.source().request(2_097_153))
-                    return res.body.bytes()
-                }
+    // The local reader only forwards a status, a normalized type and bounded data.
+    // Never pass an upstream error document or its headers to the assistant.
+    data class Reading(
+        val status: Int,
+        val type: String = "application/octet-stream",
+        val bytes: ByteArray = byteArrayOf(),
+    )
+
+    private fun publicAddress(raw: String): HttpUrl? {
+        val address = url(raw.substringBefore('#')) ?: return null
+        return address.takeUnless {
+            it.queryParameterNames.any { key ->
+                key.lowercase().replace('-', '_') in setOf(
+                    "token", "key", "api_key", "apikey", "access_token", "refresh_token", "password",
+                    "signature", "x_amz_signature", "x_goog_signature", "authorization",
+                )
             }
         }
-        error("feed")
+    }
+
+    fun read(raw: String, client: OkHttpClient = reader): Reading {
+        var target = publicAddress(raw) ?: return Reading(400)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18)
+        try {
+            repeat(4) { hop ->
+                val req = Request.Builder().url(target)
+                    .header("Accept", "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html, application/xhtml+xml, text/plain")
+                    .header("User-Agent", "Hermes-Android/1.0 (feed reader)")
+                    .build()
+                val call = client.newCall(req)
+                call.timeout().deadlineNanoTime(deadline)
+                call.execute().use { res ->
+                    if (res.isRedirect) {
+                        if (hop == 3) return Reading(508)
+                        val location = res.header("Location") ?: return Reading(422)
+                        val next = target.resolve(location) ?: return Reading(422)
+                        target = publicAddress(next.toString()) ?: return Reading(400)
+                    } else {
+                        if (!res.isSuccessful) {
+                            return Reading(
+                                when (res.code) {
+                                    404, 410 -> 404
+                                    401, 403, 407, 451 -> 403
+                                    429 -> 429
+                                    else -> 503
+                                },
+                            )
+                        }
+                        if (res.body.contentLength() > 2_097_152 || res.body.source().request(2_097_153)) return Reading(413)
+                        val mime = res.body.contentType()
+                        val type = when (mime?.subtype) {
+                            "html", "xhtml+xml" -> "text/html"
+                            "plain" -> "text/plain"
+                            else -> "application/octet-stream"
+                        }
+                        val charset = mime?.charset()?.name()?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) }
+                        return Reading(200, if (charset == null) type else "$type; charset=$charset", res.body.bytes())
+                    }
+                }
+            }
+        } catch (_: InterruptedIOException) {
+            return Reading(504)
+        } catch (_: IOException) {
+            return Reading(502)
+        }
+        return Reading(508)
     }
 }

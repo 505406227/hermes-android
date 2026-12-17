@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 
 /** The draft owns the choice until the first submission. No empty chat or profile mutation on selection. */
 @Composable
@@ -18,6 +20,7 @@ internal fun rememberFirstTurnChoices(
     sprint: SprintWorkspaceController,
     profiles: BotProfileStore,
     auth: Int,
+    networkRevision: Int,
     onUnauthorized: (Int) -> Unit,
 ): SessionChoiceControls? {
     if (session.sessionId != null ||
@@ -43,7 +46,7 @@ internal fun rememberFirstTurnChoices(
     val parameters = firstTurnParameters(profile, caps, catalog, chosen)
     var menu by remember(session, slot, auth, grant) { mutableStateOf<SessionMenu?>(null) }
 
-    fun eligible() =
+    fun eligible(checkChoice: Boolean = true) =
         state.logged &&
             state.authGeneration == auth &&
             state.current === session &&
@@ -51,20 +54,25 @@ internal fun rememberFirstTurnChoices(
             session.composerSlot == slot &&
             session.projectStart === start &&
             session.botProfile == profile &&
-            session.queue.firstTurn == chosen &&
+            (!checkChoice || session.queue.firstTurn == chosen) &&
             !session.directoryViewOnly &&
             !session.preparingPhonePrompt &&
             session.nativePending == null &&
             session.live == null &&
             !session.holdingQueue
 
-    fun refresh(force: Boolean) {
-        if (eligible() && grant != null && caps.model && profiles.canReceiveChat(profile, grant)) {
-            sprint.loadModelCatalog(profile, auth, force = force, onUnauthorized = onUnauthorized)
+    fun refresh() {
+        if (eligible(checkChoice = false) && grant != null && caps.model && profiles.canReceiveChat(profile, grant)) {
+            sprint.loadModelCatalog(
+                profile, auth, force = true, readFirstTurnDefault = caps.reasoning, onUnauthorized = onUnauthorized,
+            )
         }
     }
-    LaunchedEffect(session, profile, grant, auth, caps.model) {
-        refresh(false)
+    LaunchedEffect(session, slot, profile, grant, auth, caps, networkRevision) {
+        // A catalog opened in settings may still be loading and contains no draft default.
+        // Keep showing cached choices while waiting for that read to finish.
+        snapshotFlow { sprint.modelCatalogLoading[profile] == true }.first { !it }
+        refresh()
     }
 
     fun select(next: FirstTurnModel?) {
@@ -118,6 +126,6 @@ internal fun rememberFirstTurnChoices(
             } else {
                 { select(null) }
             },
-        retry = { refresh(true) },
+        retry = ::refresh,
     )
 }

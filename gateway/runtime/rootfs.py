@@ -103,7 +103,7 @@ for k in list(items):
     for parent in pathlib.PurePosixPath(k).parents:
         if parent.as_posix() != ".":
             items.setdefault(parent.as_posix(), ("d", None, 0))
-for f in ("boot.py", "cli.py"):
+for f in ("boot.py", "cli.py", "phone_accounts.py"):
     items["runtime/" + f] = ("p", Path(__file__).with_name(f), 0o600)
 with tarfile.open(work / "runtime.tar.gz", "w:gz", format=tarfile.GNU_FORMAT, compresslevel=5) as out:
     for k in sorted(items, key=lambda k: (items[k][0] == "s", k)):

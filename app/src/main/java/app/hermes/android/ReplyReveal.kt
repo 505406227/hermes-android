@@ -41,6 +41,22 @@ internal fun String.revealEnd(limit: Int): Int {
     return end
 }
 
+/** One page is one visual event. Keep the surrounding prose on its normal reading clock. */
+internal class DocumentReveal {
+    private var text: String? = null
+    private var documents: List<MessageDocument> = emptyList()
+
+    fun end(body: String, limit: Int): Int {
+        val end = body.revealEnd(limit)
+        if (end == body.length || end == 0) return end
+        if (body !== text) {
+            documents = messageDocuments(body)
+            text = body
+        }
+        return documents.firstOrNull { end > it.start && end < it.end }?.end ?: end
+    }
+}
+
 /** Play the new tail in sequence. A later user action or notice always takes precedence. */
 internal fun List<HostedGroupEvent>.nextGroupReply(through: Long?): Int? {
     if (through == null) return null

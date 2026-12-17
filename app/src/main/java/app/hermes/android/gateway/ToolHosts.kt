@@ -5,8 +5,8 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * PRoot has no Android DNS resolver. Publish only the names of explicitly added
- * HTTPS tool servers to this guest's private hosts file. Never change the OS network.
+ * PRoot has no Android DNS resolver. Resolve only saved HTTPS tools and the selected
+ * native model providers into this guest's private hosts file. Never change the OS network.
  */
 internal class ToolHosts(private val app: Context) {
     private val names = File(app.noBackupFilesDir, "tool-hosts.json")
@@ -26,18 +26,31 @@ internal class ToolHosts(private val app: Context) {
             require(host.matches(Regex("[a-z0-9.-]{1,253}")) && PublicLinks.url("https://$host/")?.host == host)
             current.put(name, host)
         }
-        write(root, current, host)
+        val guest = root
+        // Tool changes run in the UI process. Preserve active account hosts across those updates.
+        val target = hostFile(guest)
+        val providers = target.useLines { lines ->
+            lines.filter { it.startsWith("# account ") }
+                .mapNotNull { AccountProvider.forId(it.removePrefix("# account ")) }.toSet()
+        }
+        write(guest, current, host, providers)
         replace(names, current.toString())
     }
 
-    fun refresh(guest: File) {
-        if (names.exists()) runCatching { write(guest, stored(), null) }
+    fun refresh(guest: File, providers: Collection<AccountProvider>) {
+        write(guest, runCatching { stored() }.getOrDefault(JSONObject()), null, providers.toSet())
     }
 
-    private fun write(guest: File, hosts: JSONObject, required: String?) {
-        val names = hosts.keys().asSequence().mapNotNull { hosts.optString(it).takeIf(String::isNotEmpty) }.toSet()
+    private fun hostFile(guest: File) = File(guest.canonicalFile, "etc/hosts").also {
+        check(it.canonicalFile == it && it.isFile && it.length() <= 2_000_000)
+    }
+
+    private fun write(guest: File, hosts: JSONObject, required: String?, providers: Set<AccountProvider>) {
+        val names = hosts.keys().asSequence().mapNotNull { hosts.optString(it).takeIf(String::isNotEmpty) }.toMutableSet()
+        providers.flatMapTo(names) { it.hosts }
         val entries = buildString {
             append("127.0.0.1 localhost\n::1 localhost\n")
+            for (provider in providers) append("# account ").append(provider.slug).append('\n')
             for (host in names) {
                 if (!host.matches(Regex("[a-z0-9.-]{1,253}"))) continue
                 val ips = runCatching { PublicLinks.lookup(host) }.getOrDefault(emptyList())
@@ -45,9 +58,7 @@ internal class ToolHosts(private val app: Context) {
                 for (address in ips.take(8)) append(address.hostAddress).append(' ').append(host).append('\n')
             }
         }
-        val target = File(guest.canonicalFile, "etc/hosts")
-        check(target.canonicalFile == target && target.isFile)
-        replace(target, entries)
+        replace(hostFile(guest), entries)
     }
 
     private fun replace(path: File, text: String) {

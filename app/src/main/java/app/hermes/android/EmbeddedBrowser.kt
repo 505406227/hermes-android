@@ -1,22 +1,22 @@
 package app.hermes.android
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -40,6 +40,7 @@ private object BrowserRuntime {
                 context.applicationContext,
                 GeckoRuntimeSettings
                     .Builder()
+                    .forceUserScalableEnabled(true)
                     .remoteDebuggingEnabled(false)
                     .debugLogging(false)
                     .consoleOutput(false)
@@ -51,27 +52,32 @@ private object BrowserRuntime {
 
 /** An offline document and an ordinary web page never share a session, history or cookies. */
 internal class BrowserTab(
-    private val offline: Boolean,
+    private val document: String?,
     scripts: Boolean,
     initialAddress: String,
     private val openLink: (String) -> Unit,
 ) : GeckoSession.NavigationDelegate,
     GeckoSession.ProgressDelegate,
     GeckoSession.ContentDelegate {
+    private val offline = document != null
     private val session =
         GeckoSession(
             GeckoSessionSettings
                 .Builder()
-                .usePrivateMode(true)
-                .contextId(UUID.randomUUID().toString())
+                .usePrivateMode(!offline || !scripts)
+                .contextId(if (offline && scripts) document else UUID.randomUUID().toString())
                 .useTrackingProtection(true)
                 .suspendMediaWhenInactive(true)
-                .allowJavascript(!offline || scripts)
+                // A static page's nonce permits only the bundled layout observer.
+                .allowJavascript(true)
                 .build(),
         )
     private var view: GeckoView? = null
     private var disposed = false
-    private var pendingPage: GeckoSession.Loader? = null
+    private val opened = CompletableDeferred<Context>()
+    private var page: String? = null
+    var dimensions by mutableStateOf<PreviewDimensions?>(null)
+        private set
     var address by mutableStateOf(initialAddress)
         private set
     var progress by mutableIntStateOf(0)
@@ -83,8 +89,6 @@ internal class BrowserTab(
     var canGoForward by mutableStateOf(false)
         private set
     var failed by mutableStateOf(false)
-        private set
-    var oversized by mutableStateOf(false)
         private set
 
     fun attach(target: GeckoView) {
@@ -102,8 +106,7 @@ internal class BrowserTab(
         if (opening) {
             // A Dialog creates its AndroidView after its parent composition has already run.
             if (!offline && address.isNotEmpty()) go(address)
-            pendingPage?.let { session.load(it) }
-            pendingPage = null
+            opened.complete(target.context.applicationContext)
         }
     }
 
@@ -115,7 +118,8 @@ internal class BrowserTab(
 
     fun close() {
         disposed = true
-        pendingPage = null
+        opened.cancel()
+        page = null
         view?.let(::detach)
         if (session.isOpen) session.close()
     }
@@ -147,29 +151,42 @@ internal class BrowserTab(
         code: String,
         scripts: Boolean,
     ) {
-        val page =
-            withContext(Dispatchers.Default) {
-                val bytes = offlinePreviewHtml(format, code, scripts).toByteArray()
-                // Gecko enforces 2 MiB for the entire base64 data URI, including the prefix.
-                if (bytes.size > (2 * 1024 * 1024 - 64) / 4 * 3) {
-                    null
-                } else {
-                    GeckoSession
-                        .Loader()
-                        .data(bytes, "text/html;charset=utf-8")
-                        .flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY)
+        check(offline)
+        try {
+            val context = opened.await()
+            val bytes =
+                withContext(Dispatchers.Default) {
+                    offlinePreviewHtml(format, code, scripts, UUID.randomUUID().toString()).toByteArray()
                 }
+            PreviewOrigin.deliver(context, bytes) { address ->
+                if (disposed || !session.isOpen) throw CancellationException("Closed")
+                page = address
+                session.load(GeckoSession.Loader().uri(address).flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY))
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (!disposed) failed = true
+        }
+    }
+
+    suspend fun frame(): Bitmap? {
+        val target = view ?: return null
+        if (!offline || disposed || !painted || !target.isAttachedToWindow) return null
+        val frame = CompletableDeferred<Bitmap?>()
+        return try {
+            target.capturePixels().accept({ frame.complete(it) }, { frame.complete(null) })
+            withTimeoutOrNull(900) { frame.await() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun onTitleChange(session: GeckoSession, title: String?) {
         if (!offline || disposed) return
-        oversized = page == null
-        if (!session.isOpen) {
-            pendingPage = page
-            return
-        }
-        if (page != null) {
-            failed = false
-            session.load(page)
-        }
+        PreviewDimensions.parse(title)?.let { dimensions = it }
     }
 
     override fun onLoadRequest(
@@ -177,7 +194,7 @@ internal class BrowserTab(
         request: LoadRequest,
     ) = when {
         disposed -> GeckoResult.deny()
-        offline && request.isDirectNavigation && request.uri.startsWith("data:text/html") -> GeckoResult.allow()
+        offline && request.isDirectNavigation && request.uri == page -> GeckoResult.allow()
         offline -> {
             if (request.hasUserGesture) browserUrl(request.uri)?.let(openLink)
             GeckoResult.deny()
@@ -244,7 +261,20 @@ internal class BrowserTab(
         session: GeckoSession,
         success: Boolean,
     ) {
-        if (success) painted = true
+        if (!success && offline && !painted) failed = true
+        if (success && !painted) {
+            // A canvas or a CSS background can be the whole page. Gecko does not always
+            // send a contentful-paint event for these, even after layout and load finish.
+            if (offline) {
+                // Size reports exist only for HTML. For SVG and embedded images wait for
+                // the real content paint, so a cold GPU cannot become a white cover.
+                view?.postDelayed({
+                    if (!disposed && session.isOpen && !failed && dimensions != null) painted = true
+                }, 650L)
+            } else {
+                painted = true
+            }
+        }
         progress = 100
     }
 
@@ -261,6 +291,13 @@ internal class BrowserTab(
         return null
     }
 
+    fun captureFailed() {
+        if (!disposed) {
+            failed = true
+            close()
+        }
+    }
+
     override fun onCrash(session: GeckoSession) {
         failed = true
     }
@@ -273,33 +310,14 @@ internal class BrowserTab(
 @Composable
 internal fun rememberBrowserTab(
     address: String = "",
-    offline: Boolean = false,
+    document: String? = null,
     scripts: Boolean = false,
     openLink: (String) -> Unit = {},
 ): BrowserTab {
     val open by rememberUpdatedState(openLink)
-    val tab = remember(offline, scripts, address) { BrowserTab(offline, scripts, address) { open(it) } }
+    val tab = remember(document, scripts, address) { BrowserTab(document, scripts, address) { open(it) } }
     DisposableEffect(tab) { onDispose { tab.close() } }
     return tab
-}
-
-@Composable
-internal fun LiveDocument(
-    tab: BrowserTab,
-    format: WebFormat,
-    source: String,
-    scripts: Boolean,
-    complete: Boolean,
-) {
-    val latest by rememberUpdatedState(source)
-    val done by rememberUpdatedState(complete)
-    // Sample the newest visible text, even while tokens keep arriving. Always draw the final frame.
-    LaunchedEffect(tab, format, scripts) {
-        snapshotFlow { latest to done }.conflate().collect { (code, finished) ->
-            tab.render(format, code, scripts)
-            if (!finished) delay(260)
-        }
-    }
 }
 
 @Composable

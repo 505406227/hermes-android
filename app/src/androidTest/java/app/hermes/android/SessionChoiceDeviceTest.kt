@@ -51,14 +51,16 @@ class SessionChoiceDeviceTest {
         summary: SessionContextSummary,
         running: Boolean = false,
         fontScale: Float = 1f,
+        draft: ModelCatalogSnapshot? = null,
     ) {
         ui.setContent {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
                 HermesTheme {
                     var menu by remember { mutableStateOf<SessionMenu?>(null) }
-                    val state =
-                        SessionParameterState(
+                    val state = draft?.let {
+                        firstTurnParameters("default", FirstTurnCapabilities(true, true), it, null)
+                    } ?: SessionParameterState(
                             visible = true,
                             provider = "b",
                             model = selected,
@@ -120,6 +122,17 @@ class SessionChoiceDeviceTest {
         ui.onNodeWithText("denied").assertDoesNotExist()
         ui.onNodeWithTag("model-b/shared").performClick()
         ui.runOnIdle { assertEquals(listOf("b/shared"), calls) }
+    }
+
+    @Test
+    fun firstTurnShowsBothSelectorsBeforeThereIsASession() {
+        val draft = catalog.copy(currentProvider = "b", currentModel = selected, defaultReasoningEffort = "max")
+        show(SessionContextSummary(0, 0, 0), draft = draft)
+        ui.onNodeWithContentDescription("选择模型，当前 $selected").assertIsDisplayed()
+        ui.onNodeWithContentDescription("思考等级，当前最大").assertIsDisplayed()
+        open("session-reasoning")
+        ui.onNodeWithTag("effort-low").performClick()
+        ui.runOnIdle { assertEquals(listOf("low"), calls) }
     }
 
     @Test

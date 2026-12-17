@@ -71,6 +71,8 @@ internal fun AssistantMessageBody(
     visibleCharacters: Int = source.length,
     animateReveal: Boolean = false,
     allowTableExport: Boolean = !animateReveal,
+    documentPart: Int = 0,
+    generating: Boolean = animateReveal,
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
@@ -100,9 +102,13 @@ internal fun AssistantMessageBody(
                         externalPreviews, onRequestExternalPreview, allowedExternalRefKeys,
                     )
                 } else {
-                    val code = doc.revealed(source, visibleCharacters)
-                    if (code.isNotBlank()) {
-                        DocumentPreview(p, doc.format, code, doc.end <= visibleCharacters && (doc.complete || !animateReveal))
+                    if (generating || doc.end > visibleCharacters) {
+                        PendingDocument(p)
+                    } else {
+                        val code = remember(source, doc) { doc.revealed(source, doc.end) }
+                        if (code.isNotBlank()) {
+                            DocumentPreview(p, doc.format, code, partIndex = documentPart, offset = doc.start)
+                        }
                     }
                 }
             }

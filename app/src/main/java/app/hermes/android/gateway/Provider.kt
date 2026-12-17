@@ -35,7 +35,12 @@ internal data class Provider(
     val id: String = UUID.randomUUID().toString().replace("-", ""),
     val label: String = PhoneProtocol.label(url),
     val route: RelayRoute? = null,
+    val account: AccountProvider? = null,
 ) {
+    init {
+        if (account != null) require(key.isEmpty() && route == null && url == account.url)
+    }
+
     override fun toString() = "Provider"
 
     fun edit(
@@ -59,6 +64,7 @@ internal data class Provider(
             .put("base", url.toString())
             .put("model", model)
             .put("hasKey", key.isNotEmpty())
+            .put("account", account?.slug)
 
     fun encode(via: RelayRoute? = route): JSONObject =
         summary().put("key", key).apply {
@@ -69,11 +75,12 @@ internal data class Provider(
         fun decode(stored: JSONObject): Provider =
             Provider(
                 checkNotNull(PhoneProtocol.endpoint(stored.getString("base"))),
-                stored.getString("model").also { require(PhoneProtocol.modelId.matches(it)) },
+                stored.getString("model").also { require(PhoneProtocol.modelId.matches(it) || it.isEmpty() && stored.has("account")) },
                 stored.getString("key"),
                 stored.getString("id").also { require(PhoneProtocol.instance.matches(it)) },
                 stored.getString("label"),
                 if (stored.has("port")) RelayRoute(stored.getInt("port"), stored.getString("grant")) else null,
+                if (stored.has("account")) requireNotNull(AccountProvider.forId(stored.getString("account"))) else null,
             )
     }
 }

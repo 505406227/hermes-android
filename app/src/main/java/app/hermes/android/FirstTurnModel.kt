@@ -149,11 +149,15 @@ internal fun firstTurnParameters(
     val allowed = selected?.allowed(profile, caps, catalog) == true
     val model = selected?.takeIf { it.valid && it.profile == profile }
     val levels = if (allowed && caps.reasoning && model != null) catalog?.effortsFor(model.provider, model.model).orEmpty() else emptyList()
+    // The profile default can include a model-specific override. It does not describe another route.
+    val inherited = catalog?.takeIf {
+        model != null && model.provider.equals(it.currentProvider, ignoreCase = true) && model.model == it.currentModel
+    }?.defaultReasoningEffort
     return SessionParameterState(
         visible = caps.model || chosen != null,
         model = model?.model ?: if (chosen != null) "重选模型" else "跟随 Bot",
         provider = model?.provider.orEmpty(),
-        reasoningEffort = chosen?.effort?.takeIf { it in levels },
+        reasoningEffort = (chosen?.effort ?: inherited)?.takeIf { it in levels },
         supportedReasoningEfforts = levels,
         canSwitchReasoning = levels.isNotEmpty(),
         canSwitchModel = caps.model,

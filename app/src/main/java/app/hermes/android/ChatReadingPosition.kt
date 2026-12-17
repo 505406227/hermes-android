@@ -170,6 +170,11 @@ internal class ChatReadingLayout {
 
     fun source(row: ReadingRow): Int? = marks.values.firstOrNull { it.part == null && it.row.matches(row) }?.top
 
+    fun previewTop(turn: Long): Int? =
+        marks.values.asSequence()
+            .filter { it.row.role == "assistant" && it.row.time == turn && it.part?.startsWith("page:") == true }
+            .minOfOrNull { it.top }
+
     fun rowBottom(serverId: Long): Int? =
         marks.values.firstOrNull { it.row.server == serverId && it.part == null }?.let {
             it.top +
@@ -225,9 +230,13 @@ internal fun ReadingTranscript(
 internal fun ReadingMessage(
     layout: ChatReadingLayout,
     row: ReadingRow,
+    preview: PreviewMessage? = null,
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalReadingContext provides ReadingContext(layout, row)) { ReadingSection(null, content) }
+    CompositionLocalProvider(
+        LocalReadingContext provides ReadingContext(layout, row),
+        LocalPreviewMessage provides preview,
+    ) { ReadingSection(null, content) }
 }
 
 @Composable

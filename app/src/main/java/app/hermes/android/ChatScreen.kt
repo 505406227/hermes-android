@@ -297,6 +297,8 @@ internal fun ChatScreen(
     }
     val end = remember(timeline, openingReply) { if (openingReply) timeline.reopenedEnd() else ReopenedTranscriptEnd.Latest }
     val currentEnd by rememberUpdatedState(end)
+    // Only a reply that just finished on this screen may autoplay and anchor a tall page.
+    var previewTurn by remember(session) { mutableStateOf<Long?>(null) }
     var pendingJump by remember { mutableStateOf(false) }
     var userMovedScroll by remember(session) { mutableStateOf(false) }
     val currentTimeline by rememberUpdatedState(timeline)
@@ -314,6 +316,7 @@ internal fun ChatScreen(
         if (editing != null || direction == 0f || scrollState.viewportSize <= 0 || scrollState.maxValue == Int.MAX_VALUE) return
         userMovedScroll = true
         openingReply = false
+        previewTurn = null
         if (requestedSource != null) clearSourceRequest()
         val d = scrollState.maxValue - scrollState.value
         when {
@@ -334,8 +337,12 @@ internal fun ChatScreen(
         val max = scrollState.maxValue
         if (max <= 0 || max == Int.MAX_VALUE) return
         val tail = currentEnd
+        val pageTop = previewTurn?.let(reading::previewTop)
         val target =
-            if (openingReply && session.live == null && tail is ReopenedTranscriptEnd.Reply) {
+            if (pageTop != null) {
+                // When a page is taller than the space above the keyboard, start at its controls.
+                (pageTop - nearBottomPx).coerceIn(0, max)
+            } else if (openingReply && session.live == null && tail is ReopenedTranscriptEnd.Reply) {
                 val bottom = reading.rowBottom(tail.rowId) ?: return
                 (bottom + footerPaddingPx - scrollState.viewportSize).coerceIn(0, max)
             } else {
@@ -359,6 +366,7 @@ internal fun ChatScreen(
         }
 
     fun jumpToBottom() {
+        previewTurn = null
         userMovedScroll = true
         openingReply = false
         if (requestedSource != null) clearSourceRequest()
@@ -373,7 +381,7 @@ internal fun ChatScreen(
 
     LaunchedEffect(Unit) {
         snapshotFlow {
-            val marks = if (openingReply && currentEnd is ReopenedTranscriptEnd.Reply) reading.revision else 0
+            val marks = if (previewTurn != null || (openingReply && currentEnd is ReopenedTranscriptEnd.Reply)) reading.revision else 0
             Triple(scrollState.maxValue, scrollState.viewportSize, marks)
         }.collect { stick() }
     }
@@ -399,6 +407,12 @@ internal fun ChatScreen(
 
     val reducedMotion = rememberReducedMotion()
     val isReducedMotion by rememberUpdatedState(reducedMotion)
+    val composing by remember(session) {
+        derivedStateOf { session.composerEditor.text.isNotEmpty() || session.draftAttachments.isNotEmpty() }
+    }
+    LaunchedEffect(live, composing) {
+        if (live != null || composing) previewTurn = null
+    }
     LaunchedEffect(live) {
         val turn = live ?: return@LaunchedEffect
         stick()
@@ -418,7 +432,10 @@ internal fun ChatScreen(
                 }
             }
         } finally {
-            if (turn.finished) onSettled(turn)
+            if (turn.finished) {
+                if (turn.endedStatus == "completed" && !composing && !isReducedMotion) previewTurn = turn.startedAt
+                onSettled(turn)
+            }
         }
     }
 
@@ -837,6 +854,7 @@ internal fun ChatScreen(
         } else if (groupTimeline != null) {
             Box(messageArea) {
                 CompositionLocalProvider(
+                    LocalGroupTyping provides (composing || session.groupSending),
                     LocalGroupRewrite provides
                         GroupRewriteActions(
                             before = editing?.roomEvent?.seq,
@@ -1016,7 +1034,20 @@ internal fun ChatScreen(
                                     } else {
                                         0
                                     }
-                                ReadingMessage(reading, position) {
+                                val latest = isLastAssistant && timeline.nextConversationMessage(idx) == null
+                                val document = if (m.role == "assistant") {
+                                    val rowKey = m.serverId?.toString() ?: m.nativeAdmissionId ?: "local-${m.sentAt}"
+                                    val conversation = session.historySessionId ?: session.key
+                                    PreviewMessage(
+                                        "chat:${session.botProfile}:${conversation.length}:$conversation:$rowKey",
+                                        fresh = latest && m.sentAt == previewTurn && m.completedReply,
+                                        latest = latest,
+                                        typing = composing,
+                                    )
+                                } else {
+                                    null
+                                }
+                                ReadingMessage(reading, position, document) {
                                     Column(Modifier.fillMaxWidth().hermesEnter(local != null && m.role == "user")) {
                                         val next = timeline.nextConversationMessage(idx)
                                         val branchable =
@@ -1722,6 +1753,7 @@ private fun MinimalMessageContainer(
                     HistoryPart(
                         p = p,
                         part = part,
+                        partIndex = i,
                         onRetry = onRetry,
                         onToggleTool = { onTogglePart(i) },
                         toolFullOutput = if (part is Part.Tool) toolFullOutputs[part.callId] else null,
@@ -1819,6 +1851,7 @@ internal fun copyPlainTextSilently(
 private fun HistoryPart(
     p: Palette,
     part: Part,
+    partIndex: Int,
     onRetry: () -> Unit,
     onToggleTool: () -> Unit,
     toolFullOutput: ToolFullOutputUiState? = null,
@@ -1832,6 +1865,7 @@ private fun HistoryPart(
                 AssistantMessageBody(
                     p = p,
                     source = part.text,
+                    documentPart = partIndex,
                     externalPreviews = externalPreviews,
                     onRequestExternalPreview = onRequestExternalPreview,
                 )
@@ -1906,6 +1940,7 @@ private fun LiveItem(
                             source = part.text,
                             visibleCharacters = visible,
                             animateReveal = !live.finished || visible < part.text.length,
+                            generating = true,
                             externalPreviews = externalPreviews,
                             onRequestExternalPreview = onRequestExternalPreview,
                         )

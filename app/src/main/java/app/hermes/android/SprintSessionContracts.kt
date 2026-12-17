@@ -17,6 +17,8 @@ internal data class ModelCatalogSnapshot(
     val providers: List<DesensitizedModelProvider>,
     val currentProvider: String = "",
     val currentModel: String = "",
+    // Resolved by the Bot for its own current provider/model. Never a draft override.
+    val defaultReasoningEffort: String? = null,
 )
 
 @Immutable

@@ -650,7 +650,7 @@ private fun profileCallAllowed(
     if (method == "session.foreign.list") return foreignListParamsAllowed(params)
     if (method == "session.foreign.preview" || method == "session.foreign.import") return foreignIdParamsAllowed(params)
     if (method == "subagent.roster" || method == "bot_delivery.list") return params.length() == 0
-    if (method == "config.get") return params.keysAre("key") && params.opt("key") == "approvals.mode"
+    if (method == "config.get") return params.keysAre("key") && params.opt("key") in setOf("approvals.mode", "reasoning")
     if (method == "config.set") {
         return params.keysAre("key", "value") &&
             params.opt("key") == "approvals.mode" &&

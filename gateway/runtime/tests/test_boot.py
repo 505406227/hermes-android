@@ -33,6 +33,24 @@ class ConfigTests(unittest.TestCase):
                 self.assertIn("todo", saved["platform_toolsets"]["cli"])
                 self.assertEqual(saved["plugins"]["enabled"].count("phone_documents"), 1)
 
+    def test_login_and_api_use_their_own_transport(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            entry = dict(port=42680, grant="b"*64, model="remote:1214", id="2"*32, label="Cloud")
+            cfg = Path(folder) / "config.yaml"
+            boot.configure(dict(**entry, profiles=[entry]))
+            for provider in ("nous", "xai-oauth", "openai-codex", "minimax-oauth"):
+                boot.configure({**entry, "login": provider, "model": "abc", "profiles": [entry]})
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertEqual(saved["model"], {"provider": provider, "default": "abc"})
+                self.assertEqual(saved["custom_providers"][0]["api_key"], entry["grant"])
+            boot.configure(dict(**entry, login="nous", profiles=[]))
+            self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["custom_providers"], [])
+            with self.assertRaises(ValueError):
+                boot.configure(dict(**entry, login="unknown"))
+            boot.configure(dict(**entry, profiles=[entry]))
+            self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["model"]["provider"], "custom")
+
     def connect_with(self, *responses):
         gateway = Mock(pid=4422)
         gateway.poll.return_value = None
