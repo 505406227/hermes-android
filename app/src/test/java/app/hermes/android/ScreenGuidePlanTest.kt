@@ -86,6 +86,24 @@ class ScreenGuidePlanTest {
         assertTrue(ask().decide(answer) is GuideDecision.Action)
     }
 
+    @Test fun onlyThePhoneDescribesHandoversAndVerifiedActions() {
+        fun question(task: String, screen: List<PhoneScreenSnapshot.Node> = nodes, done: List<String> = emptyList()) =
+            GuideQuestion(GuideGoal(task, GuideMode.Assist), PhoneScreenSnapshot("f", screen, false), done)
+        val wait = """{"action":"wait","hint":"提交按钮 n7 没有可用动作，且规则禁止提交"}"""
+        val done = """{"action":"done","hint":"n7 提交成功"}"""
+        val q = question("请提交")
+        assertFalse(q.text.contains("hint"))
+        assertEquals("「提交」需要你操作", (q.decide(wait) as GuideDecision.Wait).instruction)
+        assertEquals("请你接手这一步", (question("不要提交").decide(wait) as GuideDecision.Wait).instruction)
+        assertEquals("请你接手这一步", (question("请支付").decide(wait) as GuideDecision.Wait).instruction)
+        val ambiguous = question("提交", nodes + control("n8", "提交"))
+        assertEquals("请你接手这一步", (ambiguous.decide(wait) as GuideDecision.Wait).instruction)
+        assertEquals("本次协助结束", (q.decide(done) as GuideDecision.End).summary)
+        val scrolled = question("翻页", done = listOf("向下翻页"))
+        assertEquals("已向下翻页", (scrolled.decide(done) as GuideDecision.End).summary)
+        assertNull(q.decide("""{"action":"wait","ref":"n2"}"""))
+    }
+
     @Test fun insertionRequiresBothTheUsersTextAndConfirmation() {
         val allowed = ask().decide("""{"action":"insert_text","ref":"n4","text":"两份"}""") as GuideDecision.Action
         assertTrue(allowed.ask)
