@@ -228,12 +228,17 @@ internal class NativeGateway private constructor(
         allowSessionControl: Boolean = false,
     ): NativeGatewayConnection = openScoped(expectedAuthentication, receivePrompts, allowBranch, null, allowSessionControl)
 
+    /** A single crop has its own session and cannot resume a chat or use general chat controls. */
+    suspend fun openGuideImage(expectedAuthentication: Long): NativeGatewayConnection =
+        openScoped(expectedAuthentication, true, false, null, guideImage = true)
+
     private suspend fun openScoped(
         expectedAuthentication: Long,
         receivePrompts: Boolean,
         allowBranch: Boolean,
         workspace: NativeWorkspaceAccess?,
         allowSessionControl: Boolean = false,
+        guideImage: Boolean = false,
     ): NativeGatewayConnection {
         val gateway =
             if (routeProfile == null) {
@@ -242,7 +247,7 @@ internal class NativeGateway private constructor(
             } else {
                 this
             }
-        return gateway.openPooled(expectedAuthentication, receivePrompts, allowBranch, workspace, allowSessionControl)
+        return gateway.openPooled(expectedAuthentication, receivePrompts, allowBranch, workspace, allowSessionControl, guideImage)
     }
 
     private suspend fun openPooled(
@@ -251,6 +256,7 @@ internal class NativeGateway private constructor(
         allowBranch: Boolean,
         workspace: NativeWorkspaceAccess?,
         allowSessionControl: Boolean = false,
+        guideImage: Boolean = false,
     ): NativeGatewayConnection {
         val context = currentCoroutineContext()
         // The auth lock can revoke the pool. Read its identity before taking the pool lock and fence it by generation below.
@@ -267,7 +273,7 @@ internal class NativeGateway private constructor(
             slot.dial.await()
             if (workspace == null && family.fileContext != null) slot.connection.syncFolder()
             context.ensureActive()
-            val handle = slot.connection.acquire(receivePrompts, allowBranch, workspace, allowSessionControl)
+            val handle = slot.connection.acquire(receivePrompts, allowBranch, workspace, allowSessionControl, guideImage)
             try {
                 synchronized(poolLock) {
                     context.ensureActive()

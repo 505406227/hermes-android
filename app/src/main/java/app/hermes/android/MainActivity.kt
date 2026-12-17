@@ -1913,7 +1913,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        AndroidUpdates.get(this)?.let { updateChecks.resume(it.automatic) }
+        if (AndroidUpdates.get(this) != null) updateChecks.resume()
     }
 
     override fun onPause() {

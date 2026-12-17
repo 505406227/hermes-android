@@ -62,6 +62,8 @@ internal class GuideSource(
     @Volatile var activeModel: FirstTurnModel? = model
         private set
 
+    @Volatile var imageRoute = GuideImageRoute.None
+
     fun follow(current: FirstTurnModel?) {
         check(model == null && (current == null || current.profile == profile && current.valid))
         activeModel = current

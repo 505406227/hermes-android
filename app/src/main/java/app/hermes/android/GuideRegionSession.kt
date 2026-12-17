@@ -171,8 +171,12 @@ internal class GuideRegionSession(
                 val result = q.local() ?: run {
                     val bytes = if (attach) it.bitmap.jpegForQuestion()
                         ?: return@launch finish("请框小一点", null) else null
-                    if (!visual.current(frame)) return@launch finish("画面变了，请重新框选", null)
-                    val raw = try { submit(prompt, bytes) } finally { bytes?.fill(0) }
+                    val raw = try {
+                        if (!visual.current(frame)) return@launch finish("画面变了，请重新框选", null)
+                        submit(prompt, bytes)
+                    } finally {
+                        bytes?.fill(0)
+                    }
                     currentCoroutineContext().ensureActive()
                     q.answer(raw)
                 }

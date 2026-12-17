@@ -32,6 +32,7 @@ class AppUpdatesTest {
     private val data = "apk".encodeToByteArray()
     private val release = build(36)
     private val downloads = AtomicInteger()
+    private val schedules = AtomicInteger()
     @Volatile private var latest: ClientRelease? = release
     @Volatile private var offline = false
     @Volatile private var free = false
@@ -64,8 +65,8 @@ class AppUpdatesTest {
                 if (offline) throw IOException()
                 latest
             },
-            store, { free }, { queued = it }, initialAutomatic = auto,
-            persistAutomatic = save, cancelSchedule = cancel, journal = journal,
+            store, { free }, { queued = it; schedules.incrementAndGet() }, initialAutomatic = auto,
+            persistAutomatic = save, cancelDownloadJob = cancel, journal = journal,
         )
     }
 
@@ -117,31 +118,45 @@ class AppUpdatesTest {
     }
 
     @Test
-    fun manualDefaultCancelsOldJobsAndChecksOnlyOnDemand() = runBlocking {
+    fun defaultChecksOnWakeAndHourlyButOnlyDownloadsWhenAsked() = runBlocking {
         free = true
         var clears = 0
-        var calls = 0
-        val app = controller(auto = false, cancel = { clears++ }, beforeLookup = { calls++ })
+        val app = controller(auto = false, cancel = { clears++ })
         assertFalse(app.automatic.value)
         assertEquals(1, clears)
         app.foreground()
+        withTimeout(5000) { app.state.first { it.release == release } }
+        assertTrue(app.check(automatic = true).await())
+        val newer = build(39)
+        latest = newer
+        assertTrue(app.check(automatic = true).await())
+        assertEquals(newer, app.state.value.release)
+        assertTrue(schedules.get() >= 1)
+        assertNull(queued)
+        latest = build(40)
         app.foreground(reconnected = true)
-        assertFalse(app.check(automatic = true).await())
-        assertTrue(app.backgroundDownload())
-        assertEquals(0, calls)
+        withTimeout(5000) { app.state.first { it.release == latest } }
         assertTrue(app.check().await())
-        assertEquals(1, calls)
-        assertEquals(release, app.state.value.release)
         assertNull(queued)
         assertTrue(app.backgroundDownload())
         assertEquals(0, downloads.get())
-        assertTrue(app.request(release, false).await())
+        assertTrue(app.request(latest!!, false).await())
         assertEquals(1, downloads.get())
-        assertTrue(app.forInstaller(release)?.isFile == true)
+        assertTrue(app.forInstaller(latest!!)?.isFile == true)
     }
 
     @Test
-    fun turningOffWhileCheckingCannotScheduleOrDownloadFromLateResults() = runBlocking {
+    fun onlyTheDownloadJobRequiresOptIn() {
+        assertTrue(AndroidUpdates.canRun(AndroidUpdates.Hourly, false))
+        assertTrue(AndroidUpdates.canRun(AndroidUpdates.Hourly, true))
+        assertFalse(AndroidUpdates.canRun(AndroidUpdates.Fetch, false))
+        assertTrue(AndroidUpdates.canRun(AndroidUpdates.Fetch, true))
+        assertFalse(AndroidUpdates.canRun(-1, true))
+    }
+
+    @Test
+    fun turningOffDuringDiscoveryKeepsTheResultAndHourlyJobWithoutDownloading() = runBlocking {
+        free = true
         val start = CountDownLatch(1)
         val releaseLookup = CountDownLatch(1)
         val changes = mutableListOf<Boolean>()
@@ -154,13 +169,95 @@ class AppUpdatesTest {
         assertTrue(start.await(5, TimeUnit.SECONDS))
         app.setAutomatic(false)
         releaseLookup.countDown()
-        assertFalse(check.await())
+        assertTrue(check.await())
         assertEquals(listOf(true, false), changes)
-        assertNull(app.state.value.release)
+        assertEquals(release, app.state.value.release)
+        assertEquals(1, schedules.get())
         assertNull(queued)
         assertEquals(0, downloads.get())
         assertTrue(app.check().await())
         assertNull(queued)
+    }
+
+    @Test
+    fun enablingPreparesTheOfferAndTurningOffPreservesItEvenAfterOfflineRestart() = runBlocking {
+        free = true
+        val app = controller(auto = false)
+        assertTrue(app.check(automatic = true).await())
+        assertEquals(0, downloads.get())
+        app.setAutomatic(true)
+        withTimeout(5000) { app.state.first { it.stage == UpdateStage.Ready } }
+        app.setAutomatic(false)
+        assertTrue(app.forInstaller(release)?.isFile == true)
+        offline = true
+        val restored = controller(auto = false)
+        assertFalse(restored.check(automatic = true).await())
+        assertEquals(release, restored.state.value.release)
+        assertEquals(UpdateStage.Ready, restored.state.value.stage)
+        assertTrue(restored.forInstaller(release)?.isFile == true)
+        assertNull(queued)
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun persistedDownloadChecksLatestBeforeSpendingDataAndKeepsTheOfflineNotice() = runBlocking {
+        assertTrue(controller().check().await())
+        assertEquals(release, queued)
+        free = true
+        offline = true
+        val restored = controller()
+        assertTrue(restored.backgroundDownload())
+        assertEquals(release, restored.state.value.release)
+        assertNull(queued)
+        assertEquals(0, downloads.get())
+        latest = build(40)
+        offline = false
+        val fresh = controller()
+        assertTrue(fresh.backgroundDownload())
+        assertEquals(latest, fresh.state.value.release)
+        assertTrue(fresh.forInstaller(latest!!)?.isFile == true)
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun offlineReadyPackageSurvivesUntilOneSharedWakeDiscoversTheNewRelease() = runBlocking {
+        free = true
+        val old = controller(auto = false)
+        assertTrue(old.check().await())
+        assertTrue(old.request(release, false).await())
+        offline = true
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val app = controller(auto = false, beforeLookup = {
+            if (calls.incrementAndGet() == 2) {
+                started.countDown()
+                check(finish.await(5, TimeUnit.SECONDS))
+            }
+        })
+        assertFalse(app.check(automatic = true).await())
+        assertEquals(UpdateStage.Ready, app.state.value.stage)
+        assertEquals(release, app.state.value.release)
+
+        offline = false
+        latest = build(41)
+        app.foreground(reconnected = true)
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        val inFlight = app.check(automatic = true)
+        repeat(4) {
+            app.foreground()
+            assertSame(inFlight, app.check(automatic = true))
+        }
+        assertEquals(UpdateStage.Ready, app.state.value.stage)
+        finish.countDown()
+        assertTrue(inFlight.await())
+        assertEquals(2, calls.get())
+        assertNull(app.forInstaller(release))
+        assertEquals(latest, app.state.value.release)
+        assertEquals(UpdateStage.Available, app.state.value.stage)
+        assertNull(queued)
+        assertTrue(app.backgroundDownload())
+        assertEquals(1, downloads.get())
     }
 
     @Test

@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +24,7 @@ internal data class AppUpdateState(
     val issue: UpdateIssue? = null,
 )
 
-/** Checks, downloads and installation are separate user decisions. Automatic work requires opt-in. */
+/** Everyone gets release notices. Only downloading an APK without a tap requires opt-in. */
 internal class AppUpdates(
     private val scope: CoroutineScope,
     private val installed: Long,
@@ -35,7 +34,7 @@ internal class AppUpdates(
     private val schedule: (ClientRelease?) -> Unit,
     initialAutomatic: Boolean = false,
     private val persistAutomatic: (Boolean) -> Unit = {},
-    private val cancelSchedule: () -> Unit = {},
+    private val cancelDownloadJob: () -> Unit = {},
     private val journal: UpdateJournal? = null,
 ) {
     private val enabled = MutableStateFlow(initialAutomatic)
@@ -45,12 +44,12 @@ internal class AppUpdates(
     private val transfers = Mutex()
     private val lookups = Mutex()
     private var requested: Pair<String, Deferred<Boolean>>? = null
-    private var pending: Pair<UpdateRequest, Deferred<Boolean>>? = null
+    private var pending: Deferred<Boolean>? = null
     private var transfer: UpdateRequest? = null
 
     init {
-        // Builds through 40 could leave persisted jobs behind, even before the first launch.
-        if (!initialAutomatic) clearSchedule()
+        // Older builds could leave a persisted APK job behind. Preserve the hourly check.
+        if (!initialAutomatic) clearDownloadJob()
     }
 
     private val restored = scope.async(Dispatchers.IO) {
@@ -84,27 +83,28 @@ internal class AppUpdates(
         if (value == enabled.value) return
         persistAutomatic(value)
         enabled.value = value
-        if (!value) {
-            pending?.first?.takeIf { it.automatic }?.stop()
+        if (value) {
+            foreground()
+        } else {
             transfer?.takeIf { it.automatic }?.stop()
-            clearSchedule()
+            clearDownloadJob()
         }
-        // The foreground collector immediately checks on opt-in and on subsequent resumes.
     }
 
-    private fun clearSchedule() {
-        runCatching { cancelSchedule() }.onFailure {
+    private fun clearDownloadJob() {
+        runCatching { cancelDownloadJob() }.onFailure {
             scope.launch(Dispatchers.IO) { journal?.record(UpdateStep.Schedule, failure = UpdateFailure(UpdateIssue.Unavailable)) }
         }
     }
 
     @Synchronized
-    private fun scheduleIfEnabled() {
-        if (!enabled.value) return
+    private fun scheduleJobs(confirmed: Boolean) {
         val current = state.value
-        if (current.stage == UpdateStage.Downloading) return
+        if (enabled.value && current.stage == UpdateStage.Downloading) return
         try {
-            schedule(current.release?.takeIf { current.stage == UpdateStage.Available })
+            // A null offer still schedules discovery. A failed check keeps the cached notice
+            // visible but must not queue a possibly superseded APK.
+            schedule(current.release?.takeIf { confirmed && enabled.value && current.stage == UpdateStage.Available })
         } catch (failure: Exception) {
             journal?.record(UpdateStep.Schedule, current.release, failure)
         }
@@ -112,21 +112,18 @@ internal class AppUpdates(
 
     @Synchronized
     fun check(automatic: Boolean = false): Deferred<Boolean> {
-        if (automatic && !enabled.value) return CompletableDeferred(false)
-        pending?.let { (request, result) -> if (result.isActive && !request.stopped) return result }
+        pending?.takeIf { it.isActive }?.let { return it }
         val operation = UpdateRequest(automatic)
         val step = if (automatic) UpdateStep.AutomaticCheck else UpdateStep.ManualCheck
         val task = scope.async(Dispatchers.IO) {
             restored.await()
             lookups.withLock {
-                if (operation.stopped) return@withLock false
                 mutable.update { it.copy(checking = true) }
                 val previous = state.value.release
-                try {
+                val confirmed = try {
                     // A manual retry also refreshes the checksum of a replaced same-tag file.
                     val known = previous.takeIf { automatic && state.value.stage != UpdateStage.Blocked && state.value.issue != UpdateIssue.Digest }
                     val next = feed.latest(installed, known, operation)?.takeIf { it.code > installed }
-                    if (operation.stopped) return@withLock false
                     if (previous != next) {
                         try {
                             store.save(next)
@@ -150,24 +147,24 @@ internal class AppUpdates(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    if (!operation.stopped) journal?.record(step, previous, failure)
+                    journal?.record(step, previous, failure)
                     false
                 } finally {
                     mutable.update { it.copy(checking = false) }
-                    if (!operation.stopped) scheduleIfEnabled()
                 }
+                scheduleJobs(confirmed)
+                confirmed
             }
         }
-        pending = operation to task
+        pending = task
         return task
     }
 
     fun foreground(reconnected: Boolean = false) {
-        if (!enabled.value) return
-        val inFlight = reconnected && synchronized(this) { pending?.second?.isActive == true }
+        val inFlight = reconnected && synchronized(this) { pending?.isActive == true }
         val lookup = check(automatic = true)
         scope.launch {
-            if (!lookup.await() && inFlight) check(automatic = true).await()
+            if (!lookup.await() && (!inFlight || !check(automatic = true).await())) return@launch
             val current = state.value
             if (enabled.value && current.release != null && current.stage == UpdateStage.Available && unmetered()) {
                 prepare(current.release)
@@ -178,6 +175,11 @@ internal class AppUpdates(
     suspend fun backgroundDownload(): Boolean {
         if (!enabled.value) return true
         restored.await()
+        if (state.value.release == null || state.value.stage != UpdateStage.Available) return true
+        // A persisted download can wake a new process before the next hourly check.
+        // Share any live lookup; on a cold start first confirm which release is current.
+        val lookup = synchronized(this) { pending ?: check(automatic = true) }
+        if (!lookup.await() || !enabled.value) return true
         val current = state.value
         if (current.release == null || current.stage != UpdateStage.Available) return true
         return prepare(current.release) || !enabled.value || state.value.stage != UpdateStage.Available

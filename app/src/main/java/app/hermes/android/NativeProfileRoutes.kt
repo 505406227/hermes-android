@@ -374,6 +374,33 @@ private fun projectCreateAllowed(
     return params.opt("cwd_explicit") == true && projectDirectoryPath(params.opt("cwd") as? String ?: return false)
 }
 
+/** Only a dedicated guide connection can create a one-turn image session. */
+internal fun guideImageCallAllowed(
+    contract: NativeChatContract,
+    method: String,
+    params: JSONObject,
+): Boolean {
+    if (contract != NativeChatContract.SessionAuthority) return false
+    return when (method) {
+        "runtime.describe", "model.options", "prompt.receipt" -> chatCallAllowed(contract, method, params)
+        "session.create" ->
+            params.keysAre("request_id", "source", "toolsets", "hidden", "ignore_rules", "max_turns", "provider", "model", "reasoning") &&
+                params.strictNonBlankString("request_id") && params.opt("source") == "oneshot" &&
+                params.optJSONArray("toolsets")?.length() == 0 && params.opt("hidden") == true &&
+                params.opt("ignore_rules") == true && params.nativeInteger("max_turns") == 1L &&
+                (listOf("model", "provider", "reasoning").none(params::has) || FirstTurnModel.decode(params).validFields)
+        "image.attach_bytes" -> params.opt("filename") == GUIDE_IMAGE_FILENAME && chatCallAllowed(contract, method, params)
+        "prompt.submit" ->
+            params.keysAre("session_id", "submission_id", "text", "attachments") &&
+                params.optJSONArray("attachments")?.let { it.length() == 1 && it.optJSONObject(0)?.opt("mime") == "image/jpeg" } == true &&
+                chatCallAllowed(contract, method, params)
+        "prompt.cancel" ->
+            params.keysAre("session_id", "admission_id") &&
+                params.strictNonBlankString("session_id") && params.strictNonBlankString("admission_id")
+        else -> false
+    }
+}
+
 internal fun chatCallAllowed(
     contract: NativeChatContract,
     method: String,

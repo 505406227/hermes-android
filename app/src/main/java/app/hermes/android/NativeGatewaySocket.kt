@@ -242,12 +242,13 @@ internal class NativeGatewaySocket(
         allowBranch: Boolean = false,
         workspace: NativeWorkspaceAccess? = null,
         allowSessionControl: Boolean = false,
+        guideImage: Boolean = false,
     ): NativeGatewayConnection =
         synchronized(lock) {
             val event = readyEvent ?: throw (failure ?: disconnected())
             failure?.let { throw it }
             val contract = if (event.authorityReady()) NativeChatContract.SessionAuthority else NativeChatContract.PlainDesktop
-            NativeGatewayConnection(this, contract, receivePrompts, allowBranch, allowSessionControl).also { handle ->
+            NativeGatewayConnection(this, contract, receivePrompts, allowBranch, allowSessionControl, guideImage).also { handle ->
                 handles.add(handle)
                 if (workspace != null) workspaceHandles[handle] = workspace
                 consumers++
@@ -310,7 +311,9 @@ internal class NativeGatewaySocket(
         if (handle != null) {
             val allowed =
                 when (workspace) {
-                    null -> chatCallAllowed(handle.contract, method, params)
+                    null -> if (handle.guideImage) {
+                        guideImageCallAllowed(handle.contract, method, params)
+                    } else chatCallAllowed(handle.contract, method, params)
                     NativeWorkspaceAccess.PhoneTools ->
                         profile == "default" && handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     NativeWorkspaceAccess.Groups ->
@@ -401,6 +404,7 @@ internal class NativeGatewaySocket(
         if (!handle.receivePrompts && method !in readOnlyCalls && !branch && !sessionControl) throw permissionDenied()
         if (scope != null && (sessionId != null && sessionId != scope || binding && sessionId != scope)) throw permissionDenied()
         if (scope == null && method !in unboundCalls) throw permissionDenied()
+        if (handle.guideImage && sessionId != null && sessionId != handle.verifiedGuideSession) throw permissionDenied()
         if (method == "clarify.lock") {
             val requestId = params.string("request_id") ?: throw permissionDenied()
             val session = scope ?: throw permissionDenied()
@@ -435,22 +439,39 @@ internal class NativeGatewaySocket(
 
     private fun detachWhenUnused(sessionId: String) {
         lifetime.launch {
-            subscriptionRpc.withLock {
-                val subscription =
-                    synchronized(lock) {
-                        if (handles.any { it.subscription?.sessionId == sessionId }) return@withLock
-                        bridge?.detach(sessionId)
-                        sessions.remove(sessionId)?.subscriptionId
-                    }.orEmpty()
-                if (subscription.isEmpty()) return@withLock
-                try {
-                    request(null, "session.detach", JSONObject().put("session_id", sessionId).put("subscription_id", subscription))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Another consumer still owns the socket. A fresh resume reestablishes a subscription.
-                }
+            subscriptionRpc.withLock { detachUnused(sessionId) }
+        }
+    }
+
+    /** Keep the last connection alive through the end acknowledgement, even on cancellation. */
+    suspend fun endGuideImage(handle: NativeGatewayConnection) {
+        val sessionId = handle.verifiedGuideSession ?: return
+        check(handle.guideImage)
+        subscriptionRpc.withLock {
+            synchronized(lock) {
+                if (handle !in handles || handle.subscription?.sessionId != sessionId) return
+                handle.subscription = null
             }
+            detachUnused(sessionId, endGuide = true)
+        }
+    }
+
+    private suspend fun detachUnused(sessionId: String, endGuide: Boolean = false) {
+        val subscription =
+            synchronized(lock) {
+                if (handles.any { it.subscription?.sessionId == sessionId }) return
+                bridge?.detach(sessionId)
+                sessions.remove(sessionId)?.subscriptionId
+            }.orEmpty()
+        if (subscription.isEmpty()) return
+        try {
+            val params = JSONObject().put("session_id", sessionId).put("subscription_id", subscription)
+            if (endGuide) params.put("end_reason", "guide_done")
+            request(null, "session.detach", params)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A fresh resume reestablishes a subscription. Never retry an uncertain detach.
         }
     }
 

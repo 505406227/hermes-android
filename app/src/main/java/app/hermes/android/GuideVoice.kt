@@ -8,6 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Checkbox
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -111,9 +113,20 @@ class GuideInstructionActivity : ComponentActivity() {
                             Image(it.thumbnail.asImageBitmap(), "框选的画面",
                                 Modifier.fillMaxWidth().heightIn(max = 130.dp), contentScale = ContentScale.Fit)
                             if (it.canAttach) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                    Checkbox(state.image, { enabled -> state.image = enabled })
-                                    Text("这次附上选区图片", style = MaterialTheme.typography.bodyMedium)
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .toggleable(state.image, role = Role.Checkbox) { enabled -> state.image = enabled }
+                                        .heightIn(min = 48.dp),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(state.image, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                                    val bot = companion.remoteImageBot
+                                    Column {
+                                        Text(if (bot == null) "这次附上选区图片" else "这次把选区图片发给 $bot",
+                                            style = MaterialTheme.typography.bodyMedium)
+                                        if (bot != null) Text("服务器可能保留图片", style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                             if (it.text.isNotBlank() && !state.image) {

@@ -167,7 +167,7 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 43
+        versionCode = 44
         versionName = "1.0.4"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

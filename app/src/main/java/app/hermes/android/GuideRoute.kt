@@ -8,6 +8,19 @@ import org.json.JSONObject
 
 internal class GuideRouteUnavailable : Exception()
 
+internal fun NativeGatewayRpcException.missingGuideMethod(): Boolean =
+    code == -32601 || reason == "method_not_found" || reason == "unknown_method"
+
+internal enum class GuideImageRoute { None, Direct, Session }
+
+internal fun guideImageRoute(direct: Boolean, directVision: Boolean?, description: JSONObject?): GuideImageRoute =
+    when {
+        direct && directVision != false -> GuideImageRoute.Direct
+        direct -> GuideImageRoute.None
+        description?.supportsGuideImageSession() == true -> GuideImageRoute.Session
+        else -> GuideImageRoute.None
+    }
+
 internal enum class GuideRouteStatus {
     Checking, Ready, Reselect, Unsupported, Offline,
 }
@@ -47,11 +60,11 @@ internal fun defaultGuideModel(
 }
 
 /** Use exactly the configured provider, never search the other saved keys for a similar model. */
-private suspend fun GuideSource.localDefault(connection: NativeGatewayConnection): FirstTurnModel? {
+private suspend fun GuideSource.localDefault(connection: NativeGatewayConnection, description: JSONObject): FirstTurnModel? {
     val phone = account.api.phone ?: return null
     if (profile != "default") return null
     val client = account.api.sessionControl(account.storage.key, GatewayCapabilityCache(), SessionWriteCoordinator())
-    val caps = connection.call("runtime.describe", JSONObject()).firstTurnCapabilities()
+    val caps = description.firstTurnCapabilities()
     if (!caps.model) return null
     val catalog = client.fetchModelCatalog(profile, connection)
     if (!phone.supportsGuide(profile, catalog.currentProvider)) return null
@@ -74,22 +87,40 @@ internal suspend fun GuideSource.checkGuideRoute(): GuideRouteStatus = withConte
         val connection = gateway.withProfile(profile).open(expectedAuthentication = authentication, receivePrompts = false)
         try {
             if (connection.contract != NativeChatContract.SessionAuthority) return@withContext GuideRouteStatus.Unsupported
+            val phone = account.api.phone
+            // Reuse the catalog probe. A server without the image extension can still answer text.
+            val description = try {
+                connection.call("runtime.describe", JSONObject())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: NativeGatewayRpcException) {
+                if (model != null || !error.missingGuideMethod()) throw error
+                JSONObject()
+            } catch (error: ApiException) {
+                if (model != null || error.httpCode in setOf(401, 403)) throw error
+                JSONObject()
+            }
+            var direct = false
             if (model != null) {
-                val phone = account.api.phone
                 model.checkGuideSelection(profile, connection.contract) { method, params ->
-                    connection.call(method, params).also {
+                    if (method == "runtime.describe") description else connection.call(method, params).also {
                         if (method == "model.options") phone?.captureGuideOptions(profile, it)
                     }
                 }
-                val direct = phone?.supportsGuide(profile, model.provider) == true
+                direct = phone?.supportsGuide(profile, model.provider) == true
                 if (!guideRouteAvailable(model, phone != null, direct)) return@withContext GuideRouteStatus.Reselect
-            } else if (account.api.phone != null) {
-                val current = localDefault(connection)
+            } else if (phone != null) {
+                val current = localDefault(connection, description)
+                direct = current != null
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (!authorized()) return@withContext GuideRouteStatus.Reselect
                 follow(current)
             }
-            if (authorized()) GuideRouteStatus.Ready else GuideRouteStatus.Reselect
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (!authorized()) return@withContext GuideRouteStatus.Reselect
+            val vision = activeModel?.let { phone?.guideVision(profile, it.provider, it.model) }
+            imageRoute = guideImageRoute(direct, vision, description)
+            GuideRouteStatus.Ready
         } finally {
             connection.close()
         }

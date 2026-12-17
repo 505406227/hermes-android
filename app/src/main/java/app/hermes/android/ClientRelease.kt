@@ -7,8 +7,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.CookieJar
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,20 +23,16 @@ private const val MaxApkBytes = 1024L * 1024 * 1024
 private val sha256Syntax = Regex("[a-f0-9]{64}")
 private val stableSyntax = Regex("""v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([1-9][0-9]{0,9})""")
 
-/** After opt-in, check on resume and then hourly. Background scheduling has its own clock. */
+/** Release discovery runs on every resume and hourly while visible, even with downloads off. */
 internal class ForegroundUpdateChecks(private val scope: CoroutineScope, private val check: () -> Unit) {
     private var ticker: Job? = null
 
-    fun resume(automatic: StateFlow<Boolean>) {
+    fun resume() {
         pause()
         ticker = scope.launch {
-            automatic.collectLatest { enabled ->
-                if (enabled) {
-                    while (isActive) {
-                        check()
-                        delay(UpdateInterval)
-                    }
-                }
+            while (isActive) {
+                check()
+                delay(UpdateInterval)
             }
         }
     }
@@ -120,7 +114,7 @@ internal fun isGitHubAsset(value: String): Boolean {
         url.host in setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
 }
 
-/** One lookup or transfer, including its redirects. Closing the switch only cancels automatic work. */
+/** One lookup or transfer, including its redirects. Only automatic transfers stop on opt-out. */
 internal class UpdateRequest(val automatic: Boolean = false) {
     @Volatile var stopped = false
         private set

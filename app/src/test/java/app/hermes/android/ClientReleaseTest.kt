@@ -32,10 +32,9 @@ class ClientReleaseTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun coldStartEveryResumeAndEachForegroundHourAreIndependent() = runTest {
-        val mode = kotlinx.coroutines.flow.MutableStateFlow(true)
         var checks = 0
         val trigger = ForegroundUpdateChecks(backgroundScope) { checks++ }
-        trigger.resume(mode)
+        trigger.resume()
         runCurrent()
         assertEquals(1, checks)
         advanceTimeBy(3_599_999L)
@@ -46,7 +45,7 @@ class ClientReleaseTest {
         assertEquals(2, checks)
         repeat(4) {
             trigger.pause()
-            trigger.resume(mode)
+            trigger.resume()
             runCurrent()
         }
         assertEquals(6, checks)
@@ -60,22 +59,17 @@ class ClientReleaseTest {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun noForegroundPollBeforeOptInOrAfterOptOut() = runTest {
-        val mode = kotlinx.coroutines.flow.MutableStateFlow(false)
+    @Test fun repeatedResumeDoesNotAccumulateHourlyTimers() = runTest {
         var checks = 0
         val ticker = ForegroundUpdateChecks(backgroundScope) { checks++ }
-        ticker.resume(mode)
-        advanceTimeBy(3 * UpdateInterval)
-        runCurrent()
-        assertEquals(0, checks)
-        mode.value = true
-        runCurrent()
-        assertEquals(1, checks)
-        mode.value = false
-        runCurrent()
+        repeat(3) {
+            ticker.resume()
+            runCurrent()
+        }
+        assertEquals(3, checks)
         advanceTimeBy(2 * UpdateInterval)
         runCurrent()
-        assertEquals(1, checks)
+        assertEquals(5, checks)
         ticker.pause()
     }
 
@@ -153,6 +147,9 @@ class ClientReleaseTest {
         val source = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
             hits.add(req.url.host)
+            if (req.url.encodedPath.endsWith(".apk") || req.url.host == "release-assets.githubusercontent.com") {
+                if (!thirdParty) assertEquals("HEAD", req.method)
+            }
             when {
                 req.url.encodedPath.endsWith("/releases/latest") ->
                     response(req, 302).newBuilder().header("Location", "$base/tag/$tag").build()

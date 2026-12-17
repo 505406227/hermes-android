@@ -71,16 +71,12 @@ internal object AndroidUpdates {
             schedule = { next -> if (publisher) schedule(app, next != null) },
             initialAutomatic = settings.getBoolean(Preference, false),
             persistAutomatic = { settings.edit().putBoolean(Preference, it).apply() },
-            cancelSchedule = { cancel(app) },
+            cancelDownloadJob = { app.getSystemService(JobScheduler::class.java)?.cancel(Fetch) },
             journal = journal(app),
         )
     }
 
-    private fun cancel(app: Context) {
-        val scheduler = app.getSystemService(JobScheduler::class.java) ?: return
-        scheduler.cancel(Hourly)
-        scheduler.cancel(Fetch)
-    }
+    fun canRun(job: Int, automatic: Boolean) = job == Hourly || (job == Fetch && automatic)
 
     /** Do not re-register an existing periodic job on every resume: that resets Android's clock. */
     private fun schedule(app: Context, download: Boolean) {
@@ -162,9 +158,8 @@ class AppUpdateService : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         val updates = AndroidUpdates.get(this) ?: return false
-        if (!updates.automatic.value) return false
         val id = params.jobId
-        if (id != AndroidUpdates.Hourly && id != AndroidUpdates.Fetch) return false
+        if (!AndroidUpdates.canRun(id, updates.automatic.value)) return false
         workers.remove(id)?.cancel()
         workers[id] = scope.launch {
             val retry = try {

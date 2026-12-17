@@ -67,8 +67,7 @@ internal fun AboutClientLabel() {
 internal fun UpdateDot(modifier: Modifier = Modifier, updates: AppUpdates? = rememberAppUpdates()) {
     if (updates == null) return
     val state by updates.state.collectAsState()
-    val automatic by updates.automatic.collectAsState()
-    val visible = automatic && state.release != null
+    val visible = state.release != null
     val dot: @Composable () -> Unit = {
         Box(
             Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary, CircleShape)
@@ -91,17 +90,16 @@ internal fun AppUpdateEntry(updates: AppUpdates, home: Boolean) {
     val target = state.release
     var show by rememberSaveable { mutableStateOf(false) }
     if (!home) {
-        val mode = if (automatic) "自动" else "手动"
         ProfileSettingsRow("应用更新", index = 2, count = 3, trailing = {
             val text = when {
                 state.stage == UpdateStage.Ready -> "待安装"
                 state.stage == UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "${state.progress}%"
                 target != null -> "${target.version}（${target.code}）"
-                else -> mode
+                else -> null
             }
-            Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            if (text != null) Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }) { show = true }
-    } else if (target != null && automatic) {
+    } else if (target != null) {
         val label = when (state.stage) {
             UpdateStage.Ready -> "更新已就绪"
             UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "下载更新"
@@ -176,10 +174,7 @@ private fun AppUpdateSheet(
                     )
                 }
             }
-            ProfileSettingSwitch(
-                "自动更新", automatic, { feedback = null; updates.setAutomatic(it) },
-                supporting = "开启后每小时和回到应用时检查。仅用不计费网络下载，安装前由你确认。",
-            )
+            ProfileSettingSwitch("自动更新", automatic, { feedback = null; updates.setAutomatic(it) })
             val checkLabel = if (manualCheck) "检查中" else "检查更新"
             if (feedback != null) {
                 val message = when {
@@ -190,11 +185,11 @@ private fun AppUpdateSheet(
                 if (message != null) Text(message, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             if (target == null) {
-                HermesButton(checkLabel, ::checkNow, Modifier.fillMaxWidth(), enabled = !checking)
+                HermesButton(checkLabel, ::checkNow, Modifier.fillMaxWidth(), enabled = !manualCheck)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text("${target.version}（${target.code}）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = ::checkNow, enabled = !checking && !downloading) { Text(checkLabel) }
+                    TextButton(onClick = ::checkNow, enabled = !manualCheck && !downloading) { Text(checkLabel) }
                 }
                 if (target.notes.isNotBlank()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -363,6 +358,7 @@ private fun UpdatePackageActions(
         },
         modifier = Modifier.fillMaxWidth().testTag("update-install"),
         leadingIcon = if (ready || recheck) null else AppIconName.Download,
-        enabled = !busy && !checking && (ready || online || recheck),
+        // Local verification and installation don't need an answer from GitHub.
+        enabled = !busy && (ready || recheck || (online && !checking)),
     )
 }

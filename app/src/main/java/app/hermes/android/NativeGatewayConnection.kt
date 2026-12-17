@@ -1,6 +1,9 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import org.json.JSONObject
@@ -27,11 +30,14 @@ internal class NativeGatewayConnection internal constructor(
     internal val receivePrompts: Boolean,
     internal val allowBranch: Boolean = false,
     internal val allowSessionControl: Boolean = false,
+    internal val guideImage: Boolean = false,
 ) {
     internal val inbox = Channel<JSONObject>(512)
     internal val activity = Channel<Unit>(Channel.CONFLATED)
     internal val ended = CompletableDeferred<ApiException>()
     internal var subscription: NativeGatewaySubscription? = null
+    // Set only once the server has confirmed a fresh, tool-free, isolated guide session.
+    @Volatile internal var verifiedGuideSession: String? = null
 
     val events: ReceiveChannel<JSONObject> get() = inbox
 
@@ -115,6 +121,16 @@ internal class NativeGatewayConnection internal constructor(
         sessionId: String,
         generation: Long,
     ) = socket.skipClarification(this, requestId, sessionId, generation)
+
+    suspend fun closeGuideImage() {
+        try {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(1500L) { socket.endGuideImage(this@NativeGatewayConnection) }
+            }
+        } finally {
+            close()
+        }
+    }
 
     fun close() = socket.release(this)
 

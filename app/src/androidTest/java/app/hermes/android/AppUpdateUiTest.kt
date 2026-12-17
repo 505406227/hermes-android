@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasText
@@ -31,6 +32,9 @@ import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class AppUpdateUiTest {
     @get:Rule val ui = createComposeRule()
@@ -131,10 +135,10 @@ class AppUpdateUiTest {
         ui.onNodeWithTag("update-sheet").assertIsDisplayed()
     }
 
-    @Test fun noNetworkFromOpeningAboutAndChoosingManualHidesOnlyTheShortcut() {
-        var lookups = 0
+    @Test fun openingAboutDoesNotPollAndTheSwitchNeverHidesTheOffer() {
+        val lookups = AtomicInteger()
         val store = AppUpdateStore(root, { _, _, _ -> error("Unexpected download") }) { _, _ -> false }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> lookups++; offered }, store, { true }, {})
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> lookups.incrementAndGet(); offered }, store, { false }, {})
         ui.setContent {
             HermesTheme {
                 Column {
@@ -144,22 +148,81 @@ class AppUpdateUiTest {
                 }
             }
         }
-        ui.onNodeWithText("手动").assertIsDisplayed()
+        ui.onNodeWithTag("update-dot").assertDoesNotExist()
         ui.onNodeWithText("应用更新").performClick()
         val toggle = ui.onNode(isToggleable() and hasText("自动更新"))
         toggle.assertIsOff()
-        ui.runOnIdle { check(lookups == 0) }
+        ui.onNodeWithText("开启后每小时", substring = true).assertDoesNotExist()
+        ui.runOnIdle { check(lookups.get() == 0) }
         ui.onNodeWithText("检查更新").performClick()
         ui.waitUntil(5000) { updates.state.value.release == offered }
-        ui.onNodeWithTag("update-dot").assertDoesNotExist()
+        ui.onNodeWithTag("update-dot").assertIsDisplayed()
         ui.onNodeWithTag("update-install").performScrollTo().assertIsDisplayed()
         toggle.performScrollTo().performClick()
         toggle.assertIsOn()
         ui.onNodeWithTag("update-dot").assertIsDisplayed()
         toggle.performClick()
         toggle.assertIsOff()
-        ui.onNodeWithTag("update-dot").assertDoesNotExist()
+        ui.onNodeWithTag("update-dot").assertIsDisplayed()
         ui.onNodeWithTag("update-sheet").assertIsDisplayed()
-        ui.runOnIdle { check(lookups == 1) }
+    }
+
+    @Test fun aForegroundCheckShowsTheShortcutWithDownloadsOffAndWaitsForATap() {
+        val downloads = AtomicInteger()
+        val store = AppUpdateStore(root, { target, _, _ ->
+            downloads.incrementAndGet()
+            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
+                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
+        }) { _, _ -> true }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, { true }, {})
+        ui.setContent {
+            HermesTheme {
+                Column {
+                    UpdateDot(updates = updates)
+                    AppUpdateEntry(updates, home = true)
+                }
+            }
+        }
+        updates.foreground()
+        ui.waitUntil(5000) { updates.state.value.release == offered }
+        repeat(3) { updates.foreground() }
+        assertTrue(runBlocking { updates.check(automatic = true).await() })
+        ui.onNodeWithTag("update-dot").assertIsDisplayed()
+        ui.onNodeWithTag("update-sheet").assertDoesNotExist()
+        ui.onNodeWithText("有新版本").performClick()
+        ui.onNode(isToggleable() and hasText("自动更新")).assertIsOff()
+        ui.runOnIdle { check(downloads.get() == 0) }
+        ui.onNodeWithTag("update-install").performScrollTo().performClick()
+        ui.waitUntil(5000) { updates.state.value.stage == UpdateStage.Ready }
+        ui.onNodeWithText("立即安装").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { check(downloads.get() == 1) }
+    }
+
+    @Test fun aSlowWakeDoesNotDisableLocalInstallationOrCreateASecondLookup() {
+        val calls = AtomicInteger()
+        val finish = CountDownLatch(1)
+        val store = AppUpdateStore(root, { target, _, _ ->
+            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
+                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
+        }) { _, _ -> true }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ ->
+            if (calls.incrementAndGet() > 1) check(finish.await(30, TimeUnit.SECONDS))
+            offered
+        }, store, { true }, {})
+        assertTrue(runBlocking { updates.check().await() && updates.request(offered, false).await() })
+        ui.setContent { HermesTheme { AppUpdateEntry(updates, home = true) } }
+        try {
+            updates.foreground()
+            ui.waitUntil(5000) { updates.state.value.checking }
+            ui.onNodeWithText("更新已就绪").performClick()
+            ui.onNodeWithTag("update-install").performScrollTo().assertIsEnabled()
+            ui.onNodeWithText("检查更新").performScrollTo().performClick()
+            ui.onNodeWithText("检查中").assertIsDisplayed()
+            ui.onNodeWithTag("update-install").assertIsEnabled()
+        } finally {
+            finish.countDown()
+        }
+        ui.waitUntil(5000) { !updates.state.value.checking }
+        ui.runOnIdle { check(calls.get() == 2) }
     }
 }

@@ -26,7 +26,9 @@ internal class ScreenGuideSession(
     private val auth = owner.api.nativeGateway.authenticationGeneration
     private val binding = PhoneTaskBinding(owner.storage.identity, source.profile,
         target?.component?.flattenToString() ?: "foreground", android.os.Process.myUid())
-    private val guide = ScreenGuideModel(owner, source.profile, source.activeModel)
+    private val imageRoute = source.imageRoute
+    private val guide = ScreenGuideModel(owner, source.profile, source.activeModel, imageRoute)
+    val remoteImageBot = source.displayName.takeIf { imageRoute == GuideImageRoute.Session && owner.api.phone == null }
     private val conversation = GuideConversation()
     private val cadence = GuideCadence()
     private val marker = GuideMarker(service)
@@ -37,9 +39,15 @@ internal class ScreenGuideSession(
         service, this, scope, bubble,
         active = { ownerNow() != null },
         imageSupported = {
-            val phone = owner.api.phone
-            val model = source.activeModel
-            phone != null && model != null && phone.guideVision(source.profile, model.provider, model.model) != false
+            when (imageRoute) {
+                GuideImageRoute.None -> false
+                GuideImageRoute.Session -> true
+                GuideImageRoute.Direct -> {
+                    val phone = owner.api.phone
+                    val model = source.activeModel
+                    phone != null && model != null && phone.guideVision(source.profile, model.provider, model.model) != false
+                }
+            }
         },
         instruction = { openEditor(false) },
         update = { text, bounds -> line = text; render(bounds) },

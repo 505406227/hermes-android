@@ -16,7 +16,7 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
 
-[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-43/Hermes-Android-1.0.4-43-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
+[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-44/Hermes-Android-1.0.4-44-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
 
 ## 内置浏览器
 
