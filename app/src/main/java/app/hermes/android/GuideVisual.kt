@@ -75,6 +75,18 @@ internal class GuideVisual(
         return service.visualEvidence(client, area, target)
     }
 
+    // WindowManager can keep the picker or the moving bubble in its window list after removal.
+    // Wait for a clear area before the first shot. A changed owner or a failed shot is final.
+    private suspend fun firstEvidence(area: GuideVisualBox, ticket: GuideVisualTickets.Ticket): GuideVisualEvidence? {
+        val owner = service.visualOwner(client) ?: return null
+        repeat(5) { attempt ->
+            if (attempt > 0) delay(140L)
+            if (!tickets.current(ticket) || !allowed() || service.visualOwner(client) != owner) return null
+            checkWindow(area)?.let { return it.takeIf { proof -> proof.owner == owner } }
+        }
+        return null
+    }
+
     /** Only reuse OCR during this one selection, after hashing a freshly verified capture. */
     suspend fun capture(selection: Rect, previous: GuideVisualFrame? = null): GuideVisualFrame? {
         if (Build.VERSION.SDK_INT < 34 || Looper.myLooper() != Looper.getMainLooper()) return null
@@ -84,7 +96,7 @@ internal class GuideVisual(
         try {
             currentCoroutineContext().ensureActive()
             if (!readyToCapture(ticket)) return null
-            val initial = checkWindow(area) ?: return null
+            val initial = (if (previous == null) firstEvidence(area, ticket) else checkWindow(area)) ?: return null
             nextCapture = SystemClock.uptimeMillis() + 350L
             val image = service.selectedImage(initial, area) ?: return null
             pending = image
@@ -181,16 +193,16 @@ internal class GuideVisual(
     @RequiresApi(34)
     private suspend fun verifyNavigation(frame: GuideVisualFrame): PhoneOutcome {
         var previous: GuideVisualEvidence? = null
-        repeat(12) {
+        repeat(NAVIGATION_READBACK_MS / 150) {
             delay(150L)
             if (!frame.live || !tickets.current(frame.ticket) || !client.handsOn) return PhoneOutcome.Unknown
             val page = service.visualOwner(client)?.page
-            if (page == null) {
+            if (page != null && page.pkg != frame.packageName) return PhoneOutcome.Unknown
+            // Focus may move between checking the owner and inspecting the window. Do not read
+            // either tree until both agree. A real scope change cancels this selection outright.
+            if (page == null || !service.permitsControl(client, PhoneStep.Open, page.pkg, page.id)) {
                 previous = null
                 return@repeat
-            }
-            if (page.pkg != frame.packageName || !service.permitsControl(client, PhoneStep.Open, page.pkg, page.id)) {
-                return PhoneOutcome.Unknown
             }
             val current = service.visualEvidence(client, null)
             if (current?.confirmsNavigationFrom(frame.evidence, previous) == true) return PhoneOutcome.Verified

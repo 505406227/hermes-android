@@ -90,6 +90,20 @@ class GuideServiceTest {
         assertTrue(pages.invalidate())
     }
 
+    @Test fun idleTimeoutNeverCutsOffAReadbackOrKeepsAClearedWindowAlive() {
+        val pages = GuidePageEvents()
+        assertFalse(pages.waitForRoot(1500L, readingBack = true))
+        pages.settle(first)
+        assertTrue(pages.waitForRoot(500L, readingBack = false))
+        assertFalse(pages.waitForRoot(900L, readingBack = false))
+        assertTrue(pages.invalidate())
+        assertTrue(pages.waitForRoot(1500L, readingBack = true))
+        assertTrue(pages.invalidated)
+        assertFalse(pages.waitForRoot(1500L, readingBack = false))
+        assertTrue(pages.clear())
+        assertFalse(pages.waitForRoot(1500L, readingBack = true))
+    }
+
     @Test fun returningFromVoiceReattachesEvenWhenNoAppIsReadable() {
         val pages = GuidePageEvents()
         pages.settle(first)

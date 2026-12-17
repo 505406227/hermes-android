@@ -89,6 +89,11 @@ internal class GuidePageEvents {
         return true
     }
 
+    // During navigation the executor owns the bounded readback, not the idle window timer.
+    // A known different or restricted foreground calls clear() immediately and cannot resume.
+    fun waitForRoot(missingMs: Long, readingBack: Boolean): Boolean =
+        missingMs in 0L until 900L || (readingBack && window != null && missingMs >= 0L)
+
     fun settle(next: GuideWindow): Boolean {
         val changed = invalidated || next != window
         if (changed) visualEpoch = Any()
@@ -337,17 +342,13 @@ class PhoneAssistService : AccessibilityService() {
         return GuideWindow(pkg, root.windowId)
     }
 
-    private fun foreground(current: Task, retryIfMissing: Boolean = false): GuideWindow? {
+    private fun foreground(current: Task, recordWindow: Boolean = false): GuideWindow? {
         val root = activeRoot(strict = true)
         // Record even an out-of-scope window so it won't be inspected again on every tick.
-        if (retryIfMissing) current.observedWindowId = root?.windowId
+        if (recordWindow) current.observedWindowId = root?.windowId
         if (root == null) {
             // Android can announce a new window before its root is attached.
-            if (retryIfMissing) {
-                val now = SystemClock.elapsedRealtime()
-                if (current.missingSince == 0L) current.missingSince = now
-                if (now - current.missingSince < 900L && !refreshScheduled) scheduleRefresh(160L)
-            }
+            if (recordWindow && current.missingSince == 0L) current.missingSince = SystemClock.elapsedRealtime()
             return null
         }
         current.missingSince = 0L
@@ -518,7 +519,7 @@ class PhoneAssistService : AccessibilityService() {
                 if (!permitted(current) || client.inInstruction) return
             }
             if (!client.followsWindows) return
-            val next = foreground(current, retryIfMissing = true)
+            val next = foreground(current, recordWindow = true)
             val last = current.pages.window
             if (next != null && last != null && next.pkg != last.pkg) unavailable(current)
             if (task !== current) return
@@ -527,8 +528,10 @@ class PhoneAssistService : AccessibilityService() {
                 // Activity transitions can expose neither window for a moment. Revoke pending
                 // actions immediately, but let a submitted gesture observe its own result.
                 // A known disallowed foreground was already cleared by foreground().
-                if (current.missingSince != 0L && SystemClock.elapsedRealtime() - current.missingSince < 900L) {
+                val since = current.missingSince
+                if (since != 0L && current.pages.waitForRoot(SystemClock.elapsedRealtime() - since, client.handsOn)) {
                     if (current.pages.invalidate()) client.onInvalidated()
+                    if (!refreshScheduled) scheduleRefresh(160L)
                 } else unavailable(current)
             } else if (current.pages.settle(next)) {
                 client.onWindowChanged()

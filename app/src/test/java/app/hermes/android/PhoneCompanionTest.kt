@@ -36,9 +36,11 @@ class PhoneCompanionTest {
 
         override fun binding() = owner
 
-        override fun read(): PhoneFrame {
+        var missing = false
+
+        override fun read(): PhoneFrame? {
             readHook()
-            return current
+            return current.takeUnless { missing }
         }
 
         override fun apply(
@@ -174,6 +176,34 @@ class PhoneCompanionTest {
             assertEquals(0, page.submissions)
             assertEquals(0, page.state.stepsUsed)
             assertEquals(PhoneTaskPhase.Active, page.state.phase)
+        }
+
+    @Test
+    fun aSlowSameAppTransitionCanSettleButNeverRepeatsTheClick() =
+        runBlocking {
+            val page = Page()
+            var waits = 0
+            val proposal = checkNotNull(page.propose())
+            page.readHook = { page.missing = page.submissions > 0 && waits < 28 }
+            page.waitHook = { waits++ }
+            assertEquals(PhoneOutcome.Verified, page.executor.confirm(proposal))
+            assertEquals(29, waits)
+            assertEquals(PhoneOutcome.Stale, page.executor.confirm(proposal))
+            assertEquals(1, page.submissions)
+        }
+
+    @Test
+    fun aWindowThatNeverReturnsEndsInUnknownWithNoReplay() =
+        runBlocking {
+            val page = Page()
+            var waits = 0
+            val proposal = checkNotNull(page.propose())
+            page.readHook = { page.missing = page.submissions > 0 }
+            page.waitHook = { waits++ }
+            assertEquals(PhoneOutcome.Unknown, page.executor.confirm(proposal))
+            assertTrue(waits in 1..50)
+            assertEquals(PhoneOutcome.Stale, page.executor.confirm(proposal))
+            assertEquals(1, page.submissions)
         }
 
     @Test

@@ -37,6 +37,9 @@ internal sealed interface PhoneSubmission {
 
 internal enum class PhoneOutcome { Stale, Verified, Unknown }
 
+// Only for observing a navigation already submitted. No input is repeated during this interval.
+internal const val NAVIGATION_READBACK_MS = 4200
+
 /** Per-task executor. Nothing in this class listens to the network or accepts intents. */
 internal class PhoneActionExecutor(
     private val task: PhoneTaskState,
@@ -157,7 +160,8 @@ internal class PhoneActionExecutor(
             }
             if (result == PhoneSubmission.Unconfirmed) return PhoneOutcome.Unknown
             var lastPosition: PhoneFrame? = null
-            repeat(20) { attempt ->
+            val checks = if (task.companionSession && result == PhoneSubmission.Opened) NAVIGATION_READBACK_MS / 100 else 20
+            repeat(checks) { attempt ->
                 if (!task.checking(ticket)) return PhoneOutcome.Unknown
                 if (attempt != 0) waitForUpdate()
                 if (!task.checking(ticket) || binding() == null) return PhoneOutcome.Unknown
