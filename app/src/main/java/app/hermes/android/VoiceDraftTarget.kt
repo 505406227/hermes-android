@@ -242,7 +242,6 @@ internal fun rememberVoiceInput(
                     controller.startVoiceRecording(target, onUnauthorized)
                 } else {
                     target.cancel()
-                    Toast.makeText(context, "未授予录音权限", Toast.LENGTH_SHORT).show()
                 }
             }
         }

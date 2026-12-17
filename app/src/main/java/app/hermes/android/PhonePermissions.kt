@@ -1,0 +1,209 @@
+package app.hermes.android
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal object PhonePermissions {
+    class Choice(val folder: PhoneFolder, val title: String, val detail: String, val action: String, val whole: Boolean = false) {
+        val decision = CompletableDeferred<Boolean>()
+    }
+    private val pending = mutableStateListOf<Choice>()
+
+    suspend fun ask(folder: PhoneFolder, access: PhoneFileRequest): Boolean {
+        val title = when (access.tool) {
+            "terminal" -> "在这台手机上运行命令？"
+            "search_files" -> "搜索这台手机上的文件？"
+            "read_file" -> "读取这台手机上的文件？"
+            "write_file", "patch" -> "准备修改手机文件？"
+            else -> return false
+        }
+        return request(Choice(folder, title, access.detail, "允许一次", whole = access.path == null))
+    }
+
+    suspend fun save(folder: PhoneFolder, write: PhoneWrite): Boolean {
+        if (!folder.edit) return false
+        val title = if (write.previous == null) "在手机上创建文件？" else "覆盖手机上的文件？"
+        val text = runCatching { write.contents.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
+        val body = text?.takeIf { '\u0000' !in it }?.let {
+            if (it.length <= 8192) it else it.take(8192) + "\n…（仅显示开头）"
+        } ?: "二进制文件"
+        return request(Choice(folder, title, "${write.path}  ·  ${write.contents.size} B\n\n$body", "保存"))
+    }
+
+    private suspend fun request(choice: Choice) = withContext(Dispatchers.Main.immediate) {
+        if (pending.size >= 6) return@withContext false
+        pending.add(choice)
+        try {
+            withTimeoutOrNull(120_000L) { choice.decision.await() } == true
+        } finally {
+            pending.remove(choice)
+        }
+    }
+
+    fun dismiss(folder: PhoneFolder) {
+        pending.filter { it.folder == folder }.forEach { it.decision.complete(false) }
+    }
+
+    @Composable
+    fun Present(owner: String, host: String) {
+        val context = LocalContext.current
+        val records = remember(context) { PhoneBackupRecords(context) }
+        val backup = remember(owner, records.revision) { records.unresolved(owner) }
+        if (backup != null) {
+            AlertDialog(
+                onDismissRequest = {},
+                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+                title = { Text("请核对手机上的原文件") },
+                text = { Text("上次保存可能中断了。请在原文件夹查找以「Hermes-original-${backup.take(8)}」开头的备份，核对内容后再改名。") },
+                confirmButton = { TextButton(onClick = { records.dismiss(backup) }) { Text("知道了") } },
+            )
+            return
+        }
+        val choice = pending.firstOrNull { it.folder.owner == owner } ?: return
+        key(choice) {
+            val folder = choice.folder
+            AlertDialog(
+                onDismissRequest = { choice.decision.complete(false) },
+                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+                title = { Text(choice.title) },
+                text = {
+                    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                        Text("${folder.profile} · $host", style = MaterialTheme.typography.labelLarge)
+                        Text("文件夹「${folder.label}」", color = MaterialTheme.colorScheme.primary)
+                        if (choice.whole) Text("本次可读取整个文件夹及子文件夹。", style = MaterialTheme.typography.bodyMedium)
+                        if (choice.detail.isNotBlank()) {
+                            Text(choice.detail, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { choice.decision.complete(true) }) { Text(choice.action) }
+                },
+                dismissButton = { TextButton(onClick = { choice.decision.complete(false) }) { Text("拒绝") } },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
+    val context = LocalContext.current.applicationContext
+    val sessions = DashboardSessions.get(context)
+    val owner = account.storage.identity
+    val store = remember(context) { PhoneFolders(context) }
+    val gateway = account.api.nativeGateway
+    val scope = rememberCoroutineScope()
+    var folder by remember(account, profile) { mutableStateOf(store.folder(owner, profile)) }
+    var busy by remember(account, profile) { mutableStateOf(false) }
+    var issue by remember(account, profile) { mutableStateOf<String?>(null) }
+    var available by remember(account, profile) { mutableStateOf<Boolean?>(if (account.api.phone != null) true else null) }
+    var edit by remember(account, profile) { mutableStateOf(false) }
+    val resume = rememberProfileResumeRevision()
+    fun current() = account === sessions.account && account.api.photoAccount == owner
+    suspend fun checkSupport(expected: PhoneFolder?) {
+        if (account.api.phone != null || !current()) return
+        val value = try {
+            gateway.updateFileAccess(profile)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (current() && folder == expected && store.folder(owner, profile) == expected) available = value
+    }
+    fun update(next: suspend (PhoneFolder?) -> Unit) {
+        if (busy || !current()) return
+        busy = true
+        issue = null
+        val old = folder
+        scope.launch {
+            try {
+                if (old != null) PhonePermissions.dismiss(old)
+                withContext(NonCancellable + Dispatchers.IO) {
+                    if (!current()) return@withContext
+                    next(old)
+                    gateway.forgetFileAccess(profile)
+                }
+                folder = store.folder(owner, profile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                issue = "请重新选择文件夹"
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && current()) update { store.choose(owner, profile, uri, edit, account.api.origin.toString(), ::current) }
+    }
+    fun choose(editable: Boolean) {
+        edit = editable
+        runCatching { picker.launch(folder?.uri) }.onFailure { issue = "无法打开文件选择器" }
+    }
+    LaunchedEffect(account, profile, resume, busy) {
+        if (busy || !current()) return@LaunchedEffect
+        val old = store.folder(owner, profile)
+        folder = old
+        if (old != null && !withContext(Dispatchers.IO) { store.current(old) }) {
+            if (!busy && folder == old) issue = "请重新选择文件夹"
+            return@LaunchedEffect
+        }
+        if (issue == "请重新选择文件夹") issue = null
+        checkSupport(old)
+    }
+
+    SettingsControlSection("这台手机的文件 · $profile") {
+        val shared = folder
+        ProfileSettingSwitch(
+            "共享文件夹", shared != null,
+            { enabled -> if (enabled) choose(false) else update { it?.let(store::remove) } },
+            enabled = !busy && (available != false || shared != null),
+            supporting = issue ?: when {
+                available == false -> "这台服务器暂不支持此 Bot 访问手机文件"
+                shared == null -> "由你选择文件夹，每次访问先征得你同意。"
+                else -> ""
+            },
+        )
+        if (shared != null) {
+            ProfileSettingsRow("文件夹", shared.label, enabled = !busy && available != false, iconRes = R.drawable.ic_attach_file) { choose(false) }
+            ProfileSettingSwitch(
+                "允许修改文件", shared.edit,
+                { enabled -> if (enabled) choose(true) else update { it?.let(store::revokeWrites) } },
+                enabled = !busy && (shared.edit || available != false),
+                supporting = if (shared.edit) "保存前由你确认" else "",
+            )
+        }
+    }
+}

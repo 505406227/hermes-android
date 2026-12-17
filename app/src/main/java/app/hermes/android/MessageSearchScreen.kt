@@ -246,26 +246,23 @@ internal fun MessageSearchScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             state = if (category == null) indexPosition else expandedPosition,
         ) {
-            item {
-                val status =
-                    when {
-                        term.isBlank() -> ""
-                        loading -> "正在搜索可用的 Bot…"
-                        profiles.directoryDenied -> "当前账号没有读取权限"
-                        verified.isEmpty() -> "当前仅可搜索已授权的本机记录"
-                        incomplete -> "部分结果未能读取"
-                        sections.isEmpty() -> "在可搜索的记录中没有匹配项"
-                        else -> ""
-                    }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        status,
-                        Modifier.weight(1f).padding(vertical = 8.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    if (incomplete && !loading && term.isNotEmpty() && verified.isNotEmpty()) {
-                        TextButton(onClick = { attempt++ }) { Text("重试") }
+            if (term.isNotEmpty() && sections.isEmpty()) {
+                item {
+                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (loading) {
+                            ResponseWaitingDots(LocalPalette.current, "搜索消息")
+                        } else {
+                            val status = when {
+                                profiles.directoryDenied -> "没有查看权限"
+                                incomplete && verified.isNotEmpty() -> "暂时无法搜索"
+                                verified.isEmpty() -> "本机没有匹配的记录"
+                                else -> "没有匹配的记录"
+                            }
+                            Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            if (incomplete && verified.isNotEmpty() && !profiles.directoryDenied) {
+                                TextButton(onClick = { attempt++ }) { Text("重试") }
+                            }
+                        }
                     }
                 }
             }

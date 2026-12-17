@@ -11,6 +11,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -392,14 +393,17 @@ class NativeTurnTest {
         }
 
     @Test
-    fun recoveredInputReusesOnlyItsOwnEchoOrConfirmedServerRow() {
+    fun visibleInputReusesOnlyItsOwnEchoOrConfirmedServerRow() {
         val input = ChatMsg("user", listOf(Part.Text("重复的文本")))
         stream.userMessage = input
         val older = input.copy(serverId = 12L)
-        assertEquals("重复的文本", stream.inputMissingFromHistory(listOf(older)))
-        assertEquals("", stream.inputMissingFromHistory(listOf(older, input)))
+        val previous = listOf(SubagentTimelineMessage(older, 0))
+        val waiting = previous.withLiveInput(stream)
+        assertEquals(listOf(older, input), waiting.map { it.message })
+        assertSame(waiting, waiting.withLiveInput(stream))
         stream.completion = NativeCompletion("completed", userRowId = 13L)
-        assertEquals("", stream.inputMissingFromHistory(listOf(older, input.copy(serverId = 13L))))
+        val history = previous + SubagentTimelineMessage(input.copy(serverId = 13L), 1)
+        assertSame(history, history.withLiveInput(stream))
     }
 
     @Test

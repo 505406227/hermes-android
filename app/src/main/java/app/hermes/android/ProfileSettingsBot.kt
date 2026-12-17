@@ -74,7 +74,7 @@ internal fun ProfileSettingsBot(
 ) {
     var field by rememberSaveable { mutableStateOf<BotProfileField?>(null) }
     var reading by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf("") }
+    var notice by remember(profile) { mutableStateOf("") }
     var choosingProfile by rememberSaveable { mutableStateOf(false) }
     var approvalRefresh by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -103,7 +103,7 @@ internal fun ProfileSettingsBot(
 
     fun saved() {
         field = null
-        notice = "Bot 资料已保存"
+        notice = ""
         onChanged()
     }
 
@@ -183,20 +183,12 @@ internal fun ProfileSettingsBot(
     ) {
         val feedback =
             if (!available) {
-                "当前 Bot 已不在此服务器的可用名单中"
+                ""
             } else {
-                notice.ifEmpty {
-                    name?.let { store.errors[it] ?: store.avatarErrors[it] }.orEmpty().ifEmpty { store.directoryError }
-                }
+                notice.ifEmpty { if (row != null) "" else name?.let { store.errors[it] } ?: store.directoryError }
             }
         if (feedback.isNotEmpty()) {
-            val feedbackTone =
-                when {
-                    !available -> HermesBadgeTone.Danger
-                    feedback == "Bot 资料已保存" -> HermesBadgeTone.Success
-                    else -> HermesBadgeTone.Warning
-                }
-            SettingsNoticeCard(text = feedback, tone = feedbackTone)
+            SettingsNoticeCard(text = feedback, tone = HermesBadgeTone.Warning)
         }
         Column(
             Modifier
@@ -208,7 +200,7 @@ internal fun ProfileSettingsBot(
             if (available && name != null) {
                 BotProfileHeading(store, name)
             } else {
-                Text(if (available) "Dashboard 默认 Bot" else "Bot 暂不可用", style = MaterialTheme.typography.titleMedium)
+                Text(if (available) "默认 Bot" else "Bot 暂不可用", style = MaterialTheme.typography.titleMedium)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -226,7 +218,7 @@ internal fun ProfileSettingsBot(
             fields.forEachIndexed { index, item ->
                 val value = if (item == BotProfileField.Title) summary?.label else row?.fieldText(item)
                 val locked = !modelReadable && item == BotProfileField.Model
-                val detail = if (locked) "请先刷新此 Bot 的模型资料" else value.orEmpty()
+                val detail = value.orEmpty()
                 val iconRes =
                     when (item) {
                         BotProfileField.Title -> R.drawable.ic_robot

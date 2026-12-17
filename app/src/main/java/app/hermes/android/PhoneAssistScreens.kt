@@ -61,14 +61,14 @@ internal fun PhoneAssistPicker(
     fill: Boolean,
     onBack: () -> Unit,
     onSettings: () -> Unit,
+    guide: Boolean = false,
     onPick: (PhoneAssistTarget) -> Unit,
 ) {
     val context = LocalContext.current
     val enabled = remember(context, resumeVersion) { PhoneAssist.isEnabled(context) }
     if (!enabled) {
         ProfileSettingsLayout("自动化", onBack) {
-            Text("在系统的无障碍设置中开启「${stringResource(R.string.phone_assist_label)}」，然后返回选择本次要使用的应用。")
-            Button(onClick = onSettings) { Text("打开系统无障碍设置") }
+            Button(onClick = onSettings) { Text("开启「${stringResource(R.string.phone_assist_label)}」") }
         }
         return
     }
@@ -81,17 +81,8 @@ internal fun PhoneAssistPicker(
             targets.orEmpty().filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
         }
     Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-        HermesPageTopBar(if (fill) "选择填入回复的应用" else "选择要读取的应用", onBack)
+        HermesPageTopBar(if (guide) "选择协助的应用" else if (fill) "选择填入回复的应用" else "选择要读取的应用", onBack)
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-            Text(
-                if (fill) {
-                    "打开目标页，点选输入框，再点「填入此处」。"
-                } else {
-                    "打开目标页面后，再开始读取。"
-                },
-                color = LocalPalette.current.ink2,
-                modifier = Modifier.padding(vertical = 8.dp),
-            )
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -100,7 +91,7 @@ internal fun PhoneAssistPicker(
                 singleLine = true,
             )
             when {
-                targets == null -> Text("正在读取应用列表", Modifier.padding(top = 12.dp))
+                targets == null -> ResponseWaitingDots(LocalPalette.current, "读取应用列表")
                 choices.isEmpty() -> Text("没有匹配的应用", Modifier.padding(top = 12.dp))
                 else ->
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(1.dp)) {

@@ -42,15 +42,18 @@ internal fun ReviewMaterialPicker(
                     try {
                         withContext(Dispatchers.IO) { uris.forEach { staged += blobs.importUri(it, photoOnly = false) } }
                         val next = current + staged
-                        require(next.count { it.isImage } <= MAX_COMPOSER_IMAGES) { "每次评审最多附 $MAX_COMPOSER_IMAGES 张图片" }
+                        if (next.count { it.isImage } > MAX_COMPOSER_IMAGES) {
+                            onError("最多 $MAX_COMPOSER_IMAGES 张图片")
+                            return@launch
+                        }
                         publish(next)
                         staged.clear()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: AttachmentTooLarge) {
-                        onError("文件超过手机单附件大小限制")
-                    } catch (failure: Exception) {
-                        onError(if (failure is IllegalArgumentException) "请核对附件与图片数量" else "附件未能读入，请重选")
+                        onError("文件太大，请换个小一些的文件")
+                    } catch (_: Exception) {
+                        onError("未能添加附件，请重新选择")
                     } finally {
                         withContext(NonCancellable + Dispatchers.IO) { staged.forEach(blobs::discard) }
                         onBusy(false)
@@ -58,7 +61,8 @@ internal fun ReviewMaterialPicker(
                 }
             }
         }
-    TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text(if (busy) "正在读取附件…" else "选择评审附件") }
+    if (busy) SettingsProgress()
+    else TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("选择评审附件") }
     for (file in attachments) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(file.name, Modifier.weight(1f))

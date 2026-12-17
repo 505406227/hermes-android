@@ -14,7 +14,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -31,7 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -55,7 +53,6 @@ internal data class PeerGroupLinkUiState(
     val canRevokePeer: Boolean = false,
     val eligiblePeerServers: List<PeerServerTargetOption> = emptyList(),
     val peerRoutes: List<Pair<String, String>> = emptyList(),
-    val readOnlyNotice: String? = null,
 )
 
 internal fun formatPeerRouteStatus(rawStatus: String): Pair<String, HermesBadgeTone> =
@@ -107,19 +104,13 @@ internal fun resolvePeerGroupLinkUiState(
     val hasTwoSignedInServers = validSignedIn.size >= 2
     val canPair = peerLinkStatus.enabled && hasPairHandler && hasTwoSignedInServers && eligible.isNotEmpty()
     val canRevoke = peerLinkStatus.enabled && hasRevokeHandler && routes.isNotEmpty()
-    val readOnlyNotice =
-        when {
-            !peerLinkStatus.enabled && !peerLinkStatus.reason.isNullOrBlank() -> peerLinkStatus.reason
-            peerLinkStatus.enabled && !hasTwoSignedInServers -> "本机已登录至少 2 台 HTTPS 服务器后，可在此直接内存配对跨机成员。"
-            else -> null
-        }
+    if (!canPair && routes.isEmpty()) return PeerGroupLinkUiState()
     return PeerGroupLinkUiState(
         showPeerSection = true,
         canPairInMemory = canPair,
         canRevokePeer = canRevoke,
         eligiblePeerServers = if (canPair) eligible else emptyList(),
         peerRoutes = routes,
-        readOnlyNotice = readOnlyNotice,
     )
 }
 
@@ -170,10 +161,10 @@ internal fun resolveHostedGroupManageUiState(
     val enableManageMembers = showManageMembers && !hasPeerMembers && roomIdle && revisionReady
     val manageMembersSubtitle =
         when {
-            hasPeerMembers -> "群内含非本地席位，暂不支持在手机端增删成员"
-            !roomIdle -> "群成员正在发言或有待办，空闲后可调整成员"
-            !revisionReady -> "群状态版本未就绪，请刷新后重试"
-            else -> "增删本群成员（需 2~6 位本地席位）"
+            hasPeerMembers -> "有远程成员，暂时不能调整成员"
+            !roomIdle -> "讨论结束后可调整成员"
+            !revisionReady -> "暂时不能调整成员"
+            else -> ""
         }
     val showContinue =
         capabilities.canContinue &&
@@ -296,13 +287,13 @@ internal fun HostedGroupManageDialog(
                 action().fold(
                     onSuccess = { onDismiss() },
                     onFailure = { failure ->
-                        localError = failure.message?.takeIf { it.isNotBlank() } ?: fallbackError
+                        localError = failure.groupActionNotice(fallbackError)
                     },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                localError = failure.message?.takeIf { it.isNotBlank() } ?: fallbackError
+                localError = failure.groupActionNotice(fallbackError)
             } finally {
                 localBusy = false
             }
@@ -337,11 +328,6 @@ internal fun HostedGroupManageDialog(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "群聊管理",
-                        color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                 }
                 if (working) {
                     HermesTonalBadge(text = "成员工作中", tone = HermesBadgeTone.Waiting, tabular = false)
@@ -354,7 +340,7 @@ internal fun HostedGroupManageDialog(
 
             if (!uiState.hasAnyAction) {
                 SettingsNoticeCard(
-                    text = "当前群聊没有可执行的管理操作。",
+                    text = "这个群目前只可查看",
                     tone = HermesBadgeTone.Neutral,
                 )
             }
@@ -370,22 +356,6 @@ internal fun HostedGroupManageDialog(
                             .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_edit),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = scheme.primary,
-                        )
-                        Text(
-                            text = "重命名群聊",
-                            color = scheme.onSurface,
-                            style = MaterialTheme.typography.titleMediumEmphasized,
-                        )
-                    }
                     OutlinedTextField(
                         value = nameDraft,
                         onValueChange = {
@@ -405,11 +375,11 @@ internal fun HostedGroupManageDialog(
                         FilledTonalButton(
                             enabled = !isBusy && renameChanged,
                             onClick = {
-                                runAction("群聊重命名失败，请稍后核对后重试") { renameAction(trimmed) }
+                                runAction("未能修改群名，请重试") { renameAction(trimmed) }
                             },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text(if (isBusy) "正在保存…" else "保存名称")
+                            Text("保存")
                         }
                     }
                 }
@@ -435,12 +405,9 @@ internal fun HostedGroupManageDialog(
                         }
                     }
                     if (uiState.showEditContext && onEditContext != null) {
-                        val contextSubtitle =
-                            roomContext?.purpose?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: "设置本群讨论目标、共享笔记与路由模式"
                         ProfileSettingsRow(
-                            title = "房间目标与共享笔记",
-                            value = contextSubtitle,
+                            title = "群目标与共享笔记",
+                            value = roomContext?.purpose?.trim().orEmpty(),
                             enabled = !isBusy,
                             iconRes = R.drawable.ic_info,
                             index = v1Index++,
@@ -453,13 +420,12 @@ internal fun HostedGroupManageDialog(
                     if (continueAction != null) {
                         ProfileSettingsRow(
                             title = "继续讨论",
-                            value = "本轮讨论已达上限，追加讨论轮次让成员继续回复",
                             enabled = !isBusy,
                             iconRes = R.drawable.ic_refresh,
                             index = v1Index,
                             count = v1ActionCount,
                         ) {
-                            runAction("继续讨论失败，请刷新群状态后重试", continueAction)
+                            runAction("暂时无法继续讨论", continueAction)
                         }
                     }
                 }
@@ -481,7 +447,7 @@ internal fun HostedGroupManageDialog(
                     ) {
                         AppIcon(name = AppIconName.Server, size = 18.dp, tint = scheme.primary)
                         Text(
-                            text = "跨机协同",
+                            text = "远程成员",
                             modifier = Modifier.weight(1f),
                             color = scheme.onSurface,
                             style = MaterialTheme.typography.titleMediumEmphasized,
@@ -515,7 +481,6 @@ internal fun HostedGroupManageDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    HermesTonalBadge(text = "远程", tone = HermesBadgeTone.Primary, tabular = false)
                                     HermesTonalBadge(text = statusText, tone = tone, tabular = false)
                                     if (uiState.peerLink.canRevokePeer && onRevokePeerRoute != null) {
                                         HermesButton(
@@ -533,7 +498,7 @@ internal fun HostedGroupManageDialog(
 
                     if (uiState.peerLink.canPairInMemory && onPairPeerServer != null) {
                         Text(
-                            text = "连接另一台已保存服务器（本机内存自动配对）",
+                            text = "连接其他服务器",
                             color = scheme.onSurfaceVariant,
                             style = MaterialTheme.typography.labelMedium,
                         )
@@ -541,7 +506,6 @@ internal fun HostedGroupManageDialog(
                             uiState.peerLink.eligiblePeerServers.forEach { targetServer ->
                                 HermesListRow(
                                     title = targetServer.displayName,
-                                    subtitle = "已登录 HTTPS 服务器",
                                     icon = AppIconName.Cloud,
                                     enabled = !isBusy,
                                     trailingContent = {
@@ -550,7 +514,7 @@ internal fun HostedGroupManageDialog(
                                             style = HermesButtonStyle.Tonal,
                                             enabled = !isBusy,
                                             onClick = {
-                                                runAction("跨机配对失败，请确认双方服务在线后重试") {
+                                                runAction("请确认两台服务器都在线") {
                                                     onPairPeerServer(targetServer.originKey)
                                                 }
                                             },
@@ -559,12 +523,6 @@ internal fun HostedGroupManageDialog(
                                 )
                             }
                         }
-                    } else if (!uiState.peerLink.readOnlyNotice.isNullOrBlank()) {
-                        SettingsNoticeCard(
-                            text = uiState.peerLink.readOnlyNotice,
-                            tone = HermesBadgeTone.Neutral,
-                            iconRes = R.drawable.ic_info,
-                        )
                     }
                 }
             }
@@ -576,7 +534,6 @@ internal fun HostedGroupManageDialog(
                     if (stopAction != null) {
                         ProfileSettingsRow(
                             title = "停止整群工作",
-                            value = "中断当前正在运行的群成员工作，保留已产生的消息",
                             enabled = !isBusy,
                             iconRes = R.drawable.ic_stop,
                             index = nextIndex++,
@@ -586,7 +543,6 @@ internal fun HostedGroupManageDialog(
                     if (disbandAction != null) {
                         ProfileSettingsRow(
                             title = "解散群聊",
-                            value = "结束此群聊，影响所有群成员且无法一键恢复",
                             enabled = !isBusy,
                             iconRes = R.drawable.ic_delete,
                             index = nextIndex,
@@ -618,7 +574,7 @@ internal fun HostedGroupManageDialog(
             title = { Text("停止整群工作？") },
             text = {
                 Text(
-                    "确认后将立即中断「$roomName」内所有正在执行的群成员工作。已发出的消息会保留，未完成的回复不会继续。",
+                    "「$roomName」的所有成员都会停止，已发出的消息会保留。",
                     color = scheme.onSurfaceVariant,
                 )
             },
@@ -638,7 +594,7 @@ internal fun HostedGroupManageDialog(
                         text = "确认停止",
                         onClick = {
                             confirmStop = false
-                            runAction("停止整群工作失败，请刷新群状态后重试") { stopAction() }
+                            runAction("还不确定是否已停止，请查看群消息") { stopAction() }
                         },
                         style = HermesButtonStyle.Danger,
                         enabled = !isBusy,
@@ -656,10 +612,10 @@ internal fun HostedGroupManageDialog(
                 onDismissRequest = { if (!isBusy) confirmRevokePeerId = null },
                 containerColor = scheme.surfaceContainerHigh,
                 shape = RoundedCornerShape(28.dp),
-                title = { Text("移除跨机成员？") },
+                title = { Text("移除远程成员？") },
                 text = {
                     Text(
-                        "确认后将撤销远程节点「$peerId」与本群的跨机连接，对方将不再收到本群新消息。",
+                        "「$peerId」将不再收到本群新消息。",
                         color = scheme.onSurfaceVariant,
                     )
                 },
@@ -679,7 +635,7 @@ internal fun HostedGroupManageDialog(
                             text = "确认移除",
                             onClick = {
                                 confirmRevokePeerId = null
-                                runAction("移除跨机成员失败，请稍后重试") { revokeAction(peerId) }
+                                runAction("未能移除成员，请重试") { revokeAction(peerId) }
                             },
                             style = HermesButtonStyle.Danger,
                             enabled = !isBusy,
@@ -699,7 +655,7 @@ internal fun HostedGroupManageDialog(
             title = { Text("解散群聊「$roomName」？") },
             text = {
                 Text(
-                    "解散群聊会影响此群的所有成员，后续无法继续在此群发言，且无法一键恢复。确定要解散吗？",
+                    "解散后无法恢复，所有成员都将无法再发言。",
                     color = scheme.onSurfaceVariant,
                 )
             },
@@ -719,7 +675,7 @@ internal fun HostedGroupManageDialog(
                         text = "确认解散",
                         onClick = {
                             confirmDisband = false
-                            runAction("解散群聊失败，请刷新群状态后重试") { disbandAction() }
+                            runAction("还不确定是否已解散，请查看群聊列表") { disbandAction() }
                         },
                         style = HermesButtonStyle.Danger,
                         enabled = !isBusy,

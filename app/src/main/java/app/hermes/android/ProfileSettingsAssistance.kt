@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +60,8 @@ internal fun ProfileSettingsAssistance(
     }
     ProfileSettingsLayout("自动化", onBack) {
         var requested by remember(account) { mutableStateOf<PageTask?>(null) }
+        val guide = rememberGuideStart(account, profile ?: account?.api?.nativeGateway?.currentProfile)
+        if (guide != null) ProfileSettingsRow("屏幕协助", "", iconRes = R.drawable.ic_sparkle, onClick = guide)
         PageActions(enabled = signedIn) { action ->
             if (policy.canRead) PhoneAssist.read(context, action) else requested = action
         }
@@ -103,7 +106,11 @@ internal fun ProfileSettingsAssistance(
                 SettingsChoiceLine(listOf(1, 2, 3), policy.minutes, { "$it 分钟" }) { limit ->
                     change { it.copy(minutes = limit) }
                 }
-                Text("锁屏或离开应用时停止", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (account != null && signedIn) {
+            (profile ?: account.api.nativeGateway.currentProfile)?.let { bot ->
+                key(account, bot) { PhoneFolderPanel(account, bot) }
             }
         }
         SettingsSectionHeader("个人数据")

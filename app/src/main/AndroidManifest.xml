@@ -18,6 +18,9 @@
 
     <queries>
         <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <intent>
@@ -72,6 +75,14 @@
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/phone_assist_service" />
         </service>
+
+        <activity
+            android:name=".GuideInstructionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.guide"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".PhoneAssistActivity"

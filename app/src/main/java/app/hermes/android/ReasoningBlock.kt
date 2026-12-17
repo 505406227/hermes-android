@@ -32,6 +32,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+private val technicalPreview =
+    Regex("""(?i)[{}\[\]$\\]|(?:^|\s)(?:https?://|/[\w.-]+/|traceback|at \S+\(|(?:\w+\.)+\w*(?:error|exception)|(?:sh|bash|curl|cd|ssh|git|sudo|python\d*)\s)""")
+
 /** Reads backwards so a streaming preview never has to split the entire transcript into lines. */
 internal fun transcriptPreviewLine(
     text: String,
@@ -42,7 +45,9 @@ internal fun transcriptPreviewLine(
     if (end == 0) return ""
     var start = text.lastIndexOfAny(charArrayOf('\n', '\r'), end - 1) + 1
     while (start < end && text[start].isWhitespace()) start++
-    if (end - start <= 240) return text.substring(start, end)
+    val visible = text.substring(start, end.coerceAtMost(start + 260))
+    if (visible.length != end - start || !visible.any(Char::isLetter) || technicalPreview.containsMatchIn(visible)) return ""
+    if (end - start <= 240) return visible
     return if (tail) {
         var at = end - 240
         if (text[at].isLowSurrogate()) at++

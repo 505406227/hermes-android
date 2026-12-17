@@ -24,11 +24,7 @@ import java.util.concurrent.TimeUnit
 
 private const val MAX_CRON_AUX_BYTES = 1024L * 1024L
 
-internal const val CRON_ITEM_WRITE_RESTRICTED_NOTICE: String =
-    "当前服务无法确保单条操作只作用于指定 Bot。手机支持查看、运行记录与新建。"
-
-internal const val CRON_ADMIN_MODE_ACTIVE_NOTICE: String =
-    "已允许编辑、启停、触发、取消和删除当前 Bot 的单条任务。"
+private const val CRON_ITEM_WRITE_RESTRICTED_NOTICE = "你只能查看这项任务"
 
 private val allowedCronCreateKeys =
     setOf(
@@ -75,9 +71,9 @@ internal class ScheduledCreateRetryForbidden(
     val savedId: String?,
 ) : ApiException(
         if (savedId != null) {
-            "任务已保存，但调度注册未完成。请先刷新列表核对，不要重复创建。"
+            "已保存，未能开始定时执行。请先查看任务，避免重复创建。"
         } else {
-            "提交结果待核实，请先刷新列表核对，不要重复创建。"
+            "无法确认是否创建成功。请先查看任务，避免重复创建。"
         },
         code,
     )
@@ -133,7 +129,7 @@ internal class ScheduledTaskClient(
 
     private fun checkProfile() {
         if (!nativeProfileName.matches(profile) || profile in setOf("all", "current")) {
-            throw ApiException("无法按此名称唯一定位定时任务的 Bot，请选择具有明确名称的 Bot", 400)
+            throw ApiException("有同名 Bot，请重新选择", 400)
         }
     }
 
@@ -141,7 +137,7 @@ internal class ScheduledTaskClient(
         request(jobs) { raw ->
             val rows = JSONArray(raw)
             val tasks = List(rows.length()) { checkedJob(rows.getJSONObject(it)) }
-            if (tasks.distinctBy { it.id }.size != tasks.size) throw ApiException("Dashboard 返回了重复的任务 ID，无法核对归属", 403)
+            if (tasks.distinctBy { it.id }.size != tasks.size) throw ApiException("发现重复任务，请刷新后再试", 403)
             listedIds = tasks.mapTo(mutableSetOf()) { it.id }
             tasks
         }
@@ -154,7 +150,7 @@ internal class ScheduledTaskClient(
             listOf("profile_name", "owner").any { row.has(it) && row.opt(it) != profile } ||
             (id != null && row.opt("id") != id)
         ) {
-            throw ApiException("任务的 Bot 归属或 ID 与请求不一致，请刷新", 403)
+            throw ApiException("任务信息已变化，请刷新后重试", 403)
         }
         return ScheduledTask.decode(row)
     }
@@ -329,7 +325,7 @@ internal class ScheduledTaskClient(
             return CronCreateWithReasoningResult(
                 task = created,
                 reasoningApplied = false,
-                warning = "任务已创建；当前无法单独补充推理档位",
+                warning = "已创建任务，暂时无法修改思考等级。",
             )
         }
         return try {
@@ -342,7 +338,7 @@ internal class ScheduledTaskClient(
             CronCreateWithReasoningResult(
                 task = created,
                 reasoningApplied = false,
-                warning = "任务已创建，但补充设置推理档位失败，可在编辑页重试",
+                warning = "已创建任务，思考等级未保存。请重新编辑。",
             )
         }
     }
@@ -351,7 +347,7 @@ internal class ScheduledTaskClient(
         if (deliver.startsWith("room:", ignoreCase = true)) {
             val authorizedRooms = authorizedRoomDeliveries()
             if (!isValidCronRoomDelivery(deliver, authorizedRooms)) {
-                throw ApiException("所选托管群不在当前账号已授权房间列表中", 400)
+                throw ApiException("当前群聊不可用，请重新选择", 400)
             }
             return
         }
@@ -365,7 +361,7 @@ internal class ScheduledTaskClient(
                 verifiedDeliverTargets.orEmpty()
             }
         if (deliver !in verified) {
-            throw ApiException("所选投递目标不属于当前 Bot 或尚未在服务端配置", 400)
+            throw ApiException("无法发送到此处，请重新选择", 400)
         }
     }
 
@@ -381,8 +377,7 @@ internal class ScheduledTaskClient(
                 else -> actualDeliver == requestedDeliver
             }
         if (!matches) {
-            val actualText = actualDeliver ?: "未返回"
-            throw ApiException("服务器返回的投递目标与所选不一致（当前为 $actualText），请刷新核对任务设置", 502, maybeAccepted = true)
+            throw ApiException("发送目标已变化，请刷新并检查任务设置", 502, maybeAccepted = true)
         }
     }
 
@@ -473,7 +468,7 @@ internal class ScheduledTaskClient(
             requestStrict(url, method = "POST") { raw ->
                 val reply = StrictJsonReader(raw).read() as? JSONObject ?: throw JSONException("cancel response must be object")
                 if (listOf("profile", "profile_name", "owner").any { reply.has(it) && !reply.isNull(it) && reply.opt(it) != profile }) {
-                    throw ApiException("任务的 Bot 归属与请求不一致，请刷新", 403)
+                    throw ApiException("任务所属 Bot 已变化，请刷新后重试", 403)
                 }
                 val returnedJobId = reply.opt("job_id") as? String
                 val cancelledFlag = reply.opt("cancelled") as? Boolean
@@ -489,7 +484,7 @@ internal class ScheduledTaskClient(
                 error.httpCode == 401 -> throw error
                 error.httpCode in setOf(404, 405) -> CronCancelOutcome.Unsupported
                 error.maybeAccepted || error.httpCode in setOf(0, 408, 500, 502, 503, 504) ->
-                    CronCancelOutcome.Uncertain(error.message.orEmpty().ifBlank { "取消请求结果不明确，请刷新核对" })
+                    CronCancelOutcome.Uncertain(error.message.orEmpty().ifBlank { "无法确认是否取消，请刷新后查看" })
                 else -> CronCancelOutcome.Rejected(error.message.orEmpty().ifBlank { "无法取消本次运行" })
             }
         }
@@ -798,8 +793,8 @@ internal class ScheduledTaskClient(
         }
         return when {
             code == 401 -> ApiException(LOGIN_EXPIRED_MESSAGE, code)
-            code == 409 -> ApiException("任务正在执行或已被调度器领取，请刷新核对执行记录", code)
-            code == 405 -> ApiException("当前 Dashboard 暂不支持此任务操作", code)
+            code == 409 -> ApiException("任务已开始运行，请稍后查看结果", code)
+            code == 405 -> ApiException("此服务器不支持这项操作", code)
             write && (code in 500..599 || code == 408) -> taskNetworkError(true, code)
             else -> ApiException(httpMessage(code), code)
         }
@@ -863,7 +858,10 @@ internal class ScheduledTaskClient(
                                 }
                             }.recoverCatching { error ->
                                 when (error) {
-                                    is ApiException -> throw error
+                                    is ApiException -> {
+                                        if (write && response.isSuccessful) throw taskNetworkError(true)
+                                        throw error
+                                    }
                                     is IOException -> throw taskNetworkError(write)
                                     is JSONException,
                                     is IllegalArgumentException,
@@ -1030,7 +1028,7 @@ internal suspend fun loadMultiBotCronOverview(
                             val owned =
                                 tasks.map { task ->
                                     if (task.profile != profile) {
-                                        throw ApiException("任务的 Bot 归属与请求不一致，请刷新", 403)
+                                        throw ApiException("任务所属 Bot 已变化，请刷新后重试", 403)
                                     }
                                     MultiBotCronJobItem(
                                         ownerProfile = profile,

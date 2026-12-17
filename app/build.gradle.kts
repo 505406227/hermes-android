@@ -34,8 +34,29 @@ val provisionRuntime = tasks.register<Exec>("provisionRuntime") {
     if (gradle.startParameter.isOffline) args("--offline")
     providers.gradleProperty("hermesRepo").orNull?.let { args("--repo", it) }
 }
+val shellAssets = layout.buildDirectory.dir("phone-shell")
+val phoneShell = tasks.register<Exec>("phoneShell") {
+    inputs.files(rootProject.fileTree("gateway/phone-shell") { include("*.py", "*.js") })
+    outputs.dir(shellAssets)
+    workingDir(rootProject.projectDir)
+    commandLine(
+        providers.gradleProperty("python").orElse("python").get(),
+        "-I", "-B", "gateway/phone-shell/prepare.py", "--cache", "build/hermes-cache/phone-shell",
+        "--output", shellAssets.get().asFile.absolutePath,
+    )
+    if (gradle.startParameter.isOffline) args("--offline")
+}
 val embedRuntime = tasks.register<Sync>("embedRuntime") {
-    dependsOn(provisionRuntime)
+    dependsOn(provisionRuntime, phoneShell)
+    from(shellAssets) {
+        include("worker.js")
+        into("assets/phone-shell")
+    }
+    from(shellAssets) {
+        include("NOTICE.txt")
+        into("assets/notices")
+        rename { "PhoneShell.txt" }
+    }
     into(runtimeFiles)
     from(archive) {
         into("assets")
@@ -146,7 +167,7 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 41
+        versionCode = 42
         versionName = "1.0.4"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

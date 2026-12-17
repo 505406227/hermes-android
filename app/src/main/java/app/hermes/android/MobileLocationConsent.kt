@@ -42,7 +42,7 @@ internal class MobileLocationConsent {
             val choice = Choice<PhoneLocationPrecision?>(deadline)
             try {
                 selection = precision to choice
-                choice.decision.await()?.also { status("正在获取位置，核对后才会发送") }
+                choice.decision.await()?.also { status("定位中…") }
             } finally {
                 if (selection?.second === choice) selection = null
             }
@@ -68,12 +68,12 @@ internal class MobileLocationConsent {
             val fine = maximum == PhoneLocationPrecision.PRECISE
             AlertDialog(
                 onDismissRequest = { request.decision.complete(null) },
-                title = { Text("允许 $profile 请求位置？") },
+                title = { Text("向 $profile 共享哪个范围？") },
                 text = {
                     Column {
                         Text("$host · 剩余 $seconds 秒")
-                        Text("选择后才取样。「仅城市」用粗略坐标向系统查询，Bot 只收到城市和采样时间。取样后仍可拒绝。")
-                        if (!fine) Text("系统仅允许近似位置")
+                        Text("「仅城市」由系统按大致位置查询，只发送城市和时间。发送前还可以取消。")
+                        if (!fine) Text("仅允许近似位置")
                     }
                 },
                 confirmButton = {
@@ -95,7 +95,7 @@ internal class MobileLocationConsent {
             val seconds = secondsRemaining(request.deadline)
             AlertDialog(
                 onDismissRequest = { request.decision.complete(false) },
-                title = { Text("发送这次位置？") },
+                title = { Text("发送这个位置？") },
                 text = { Text("$host · $profile\n\n${sample.description}\n\n剩余 $seconds 秒") },
                 confirmButton = {
                     TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) { Text("仅发送这次") }

@@ -50,7 +50,11 @@ internal class AppUpdateStore(
 
     fun pause(target: ClientRelease, issue: UpdateIssue) {
         root.mkdirs()
-        runCatching { paused.writeText("${target.fileId}\n${issue.name}") }
+        runCatching {
+            val pending = File(root, "paused.tmp")
+            pending.writeText("${target.fileId}\n${issue.name}")
+            Files.move(pending.toPath(), paused.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }.onFailure { runCatching { paused.writeText(target.fileId) } }
         if (issue.incompatible) {
             apk(target).delete()
             partial(target).delete()
@@ -70,7 +74,9 @@ internal class AppUpdateStore(
     fun staged(target: ClientRelease) = partial(target).length() == target.bytes || ready(target)
 
     fun prune(keep: ClientRelease?) {
-        if (keep == null || pauseReason(keep) == null) paused.delete()
+        // Never read then delete a marker belonging to an active release during pruning.
+        // A previous build may be replacing it. pauseReason already matches the exact file.
+        if (keep == null) paused.delete()
         val retained = keep?.let { setOf(apk(it), partial(it)) }.orEmpty()
         for (dir in listOf(root, installedFiles)) {
             dir.listFiles()?.forEach { file ->

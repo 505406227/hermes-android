@@ -1456,14 +1456,14 @@ internal class SprintWorkspaceController(
                 } else if (error.httpCode == 403) {
                     modelCatalogs.remove(profile)
                     if (isAllowedFor(authGen, profile, epoch)) {
-                        modelCatalogErrors[profile] = error.message.orEmpty().ifBlank { "当前账号无权读取该 Bot 的模型目录" }
+                        modelCatalogErrors[profile] = "当前账号无权读取该 Bot 的模型目录"
                     }
                 } else if (isAllowedFor(authGen, profile, epoch)) {
-                    modelCatalogErrors[profile] = error.message.orEmpty().ifBlank { "模型目录暂时不可用" }
+                    modelCatalogErrors[profile] = "模型目录暂时不可用"
                 }
             } catch (error: Exception) {
                 if (isAllowedFor(authGen, profile, epoch)) {
-                    modelCatalogErrors[profile] = error.message.orEmpty().ifBlank { "模型目录暂时不可用" }
+                    modelCatalogErrors[profile] = "模型目录暂时不可用"
                 }
             } finally {
                 if (isAllowedFor(authGen, profile, epoch)) modelCatalogLoading[profile] = false
@@ -1579,11 +1579,11 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "切换模型失败" }
+                    parameterErrors[sessionKey] = "切换模型失败"
                 }
             } catch (error: Exception) {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "切换模型失败" }
+                    parameterErrors[sessionKey] = "切换模型失败"
                 }
             } finally {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
@@ -1699,11 +1699,11 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "确认切换模型失败" }
+                    parameterErrors[sessionKey] = "确认切换模型失败"
                 }
             } catch (error: Exception) {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "确认切换模型失败" }
+                    parameterErrors[sessionKey] = "确认切换模型失败"
                 }
             } finally {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
@@ -1883,7 +1883,7 @@ internal class SprintWorkspaceController(
                                         prev.copy(reasoningEffort = readback.value).forCatalog(modelCatalogs[profile])
                                 }
                             } else {
-                                parameterErrors[sessionKey] = "已提交思考等级，暂时无法核实当前值"
+                                parameterErrors[sessionKey] = "请稍后确认思考等级"
                             }
                             deferredHints.remove(sessionKey)
                         }
@@ -1900,11 +1900,11 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "切换推理档位失败" }
+                    parameterErrors[sessionKey] = "未能更改思考等级"
                 }
             } catch (error: Exception) {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "切换推理档位失败" }
+                    parameterErrors[sessionKey] = "未能更改思考等级"
                 }
             } finally {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
@@ -1993,7 +1993,6 @@ internal class SprintWorkspaceController(
                                         applying = false,
                                     )
                             }
-                            onHint(if (normalized == "fast") "已开启极速模式" else "已切回标准模式")
                         }
                         is SessionMutationOutcome.Conflict -> parameterErrors[sessionKey] = outcome.reason
                         is SessionMutationOutcome.Rejected -> parameterErrors[sessionKey] = outcome.reason
@@ -2008,11 +2007,11 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "切换服务档位失败" }
+                    parameterErrors[sessionKey] = "未能切换极速模式"
                 }
             } catch (error: Exception) {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    parameterErrors[sessionKey] = error.message.orEmpty().ifBlank { "切换服务档位失败" }
+                    parameterErrors[sessionKey] = "未能切换极速模式"
                 }
             } finally {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
@@ -2102,10 +2101,10 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isAllowedFor(authGen, profile, epoch)) {
-                    onHint(error.message.orEmpty().ifBlank { "压缩上下文失败" })
+                    onHint("压缩上下文失败")
                 }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint(error.message.orEmpty().ifBlank { "压缩上下文失败" })
+                if (isAllowedFor(authGen, profile, epoch)) onHint("压缩上下文失败")
             } finally {
                 if (compactingSessionKey == session.key) compactingSessionKey = null
             }
@@ -2148,7 +2147,7 @@ internal class SprintWorkspaceController(
                             btwExchanges[sessionKey] =
                                 btwExchanges[sessionKey].orEmpty().map { item ->
                                     if (item.cardId == localId) {
-                                        item.copy(pending = false, error = "当前会话暂不支持旁路提问")
+                                        item.copy(pending = false, error = "当前会话暂不支持临时提问")
                                     } else {
                                         item
                                     }
@@ -2196,7 +2195,7 @@ internal class SprintWorkspaceController(
                     btwExchanges[sessionKey] =
                         btwExchanges[sessionKey].orEmpty().map { item ->
                             if (item.cardId == localId) {
-                                item.copy(pending = false, error = "旁路提问暂不可用，请稍后重试")
+                                item.copy(pending = false, error = "暂时无法回答，请稍后再试")
                             } else {
                                 item
                             }
@@ -2207,7 +2206,7 @@ internal class SprintWorkspaceController(
                     btwExchanges[sessionKey] =
                         btwExchanges[sessionKey].orEmpty().map { item ->
                             if (item.cardId == localId) {
-                                item.copy(pending = false, error = "旁路提问执行失败，请稍后重试")
+                                item.copy(pending = false, error = "暂时无法回答，请稍后再试")
                             } else {
                                 item
                             }
@@ -2259,7 +2258,6 @@ internal class SprintWorkspaceController(
                     if (!handle.attached.queueHeld) {
                         serverQueueHeld[sessionKey] = false
                         serverQueueError.remove(sessionKey)
-                        onHint("服务端待发队列已无需恢复")
                         return@withAttachedAuthoritySession
                     }
                     val canonicalSid = handle.attached.sessionId
@@ -2287,7 +2285,6 @@ internal class SprintWorkspaceController(
                         is SessionMutationOutcome.Applied -> {
                             serverQueueHeld[sessionKey] = false
                             serverQueueError.remove(sessionKey)
-                            onHint("已恢复服务端待发队列")
                         }
                         is SessionMutationOutcome.Conflict -> serverQueueError[sessionKey] = outcome.reason
                         is SessionMutationOutcome.Rejected -> serverQueueError[sessionKey] = outcome.reason
@@ -2305,11 +2302,11 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    serverQueueError[sessionKey] = error.message.orEmpty().ifBlank { "恢复队列失败，请重试" }
+                    serverQueueError[sessionKey] = "恢复队列失败，请重试"
                 }
             } catch (error: Exception) {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    serverQueueError[sessionKey] = error.message.orEmpty().ifBlank { "恢复队列失败，请重试" }
+                    serverQueueError[sessionKey] = "恢复队列失败，请重试"
                 }
             } finally {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
@@ -2401,7 +2398,7 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    putState(ToolFullOutputUiState(truncated = true, error = error.message.orEmpty().ifBlank { "加载失败" }))
+                    putState(ToolFullOutputUiState(truncated = true, error = "加载失败"))
                 }
             } catch (_: Exception) {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
@@ -2555,7 +2552,7 @@ internal class SprintWorkspaceController(
         val verifiedTarget =
             session.messages.lastOrNull { it.serverId == targetId && it.role == "user" }
                 ?: run {
-                    onHint("请等待会话历史同步完成后再编辑重发")
+                    onHint("请稍后再编辑这条消息")
                     return
                 }
         val (resolvedFiles, resolvedReady) =
@@ -2691,10 +2688,10 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isAllowedFor(authGen, profile, epoch)) {
-                    onHint(error.message.orEmpty().ifBlank { "编辑重发失败，原稿已保留" })
+                    onHint("编辑重发失败，原稿已保留")
                 }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint(error.message.orEmpty().ifBlank { "编辑重发失败，原稿已保留" })
+                if (isAllowedFor(authGen, profile, epoch)) onHint("编辑重发失败，原稿已保留")
             } finally {
                 if (isRegenerate && regeneratingSessionKey == session.key) {
                     regeneratingSessionKey = null
@@ -2862,9 +2859,6 @@ internal class SprintWorkspaceController(
                             val restoredText = target.plainText.trim()
                             if (restoredText.isNotEmpty() && session.input.isBlank()) {
                                 session.input = restoredText
-                                onHint("已撤销上一轮，原提问已放回输入框")
-                            } else {
-                                onHint("已撤销上一轮消息")
                             }
                             onReloadHistory()
                         }
@@ -2881,10 +2875,10 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isAllowedFor(authGen, profile, epoch)) {
-                    onHint(error.message.orEmpty().ifBlank { "撤销失败" })
+                    onHint("撤销失败")
                 }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint(error.message.orEmpty().ifBlank { "撤销失败" })
+                if (isAllowedFor(authGen, profile, epoch)) onHint("撤销失败")
             }
         }
     }
@@ -3016,10 +3010,10 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isAllowedFor(authGen, profile, epoch)) {
-                    onHint(error.message.orEmpty().ifBlank { "恢复草稿发送失败，原稿已保留" })
+                    onHint("恢复草稿发送失败，原稿已保留")
                 }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint(error.message.orEmpty().ifBlank { "恢复草稿发送失败" })
+                if (isAllowedFor(authGen, profile, epoch)) onHint("恢复草稿发送失败")
             }
         }
     }
@@ -3082,7 +3076,6 @@ internal class SprintWorkspaceController(
                     when (outcome) {
                         is SessionMutationOutcome.Applied -> {
                             onReloadHistory()
-                            onHint("已确认之前的提交正在继续")
                         }
                         is SessionMutationOutcome.Rejected -> onHint(outcome.reason)
                         is SessionMutationOutcome.UnknownOutcome -> onHint(outcome.reason)
@@ -3100,10 +3093,10 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isAllowedFor(authGen, profile, epoch)) {
-                    onHint(error.message.orEmpty().ifBlank { "核对进度失败，草稿已保留" })
+                    onHint("核对进度失败，草稿已保留")
                 }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint(error.message.orEmpty().ifBlank { "核对进度失败，草稿已保留" })
+                if (isAllowedFor(authGen, profile, epoch)) onHint("核对进度失败，草稿已保留")
             }
         }
     }
@@ -3201,11 +3194,7 @@ internal class SprintWorkspaceController(
         onHint: (String) -> Unit,
     ) {
         when (outcome) {
-            is SessionMutationOutcome.Applied -> {
-                if (outcome.value.recoveredSubmission) {
-                    onHint("已确认之前的提交正在继续")
-                }
-            }
+            is SessionMutationOutcome.Applied -> Unit
             is SessionMutationOutcome.Conflict -> {
                 pendingRecoveryFor(session)?.let { rec ->
                     if (rec.rewoundConfirmed && session.input.isBlank()) session.input = rec.draftText
@@ -3267,7 +3256,7 @@ internal class SprintWorkspaceController(
                             if (superseded) {
                                 latest.copy(loading = false)
                             } else {
-                                latest.copy(loading = false, error = error.message.orEmpty().ifBlank { "加载定时收件箱失败" })
+                                latest.copy(loading = false, error = "加载定时收件箱失败")
                             }
                     }
                 } catch (error: NativeGatewayRpcException) {
@@ -3651,15 +3640,6 @@ internal class SprintWorkspaceController(
                 when (outcome) {
                     is SessionMutationOutcome.Applied -> {
                         onUpdated()
-                        val msg =
-                            when {
-                                archived == true -> "已归档会话"
-                                archived == false -> "已取消归档"
-                                pinned == true -> "已置顶会话"
-                                pinned == false -> "已取消置顶"
-                                else -> "会话状态已更新"
-                            }
-                        onHint(msg)
                     }
                     is SessionMutationOutcome.Conflict -> onHint(outcome.reason)
                     is SessionMutationOutcome.Rejected -> onHint(outcome.reason)
@@ -3673,10 +3653,10 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isAllowedFor(authGen, profile, epoch)) {
-                    onHint(error.message.orEmpty().ifBlank { "更新会话状态失败" })
+                    onHint("更新会话状态失败")
                 }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint(error.message.orEmpty().ifBlank { "更新会话状态失败" })
+                if (isAllowedFor(authGen, profile, epoch)) onHint("更新会话状态失败")
             }
         }
     }

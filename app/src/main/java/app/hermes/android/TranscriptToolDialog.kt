@@ -83,26 +83,11 @@ internal fun TranscriptToolDialog(
                         Text(TranscriptTool.Search.label, Modifier.weight(1f), color = LocalPalette.current.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = onClose) { Text("关闭") }
                     }
-                if (partial) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        val unavailable = stalled || room == null && (preview || session.historyError != null)
-                        Text(
-                            when {
-                                room != null -> "当前显示已载入的群消息，联网后会继续同步"
-                                unavailable -> "当前仅显示已加载的消息"
-                                else -> "正在载入完整会话…"
-                            },
-                            Modifier.weight(1f),
-                            color = LocalPalette.current.ink2,
-                            fontSize = 12.sp,
-                        )
-                        if (unavailable) {
-                            TextButton(onClick = {
-                                if (preview || waiting || session.historyError != null) onRetryHistory()
-                                retry++
-                            }) { Text("重试") }
-                        }
-                    }
+                if (partial && room == null && !waiting && (stalled || preview || session.historyError != null)) {
+                    TextButton(onClick = {
+                        if (preview || session.historyError != null) onRetryHistory()
+                        retry++
+                    }) { Text("重试搜索更早的消息") }
                 }
                 TranscriptSearch(entries, onReveal)
             }

@@ -280,7 +280,7 @@ internal fun MobileProjectsScreen(
             when {
                 project.archived ->
                     Column(Modifier.padding(16.dp)) {
-                        Text("项目已归档，原会话仍保留各自的归档状态")
+                        Text("已归档")
                         if (project.record != null && project.profile in owners) {
                             TextButton(onClick = { openEditor(project.profile, project) }) { Text("恢复项目") }
                         }
@@ -292,7 +292,7 @@ internal fun MobileProjectsScreen(
                         ProjectFilePane(browser, access, onUnauthorized)
                     } else {
                         sessionState.SaveableStateProvider(project.key) {
-                            ProjectDetails(gateway, project, rows, { onOpen(it, project) }, onUnauthorized)
+                            ProjectDetails(gateway, catalog, listing, rows, { onOpen(it, project) }, onUnauthorized)
                         }
                     }
                 }
@@ -316,44 +316,46 @@ internal fun MobileProjectsScreen(
                         listOf(item.name, item.profile, item.description, profiles.summaries[item.profile]?.label.orEmpty())
                             .any { it.contains(query.trim(), true) }
                 }
-            LazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    when {
-                        catalog.loading && matching.isEmpty() -> Text("正在读取项目")
-                        grants.isEmpty() -> Text("暂无已核实的 Bot")
-                        catalog.failures > 0 -> TextButton(onClick = { catalog.refresh() }) { Text("刷新项目") }
-                        matching.isEmpty() -> Text(if (query.isBlank()) "暂无项目" else "未找到匹配的项目")
-                    }
-                }
-                items(matching, key = { it.project.key }) { card ->
-                    val item = card.project
-                    val profile = profiles.summaries[item.profile]?.label ?: item.profile
-                    val kind =
-                        when (item.kind) {
-                            ProjectKind.Repository -> "自动发现"
-                            ProjectKind.Saved, ProjectKind.Unassigned -> ""
+            RefreshableContent(catalog.loading, catalog::refresh, Modifier.fillMaxSize()) {
+                LazyColumn(
+                    Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        when {
+                            catalog.loading && matching.isEmpty() -> SettingsProgress()
+                            grants.isEmpty() -> Text("暂无可用 Bot")
+                            catalog.failures > 0 && matching.isEmpty() -> TextButton(onClick = { catalog.refresh() }) { Text("重试") }
+                            matching.isEmpty() -> Text(if (query.isBlank()) "暂无项目" else "未找到匹配的项目")
                         }
-                    val preview = card.previewIds.mapNotNull(latestById::get).distinctBy { it.key }
-                    val count = card.count?.takeIf { it == preview.size && it > 0 }
-                    val latest = preview.maxByOrNull { it.summary.time }
-                    val caption =
-                        listOfNotNull(
-                            profile,
-                            kind,
-                            count?.let { "$it 条" },
-                            latest?.let { messageTimeLabel(it.summary.time) },
-                            latest?.title,
-                        ).filter(String::isNotBlank).joinToString(" · ")
-                    ProfileSettingsRow(item.name, caption, trailing = { ProjectMark(item.record?.fields) }) {
-                        selectedId = item.id
-                        selectedBot = item.profile
                     }
-                }
-                if (!archived && projects.any { it.archived }) {
-                    item { ProfileSettingsRow("已归档项目") { archived = true } }
+                    items(matching, key = { it.project.key }) { card ->
+                        val item = card.project
+                        val profile = profiles.summaries[item.profile]?.label ?: item.profile
+                        val kind =
+                            when (item.kind) {
+                                ProjectKind.Repository -> "自动发现"
+                                ProjectKind.Saved, ProjectKind.Unassigned -> ""
+                            }
+                        val preview = card.previewIds.mapNotNull(latestById::get).distinctBy { it.key }
+                        val count = card.count?.takeIf { it == preview.size && it > 0 }
+                        val latest = preview.maxByOrNull { it.summary.time }
+                        val caption =
+                            listOfNotNull(
+                                profile,
+                                kind,
+                                count?.let { "$it 条" },
+                                latest?.let { messageTimeLabel(it.summary.time) },
+                                latest?.title,
+                            ).filter(String::isNotBlank).joinToString(" · ")
+                        ProfileSettingsRow(item.name, caption, trailing = { ProjectMark(item.record?.fields) }) {
+                            selectedId = item.id
+                            selectedBot = item.profile
+                        }
+                    }
+                    if (!archived && projects.any { it.archived }) {
+                        item { ProfileSettingsRow("已归档项目") { archived = true } }
+                    }
                 }
             }
         }
@@ -407,84 +409,49 @@ private fun ProjectNewChat(
 @Composable
 private fun ProjectDetails(
     gateway: NativeGateway,
-    project: MobileProject,
+    catalog: InboxProjects,
+    listing: ProjectListing,
     rows: List<MessageFeedRow>,
     onOpen: (MessageFeedRow) -> Unit,
     onUnauthorized: () -> Unit,
 ) {
+    val project = listing.project
     var search by rememberSaveable(project.id, project.profile) { mutableStateOf("") }
-    var loading by remember(project) { mutableStateOf(true) }
-    var error by remember(project) { mutableStateOf(false) }
-    var cursor by remember(project) { mutableStateOf<String?>(null) }
-    var ids by remember(project) { mutableStateOf(emptySet<String>()) }
-    var request by remember(project) { mutableIntStateOf(0) }
-    val seen = remember(project) { mutableSetOf<String>() }
-    LaunchedEffect(project, request) {
-        loading = true
-        error = false
-        try {
-            val result = gateway.readProjectSessions(project, cursor)
-            coroutineContext.ensureActive()
-            if (result.cursor != null && !seen.add(result.cursor)) throw ApiException("项目分页已失效")
-            ids += result.ids
-            cursor = result.cursor
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            coroutineContext.ensureActive()
-            if (failure is ApiException &&
-                failure.httpCode in setOf(401, 403, 404) ||
-                failure is NativeGatewayRpcException &&
-                failure.code == 4003
-            ) {
-                ids = emptySet()
-                cursor = null
-                seen.clear()
-            }
-            if (failure is ApiException && failure.httpCode == 401) onUnauthorized()
-            error = true
-        } finally {
-            loading = false
-        }
+    val (available, empty) = projectFeed(gateway, catalog, listing, rows, onUnauthorized)
+    val matches = available.filter { row ->
+        row.item.title.contains(search.trim(), true) || row.summary.preview.contains(search.trim(), true)
     }
-    val matches =
-        rows.filter { row ->
-            row.profile == project.profile &&
-                row.room == null &&
-                !row.archived &&
-                row.item.sessionIds.any { it in ids } &&
-                (row.item.title.contains(search.trim(), true) || row.summary.preview.contains(search.trim(), true))
-        }
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item {
-            Text(project.profile, color = MaterialTheme.colorScheme.primary)
-            if (project.description.isNotBlank()) Text(project.description)
-            val primary = project.record?.primary
-            if (primary != null) {
-                val count = project.directories.size
-                val folder = if (count > 1) "$count 个目录 · 主目录 ${primary.path}" else primary.path
-                Text(folder, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            } else if (project.directories.isNotEmpty()) {
-                Text(project.directories.distinct().joinToString(" · "))
+    RefreshableContent(catalog.loading || empty == null, catalog::refresh, Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                Text(project.profile, color = MaterialTheme.colorScheme.primary)
+                if (project.description.isNotBlank()) Text(project.description)
+                val primary = project.record?.primary
+                if (primary != null) {
+                    val count = project.directories.size
+                    val folder = if (count > 1) "$count 个目录 · 主目录 ${primary.path}" else primary.path
+                    Text(folder, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                } else if (project.directories.isNotEmpty()) {
+                    Text(project.directories.distinct().joinToString(" · "))
+                }
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    label = { Text("搜索项目会话") },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    singleLine = true,
+                )
             }
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                label = { Text("搜索已加载的会话") },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                singleLine = true,
-            )
-        }
-        items(matches, key = { it.key }) { row -> ProfileSettingsRow(row.item.title, row.summary.preview) { onOpen(row) } }
-        item {
-            when {
-                loading -> Text("正在读取会话")
-                error -> TextButton(onClick = { request++ }) { Text("未能继续读取 · 重试") }
-                cursor != null -> TextButton(onClick = { request++ }) { Text("更多会话") }
-                matches.isEmpty() -> Text(if (search.isEmpty()) "暂无可打开的私聊" else "未找到匹配的会话")
+            items(matches, key = { it.key }) { row -> ProfileSettingsRow(row.item.title, row.summary.preview) { onOpen(row) } }
+            if (matches.isEmpty()) item {
+                when {
+                    empty == null -> SettingsProgress()
+                    available.isEmpty() -> Text(empty)
+                    else -> Text("没有匹配的会话")
+                }
             }
         }
     }

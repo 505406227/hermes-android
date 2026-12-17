@@ -65,9 +65,9 @@ internal fun ProfileSettingsPrompts(
     }
     val customSummary =
         buildList {
-            if (value.firstTurn.isNotBlank()) add("已设首轮")
-            if (value.everyTurn.isNotBlank()) add("已设每轮")
-        }.joinToString(" · ").ifEmpty { "未设置" }
+            if (value.firstTurn.isNotBlank()) add("首轮")
+            if (value.everyTurn.isNotBlank()) add("每轮")
+        }.joinToString(" · ")
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     ProfileSettingsLayout("系统提示词", onBack) {
         if (profile != null) {
@@ -77,27 +77,31 @@ internal fun ProfileSettingsPrompts(
             SettingsNoticeCard(DESKTOP_PHONE_PROMPT_NOTICE)
         }
         if (profile != null && previous != PhonePrompts() && !preferences.hasPromptAssignment(profile)) {
-            SettingsNoticeCard("保留了旧版账号说明，尚未分配给此 Bot。")
-            HermesButton("分配旧版说明", onClick = { assign = true }, style = HermesButtonStyle.Tonal)
+            HermesButton("沿用旧版提示词", onClick = { assign = true }, style = HermesButtonStyle.Tonal)
         }
         SettingsSegmentedGroup {
             ProfileSettingsRow(
                 title = "提示词区块",
-                value = if (value.blocks.isEmpty()) "添加变量和条件" else "共 ${value.blocks.size} 个区块",
+                value = if (value.blocks.isEmpty()) "" else "${value.blocks.size} 个",
                 iconRes = R.drawable.ic_edit,
                 index = 0,
-                count = 2,
+                count = 3,
             ) { editing = true }
             ProfileSettingsRow(
-                title = "预览发送内容",
-                value = "首次对话与每轮对话",
-                iconRes = R.drawable.ic_info,
+                title = "自定义提示词",
+                value = customSummary,
+                iconRes = R.drawable.ic_edit,
                 index = 1,
-                count = 2,
+                count = 3,
+            ) { custom = true }
+            ProfileSettingsRow(
+                title = "预览发送内容",
+                iconRes = R.drawable.ic_info,
+                index = 2,
+                count = 3,
             ) { preview = PhonePreview.FULL_FIRST }
         }
 
-        SettingsSectionHeader("每轮上下文")
         Column(
             Modifier
                 .fillMaxWidth()
@@ -139,7 +143,6 @@ internal fun ProfileSettingsPrompts(
             }
         }
 
-        SettingsSectionHeader("新私聊首轮")
         Column(
             Modifier
                 .fillMaxWidth()
@@ -148,7 +151,7 @@ internal fun ProfileSettingsPrompts(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             ProfileSettingSwitch(
-                "首轮附加",
+                "新私聊首轮附加",
                 value.firstEnabled,
                 { save(value.copy(firstEnabled = it)) },
                 emphasis = true,
@@ -179,25 +182,14 @@ internal fun ProfileSettingsPrompts(
                 )
             }
         }
-
-        SettingsSectionHeader("自定义")
-        SettingsSegmentedGroup {
-            ProfileSettingsRow(
-                title = "自定义提示词",
-                value = customSummary,
-                iconRes = R.drawable.ic_edit,
-                index = 0,
-                count = 1,
-            ) { custom = true }
-        }
     }
     if (assign && profile != null && !preferences.hasPromptAssignment(profile)) {
         AlertDialog(
             onDismissRequest = { assign = false },
-            title = { Text("把旧版说明分配给 @$profile？") },
+            title = { Text("将旧版提示词用于 @$profile？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("保留旧版原文及开关，位置共享需重新开启。其他 Bot 不受影响。")
+                    Text("保留原文和开关，位置共享需重新开启。其他 Bot 不变。")
                     if (previous.firstTurn.isNotBlank()) Text(previous.firstTurn, maxLines = 5)
                     if (previous.everyTurn.isNotBlank()) Text(previous.everyTurn, maxLines = 5)
                 }
@@ -207,7 +199,7 @@ internal fun ProfileSettingsPrompts(
                 TextButton(onClick = {
                     assign = false
                     if (!preferences.hasPromptAssignment(profile)) value = preferences.assignAccountPrompts(profile)
-                }) { Text("分配给当前 Bot") }
+                }) { Text("使用") }
             },
         )
     }

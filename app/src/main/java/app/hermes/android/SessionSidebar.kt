@@ -1397,7 +1397,6 @@ private fun SessionSidebar(
         } else {
             if (showArchived) {
                 ArchivedViewHeader(
-                    supportsCloudArchive = supportsCloudArchive,
                     loading = cloudArchivedLoading,
                     onBack = { showArchived = false },
                 )
@@ -1576,7 +1575,7 @@ private fun SessionSidebar(
                         selectedDeleteKeys = emptySet()
                         onExitMultiSelectDelete?.invoke()
                     } else {
-                        bulkDeleteError = error.message?.takeIf(String::isNotBlank) ?: "批量删除失败"
+                        bulkDeleteError = "请先查看会话列表，确认哪些会话已删除"
                     }
                 }
             },
@@ -1832,7 +1831,6 @@ private fun SidebarFilterBar(
 
 @Composable
 private fun ArchivedViewHeader(
-    supportsCloudArchive: Boolean,
     loading: Boolean,
     onBack: () -> Unit,
 ) {
@@ -1856,24 +1854,14 @@ private fun ArchivedViewHeader(
             tint = scheme.onPrimaryContainer,
             contentDescription = "返回常用会话",
         )
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = "返回常用会话",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onPrimaryContainer,
-            )
-            Text(
-                text =
-                    when {
-                        loading -> "正在读取云端已归档会话…"
-                        supportsCloudArchive -> "云端与本机已归档"
-                        else -> "仅本机已归档"
-                    },
-                fontSize = 11.sp,
-                color = scheme.onPrimaryContainer.copy(alpha = 0.78f),
-            )
-        }
+        Text(
+            text = "返回常用会话",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onPrimaryContainer,
+            modifier = Modifier.weight(1f),
+        )
+        if (loading) ResponseWaitingDots(LocalPalette.current, "读取归档")
     }
 }
 
@@ -2094,13 +2082,18 @@ private fun SessionHistoryList(
             val feedback =
                 when {
                     items.isNotEmpty() || rows.isNotEmpty() -> null
-                    directory.error != null -> directory.error
+                    directory.error != null -> "暂时无法打开会话"
                     emptyMessage != null -> emptyMessage
-                    directory.hasResult -> "还没有对话，点右上角开始聊吧"
-                    directory.loading -> "正在加载会话…"
+                    directory.hasResult -> "暂无会话"
                     else -> null
                 }
-            if (feedback != null) {
+            if (feedback == null && directory.loading && items.isEmpty() && rows.isEmpty()) {
+                item(key = "directory:loading") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                        ResponseWaitingDots(LocalPalette.current, "读取会话")
+                    }
+                }
+            } else if (feedback != null) {
                 item(key = "directory:feedback") {
                     if (directory.error == null && !directory.loading) {
                         Column(
@@ -2720,7 +2713,7 @@ internal fun SidebarSessionRow(
                                 res
                                     .onSuccess { deleteDialogOpen = false }
                                     .onFailure { err ->
-                                        mutationError = err.message?.takeIf(String::isNotBlank) ?: "删除失败"
+                                        mutationError = "请先确认会话是否已删除"
                                     }
                             }
                         },

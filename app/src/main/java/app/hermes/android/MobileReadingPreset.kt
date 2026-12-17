@@ -4,11 +4,11 @@ package app.hermes.android
 internal enum class ReadingPart(val label: String, val tags: String) {
     Format(
         "文字和表格",
-        """<markdown paragraphs="short" tables="max-4-columns" code="fenced+language" math="latex"/>""",
+        """<markdown paragraphs="short" tables="≤4-cols" code="fenced+language" math="latex"/>""",
     ),
     Graphics(
         "网页和图表",
-        """<preview fences="html,svg,mermaid" html="self-contained" layout="responsive" storage="localStorage" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
+        """<preview fences="html,svg,mermaid" html="self-contained,responsive" storage="localStorage" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
     ),
     Cards(
         "互动卡片",
@@ -26,7 +26,7 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Device(
         "手机操作",
-        """<device calendar="ask" location="ask" cross-app="user-initiated" page="read,scroll,review" fill="draft-only" permissions="tool-result-only"/>""",
+        """<device ask="calendar,location,folder" cross-app="user-initiated" page="read,scroll,review,point,confirm" fill="draft-only" permissions="tool-result-only"/>""",
     ),
 }
 

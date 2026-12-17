@@ -912,12 +912,6 @@ class ChatState internal constructor(
     /** 输入区一次性提示（插话 409 等），2.5s 自动消失 */
     var hint by mutableStateOf<String?>(null)
 
-    /**
-     * 冷启动成功找回真实会话号的时间戳（0 = 不显示）。
-     * 顶部栏右侧据此标小字“已恢复”，3s 自动消失；只作提示，不占布局。
-     */
-    var restoredFlashAt by mutableStateOf(0L)
-
     /** 冷启动恢复只做一次（失败时不置位，下次进页面还能再试） */
     var restored: Boolean = false
     internal var queueRestoreReady by mutableStateOf(false)
@@ -1498,10 +1492,14 @@ class LiveTurn(
         if (displayedPartIndex == index) snapToEnd()
     }
 
+    private fun activeDeviceTurn(device: ToolDevice?): String? =
+        if (device != ToolDevice.User) null else native?.let { phoneTurn(it.epoch, it.admissionId, it.generation) }
+
     fun toolStarted(
         callId: String,
         name: String,
         preview: String,
+        device: ToolDevice? = null,
     ) {
         parts = parts +
             Part.Tool(
@@ -1513,6 +1511,8 @@ class LiveTurn(
                 durationMs = 0L,
                 failed = false,
                 open = false,
+                device = device,
+                deviceTurn = activeDeviceTurn(device),
             )
     }
 
@@ -1523,11 +1523,14 @@ class LiveTurn(
         durationSec: Double,
         failed: Boolean,
         result: String,
+        device: ToolDevice? = null,
     ) {
         val list = parts.toMutableList()
         var idx =
             if (callId.isNotBlank()) {
-                list.indexOfLast { it is Part.Tool && it.callId == callId }
+                list.indexOfLast { it is Part.Tool && it.callId == callId && (name.isBlank() || it.name == name) && it.status == "started" }
+                    .takeIf { it >= 0 }
+                    ?: list.indexOfLast { it is Part.Tool && it.callId == callId && (name.isBlank() || it.name == name) }
             } else {
                 -1
             }
@@ -1543,10 +1546,12 @@ class LiveTurn(
                     result = result,
                     durationMs = durMs,
                     failed = failed,
+                    device = device ?: old.device,
+                    deviceTurn = old.deviceTurn ?: activeDeviceTurn(device ?: old.device),
                 )
         } else {
             list.add(
-                Part.Tool(callId, name, if (failed) "failed" else "completed", "", result, durMs, failed, false),
+                Part.Tool(callId, name, if (failed) "failed" else "completed", "", result, durMs, failed, false, device = device, deviceTurn = activeDeviceTurn(device)),
             )
         }
         parts = list
@@ -1745,6 +1750,10 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     key(current) { AccountContent(current) }
+                    PhonePermissions.Present(
+                        current.account.storage.identity,
+                        if (current.account.api.phone != null) "本机" else current.account.api.origin.host,
+                    )
                     if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard)
                 }
             }
@@ -2061,7 +2070,7 @@ internal fun Root(
                 isProfileAllowed = ::canDisplayProfile,
                 recorder = recorder,
                 onToast = { shortMsg ->
-                    Toast.makeText(ctx, shortMsg.take(10), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, shortMsg, Toast.LENGTH_SHORT).show()
                 },
             )
         }
@@ -2096,7 +2105,7 @@ internal fun Root(
     var selectedBotFilter by remember(state.authGeneration) { mutableStateOf<String?>(null) }
     var includeExternalChannels by remember(state.authGeneration) { mutableStateOf(false) }
     var accountInfo by remember(api, state.logged, state.authGeneration) { mutableStateOf<AuthAccountInfo?>(null) }
-    var connectionStatus by remember(api) { mutableStateOf("正在核对服务器连接") }
+    var connectionStatus by remember(api) { mutableStateOf(ServerHealthState.CHECKING) }
     val capabilitySnapshots = remember(api, state.logged, state.authGeneration) { mutableStateMapOf<String, ProfileCapabilitySnapshot>() }
     val runtimeCapabilityVersions = remember(api, state.logged, state.authGeneration) { mutableMapOf<String, Long>() }
     val detailReadVersions = remember(api, state.logged, state.authGeneration) { mutableMapOf<String, Long>() }
@@ -3333,6 +3342,7 @@ internal fun Root(
             unsentFromQueueForNewSession = unsent.fromQueue
             s.queueNotice = recoveredNotice
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
+            native.userMessage = null
         } else if (hasUnsentContent) {
             val recovered = recoverUnsubmittedNativeTurn(unsent, submissionId, s.pendingText, finishedQueue, draft, files)
             finishedQueue = recovered.queue
@@ -3341,6 +3351,7 @@ internal fun Root(
             recoveredNotice = recovered.notice
             s.queueNotice = recovered.notice
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
+            native.userMessage = null
         }
         if (native.admissionId.isNotBlank()) {
             s.localMessageActivityAt = System.currentTimeMillis()
@@ -3707,14 +3718,17 @@ internal fun Root(
                                 (error is NativeGatewayRpcException && !retryableNativeFailure(error))
                         if (refusedBeforeSubmit && s.nativePending?.maybeAccepted == false && native.admissionId.isBlank()) {
                             val refusalMessage =
-                                if (target in profiles.chatUnavailable) {
-                                    "当前不可对话，原稿已保留"
-                                } else {
-                                    error.message.orEmpty().ifBlank { "发送失败，草稿已保留" }
+                                when {
+                                    target in profiles.chatUnavailable -> "这个 Bot 暂时无法回复"
+                                    error is NativeAttachmentInvalid -> "请重新选择附件"
+                                    error is FirstTurnMismatch -> "请重新选择模型"
+                                    error is ReferenceUnavailable -> "请重新选择引用的会话"
+                                    error is ProjectOpeningError -> "请重新选择项目"
+                                    else -> "消息未发出，草稿已保留"
                                 }
                             reportOutcome(Result.failure(preserveNativePermissionError(error, refusalMessage)))
-                            finishNative(s, turn, NativeCompletion("failed", error.message.orEmpty()), refusal = error)
-                            state.hint = if (target in profiles.chatUnavailable) "当前不可对话，原稿已保留" else error.message
+                            finishNative(s, turn, NativeCompletion("failed", refusalMessage), refusal = error)
+                            if (s.queueNotice == null && state.current === s) state.hint = refusalMessage
                             return@launch
                         }
                         if (reconnect.failed(retryableNativeFailure(error))) {
@@ -3722,15 +3736,10 @@ internal fun Root(
                                 when (error) {
                                     is NativeSubmissionUnconfirmed -> error.message
                                     is NativeAttachmentInvalid -> error.message
-                                    is NativeTurnUnconfirmed -> "暂时无法确认这次回复"
-                                    is ApiException -> error.message
+                                    is NativeTurnUnconfirmed -> "暂时收不到回复"
                                     is NativeGatewayRpcException ->
-                                        if (error.reason == "not_found") {
-                                            "找不到这次对话，无法确认发送结果"
-                                        } else {
-                                            error.message
-                                        }
-                                    else -> "无法确认发送结果"
+                                        if (error.reason == "not_found") "找不到这次对话，请先查看历史" else "还不确定消息是否送达"
+                                    else -> "还不确定消息是否送达"
                                 }
                             native.recoveryAction =
                                 if (error is NativeSubmissionUnconfirmed) {
@@ -4467,7 +4476,14 @@ internal fun Root(
                     if (error is ApiException && error.httpCode == 401) {
                         handle401(auth)
                     } else {
-                        s.queueNotice = error.message ?: "群消息尚未确认"
+                        s.queueNotice =
+                            groupAttachmentError(files)
+                                ?: when (error.message) {
+                                    "请选择群成员", "可邀请成员已变更，请重新选择群成员" -> "请重新选择群成员"
+                                    "群聊已不可访问，消息草稿已保留" -> "无法访问这个群，草稿已保留"
+                                    "原草稿未能更新，可重新确认发送" -> "请先核对群消息，避免重复发送"
+                                    else -> "发送结果不确定，请先查看群消息"
+                                }
                     }
                 }
             } finally {
@@ -4549,7 +4565,7 @@ internal fun Root(
         if (s.sessionId != null && s.sessionId != sessionId) return
         if (!native.canControl || native.stopping || !s.holdWaitingForStop(turn)) return
         native.stopping = true
-        native.notice = "正在停止…"
+        native.notice = null
         scope.launch {
             fun current() =
                 state.logged &&
@@ -4563,7 +4579,6 @@ internal fun Root(
                 if (!current()) return@launch
                 val holdQueue = sprint.serverQueueSupportsHold[s.key] == true
                 connection.interruptTurn(sessionId, generation, holdQueue = holdQueue)
-                if (current()) native.notice = "正在停止"
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -5410,7 +5425,7 @@ internal fun Root(
                         val info = api.capabilities.accountInfo()
                         if (state.logged && state.authGeneration == auth) {
                             accountInfo = info
-                            connectionStatus = if (info == null) "服务器已连接，使用登录时核实的账号" else "已连接服务器"
+                            connectionStatus = ServerHealthState.HEALTHY
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -5418,11 +5433,11 @@ internal fun Root(
                         if (error.httpCode == 401) {
                             handle401(auth)
                         } else if (state.logged && state.authGeneration == auth) {
-                            connectionStatus = "暂时无法核对服务器连接"
+                            connectionStatus = ServerHealthState.UNKNOWN
                         }
                     } catch (_: Exception) {
                         if (state.logged && state.authGeneration == auth) {
-                            connectionStatus = "暂时无法连接服务器，显示本机账号"
+                            connectionStatus = ServerHealthState.UNREACHABLE
                         }
                     }
                 }
@@ -5651,15 +5666,6 @@ internal fun Root(
         if (state.hint != null) {
             delay(2500)
             state.hint = null
-        }
-    }
-
-    // 顶部“已恢复”小字 3s 自动消失
-    LaunchedEffect(state.restoredFlashAt) {
-        val at = state.restoredFlashAt
-        if (at > 0L) {
-            delay(3000)
-            if (state.restoredFlashAt == at) state.restoredFlashAt = 0L
         }
     }
 
@@ -6792,15 +6798,9 @@ internal fun Root(
                                     runningQualifiedIds = runningQualifiedIds,
                                     authGen = uiAuth,
                                     onDeleted = ::evictDeletedSessions,
-                                    onReview = { owner, count ->
+                                    onReview = { owner, _ ->
                                         checkingBulkDeletes[owner] = true
                                         directoryPolling.changed(owner)
-                                        state.hint =
-                                            if (count == null) {
-                                                "删除结果待核实，正在刷新列表。"
-                                            } else {
-                                                "服务器报告删除 $count 条。正在核对列表，未确认的草稿已保留。"
-                                            }
                                     },
                                     onUnauthorized = ::handle401,
                                 ).also { if (it.isSuccess) multiSelectDeleteMode = false }
@@ -6988,7 +6988,6 @@ internal fun Root(
                                 canInviteGroup = canInviteGroup,
                                 canViewGroup = canViewGroup,
                                 groupManage = currentGroupManage,
-                                groupWorking = currentGroupWorking,
                                 onTranscriptTool = { tool -> transcriptRequest = TranscriptRequest(tool) },
                                 onOpenBranches = ::showForkComparison,
                                 onInviteGroup = openInviteGroup,
@@ -7476,6 +7475,13 @@ internal fun Root(
                                                     {
                                                         key(uiAuth, session.key, currentRoom?.key) {
                                                             ChatOverflowMenu(
+                                                                onGuide = rememberGuideStart(
+                                                                    dashboardAccount.takeIf {
+                                                                        currentRoom == null && state.current === session &&
+                                                                            canChat(session.botProfile) && !session.directoryViewOnly
+                                                                    },
+                                                                    session.botProfile ?: activeChatProfile,
+                                                                ),
                                                                 actions = structuredActions,
                                                                 target = {
                                                                     if (currentRoom != null ||
@@ -7623,6 +7629,11 @@ internal fun Root(
                                             session = session,
                                             resultInbox = resultInbox,
                                             readState = markers.takeIf { mayRead },
+                                            toolAccount =
+                                                dashboardAccount.takeIf {
+                                                    state.logged && uiAuth == state.authGeneration && showSessionHistory &&
+                                                        currentRoom == null && session.hostedRoomKey == null && !isSessionDenied(session)
+                                                },
                                             phoneAssistAccount =
                                                 dashboardAccount.takeIf {
                                                     mayRead && currentRoom == null && canChat(session.botProfile) && state.current === session
@@ -7816,10 +7827,8 @@ internal fun Root(
                                                                     if (mayRead && canReadRoom && !minimal) {
                                                                         { event, file ->
                                                                             if (state.current === session &&
-                                                                                accountLibrary.keepGroup(room, event, file)
+                                                                                !accountLibrary.keepGroup(room, event, file)
                                                                             ) {
-                                                                                state.hint = "已保留到产物"
-                                                                            } else {
                                                                                 state.hint = "暂时无法保留，请回到原消息重试"
                                                                             }
                                                                         }
@@ -8126,13 +8135,10 @@ internal fun Root(
                                             onBringBackPendingRewindDraft =
                                                 if (isPrivateAuthority) {
                                                     {
-                                                        if (sprint.bringBackPendingRecoveryDraft(
-                                                                session,
-                                                                attachmentStore,
-                                                            ) { state.hint = it }
-                                                        ) {
-                                                            state.hint = "草稿已放回输入框，请核对后点击发送"
-                                                        }
+                                                        sprint.bringBackPendingRecoveryDraft(
+                                                            session,
+                                                            attachmentStore,
+                                                        ) { state.hint = it }
                                                     }
                                                 } else {
                                                     null
@@ -8770,7 +8776,7 @@ internal fun Root(
                             },
                             initialExpandedSection = page.initialSection,
                             savedServers = settingsServerEntries,
-                            serverNotice = activity.dashboard.switching?.let { "正在核对 ${it.display}…" } ?: serverNotice,
+                            serverNotice = serverNotice,
                             serverToLogin = page.serverToLogin,
                             onSelectSavedServer = ::selectSavedServer,
                             onRenameServer = { key, name ->
@@ -8908,7 +8914,7 @@ internal fun Root(
                             }
                         }
                         AnalyticsScreen(
-                            snapshot = wave2.analyticsSnapshot,
+                            snapshot = wave2.analyticsFor(targetProf, pageAuth),
                             isSplitPane = false,
                             onSelectPeriodDays = { days ->
                                 if (targetProf != null) {
@@ -9122,7 +9128,6 @@ internal fun Root(
                 }
                 if (target !== state.composer && state.sessions[target.key] !== target) return false
                 if (!page.place(target)) return false
-                state.hint = "页面摘录已加入私聊草稿"
                 return true
             }
 

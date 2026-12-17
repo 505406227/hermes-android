@@ -96,7 +96,7 @@ items["etc/hostname"] = ("b", b"hermes-android\n", 0o644)
 items["etc/resolv.conf"] = ("b", b"", 0o644)
 items["etc/localtime"] = ("s", "../usr/share/zoneinfo/Etc/UTC", 0)
 # The mobile tool lives beside the upstream plugins. The pinned Hermes checkout stays untouched.
-for f in ("__init__.py", "plugin.yaml", "office.py", "feeds.py", "attachments.py"):
+for f in ("__init__.py", "plugin.yaml", "office.py", "feeds.py", "attachments.py", "folder.py"):
     items["app/plugins/phone_documents/" + f] = ("p", Path(__file__).with_name("phone_documents") / f, 0o644)
 stats = {}
 for k in list(items):

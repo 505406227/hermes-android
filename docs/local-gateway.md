@@ -1,6 +1,6 @@
 # 在手机上运行 Hermes
 
-[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-41/Hermes-Android-1.0.4-41-arm64.apk) · ARM64 手机 · 本机模式需要 Android 10 或更高版本
+[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-42/Hermes-Android-1.0.4-42-arm64.apk) · ARM64 手机 · 本机模式需要 Android 10 或更高版本
 
 只装一个 APK。本机和远端共用同一个图标。建议留出 1 GB 空间。
 
@@ -21,6 +21,8 @@
 - 在本机聊天里发来 Word、Excel 或 PowerPoint 附件，助手可以读正文和数据，按要求生成修改后的副本。支持 `.docx`、`.xlsx` 和 `.pptx`。原文件不变。
 - 双击消息，点下载图标可另存为 Word 或 PowerPoint。消息里有表格时也能选 Excel。Android 10 起可在手机上转换，远端聊天也能用。
 - 在「系统提示词」点「手机阅读说明」旁的铅笔，按 Bot 编辑或关闭标签。改动后右上角会出现「恢复预设」。新会话第一条消息使用当前设置。
+
+想让助手直接读手机里的文件，可以在「设置 → 自动化」中[共享文件夹](android.md#让助手使用手机)。用本机和远端模式时都要单独授权。
 
 ## 本机工具
 
@@ -52,7 +54,7 @@
 ./gradlew :app:assembleDebug
 ```
 
-Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建需要联网，缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.0.4 的固定提交](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
+Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.0.4 的固定提交](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
 
 如已有上游 Git 仓库，可以加 `-PhermesRepo=/path/to/hermes-agent`。要复用或替换运行环境，也可单独准备。
 
@@ -63,4 +65,4 @@ python -I -B gateway/runtime/prepare.py --abi arm64-v8a --cache build/hermes-cac
 
 首次准备请选择空目录。可按 [prepare.py](../gateway/runtime/prepare.py) 的文件映射替换 `lib` 下的原生组件，或更改运行环境后重新生成 `runtime.tar.gz`，再用自己的签名构建。
 
-[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-41/Hermes-Android-1.0.4-41-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。
+[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-42/Hermes-Android-1.0.4-42-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。

@@ -55,9 +55,10 @@ class BotCapabilitiesScreenTest {
         }
         ui.onNodeWithText("暂无技能").assertIsDisplayed()
         ui.onNodeWithText("MCP").performClick()
-        ui.onNodeWithText("服务器未提供此 Bot 的 MCP 配置摘要").assertIsDisplayed()
+        ui.onAllNodesWithText("配置摘要", substring = true).assertCountEquals(0)
+        ui.onNodeWithText("暂不可用").assertIsDisplayed()
         ui.onNodeWithText("记忆").performClick()
-        ui.onNodeWithText("当前账号无权查看此能力").assertIsDisplayed()
+        ui.onNodeWithText("无权查看").assertIsDisplayed()
         ui.onAllNodesWithText("/srv/private/profile", substring = true).assertCountEquals(0)
     }
 

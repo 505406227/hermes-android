@@ -76,20 +76,17 @@ private fun <T : Any> ApprovalSetting(
             }
         }
     } else if (error.isEmpty()) {
-        SettingsNoticeCard(
-            text = "正在读取…",
-            tone = HermesBadgeTone.Neutral,
-        )
+        SettingsProgress()
     }
     if (error.isNotEmpty()) {
         SettingsNoticeCard(text = error, tone = HermesBadgeTone.Warning)
-        TextButton(onClick = { revision++ }, enabled = !busy) { Text("重新读取") }
+        TextButton(onClick = { revision++ }, enabled = !busy) { Text("重试") }
     }
 }
 
 private fun approvalFeedback(failure: Exception) =
     if (failure is NativeGatewayRpcException && (failure.code in setOf(4003, -32601) || failure.reason == "method_not_found")) {
-        "当前连接未开放这项审批设置"
+        "此服务器不支持这项审批设置"
     } else {
         botProfileFeedback(failure)
     }
@@ -103,7 +100,7 @@ internal fun BotDefaultApproval(
     key(store, profile) {
         SettingsSectionHeader("Bot 默认审批")
         Text(
-            text = "用于此 Bot 的私聊和群聊",
+            text = "影响此 Bot 的私聊和群聊",
             modifier = Modifier.padding(start = 8.dp),
             color = scheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
@@ -228,7 +225,7 @@ internal fun MemberApprovalSheet(
                 key(store, room.key, member.id, member.profile) {
                     SettingsSectionHeader("Bot 默认审批")
                     Text(
-                        text = "用于此 Bot 的私聊和群聊",
+                        text = "影响此 Bot 的私聊和群聊",
                         modifier = Modifier.padding(start = 8.dp),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
@@ -262,9 +259,9 @@ internal fun MemberApprovalSheet(
                 SettingsNoticeCard(
                     text =
                         if (!member.isLocal) {
-                            "此成员为远端或非本地席位，不支持在手机端修改本地 Bot 审批设置。"
+                            "请在此成员所属的服务器上修改审批设置。"
                         } else {
-                            "当前账号无权修改此本地 Bot 的审批设置。"
+                            "你没有权限修改此 Bot 的审批设置。"
                         },
                     tone = if (!member.isLocal) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
                     iconRes = R.drawable.ic_info,

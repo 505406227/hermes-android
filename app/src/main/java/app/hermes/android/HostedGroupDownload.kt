@@ -11,7 +11,6 @@ internal fun rememberGroupDownload(
     val save = rememberDeliverySaver(groups.accountKey + "\u0000" + room.key, { groups.canReadRoom(room) }, report)
     return { event, file ->
         save(file.name, file.mime) {
-            report("正在下载「${file.name}」")
             groups.download(room, event, file)
         }
     }

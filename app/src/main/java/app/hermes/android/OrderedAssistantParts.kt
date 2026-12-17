@@ -3,7 +3,7 @@ package app.hermes.android
 import org.json.JSONArray
 
 /** Structured history carries its own chronological order. Flat legacy history still uses the row's reasoning field. */
-internal fun orderedAssistantParts(content: JSONArray?): List<Part> {
+internal fun orderedAssistantParts(content: JSONArray?, fromPreview: Boolean = false): List<Part> {
     if (content == null) return emptyList()
     val parts = mutableListOf<Part>()
     var reason = 0
@@ -18,9 +18,10 @@ internal fun orderedAssistantParts(content: JSONArray?): List<Part> {
             "tool_use", "tool_call", "function_call" -> {
                 val function = block.optJSONObject("function")
                 val name = block.clean("name").ifBlank { function?.clean("name").orEmpty() }.ifBlank { "工具" }
-                val args = (block.opt("input") ?: block.opt("arguments") ?: function?.opt("arguments"))?.toString().orEmpty()
+                val args = (block.toolArguments() ?: function?.toolArguments())?.toString().orEmpty()
                 val id = block.clean("call_id").ifBlank { block.clean("id") }
-                parts += Part.Tool(id, name, "completed", args, "", 0L, false)
+                val device = if (fromPreview) block.toolDevice(name, true) else deviceFromArguments(name, args)
+                parts += Part.Tool(id, name, "completed", args, "", 0L, false, device = device)
             }
             "tool_result", "function_call_output" -> {
                 val id = block.clean("tool_use_id").ifBlank { block.clean("call_id") }

@@ -142,8 +142,10 @@ internal fun taskResultStatus(raw: String): String =
         "ok", "success", "succeeded", "completed" -> "成功"
         "error", "failed" -> "失败"
         "delivery_failed" -> "投递失败"
-        "blocked_config" -> "配置受阻"
+        "blocked_config" -> "请检查任务设置"
         "running" -> "执行中"
         "skipped" -> "已跳过"
-        else -> raw
+        "canceled", "cancelled" -> "已取消"
+        "timeout", "timed_out" -> "超时"
+        else -> ""
     }

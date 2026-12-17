@@ -96,7 +96,7 @@ internal fun AppUpdateEntry(updates: AppUpdates, home: Boolean) {
             val text = when {
                 state.stage == UpdateStage.Ready -> "待安装"
                 state.stage == UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "${state.progress}%"
-                target != null -> "构建 ${target.code} · $mode"
+                target != null -> "${target.version}（${target.code}）"
                 else -> mode
             }
             Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -107,7 +107,7 @@ internal fun AppUpdateEntry(updates: AppUpdates, home: Boolean) {
             UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "下载更新"
             else -> "有新版本"
         }
-        val value = if (state.stage == UpdateStage.Downloading && state.progress < 100) "${state.progress}%" else "${target.version} · ${target.code}"
+        val value = if (state.stage == UpdateStage.Downloading && state.progress < 100) "${state.progress}%" else "${target.version}（${target.code}）"
         SettingsHomeRow(label, R.drawable.ic_download, value = value) { show = true }
     }
     // Keep the sheet alive when the offer changes or its home shortcut disappears.
@@ -130,18 +130,24 @@ private fun AppUpdateSheet(
     val export = rememberDiagnosticExport(updates = updates)
     var feedback by rememberSaveable { mutableStateOf<CheckStatus?>(null) }
     var installProblem by rememberSaveable(target?.fileId) { mutableStateOf<String?>(null) }
-    val checking = state.checking
+    var manualCheck by remember { mutableStateOf(false) }
+    val checking = state.checking || manualCheck
     val downloading = state.stage == UpdateStage.Downloading
 
     fun checkNow() {
         installProblem = null
         feedback = null
+        if (manualCheck) return
+        manualCheck = true
         scope.launch {
-            val success = updates.check().await()
-            feedback = when {
-                !success -> CheckStatus.Unavailable
-                updates.state.value.release == null -> CheckStatus.Current
-                else -> null
+            try {
+                feedback = when {
+                    !updates.check().await() -> CheckStatus.Unavailable
+                    updates.state.value.release == null -> CheckStatus.Current
+                    else -> null
+                }
+            } finally {
+                manualCheck = false
             }
         }
     }
@@ -165,19 +171,18 @@ private fun AppUpdateSheet(
                 Column(Modifier.weight(1f)) {
                     Text("应用更新", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "当前 ${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.VERSION_CODE}",
+                        "当前 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
                         color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
             ProfileSettingSwitch(
                 "自动更新", automatic, { feedback = null; updates.setAutomatic(it) },
-                supporting = (if (automatic) "" else "开启后，") +
-                    "每小时和回到应用时检查。仅在不计费网络下载，安装由你确认。",
+                supporting = "开启后每小时和回到应用时检查。仅用不计费网络下载，安装前由你确认。",
             )
-            if (checking || feedback != null) {
+            val checkLabel = if (manualCheck) "检查中" else "检查更新"
+            if (feedback != null) {
                 val message = when {
-                    checking -> "正在检查…"
                     feedback == CheckStatus.Unavailable -> "暂时无法检查更新"
                     target == null -> "已是最新版本"
                     else -> null
@@ -185,11 +190,11 @@ private fun AppUpdateSheet(
                 if (message != null) Text(message, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             if (target == null) {
-                HermesButton("检查更新", ::checkNow, Modifier.fillMaxWidth(), enabled = !checking)
+                HermesButton(checkLabel, ::checkNow, Modifier.fillMaxWidth(), enabled = !checking)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("${target.version} · 构建 ${target.code}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = ::checkNow, enabled = !checking && !downloading) { Text("检查更新") }
+                    Text("${target.version}（${target.code}）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = ::checkNow, enabled = !checking && !downloading) { Text(checkLabel) }
                 }
                 if (target.notes.isNotBlank()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -329,10 +334,10 @@ private fun UpdatePackageActions(
         state.stage == UpdateStage.LowSpace -> "手机存储空间不足"
         state.issue == UpdateIssue.Digest -> "安装包校验未通过，请重新下载"
         state.issue == UpdateIssue.Missing -> "找不到安装包，请重新下载"
-        state.issue == UpdateIssue.Move -> "未能保存安装包，可直接复查"
-        recheck -> "安装包已保留，可重新检查"
-        !online -> "等待联网"
-        state.stage == UpdateStage.Retry -> if (resume) "下载中断，进度已保留" else "下载未完成"
+        state.issue == UpdateIssue.Move -> "未能保存安装包"
+        recheck -> "未能确认安装包是否完整"
+        !online -> "请先联网"
+        state.stage == UpdateStage.Retry -> if (resume) null else "下载未完成"
         else -> null
     }
     if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant)

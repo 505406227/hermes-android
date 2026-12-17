@@ -97,13 +97,12 @@ internal class MobileSharingSession(
     private val receipts = MobileReceiptLog(context, account.storage, profile)
 
     /** Read-only. Never opens the keystore, asks for OS permissions or publishes a device. */
-    suspend fun checkAvailability(): String {
+    suspend fun checkAvailability() {
         require(!listening)
         checkAccess()
-        val version = account.api.mobileConnector(profile, ::checkAccess).setup()
+        account.api.mobileConnector(profile, ::checkAccess).setup()
         checkProfile()
         checkAccess()
-        return version
     }
 
     /** No OS permissions, new grants, claim or report are needed to check a prior receipt. */
@@ -127,7 +126,7 @@ internal class MobileSharingSession(
         }
 
     suspend fun run(
-        status: (String) -> Unit,
+        status: (String?) -> Unit,
         withdrawPrevious: Boolean = false,
         confirm: suspend (MobileCalendarReview) -> Boolean,
     ) = receiver.use {
@@ -162,20 +161,13 @@ internal class MobileSharingSession(
         // A withdrawal is a local decision even when setup cannot reach the server.
         // Conversely a fresh registration must never create its key before profile verification.
         val withdrawing = if (!listening) prepareBinding() else null
-        val version = client.setup()
+        client.setup()
         checkProfile()
         checkAccess()
         val binding = withdrawing ?: prepareBinding()
         client.register(binding, alias, location != null)
         withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = !listening) }
         checkAccess()
-        status(
-            when {
-                withdrawPrevious -> "旧版登记已应答撤权，设备记录仍保留"
-                !listening -> "远端已应答撤权，设备记录仍保留"
-                else -> "连接器 $version 已应答登记，等待 $profile 请求"
-            },
-        )
         if (!listening) return@use
         val processor =
             MobileRequestProcessor(alias, clock, ::checkAccess, confirm, location) { range ->
@@ -205,13 +197,7 @@ internal class MobileSharingSession(
                     checkAccess()
                     client.complete(binding, task, result)
                     withContext(Dispatchers.IO) { receipts.settle(binding, receipt) }
-                    status(
-                        when {
-                            !succeeded -> "本次未共享，继续等待请求"
-                            task.operation == "location.current" -> "已返回位置，继续等待请求"
-                            else -> "已返回忙闲，继续等待请求"
-                        },
-                    )
+                    status(if (result.get("status") == "failed") "未能读取所选日历" else null)
                 } finally {
                     location?.finish()
                 }

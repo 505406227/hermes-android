@@ -53,6 +53,11 @@ sealed interface Part {
         val displayRevision: Int? = null,
         val serverMessageId: Long? = null,
         val truncated: Boolean = false,
+        val device: ToolDevice? = null,
+        /** The request for this leading result may be on the preceding page. */
+        internal val awaitsDevice: Boolean = false,
+        /** Derived from an active native admission. Never accepted from history or a tool payload. */
+        internal val deviceTurn: String? = null,
     ) : Part
 
     data class Subagent(
@@ -274,6 +279,8 @@ data class SessionMessage(
     /** Explicit server verdict, or a result object whose metadata would be lost when rendering its text. */
     internal val toolFailed: Boolean? = null,
     internal val inputFilesDigest: String? = null,
+    internal val toolDevice: ToolDevice? = null,
+    internal val toolDevices: Map<String, ToolRoute> = emptyMap(),
 ) {
     /** 已有会话中的内部通知标记。 */
     val isInternalNotification: Boolean

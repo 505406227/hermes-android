@@ -7,6 +7,13 @@ import org.junit.Test
 
 class AboutHermesTest {
     @Test
+    fun publicVersionKeepsTheBuildNumberWithoutAnEngineeringLabel() {
+        val release = ClientBuild("1.0.4", 42L, false)
+        assertEquals("1.0.4（42）", release.displayVersion)
+        assertTrue(release.diagnostics("14", false, null).contains("正式构建"))
+    }
+
+    @Test
     fun numberedPreviewIsNotReportedAsAStableBuild() {
         assertTrue(ClientBuild("1.0.4-preview.2", 34L, false).version.contains("预览"))
     }

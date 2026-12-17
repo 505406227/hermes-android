@@ -27,6 +27,7 @@ internal fun ChatOverflowMenu(
     target: () -> SessionSidebarItem?,
     organization: SessionOrganization,
     mutations: SidebarMutationCallbacks,
+    onGuide: (() -> Unit)? = null,
     tools: @Composable (List<ConversationAction>, () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -88,6 +89,12 @@ internal fun ChatOverflowMenu(
                 ContextActionItem(if (archived) "恢复会话" else "归档会话", R.drawable.ic_archive) {
                     expanded = false
                     mutations.onCloudArchive?.invoke(item, !archived)
+                }
+            }
+            if (onGuide != null) {
+                ContextActionItem("屏幕协助", R.drawable.ic_sparkle) {
+                    expanded = false
+                    onGuide()
                 }
             }
             ContextActionItem("浏览器", R.drawable.ic_browser) {
@@ -173,7 +180,7 @@ internal fun SessionEditDialog(
                             if (result?.isSuccess == true) {
                                 dismiss()
                             } else {
-                                error = result?.exceptionOrNull()?.message ?: "操作未完成，请刷新后核对。"
+                                error = if (deleting) "请先确认会话是否已删除" else "请检查会话标题是否已更改"
                             }
                             busy = false
                         }

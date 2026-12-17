@@ -17,7 +17,7 @@ import okhttp3.OkHttpClient
 
 internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。"
 
-internal fun serverRemovalExplanation(site: String) = "清除此手机上「$site」的登录和地址。隔离的草稿和会话仍保留。移除不会撤销远端设备登记，如需撤权，请先在原站的「自动化」中关闭共享。"
+internal fun serverRemovalExplanation(site: String) = "移除「$site」的地址、登录和文件夹授权。保留草稿和会话。其他设备的登记仍需在原站撤销。"
 
 internal class DashboardAccount(
     val api: Api,
@@ -405,6 +405,7 @@ internal class DashboardSessions(
         legacyOffer = null
         error = null
         account = next
+        next.api.nativeGateway.activatePhoneFiles(true)
         if (next.api.phone == null) {
             phonePrefs.edit { remove("active") }
             next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
@@ -495,6 +496,7 @@ internal class DashboardSessions(
         }
         try {
             target.clearSession()
+            PhoneFolders(context).forgetSite(server.origin.toString())
             if (removeAddress) store.remove(server)
             error = null
         } catch (_: Exception) {
@@ -517,6 +519,7 @@ internal class DashboardSessions(
         legacyOffer = null
         try {
             from.clearSession()
+            PhoneFolders(context).forgetSite(from.origin.toString())
             error = message
         } catch (_: Exception) {
             store.deselect()
@@ -536,6 +539,7 @@ internal class DashboardSessions(
         secondary.clear()
         retired.forEach { it.deactivate() }
         val previous = account ?: return
+        previous.api.nativeGateway.activatePhoneFiles(false)
         previous.lockViews()
         account = null
         PhoneAssist.stop()

@@ -57,12 +57,16 @@ internal fun ProcessSummary(
     ) {
         Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp).hermesChevron(open), tint = p.ink2)
         val failure = if (group.failed) " · 有步骤失败" else ""
-        Text("执行过程 · ${group.steps} 步$failure", color = p.ink2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val activity = group.activity.takeUnless { open }
-        if (activity != null) {
-            val duration = if (rememberReducedMotion()) 0 else HermesMotion.REVEAL_MS
-            Crossfade(activity, modifier = Modifier.weight(1f), animationSpec = tween(duration), label = "当前动作") {
-                Text(it, color = p.accent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val coverage = if (open) null else LocalToolLocations.current.summary(group.targets)
+        ToolLabels(Modifier.weight(1f)) {
+            Text("执行过程 · ${group.steps} 步$failure", color = p.ink2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (coverage != null) DeviceBadge(p, coverage.device, coverage.mixed)
+            val activity = group.activity.takeUnless { open }
+            if (activity != null) {
+                val duration = if (rememberReducedMotion()) 0 else HermesMotion.REVEAL_MS
+                Crossfade(activity, animationSpec = tween(duration), label = "当前动作") {
+                    Text(it, color = p.accent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

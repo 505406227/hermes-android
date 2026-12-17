@@ -203,8 +203,16 @@ internal fun LibraryArtifactsScreen(
         if (documents.isEmpty()) original else (original + LibraryCategory.Files).distinct().sortedBy { it.ordinal }
     }
     val filtered =
-        remember(safeAll, selectedKind, searchQuery, keptOnly) {
-            filterLibraryArtifacts(safeAll, selectedKind, searchQuery, keptOnly)
+        remember(safeAll, selectedKind, searchQuery, keptOnly, shownDocuments) {
+            val results = filterLibraryArtifacts(safeAll, selectedKind, searchQuery, keptOnly)
+            if (results.isEmpty() && shownDocuments.isEmpty() && searchQuery.isBlank() &&
+                selectedKind == LibraryCategory.All && !keptOnly
+            ) {
+                // If the only results are links, show them instead of teaching the user to change tabs.
+                filterLibraryArtifacts(safeAll, LibraryCategory.Links)
+            } else {
+                results
+            }
         }
 
     val rootModifier =
@@ -327,9 +335,8 @@ internal fun LibraryArtifactsScreen(
             ) {
                 WorkbenchEmpty(
                     label = when {
-                        safeAll.isEmpty() -> "还没有收集到产物"
-                        searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly -> "参考网址可在「链接」中查看"
-                        else -> "没有找到匹配的产物"
+                        searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly -> "暂无产物"
+                        else -> "没有匹配的产物"
                     },
                     schedule = false,
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -503,10 +510,8 @@ private fun LibraryArtifactPreviewSheet(
                 }
                 artifact.kind == LibraryArtifactKind.ATTACHMENT -> {
                     Text(artifact.subtitle)
-                    if (!actions.downloadable(artifact)) Text("暂时无法读取原件，可回到原会话查看。")
                 }
-                artifact.previewOnly && artifact.kind != LibraryArtifactKind.TEXT ->
-                    Text("仅保留了部分预览，完整内容请回到原会话查看。")
+                artifact.previewOnly && artifact.kind != LibraryArtifactKind.TEXT -> Unit
                 artifact.payloadText.isNotBlank() -> {
                     Box(
                         modifier =
@@ -525,7 +530,6 @@ private fun LibraryArtifactPreviewSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (artifact.previewOnly) Text("仅保留了部分预览，完整内容请回到原会话查看。")
                 }
                 artifact.subtitle.isNotBlank() -> {
                     Text(
@@ -585,7 +589,7 @@ private fun LibraryArtifactPreviewSheet(
                 }
 
                 HermesButton(
-                    text = artifact.originLabel(),
+                    text = if (artifact.previewOnly) "查看原消息" else artifact.originLabel(),
                     style = HermesButtonStyle.Primary,
                     modifier = Modifier.weight(1f),
                     onClick = { onJumpToSession(artifact) },

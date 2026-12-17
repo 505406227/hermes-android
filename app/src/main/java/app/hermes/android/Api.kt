@@ -97,7 +97,10 @@ class Api internal constructor(
     internal val nativeGateway =
         NativeGateway(origin, client, socketTransport = transport, phone = phone) {
             identity?.let { AccountStorageScope.forAccount(origin, it).identity }
-        }.also { auth?.register(it) }
+        }.also { gateway ->
+            photoContext?.let { gateway.installPhoneFiles(it.applicationContext) }
+            auth?.register(gateway)
+        }
 
     internal fun scheduledTasks(
         profile: String,
@@ -563,6 +566,7 @@ private fun friendlyMessage(e: Exception): String =
 internal fun readHistoryRows(
     arr: JSONArray,
     photos: PhotoLookup? = null,
+    fromPreview: Boolean = false,
 ): List<SessionMessage> {
     val out = ArrayList<SessionMessage>(arr.length())
     for (i in 0 until arr.length()) {
@@ -585,7 +589,9 @@ internal fun readHistoryRows(
                 ?: if (role == "user" && kind == "steer") storedInterjection(o.nativeText("content")) else null
         val visible = if (display == null) o else JSONObject(o.toString()).put("content", display)
         val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind) else null
-        val ordered = if (role == "assistant" && notice == null) orderedAssistantParts(visible.optJSONArray("content")) else emptyList()
+        val ordered = if (role == "assistant" && notice == null) {
+            orderedAssistantParts(visible.optJSONArray("content"), fromPreview)
+        } else emptyList()
         val source = visible.opt("content")
         val album = if (role == "user" && source is String) nativeImageHistory(source) else null
         val omittedImages = role == "user" && display != null && (o.opt("content") as? String)?.let(::nativeImageHistory) != null
@@ -616,7 +622,8 @@ internal fun readHistoryRows(
             }
         // A flat assistant row that calls tools precedes the final answer. Keep its narration
         // in the process without giving it separate copy, read-aloud or branch actions.
-        val toolRequest = role == "assistant" && (o.optJSONArray("tool_calls")?.length() ?: 0) > 0
+        val toolRequest = role == "assistant" &&
+            ((o.optJSONArray("tool_calls")?.length() ?: 0) > 0 || (fromPreview && o.opt("mo_interim") == true))
         val bodyParts =
             when {
                 !toolRequest || content.isBlank() -> ordered
@@ -629,7 +636,11 @@ internal fun readHistoryRows(
                 content = if (role == "user" && historyAttachments.names.isNotEmpty()) officeUploadCaption(content) else content,
                 timestamp = o.str("timestamp").ifBlank { null },
                 displayKind = kind,
-                toolName = o.str("tool_name").ifBlank { null },
+                toolName = o.clean("tool_name").ifBlank { if (role == "tool") o.clean("name").ifBlank { null } else null },
+                toolDevices = if (toolRequest) o.historyToolDevices(fromPreview) else emptyMap(),
+                toolDevice = if (role == "tool") {
+                    o.toolDevice(o.clean("tool_name").ifBlank { o.clean("name") }, fromPreview)
+                } else null,
                 toolCallId = o.str("tool_call_id").ifBlank { null },
                 toolFailed =
                     if (role == "tool") {

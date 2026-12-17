@@ -17,13 +17,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -146,8 +145,9 @@ internal fun computeDailyBarPoints(daily: List<DailyUsagePoint>): List<DailyBarP
     }
 }
 
-internal fun shouldShowAnalyticsRefreshBar(snapshot: AnalyticsDashboardSnapshot): Boolean =
-    snapshot.loading && (snapshot.daily.isNotEmpty() || snapshot.models.isNotEmpty() || snapshot.totalTokens > 0L)
+internal fun AnalyticsDashboardSnapshot.hasUsage(): Boolean =
+    totalTokens > 0L || totalSessions > 0 || totalCostUsd > 0.0 ||
+        daily.isNotEmpty() || models.isNotEmpty() || topSkills.isNotEmpty() || topTools.isNotEmpty()
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -159,18 +159,10 @@ internal fun AnalyticsScreen(
     onBack: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    val reducedMotion = rememberReducedMotion()
     val periodIdx = resolveAnalyticsPeriodIndex(snapshot.periodDays)
     val bars = remember(snapshot.daily) { computeDailyBarPoints(snapshot.daily) }
     val modelShares = remember(snapshot.models) { computeModelUsageShares(snapshot.models) }
     val totalApiCalls = remember(snapshot.models) { snapshot.models.sumOf { it.apiCalls.coerceAtLeast(0) } }
-    val isEmpty =
-        !snapshot.loading &&
-            snapshot.error == null &&
-            snapshot.totalTokens <= 0L &&
-            snapshot.daily.isEmpty() &&
-            snapshot.models.isEmpty()
-
     val rootModifier =
         if (isSplitPane) {
             Modifier.fillMaxSize().background(scheme.surface)
@@ -188,14 +180,6 @@ internal fun AnalyticsScreen(
             HermesPageTopBar(
                 title = "用量统计",
                 onBack = onBack,
-                action = {
-                    HermesIconButton(
-                        icon = AppIconName.Refresh,
-                        contentDescription = "刷新统计",
-                        enabled = !snapshot.loading,
-                        onClick = onRefresh,
-                    )
-                },
             )
         }
 
@@ -209,7 +193,6 @@ internal fun AnalyticsScreen(
             HermesSegmentedControl(
                 options = ANALYTICS_PERIOD_LABELS,
                 selectedIndex = periodIdx,
-                enabled = !snapshot.loading,
                 onSelect = { idx ->
                     val days = ANALYTICS_PERIOD_DAYS.getOrElse(idx) { 30 }
                     onSelectPeriodDays(days)
@@ -218,74 +201,31 @@ internal fun AnalyticsScreen(
             )
         }
 
-        if (shouldShowAnalyticsRefreshBar(snapshot)) {
-            Box(
-                modifier = Modifier.fillMaxWidth().height(4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (reducedMotion) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                } else {
-                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-        }
-
-        when {
-            snapshot.loading && snapshot.daily.isEmpty() && snapshot.models.isEmpty() -> {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (!reducedMotion) {
-                            LoadingIndicator(modifier = Modifier.size(32.dp))
-                        }
-                        Text(
-                            text = "正在加载用量数据…",
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 13.5.sp,
-                        )
-                    }
-                }
-            }
-            isEmpty -> {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
+        RefreshableContent(snapshot.loading, onRefresh, Modifier.weight(1f).fillMaxWidth()) {
+            if (!snapshot.hasUsage()) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        EmptyStateArt(size = 128.dp, contentDescription = "暂无用量数据插画")
-                        Text(
-                            text = "这段时间还没有用量记录",
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 13.5.sp,
-                        )
+                    when {
+                        snapshot.loading -> SettingsProgress()
+                        !snapshot.error.isNullOrBlank() -> {
+                            Text("暂时无法查看统计", color = scheme.onSurfaceVariant)
+                            HermesButton("重试", onClick = onRefresh, style = HermesButtonStyle.Tonal)
+                        }
+                        else -> {
+                            EmptyStateArt(size = 128.dp)
+                            Text("这段时间还没有用量记录", color = scheme.onSurfaceVariant)
+                        }
                     }
                 }
-            }
-            else -> {
+            } else {
                 LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    snapshot.error?.takeIf { it.isNotBlank() }?.let { err ->
-                        item(key = "error") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SettingsNoticeCard(text = err, tone = HermesBadgeTone.Danger)
-                                HermesButton(
-                                    text = "重试",
-                                    style = HermesButtonStyle.Tonal,
-                                    onClick = onRefresh,
-                                )
-                            }
-                        }
-                    }
-
                     // 2x2 KPI cards (all tabular numerals)
                     item(key = "kpi") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -340,7 +280,7 @@ internal fun AnalyticsScreen(
                     if (snapshot.topSkills.isNotEmpty()) {
                         item(key = "top_skills") {
                             AnalyticsTopCountsCard(
-                                title = "高频技能（只读计数）",
+                                title = "高频技能",
                                 items = snapshot.topSkills.take(8),
                             )
                         }
@@ -348,7 +288,7 @@ internal fun AnalyticsScreen(
                     if (snapshot.topTools.isNotEmpty()) {
                         item(key = "top_tools") {
                             AnalyticsTopCountsCard(
-                                title = "高频工具（只读计数）",
+                                title = "高频工具",
                                 items = snapshot.topTools.take(8),
                             )
                         }

@@ -20,7 +20,13 @@ import androidx.core.content.ContextCompat
 
 /** Optional controller for a local task. No binder, network listener or incoming intent can install one. */
 internal interface PhoneTaskControl {
+    val handsOn: Boolean get() = false
+    val inInstruction: Boolean get() = false
+    fun onInstructionReturned() = Unit
+
     fun onArrived()
+
+    fun onWindowChanged() = Unit
 
     fun onClosed()
 }
@@ -41,6 +47,8 @@ class PhoneAssistService : AccessibilityService() {
     ) {
         val opened = SystemClock.elapsedRealtime()
         var reachedTarget = false
+        var returningUntil = 0L
+        var missingSince = 0L
         var approvedWindow: Int? = null
         var reading: PageCollection? = null
     }
@@ -133,6 +141,18 @@ class PhoneAssistService : AccessibilityService() {
             policy.permitsTask(current.reply, current.client != null) &&
             SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(current.durationMs)
 
+    internal fun permitsControl(client: PhoneTaskControl, step: PhoneStep): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val current = task?.takeIf { it.client === client && it.reachedTarget } ?: return false
+        val policy = PhoneAssist.policy(this)
+        return client.handsOn && permitted(current, policy) &&
+            when (step) {
+                PhoneStep.Observe -> false
+                PhoneStep.Insert, PhoneStep.Focus -> policy.canFill
+                else -> true
+            }
+    }
+
     internal fun <T> withTargetRoot(
         client: PhoneTaskControl,
         use: (AccessibilityNodeInfo) -> T,
@@ -143,16 +163,19 @@ class PhoneAssistService : AccessibilityService() {
             finishSession()
             return null
         }
+        if (client.inInstruction) return null
         val root = activeRoot(strict = true)
         if (root == null) {
-            finishSession()
+            handler.removeCallbacks(refresh)
+            handler.postDelayed(refresh, 160L)
             return null
         }
         return try {
-            if (root.windowId != current.approvedWindow || root.packageName?.toString() != current.target.pkg || root.sensitive()) {
+            if (root.packageName?.toString() != current.target.pkg || root.sensitive()) {
                 finishSession()
                 return null
             }
+            if (root.windowId != current.approvedWindow) return null
             use(root).takeIf { permitted(current) }
         } finally {
             root.recycle()
@@ -198,6 +221,13 @@ class PhoneAssistService : AccessibilityService() {
         }
     }
 
+    internal fun returnToTarget(client: PhoneTaskControl) {
+        val current = task?.takeIf { it.client === client && client.inInstruction } ?: return
+        current.returningUntil = SystemClock.elapsedRealtime() + 2500L
+        handler.removeCallbacks(refresh)
+        handler.postDelayed(refresh, 200L)
+    }
+
     private fun updateTarget() {
         val current = task ?: return
         if (!permitted(current)) return finishSession()
@@ -205,14 +235,37 @@ class PhoneAssistService : AccessibilityService() {
         val pkg = root?.packageName?.toString()
         val window = root?.windowId
         root?.recycle()
+        val now = SystemClock.elapsedRealtime()
+        if (current.client?.inInstruction == true) {
+            // The foreground voice sheet has no access to the screen task. Only return to its original app.
+            if (current.returningUntil == 0L) return
+            if (current.target.pkg == pkg && window != null) {
+                current.approvedWindow = window
+                current.returningUntil = 0L
+                current.client.onInstructionReturned()
+            } else if (now < current.returningUntil && (pkg == null || pkg == packageName)) {
+                handler.postDelayed(refresh, 160L)
+            } else {
+                finishSession()
+            }
+            return
+        }
+        if (current.client != null && current.reachedTarget && root == null) {
+            if (current.missingSince == 0L) current.missingSince = now
+            if (now - current.missingSince > 850L) return finishSession()
+            handler.postDelayed(refresh, 160L)
+            return
+        }
+        current.missingSince = 0L
         if (current.reading != null && (pkg != current.target.pkg || window != current.approvedWindow)) return finishSession()
         if (pkg == current.target.pkg) {
             val first = !current.reachedTarget
             current.reachedTarget = true
             if (current.client != null) {
-                if (first) current.approvedWindow = window
-                if (window == null || window != current.approvedWindow) return finishSession()
-                if (first) current.client.onArrived()
+                if (window == null) return finishSession()
+                val changed = window != current.approvedWindow
+                current.approvedWindow = window
+                if (first) current.client.onArrived() else if (changed) current.client.onWindowChanged()
                 return
             }
             if (overlay == null) {
@@ -286,7 +339,6 @@ class PhoneAssistService : AccessibilityService() {
         if (root == null || root.packageName?.toString() != current.target.pkg) {
             root?.recycle()
             finishSession()
-            PhoneAssist.notice(this, "已离开选定的应用")
             return
         }
         try {
@@ -296,7 +348,7 @@ class PhoneAssistService : AccessibilityService() {
             } else {
                 val result = fillPhoneAssistField(root, current.target.pkg, reply)
                 if (result.accepted) finishSession()
-                PhoneAssist.notice(this, result.message)
+                result.message?.let { PhoneAssist.notice(this, it) }
             }
         } finally {
             root.recycle()

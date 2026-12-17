@@ -139,15 +139,7 @@ internal suspend fun ScheduledTaskClient.jobDetail(
 internal data class ScheduledHistoryRead(
     val rows: List<ScheduledRun>?,
     val withheld: Boolean = false,
-) {
-    val label: String get() =
-        when {
-            rows == null -> "当前 Dashboard 仅提供最近一次执行状态"
-            withheld -> "部分记录无法核实所属的任务或 Bot，已隐藏"
-            rows.isEmpty() -> "还没有执行记录"
-            else -> ""
-        }
-}
+)
 
 private fun historyRead(
     id: String,

@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -33,7 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -136,6 +140,24 @@ internal fun <T> SettingsChoiceLine(
         onSelect = { select(items[it]) },
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+/** Used only while a section has no content yet, or a user action is pending. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SettingsProgress(modifier: Modifier = Modifier.fillMaxWidth()) {
+    Box(
+        modifier.heightIn(min = 32.dp).clearAndSetSemantics {
+            progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (rememberReducedMotion()) {
+            Icon(painterResource(R.drawable.ic_schedule), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            LoadingIndicator(modifier = Modifier.size(22.dp))
+        }
+    }
 }
 
 @Composable

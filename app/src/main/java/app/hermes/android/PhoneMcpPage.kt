@@ -196,7 +196,7 @@ internal fun PhoneMcpPage(
                         val current = tools
                         when {
                             !server.enabled -> Unit
-                            current == null -> Text("读取中…")
+                            current == null -> SettingsProgress()
                             current.isEmpty() -> Text("暂无可用工具")
                             else -> current.forEach { Text(it, Modifier.padding(top = 8.dp)) }
                         }

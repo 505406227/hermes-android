@@ -45,7 +45,6 @@ internal data class PhoneFrame(
     val rotation: Int,
     val elements: List<PhoneElement>,
     val truncated: Boolean = false,
-    val detail: Boolean = false,
 ) {
     override fun toString() = "PhoneFrame(size=${elements.size}, truncated=$truncated)"
 
@@ -98,7 +97,7 @@ internal class PhoneScreenSnapshot(
     }
 }
 
-private fun PhoneStep.wireName(): String =
+internal fun PhoneStep.wireName(): String =
     when (this) {
         PhoneStep.Observe -> "observe"
         PhoneStep.Forward -> "scroll_forward"

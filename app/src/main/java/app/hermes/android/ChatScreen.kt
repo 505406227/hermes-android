@@ -18,19 +18,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +56,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,7 +75,7 @@ private fun Modifier.replyActionLine(): Modifier = heightIn(min = HandTarget)
 // 聊天页：极简消息流 + 本轮子代理单行状态 + 最底无标题审批卡 + 输入区
 // ============================================================================
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChatScreen(
     p: Palette,
@@ -131,6 +125,7 @@ internal fun ChatScreen(
     resultInbox: ResultInboxStore? = null,
     unreadResults: List<TaskResult> = emptyList(),
     readState: MessageReadState? = null,
+    toolAccount: DashboardAccount? = null,
     phoneAssistAccount: DashboardAccount? = null,
     minimal: Boolean = false,
     toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
@@ -164,7 +159,6 @@ internal fun ChatScreen(
     onDismissPendingRewind: (() -> Unit)? = null,
     serverQueueHeld: Boolean = false,
     serverQueueCount: Int = 0,
-    serverQueueReason: String = "",
     serverQueueResuming: Boolean = false,
     serverQueueError: String? = null,
     onResumeServerQueue: (() -> Unit)? = null,
@@ -220,8 +214,11 @@ internal fun ChatScreen(
     val showUnanchored = session.noMore || session.historyError != null || earlierReplyUnavailable
     val waitingForSubagentHistory =
         messages.isEmpty() && !showUnanchored && session.appliedHistory == null && subagentTurns.any { it.parentFinished }
+    val stream = live?.native
     val childTimeline =
-        remember(messages, subagentTurns, liveAdmission, watchStatus, confirmedTargets, visibleCachedMatch, liveNotice, showUnanchored) {
+        remember(messages, subagentTurns, liveAdmission, watchStatus, confirmedTargets, visibleCachedMatch, liveNotice, showUnanchored,
+            stream, stream?.userMessage, stream?.confirmedInputRow, stream?.projectedRowId, stream?.hiddenInputRow,
+            stream?.inputQueued, stream?.completion?.status) {
             subagentTimelineMessages(
                 messages,
                 subagentTurns,
@@ -229,7 +226,7 @@ internal fun ChatScreen(
                 observationUnconfirmed = watchStatus != null && watchStatus != NativeSubagentWatchStatus.Following,
                 confirmedTargets = confirmedTargets,
                 showUnanchored = showUnanchored,
-            ).withLiveDelegationNotice(liveNotice).withSearchMatch(visibleCachedMatch)
+            ).withSearchMatch(visibleCachedMatch).withLiveInput(stream).withLiveDelegationNotice(liveNotice)
         }
     val completeTimeline =
         remember(forkPreview, childTimeline, editing) {
@@ -243,8 +240,8 @@ internal fun ChatScreen(
         }
     // Keep stored calls in chronological order, even when only one of them is replayed.
     val currentTools = live?.parts?.filterIsInstance<Part.Tool>().orEmpty()
-    val matches = remember(messages, live, live?.native?.projectedRowId, live?.native?.inputQueued, liveAdmission, currentTools) {
-        messages.runningTools(live?.native, currentTools)
+    val matches = remember(messages, live, stream?.confirmedInputRow, stream?.projectedRowId, stream?.inputQueued, liveAdmission, currentTools) {
+        messages.runningTools(stream, currentTools)
     }
     val timeline = remember(completeTimeline, matches) { completeTimeline.showRunningTools(matches) }
     val projection = remember(live?.parts, matches) { LivePartProjection(live?.parts.orEmpty(), matches) }
@@ -817,40 +814,16 @@ internal fun ChatScreen(
                     .padding(horizontal = 14.dp, vertical = 9.dp),
             ) {
                 Text(opening.project.fields.name, color = scheme.primary, style = typography.labelLarge, maxLines = 1)
-                Text(
-                    opening.folder?.path ?: "跟随 Bot 的默认工作目录",
-                    style = typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
+                opening.folder?.let { folder ->
+                    Text(
+                        folder.path,
+                        style = typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
                 session.projectIssue?.let { Text(it, style = typography.bodySmall, color = scheme.error) }
-            }
-        }
-
-        if (groupTimeline == null && session.directoryViewOnly && !externalChannelLabel.isNullOrBlank()) {
-            Box(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                SettingsNoticeCard(
-                    text = "外部渠道只读视图（$externalChannelLabel）· 仅支持浏览、复制与收听",
-                    tone = HermesBadgeTone.Neutral,
-                )
-            }
-        }
-
-        if (session.stale) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.errorContainer)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    "记录失效：服务器上没有这条会话的记录",
-                    color = scheme.onErrorContainer,
-                    style = typography.labelMedium,
-                )
             }
         }
 
@@ -884,42 +857,15 @@ internal fun ChatScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (historyError != null) {
-                    HistoryErrorBlock(historyError, session.historyRetrying, onRetryHistory)
-                    Spacer(Modifier.height(22.dp))
-                }
-                if (session.sessionId != null && (session.directoryOpening || session.historyRetrying || waitingForSubagentHistory)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!reducedMotion) {
-                            LoadingIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = scheme.primary,
-                            )
-                        }
-                        Text("正在加载历史…", color = scheme.onSurfaceVariant, style = typography.bodyMedium)
-                    }
-                } else if (session.sessionId != null && session.directoryViewOnly) {
-                    if (historyError == null) {
+                when {
+                    !allowHistory -> Text(REVOKED_BOT_HISTORY_ERROR, color = scheme.onSurfaceVariant)
+                    session.sessionId != null && (session.directoryOpening || session.historyRetrying || waitingForSubagentHistory) ->
+                        ResponseWaitingDots(p, description = "读取消息")
+                    historyError != null -> HistoryErrorBlock(historyError, onRetryHistory)
+                    session.stale -> Text("找不到这段对话", color = scheme.onSurfaceVariant)
+                    session.sessionId != null && session.directoryViewOnly ->
                         EmptyStateArt(size = 128.dp, contentDescription = "暂无消息")
-                        Spacer(Modifier.height(12.dp))
-                        Text("暂无可显示的消息", color = scheme.onSurfaceVariant, fontSize = 13.5.sp)
-                    }
-                } else if (canSend) {
-                    EmptyStateArt(size = if (opening == null) 148.dp else 106.dp)
-                    if (opening == null) {
-                        val botLabel = assistantProfile?.takeIf { it.isNotBlank() } ?: appDisplayName()
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            text = "$botLabel 已就绪，有事直接说。",
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
+                    canSend -> EmptyStateArt(size = if (opening == null) 148.dp else 106.dp)
                 }
                 if (btwExchanges.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
@@ -965,12 +911,12 @@ internal fun ChatScreen(
                 onClarify = onClarify,
                 onJumpToBottom = if (showJump) ::jumpToBottom else null,
             ) {
-                PullToRefreshBox(
-                    isRefreshing = pullingHistory || session.historyRetrying,
+                RefreshableContent(
+                    refreshing = pullingHistory || session.historyRetrying || session.loadingMore,
                     onRefresh = {
-                        if (historyError != null || forkPreview.isNotEmpty() || (session.showingPreview && !session.awaitingEarlierReply)) {
+                        if (session.noMore || historyError != null || forkPreview.isNotEmpty() || (session.showingPreview && !session.awaitingEarlierReply)) {
                             onRetryHistory()
-                        } else if (!session.loadingMore && !session.noMore) {
+                        } else if (!session.loadingMore) {
                             loadScope.launch {
                                 pullingHistory = true
                                 try {
@@ -997,11 +943,18 @@ internal fun ChatScreen(
                             ::holdReadingPosition,
                             switchFade,
                             cardActions,
+                            rememberToolLocations(
+                                toolAccount.takeIf {
+                                    allowHistory && !session.previewUnavailable && groupTimeline == null &&
+                                        locationSharingRoom == null && forkPreview.isEmpty()
+                                },
+                                session.botProfile,
+                                session.historySessionId,
+                                session.sessionId,
+                                timeline,
+                                projection.parts,
+                            ),
                         ) {
-                            if (historyError != null) {
-                                HistoryErrorBlock(historyError, session.historyRetrying, onRetryHistory)
-                                Spacer(Modifier.height(16.dp))
-                            }
                             // When a reply is followed by background notices, measure its subagent row inside the same reading anchor.
                             val subagentReply =
                                 remember(timeline, live, bottomRoundSubagentState.visible) {
@@ -1021,10 +974,7 @@ internal fun ChatScreen(
                                 if (fold?.isVisible(row.message.parts) == false) return@forEachIndexed
                                 val m = row.message
                                 // Skip synthetic history-only rows whose sole visible parts were inline subagents
-                                if (m.role == "assistant" &&
-                                    m.parts.isNotEmpty() &&
-                                    m.parts.all { it is Part.Subagent || (it is Part.Note && it.text == "该回合的子任务") }
-                                ) {
+                                if (m.role == "assistant" && m.parts.isNotEmpty() && m.parts.all { it is Part.Subagent }) {
                                     return@forEachIndexed
                                 }
                                 if (previousRole != null) {
@@ -1034,7 +984,6 @@ internal fun ChatScreen(
                                 previousRole = m.role
                                 val local = m.takeIf { m.sentAt == 0L && m.serverId == null }
                                 val position = row.readingRow().let { original ->
-                                    val stream = live?.native
                                     val sentAt = stream?.userMessage?.sentAt
                                     if (m.serverId != null && stream != null && sentAt != null && sentAt > 0L && stream.ownsInput(m)) {
                                         original.copy(time = sentAt)
@@ -1185,8 +1134,7 @@ internal fun ChatScreen(
 
                             if (live != null) {
                                 val fold = folds.getOrNull(timeline.size)
-                                val recovered = live.native?.inputMissingFromHistory(messages).orEmpty()
-                                val visible = fold?.isVisible() != false || recovered.isNotBlank() || live.native?.notice != null
+                                val visible = fold?.isVisible() != false || live.native?.notice != null
                                 if (previousRole != null && visible) {
                                     Spacer(Modifier.height(if (previousRole == "user") 5.dp else 10.dp))
                                 }
@@ -1203,7 +1151,6 @@ internal fun ChatScreen(
                                         live = live,
                                         projection = projection,
                                         fold = fold,
-                                        recoveredInput = recovered,
                                         moaProgress = moaProgress,
                                         onRetry = onRetry,
                                         toolFullOutputs = toolFullOutputs,
@@ -1253,7 +1200,7 @@ internal fun ChatScreen(
             }
         }
 
-        if (hint != null) {
+        if (hint != null && hint != historyError && hint != live?.native?.notice) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -1392,6 +1339,7 @@ internal fun ChatScreen(
                 attachmentDock = dock,
                 photoDrag = photoDrag,
                 locationSharingRoom = locationSharingRoom,
+                externalChannelLabel = externalChannelLabel,
                 allowSend = allowChat && allowHistory && (allowAttachments || session.draftAttachments.isEmpty()),
                 allowDraft = allowHistory,
                 editorFocus = editorFocus,
@@ -1419,7 +1367,6 @@ internal fun ChatScreen(
                 onDismissPendingRewind = onDismissPendingRewind,
                 serverQueueHeld = serverQueueHeld,
                 serverQueueCount = serverQueueCount,
-                serverQueueReason = serverQueueReason,
                 serverQueueResuming = serverQueueResuming,
                 serverQueueError = serverQueueError,
                 onResumeServerQueue = onResumeServerQueue,
@@ -1925,7 +1872,6 @@ private fun LiveItem(
     live: LiveTurn,
     projection: LivePartProjection,
     fold: FoldedProcessRow?,
-    recoveredInput: String,
     moaProgress: MoaTurnProgress,
     onRetry: () -> Unit,
     toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
@@ -1937,10 +1883,6 @@ private fun LiveItem(
     Column(Modifier.fillMaxWidth().hermesEnter(!live.finished), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (moaProgress.active) {
             MoaProgressStrip(progress = moaProgress)
-        }
-        if (recoveredInput.isNotBlank()) {
-            NoteLine("恢复的消息")
-            NoteLine(recoveredInput)
         }
         if (live.isWaitingForReply(fold)) {
             ResponseWaitingDots(p)
@@ -2027,7 +1969,6 @@ private fun LiveTurn.isWaitingForReply(fold: FoldedProcessRow?): Boolean {
 @Composable
 private fun HistoryErrorBlock(
     message: String,
-    retrying: Boolean,
     onRetry: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2048,10 +1989,9 @@ private fun HistoryErrorBlock(
             modifier = Modifier.weight(1f),
         )
         HermesButton(
-            text = if (retrying) "重试中" else "重试",
+            text = "重试",
             style = HermesButtonStyle.Text,
             destructive = true,
-            enabled = !retrying,
             onClick = onRetry,
         )
     }
@@ -2093,7 +2033,6 @@ internal suspend fun loadEarlierMessages(
         runLoadMore(
             host = session,
             fetch = { offset -> loadPage(sid, offset).takeIf { session.historyEpoch == epoch && session.historySessionId == sid } },
-            merge = { older, cur -> mergeOlder(mapHistory(older), cur) },
             stillValid = { session.historyEpoch == epoch && session.historySessionId == sid },
             stillOwnsLock = { session.historyEpoch == epoch },
             onEvictHidden = { evicted ->

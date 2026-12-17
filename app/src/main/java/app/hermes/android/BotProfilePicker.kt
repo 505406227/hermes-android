@@ -39,6 +39,10 @@ internal fun BotProfilePicker(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val allowed = store.directory?.profiles
+    fun refresh() {
+        store.chatUnavailable.toList().forEach(store::retryChat)
+        onRetry()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = MaterialTheme.shapes.largeIncreased,
@@ -58,8 +62,8 @@ internal fun BotProfilePicker(
                     store.directoryDenied || store.loginExpired -> Unit
                     allowed == null ->
                         ProfileChoice(
-                            label = "Dashboard 默认 Bot",
-                            subtitle = "跟随 Dashboard 默认 Bot",
+                            label = "默认 Bot",
+                            subtitle = null,
                             profile = null,
                             avatar = null,
                             selected = selected == null,
@@ -69,27 +73,29 @@ internal fun BotProfilePicker(
                         )
                     allowed.isEmpty() ->
                         Text(
-                            text = "此服务器暂无可私聊的 Bot",
+                            text = "暂无可选 Bot",
                             style = typography.bodyMedium,
                             color = scheme.onSurfaceVariant,
                         )
                     else ->
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 360.dp),
-                            verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
-                        ) {
-                            itemsIndexed(allowed, key = { _, name -> name }) { index, name ->
-                                val label = store.summaries[name]?.label ?: name
-                                ProfileChoice(
-                                    label = label,
-                                    subtitle = if (name in store.chatUnavailable) "当前不可对话" else name.takeIf { it != label },
-                                    profile = name,
-                                    avatar = store.avatars[name],
-                                    selected = name == selected,
-                                    index = index,
-                                    count = allowed.size,
-                                    select = { onSelect(name) },
-                                )
+                        RefreshableContent(refreshing = false, onRefresh = ::refresh) {
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 360.dp),
+                                verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+                            ) {
+                                itemsIndexed(allowed, key = { _, name -> name }) { index, name ->
+                                    val label = store.summaries[name]?.label ?: name
+                                    ProfileChoice(
+                                        label = label,
+                                        subtitle = if (name in store.chatUnavailable) "当前不可对话" else name.takeIf { it != label },
+                                        profile = name,
+                                        avatar = store.avatars[name],
+                                        selected = name == selected,
+                                        index = index,
+                                        count = allowed.size,
+                                        select = { onSelect(name) },
+                                    )
+                                }
                             }
                         }
                 }
@@ -105,10 +111,9 @@ internal fun BotProfilePicker(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
         dismissButton = {
-            TextButton(onClick = {
-                store.chatUnavailable.toList().forEach(store::retryChat)
-                onRetry()
-            }) { Text("刷新名单") }
+            if (allowed.isNullOrEmpty() || store.directoryError.isNotBlank() || store.chatUnavailable.isNotEmpty()) {
+                TextButton(onClick = ::refresh) { Text("重试") }
+            }
         },
     )
 }

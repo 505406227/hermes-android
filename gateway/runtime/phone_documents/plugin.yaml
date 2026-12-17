@@ -3,4 +3,5 @@ version: "1.0.0"
 description: Read public web pages and feeds. Create and inspect mobile Word, Excel and PowerPoint files.
 provides_tools:
   - phone_feed
+  - phone_folder
   - phone_office

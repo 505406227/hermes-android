@@ -1,0 +1,284 @@
+package app.hermes.android
+
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.system.Os
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+internal data class PhoneProtocol(val supported: Boolean, val profiles: Boolean, val connections: Boolean) {
+    fun accepts(expected: String, claimed: Any?, onlyProfile: Boolean): Boolean {
+        if (!supported) return false
+        if (profiles) return claimed is String && claimed == expected
+        return onlyProfile && (claimed == null || claimed == expected)
+    }
+
+    fun describe(folder: PhoneFolder): JSONObject {
+        val kernel = Os.uname()
+        check(kernel.sysname == "Linux")
+        return JSONObject().apply {
+            put("device_id", folder.deviceId)
+            put("mode", "ask")
+            put("os", "linux")
+            put("os_version", "Android ${Build.VERSION.RELEASE} (Linux, isolated folder on this phone)")
+            put("arch", kernel.machine.take(32))
+            put("hostname", "android-phone")
+            put("username", "phone")
+            put("home", PHONE_HOME)
+            put("cwd", PHONE_HOME)
+            put("temp_dir", "/tmp")
+            put("shell", "just-bash 3.6.4 (virtual Bash, selected folder only, no host execution or network)")
+            put("shell_available", true)
+            put("computer_use", false)
+            if (connections) put("connection_id", folder.deviceId)
+        }
+    }
+
+    companion object {
+        fun read(result: JSONObject) = PhoneProtocol(
+            result.opt("device_bridge") == true,
+            result.opt("device_bridge_profiles") == true,
+            result.opt("device_bridge_connections") == true,
+        )
+    }
+}
+
+internal data class PhoneCallScope(val session: String, val epoch: String, val run: NativeAdmission)
+internal interface PhoneExecution {
+    suspend fun execute(command: String, cwd: String?, input: String?, seconds: Int): JSONObject
+    suspend fun dispose()
+}
+
+internal class PhoneEndpoint(
+    val context: Context,
+    val owner: String,
+    val profile: String,
+    val selected: () -> Boolean,
+    val onlyProfile: () -> Boolean,
+) {
+    val folders = PhoneFolders(context)
+    fun folder() = if (selected()) folders.folder(owner, profile)?.takeIf(folders::current) else null
+
+    fun connect(
+        folder: PhoneFolder,
+        protocol: PhoneProtocol,
+        parent: CoroutineScope,
+        session: (String) -> PhoneCallScope?,
+        send: (JSONObject) -> Unit,
+    ): PhoneBridge = PhoneBridge(
+        folder.deviceId, profile, protocol, parent,
+        onlyProfile = onlyProfile,
+        current = { selected() && folders.current(folder) },
+        scope = session,
+        canWrite = folder.edit,
+        approve = { request -> PhonePermissions.ask(folder, request) },
+        onPhone = { scope, call, name ->
+            phoneToolExecution(context, owner, profile, scope, call, name)
+        },
+        clock = SystemClock::elapsedRealtime,
+        create = { request, allowed ->
+            val shell = PhoneShell(context, folder, request, allowed) { write -> PhonePermissions.save(folder, write) }
+            object : PhoneExecution {
+                override suspend fun execute(command: String, cwd: String?, input: String?, seconds: Int) =
+                    shell.exec(command, cwd, input, seconds)
+                override suspend fun dispose() = shell.dispose()
+            }
+        },
+        send = send,
+    )
+}
+
+/** One physical socket and one profile. A tool grant covers that tool's setup and exec scripts, never the next call. */
+internal class PhoneBridge(
+    private val device: String,
+    private val profile: String,
+    private val protocol: PhoneProtocol,
+    parent: CoroutineScope,
+    private val onlyProfile: () -> Boolean,
+    private val current: () -> Boolean,
+    private val scope: (String) -> PhoneCallScope?,
+    private val canWrite: Boolean,
+    private val approve: suspend (PhoneFileRequest) -> Boolean,
+    private val onPhone: (PhoneCallScope, String, String) -> (Boolean) -> Unit,
+    private val clock: () -> Long,
+    private val create: (PhoneFileRequest, () -> Boolean) -> PhoneExecution,
+    private val send: (JSONObject) -> Unit,
+) {
+    private val supervisor = SupervisorJob(parent.coroutineContext[Job])
+    private val tasks = CoroutineScope(supervisor + Dispatchers.IO)
+    private val grants = ConcurrentHashMap<String, Grant>()
+    private val running = ConcurrentHashMap<String, Running>()
+    private val pending = ConcurrentHashMap<String, Pending>()
+    private val seen = ConcurrentHashMap.newKeySet<String>()
+    private val started = ConcurrentHashMap.newKeySet<String>()
+    private class Pending(val session: String, val job: Job)
+    private class Running(val grant: Grant, val job: Job)
+    private inner class Grant(
+        val owner: PhoneCallScope,
+        val callId: String,
+        request: PhoneFileRequest,
+    ) {
+        val tool = request.tool
+        val key = UUID.randomUUID().toString()
+        val deadline = clock() + 180_000L
+        val shell = create(request) { valid() }
+        val executions = ConcurrentHashMap.newKeySet<String>()
+        fun valid() = supervisor.isActive && grants[key] === this && clock() < deadline &&
+            scope(owner.session) == owner && current() && (protocol.profiles || onlyProfile())
+        fun revoke() {
+            if (!grants.remove(key, this)) return
+            running.values.filter { it.grant === this }.forEach { it.job.cancel() }
+            CoroutineScope(Dispatchers.IO).launch { shell.dispose() }
+        }
+    }
+
+    fun close() {
+        supervisor.cancel()
+        grants.values.toList().forEach { it.revoke() }
+    }
+
+    fun detach(sid: String) {
+        pending.values.filter { it.session == sid }.forEach { it.job.cancel() }
+        grants.values.filter { it.owner.session == sid }.forEach { it.revoke() }
+    }
+
+    fun withdraw(sid: String, id: String) {
+        pending[id]?.takeIf { it.session == sid }?.job?.cancel()
+    }
+
+    fun receive(frame: JSONObject) {
+        val id = deviceRequestId(frame) ?: return
+        val method = frame.opt("method") as? String ?: return
+        val params = frame.optJSONObject("params")
+        if (params == null || params.opt("device_id") != device) return error(id, 4404)
+        val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
+        if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
+        if (pending.size >= 24 && method !in setOf("device.cancel", "device.release")) return error(id, 4403)
+        val job = tasks.launch(start = CoroutineStart.LAZY) {
+            try {
+                val owner = scope(sid)
+                if (owner == null || !protocol.accepts(profile, params.opt("profile"), onlyProfile()) || !current()) {
+                    error(id, 4403)
+                    return@launch
+                }
+                val result = when (method) {
+                    "device.authorize" -> authorize(owner, params)
+                    "device.exec" -> execute(owner, params)
+                    "device.cancel" -> {
+                        val active = running[params.optString("exec_id")]?.takeIf { it.grant.owner == owner }
+                        active?.grant?.revoke()
+                        JSONObject().put("cancelled", active != null)
+                    }
+                    "device.release" -> {
+                        val grant = grants[params.optString("grant")]?.takeIf { it.owner == owner }
+                        grant?.revoke()
+                        JSONObject().put("released", grant != null)
+                    }
+                    else -> return@launch error(id, -32601)
+                }
+                currentCoroutineContext().ensureActive()
+                if (supervisor.isActive && current() && scope(sid) == owner) {
+                    send(envelope(id).put("result", result))
+                } else {
+                    error(id, 4403)
+                }
+            } catch (_: CancellationException) {
+                if (supervisor.isActive) error(id, 4403)
+            } catch (_: SecurityException) {
+                error(id, 4403)
+            } catch (problem: FolderProblem) {
+                error(id, 4500, problem.reason)
+            } catch (_: Exception) {
+                error(id, 4500)
+            }
+        }
+        pending[id] = Pending(sid, job)
+        job.invokeOnCompletion { pending.remove(id) }
+        job.start()
+    }
+
+    private suspend fun authorize(owner: PhoneCallScope, p: JSONObject): JSONObject {
+        val tool = p.opt("tool") as? String ?: throw SecurityException()
+        val callId = (p.opt("tool_call_id") as? String).orEmpty()
+        val summary = p.opt("summary") as? String ?: throw SecurityException()
+        val detail = (p.opt("detail") as? String).orEmpty()
+        val denied = JSONObject().put("denied", true).put("reason", "Not authorized on this phone")
+        if (callId.length > 200 || grants.size >= 8) return denied
+        val request = PhoneFileRequest.parse(tool, summary, detail, canWrite) ?: return denied
+        if (callId.isNotBlank() && !started.add(phoneTextDigest("$owner\u0000$callId"))) return denied
+        if (withTimeoutOrNull(120_000L) { approve(request) } != true) return denied
+        currentCoroutineContext().ensureActive()
+        val grant = Grant(owner, callId, request)
+        grants[grant.key] = grant
+        if (!grant.valid()) {
+            grant.revoke()
+            return denied
+        }
+        tasks.launch {
+            delay(180_000L)
+            grant.revoke()
+        }
+        return JSONObject().put("grant", grant.key).put("scope", "once").put("expires_in_s", 180)
+    }
+
+    private suspend fun execute(owner: PhoneCallScope, p: JSONObject): JSONObject {
+        val grant = grants[p.optString("grant")]?.takeIf { it.owner == owner && it.valid() } ?: throw SecurityException()
+        val id = (p.opt("exec_id") as? String)?.takeIf { it.length in 1..64 } ?: throw SecurityException()
+        val command = p.opt("command") as? String ?: throw SecurityException()
+        val input = p.opt("stdin") as? String
+        val cwd = p.opt("cwd") as? String
+        val seconds = p.nativeInteger("timeout_s")?.coerceIn(1L, 90L)?.toInt() ?: 90
+        if (grant.executions.size >= 128 || !grant.executions.add(id)) throw SecurityException()
+        val active = Running(grant, checkNotNull(currentCoroutineContext()[Job]))
+        if (running.putIfAbsent(id, active) != null) throw SecurityException()
+        try {
+            if (!grant.valid()) throw SecurityException()
+            val end = grant.callId.takeIf(String::isNotBlank)?.let { onPhone(owner, it, grant.tool) }
+            var completed = false
+            try {
+                val result = grant.shell.execute(command, cwd, input, seconds)
+                currentCoroutineContext().ensureActive()
+                if (!grant.valid()) throw SecurityException()
+                completed = true
+                return result
+            } finally {
+                end?.invoke(completed)
+            }
+        } catch (e: Throwable) {
+            running.remove(id, active)
+            grant.revoke()
+            throw e
+        } finally {
+            running.remove(id, active)
+        }
+    }
+
+    private fun error(id: String, code: Int, why: String? = null) {
+        val message = why ?: when (code) {
+            4403 -> "Phone access denied"
+            4404 -> "Not this device"
+            -32601 -> "Method not found"
+            else -> "Could not complete the operation in the phone folder"
+        }
+        send(envelope(id).put("error", JSONObject().put("code", code).put("message", message)))
+    }
+
+    private fun envelope(id: String) = JSONObject().put("jsonrpc", "2.0").put("id", id)
+}
+
+internal fun deviceRequestId(frame: JSONObject) = (frame.opt("id") as? String)?.takeIf {
+    it.startsWith("srq-") && it.length in 5..96 && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' }
+}

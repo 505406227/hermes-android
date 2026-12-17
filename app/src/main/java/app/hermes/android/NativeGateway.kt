@@ -63,6 +63,8 @@ private class GatewayFamily(
             .retryOnConnectionFailure(false)
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
+    var fileContext: android.content.Context? = null
+    @Volatile var fileAccessActive = false
     var generation = 0L
     var connectionGeneration = 0L
     var directory: NativeProfileDirectory? = null
@@ -185,6 +187,35 @@ internal class NativeGateway private constructor(
         }
     }
 
+    internal fun installPhoneFiles(context: android.content.Context, active: Boolean = false) {
+        family.fileContext = context
+        family.fileAccessActive = active
+    }
+
+    internal fun activatePhoneFiles(active: Boolean) {
+        family.fileAccessActive = active
+        if (!active) {
+            val sockets = synchronized(poolLock) { family.routes.values.mapNotNull { it.pooled?.connection } }
+            sockets.forEach { it.revokeFolder() }
+        }
+    }
+
+    internal suspend fun updateFileAccess(profile: String): Boolean {
+        val target = withProfile(profile)
+        val handle = target.open(receivePrompts = false)
+        return try {
+            val current = synchronized(poolLock) { target.pooled?.connection }
+            current?.syncFolder(probe = true) == true
+        } finally {
+            handle.close()
+        }
+    }
+
+    internal fun forgetFileAccess(profile: String) {
+        val current = synchronized(poolLock) { family.routes[profile]?.pooled?.connection }
+        current?.revokeFolder()
+    }
+
     suspend fun open(
         expectedAuthentication: Long = authenticationGeneration,
         receivePrompts: Boolean = true,
@@ -229,6 +260,7 @@ internal class NativeGateway private constructor(
             }
         try {
             slot.dial.await()
+            if (workspace == null && family.fileContext != null) slot.connection.syncFolder()
             context.ensureActive()
             val handle = slot.connection.acquire(receivePrompts, allowBranch, workspace, allowSessionControl)
             try {
@@ -268,9 +300,14 @@ internal class NativeGateway private constructor(
         val active = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles/active"))).build(), 4096)
         val directory = roster.profileDirectory(active)
         val audio = mutableListOf<NativeVoiceSocket>()
+        val refresh = mutableListOf<NativeGatewaySocket>()
+        val owner = family.accountIdentity()
         val revoked =
             synchronized(poolLock) {
                 requireAuthentication(generation)
+                if (family.directory?.profiles?.size == 1 && directory.profiles.size != 1) {
+                    refresh.addAll(family.routes.values.mapNotNull { it.pooled?.connection })
+                }
                 family.directory = directory
                 family.routes.values.filter { it.routeProfile !in directory.profiles }.mapNotNull { route ->
                     audio.addAll(route.liveAudio)
@@ -285,6 +322,16 @@ internal class NativeGateway private constructor(
             slot.connection.revoke()
             slot.dial.cancel()
         }
+        if (family.fileAccessActive && owner != null) {
+            family.fileContext?.let { app ->
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    if (family.fileAccessActive && owner == family.accountIdentity() && generation == authenticationGeneration) {
+                        PhoneFolders(app).retainProfiles(owner, directory.profiles)
+                    }
+                }
+            }
+        }
+        refresh.forEach { if (!it.isClosed) it.refreshLegacyFolder() }
         return directory
     }
 
@@ -427,6 +474,14 @@ internal class NativeGateway private constructor(
                 ::notifyReactionEvent,
                 ::notifyModelCatalogChanged,
                 onDevice = family.phone != null,
+                deviceEndpoint = family.fileContext?.let { app ->
+                    val bot = checkNotNull(routeProfile)
+                    PhoneEndpoint(
+                        app, account, bot,
+                        selected = { family.fileAccessActive && family.accountIdentity() == account },
+                        onlyProfile = { synchronized(poolLock) { family.directory?.profiles?.singleOrNull() == bot } },
+                    )
+                },
             )
         return SocketSlot(connection, poolScope.async(start = CoroutineStart.LAZY) { dial(connection) })
     }

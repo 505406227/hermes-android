@@ -105,7 +105,7 @@ private fun SkillsSection(profile: String, snapshot: ProfileCapabilitySnapshot, 
         if (local == null) snapshot.skills
         else (imported + snapshot.skills.orEmpty().filter { it.category != "mobile-imports" }).distinctBy { it.name to it.category }
     when {
-        skills == null -> CapabilityStatus(snapshot.skillsLoading, snapshot.skillsError)
+        skills == null || (skills.isEmpty() && snapshot.skills == null) -> CapabilityStatus(snapshot.skillsLoading, failure = snapshot.skillsError)
         skills.isEmpty() -> CapabilityStatus(false, "暂无技能")
         else -> SkillDirectory(profile, skills, local)
     }
@@ -115,7 +115,7 @@ private fun SkillsSection(profile: String, snapshot: ProfileCapabilitySnapshot, 
 private fun McpServersSection(snapshot: ProfileCapabilitySnapshot) {
     val servers = snapshot.mcpServers
     when {
-        servers == null -> CapabilityStatus(snapshot.mcpLoading, snapshot.mcpError)
+        servers == null -> CapabilityStatus(snapshot.mcpLoading, failure = snapshot.mcpError)
         servers.isEmpty() -> CapabilityStatus(false, "暂无 MCP 服务")
         else -> LazyColumn(
             Modifier.fillMaxSize(),
@@ -143,7 +143,7 @@ private fun McpServersSection(snapshot: ProfileCapabilitySnapshot) {
 private fun MemorySummarySection(snapshot: ProfileCapabilitySnapshot) {
     val summary = snapshot.memorySummary
     if (summary == null) {
-        CapabilityStatus(snapshot.memoryLoading, snapshot.memoryError)
+        CapabilityStatus(snapshot.memoryLoading, failure = snapshot.memoryError)
         return
     }
     val sizes = summary.builtinSizes.filterKeys { it == "MEMORY.md" || it == "USER.md" }.toSortedMap()
@@ -192,11 +192,20 @@ private fun MemorySummarySection(snapshot: ProfileCapabilitySnapshot) {
 }
 
 @Composable
-private fun CapabilityStatus(loading: Boolean, message: String?) {
+private fun CapabilityStatus(loading: Boolean, empty: String? = null, failure: String? = null) {
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
         item {
+            if (loading) {
+                SettingsProgress()
+                return@item
+            }
             Text(
-                if (loading) "读取中…" else message?.takeIf { it.startsWith("暂无") } ?: "暂不可用",
+                when {
+                    empty != null -> empty
+                    failure == LOGIN_EXPIRED_MESSAGE -> LOGIN_EXPIRED_MESSAGE
+                    failure == "当前账号无权查看此能力" -> "无权查看"
+                    else -> "暂不可用"
+                },
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,

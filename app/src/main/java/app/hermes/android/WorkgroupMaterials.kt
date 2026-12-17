@@ -65,13 +65,18 @@ internal fun rememberWorkgroupMaterialActions(
             try {
                 val extra = load()
                 val next = (selected + extra.files).distinctBy { it.sourceUri ?: it.id }
-                require(next.size <= 8 && next.sumOf { it.size } <= 25_000_000L && next.all { it.size > 0 }) { "最多可带 8 个非空附件，合计 25 MB" }
+                if (next.size > 8 || next.sumOf { it.size } > 25_000_000L || next.any { it.size <= 0 }) {
+                    error = "最多 8 个非空附件，合计不超过 25 MB"
+                    return@launch
+                }
                 save(extra, next)
                 selected = next
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                error = e.message ?: "材料未能加入"
+            } catch (_: AttachmentTooLarge) {
+                error = "文件太大，请换个小一些的文件"
+            } catch (_: Exception) {
+                error = "未能添加附件，请重新选择"
             } finally {
                 busy = false
             }
@@ -83,9 +88,10 @@ internal fun rememberWorkgroupMaterialActions(
     }
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            if (uris.isNotEmpty()) {
+            if (uris.size + selected.size > 8) {
+                error = "最多 8 个附件"
+            } else if (uris.isNotEmpty()) {
                 add {
-                    require(uris.size + selected.size <= 8) { "每次交接最多 8 个附件" }
                     withContext(Dispatchers.IO) { uris.map { blobs.importUri(it, photoOnly = false) } }
                 }
             }
@@ -95,8 +101,9 @@ internal fun rememberWorkgroupMaterialActions(
             val next = selected - file
             store.saveMaterials(origin.key, next)
             selected = next
-        } catch (e: Exception) {
-            error = e.message ?: "未能移除"
+            error = ""
+        } catch (_: Exception) {
+            error = "未能移除附件"
         }
     }, ::importMaterials)
 }
@@ -125,7 +132,8 @@ internal fun WorkgroupMaterials(
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("交接材料", Modifier.weight(1f), color = LocalPalette.current.ink)
-            TextButton(enabled = !busy && selected.size < 8, onClick = pick) { Text("从手机选择") }
+            if (busy) SettingsProgress(Modifier)
+            else TextButton(enabled = selected.size < 8, onClick = pick) { Text("从手机选择") }
         }
         ProjectHandoffPicker(origin, groups, blobs, store, plan, onEdit, actions)
         val excerpt = origin.excerpt.trim()
@@ -140,9 +148,10 @@ internal fun WorkgroupMaterials(
                 }
             }) { Text("将原回复摘录加入议题") }
         }
-        if (origin.fileNames.isNotEmpty()) {
+        val missing = origin.fileNames.filter { filename -> selected.none { it.name == filename } }
+        if (missing.isNotEmpty()) {
             Text(
-                "原消息中的附件需从手机重选：" + origin.fileNames.joinToString("、"),
+                "请重新选择 " + missing.joinToString("、"),
                 color = LocalPalette.current.ink2,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
@@ -178,7 +187,6 @@ internal fun WorkgroupMaterials(
                 TextButton(enabled = !busy, onClick = { remove(file) }) { Text("移除") }
             }
         }
-        if (busy) Text("正在读取材料…", color = LocalPalette.current.ink2)
         if (error.isNotBlank()) Text(error, color = LocalPalette.current.ink)
         if (excerptError.isNotBlank()) Text(excerptError, color = LocalPalette.current.ink2)
     }

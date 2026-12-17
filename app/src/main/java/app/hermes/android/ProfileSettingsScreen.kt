@@ -127,7 +127,7 @@ internal fun shouldShowBottomSignOutRow(
 internal fun resolveConsolidatedServerEntries(
     savedServers: List<SettingsServerEntry>,
     serverAddress: String?,
-    connectionStatus: String?,
+    connectionStatus: ServerHealthState?,
     accountInfo: AuthAccountInfo?,
 ): List<SettingsServerEntry> {
     if (savedServers.isNotEmpty()) return savedServers
@@ -145,23 +145,7 @@ internal fun resolveConsolidatedServerEntries(
             originKey = address,
             name = address.removePrefix("https://"),
             address = address,
-            health =
-                if (!connectionStatus.isNullOrBlank()) {
-                    ServerHealthSnapshot(
-                        originKey = address,
-                        state =
-                            when {
-                                "未连接" in connectionStatus || "无法" in connectionStatus || "失败" in connectionStatus ->
-                                    ServerHealthState.UNREACHABLE
-                                "连接中" in connectionStatus || "重连" in connectionStatus ->
-                                    ServerHealthState.CHECKING
-                                "已连接" in connectionStatus -> ServerHealthState.HEALTHY
-                                else -> ServerHealthState.UNKNOWN
-                            },
-                    )
-                } else {
-                    null
-                },
+            health = connectionStatus?.let { ServerHealthSnapshot(originKey = address, state = it) },
             isCurrent = true,
             signedIn = account != null,
             accountLabel = account?.primaryLabel ?: if (account != null) "已登录账号" else null,
@@ -186,7 +170,7 @@ internal fun ProfileSettingsScreen(
     onRefreshCapabilities: ((profile: String, manual: Boolean) -> Unit)? = null,
     onSelectedProfileChange: ((String?) -> Unit)? = null,
     serverAddress: String? = null,
-    connectionStatus: String? = null,
+    connectionStatus: ServerHealthState? = null,
     onSwitchServer: (() -> Unit)? = null,
     onClaimLegacy: (() -> Unit)? = null,
     modelCatalog: ModelCatalogSnapshot? = null,
@@ -263,7 +247,6 @@ internal fun ProfileSettingsScreen(
     var showAddServerDialog by remember { mutableStateOf(false) }
     var pendingRemoveServer by remember { mutableStateOf<SettingsServerEntry?>(null) }
     var showEmptyCleanupDialog by remember { mutableStateOf(false) }
-    var emptyCleanupDoneText by remember { mutableStateOf<String?>(null) }
 
     val primary = store.directory?.defaultProfile
     LaunchedEffect(primary) { if (initialDefault == null) initialDefault = primary }
@@ -336,8 +319,9 @@ internal fun ProfileSettingsScreen(
                         ProfileSettingsRow(
                             title = mode.label,
                             trailing = {
-                            if (mode == usageMode) AppIcon(AppIconName.Check, tint = MaterialTheme.colorScheme.primary, contentDescription = "当前模式")
-                        },
+                                if (mode == usageMode) AppIcon(AppIconName.Check, tint = MaterialTheme.colorScheme.primary, contentDescription = "当前模式")
+                            },
+                            value = if (mode == UsageMode.Minimal) "直接进入私聊" else "",
                             index = index,
                             count = UsageMode.entries.size,
                             showChevron = false,
@@ -347,7 +331,6 @@ internal fun ProfileSettingsScreen(
                         }
                     }
                 }
-                Text("极简模式直接进入私聊，保留草稿和历史会话。切换模式不会更改审批或工具权限。")
             }
         "appearance" ->
             ProfileSettingsAppearance(
@@ -424,16 +407,12 @@ internal fun ProfileSettingsScreen(
                         )
                     }
                 }
-                emptyCleanupDoneText?.takeIf { it.isNotBlank() }?.let {
-                    SettingsNoticeCard(text = it, tone = HermesBadgeTone.Success)
-                }
             }
             if (showEmptyCleanupDialog) {
                 EmptySessionsCleanupDialog(
                     onCountEmpty = onCountEmptySessions,
                     onDeleteEmpty = onDeleteEmptySessions,
                     onDismiss = { showEmptyCleanupDialog = false },
-                    onCompleted = { count -> emptyCleanupDoneText = "已清理 $count 条空会话" },
                 )
             }
         }
@@ -455,10 +434,15 @@ internal fun ProfileSettingsScreen(
                 }
                 Unit
             }
-            ProfileSettingsLayout("服务器与账号", back) {
+            val showCloudRow = shouldShowCloudDiscoveryRow(cloudMachines)
+            ProfileSettingsLayout(
+                "服务器与账号",
+                back,
+                refreshing = cloudExpanded && cloudMachines.loading && cloudMachines.machines.isNotEmpty(),
+                onRefresh = onRefreshCloudMachines?.takeIf { showCloudRow && cloudExpanded },
+            ) {
                 SettingsSegmentedGroup {
-                    serverNotice?.let { SettingsNoticeCard(text = it, tone = HermesBadgeTone.Secondary) }
-                    val showCloudRow = shouldShowCloudDiscoveryRow(cloudMachines)
+                    serverNotice?.let { SettingsNoticeCard(text = it, tone = HermesBadgeTone.Warning) }
                     val totalServerCards = serverEntries.size + 1 + if (showCloudRow) 1 else 0
                     val addRowIndex = serverEntries.size
                     serverEntries.forEachIndexed { idx, entry ->
@@ -528,12 +512,7 @@ internal fun ProfileSettingsScreen(
                         ) {
                             HermesListRow(
                                 title = "Hermes Cloud",
-                                subtitle =
-                                    if (cloudMachines.machines.isNotEmpty()) {
-                                        "发现 ${cloudMachines.machines.size} 台云端节点"
-                                    } else {
-                                        "查看在线云端节点，不唤醒休眠机"
-                                    },
+                                subtitle = cloudMachines.machines.size.takeIf { it > 0 && !cloudExpanded }?.let { "$it 台" },
                                 icon = AppIconName.Cloud,
                                 trailingContent = {
                                     AppIcon(
@@ -543,14 +522,17 @@ internal fun ProfileSettingsScreen(
                                         modifier = Modifier.hermesChevron(open = cloudExpanded, closedDegrees = 0f, openDegrees = 180f),
                                     )
                                 },
-                                onClick = { cloudExpanded = !cloudExpanded },
+                                onClick = {
+                                    cloudExpanded = !cloudExpanded
+                                    if (cloudExpanded && !cloudMachines.loading) onRefreshCloudMachines?.invoke()
+                                },
                             )
                             AnimatedVisibility(
                                 visible = cloudExpanded,
                                 enter = expandEnter,
                                 exit = expandExit,
                             ) {
-                                CloudMachinesReadOnlyInlinePanel(
+                                CloudMachinesPanel(
                                     snapshot = cloudMachines,
                                     onRefresh = onRefreshCloudMachines,
                                     onAddMachine = onAddCloudMachineServer,
@@ -561,9 +543,8 @@ internal fun ProfileSettingsScreen(
                 }
                 if (onClaimLegacy != null) {
                     ProfileSettingsRow(
-                        title = "认领旧版本机数据",
+                        title = "合并旧版数据",
                         iconRes = R.drawable.ic_download,
-                        value = "将旧版保留的记录归入当前账号",
                         index = 0,
                         count = 1,
                         onClick = onClaimLegacy,
@@ -572,7 +553,7 @@ internal fun ProfileSettingsScreen(
                 if (serverEntries.any { it.isCurrent } && shouldShowBottomSignOutRow(serverEntries, expandedServerKey)) {
                     ProfileSettingsRow(
                         title = "退出此服务器",
-                            iconRes = R.drawable.ic_logout,
+                        iconRes = R.drawable.ic_logout,
                         index = 0,
                         count = 1,
                         destructive = true,
@@ -793,7 +774,7 @@ private fun SettingsServerExpandableCard(
     var passwordPhase by remember(entry.originKey, entry.signedIn) {
         mutableStateOf(if (entry.signedIn) InlineLoginButtonPhase.SIGNED_IN else InlineLoginButtonPhase.IDLE)
     }
-    var authError by remember(entry.originKey) { mutableStateOf<String?>(null) }
+    var authError by remember(entry.originKey, entry.signedIn) { mutableStateOf<String?>(null) }
     var username by remember(entry.originKey) { mutableStateOf("") }
     var passwordInput by remember(entry.originKey) { mutableStateOf("") }
     var showPassword by remember(entry.originKey) { mutableStateOf(false) }
@@ -873,12 +854,16 @@ private fun SettingsServerExpandableCard(
                 }
 
                 if (!entry.signedIn && onStartNousLogin == null && (passwordProvider == null || onPasswordLogin == null)) {
-                    Text(
-                        text = if (entry.discoveryPending) "正在获取登录方式…" else entry.discoveryError ?: "此站没有可用的手机登录方式。",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (!entry.discoveryPending && onRetryDiscovery != null) {
-                        HermesButton(text = "重新检测", style = HermesButtonStyle.Text, onClick = onRetryDiscovery)
+                    if (entry.discoveryPending && entry.discoveryError == null) {
+                        SettingsProgress()
+                    } else {
+                        Text(
+                            text = if (entry.discoveryError == null) "此服务器不支持手机登录" else "无法连接，请检查服务器地址和网络",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (onRetryDiscovery != null) {
+                            HermesButton(text = "重试", style = HermesButtonStyle.Text, onClick = onRetryDiscovery)
+                        }
                     }
                 }
 
@@ -957,7 +942,7 @@ private fun SettingsServerExpandableCard(
                                                 if (stillChoosing) onSwitchToServer()
                                             }.onFailure { err ->
                                                 passwordPhase = InlineLoginButtonPhase.FAILED
-                                                authError = err.message?.takeIf(String::isNotBlank) ?: "登录失败"
+                                                authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
                                             }
                                     } finally {
                                         chars.fill('\u0000')
@@ -983,7 +968,7 @@ private fun SettingsServerExpandableCard(
                                             if (stillChoosing) onSwitchToServer()
                                         }.onFailure { err ->
                                             nousPhase = InlineLoginButtonPhase.FAILED
-                                            authError = err.message?.takeIf(String::isNotBlank) ?: "登录失败"
+                                            authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
                                         }
                                 }
                             },
@@ -1027,7 +1012,7 @@ private fun SettingsServerExpandableCard(
 }
 
 @Composable
-private fun CloudMachinesReadOnlyInlinePanel(
+private fun CloudMachinesPanel(
     snapshot: CloudMachinesSnapshot,
     onRefresh: (() -> Unit)?,
     onAddMachine: ((DashboardServer) -> Unit)?,
@@ -1037,55 +1022,37 @@ private fun CloudMachinesReadOnlyInlinePanel(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "只读云端节点列表（不唤醒休眠机）",
-                fontSize = 11.sp,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            if (onRefresh != null) {
-                HermesIconButton(
-                    icon = AppIconName.Refresh,
-                    contentDescription = "刷新云端机器",
-                    compact = true,
-                    enabled = !snapshot.loading,
-                    onClick = onRefresh,
-                )
-            }
+        if (snapshot.machines.isEmpty() && !snapshot.loading && snapshot.error != null) {
+            Text("暂时无法获取云端服务器", color = scheme.onSurfaceVariant)
+            if (onRefresh != null) HermesButton(text = "重试", style = HermesButtonStyle.Text, onClick = onRefresh)
+            return@Column
         }
-        if (!snapshot.error.isNullOrBlank()) {
-            SettingsNoticeCard(text = snapshot.error, tone = HermesBadgeTone.Danger)
+        if (snapshot.machines.isEmpty() && snapshot.loading) {
+            SettingsProgress()
+            return@Column
         }
         val grouped = snapshot.machines.groupBy { it.account }
         for (account in snapshot.accounts) {
             if (account !in grouped) {
-                Text("${account.label} · ${account.notice ?: "暂无机器"}", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                Text("${account.label} · ${if (account.canConnect) "暂无服务器" else "不可用"}", fontSize = 12.sp, color = scheme.onSurfaceVariant)
             }
         }
         when {
-            snapshot.loading && snapshot.machines.isEmpty() -> {
-                Text("正在查询云端节点…", fontSize = 12.sp, color = scheme.onSurfaceVariant)
-            }
-            snapshot.machines.isEmpty() && (snapshot.error != null || snapshot.accounts.isNotEmpty()) -> Unit
+            snapshot.machines.isEmpty() && snapshot.accounts.isNotEmpty() -> Unit
             snapshot.machines.isEmpty() -> {
-                Text("当前账号下暂未发现其他 Hermes Cloud 节点。", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                Text("暂无云端服务器", fontSize = 12.sp, color = scheme.onSurfaceVariant)
             }
             else -> {
                 snapshot.machines.forEachIndexed { index, machine ->
                     val account = machine.account
                     if (account != null && snapshot.machines.getOrNull(index - 1)?.account != account) {
-                        Text(listOfNotNull(account.label, account.notice).joinToString(" · "), style = MaterialTheme.typography.labelLarge)
+                        Text(account.label, style = MaterialTheme.typography.labelLarge)
                     }
                     val validServer = remember(machine) { resolveCloudMachineActionableServer(machine) }
                     val statusLabel =
                         when {
-                            machine.missing -> "目录已缺失"
-                            machine.isSelf -> "当前节点"
+                            machine.missing || account?.canConnect == false -> "不可用"
+                            machine.isSelf -> "当前"
                             machine.disconnected -> "已断开"
                             machine.asleep -> "休眠中"
                             machine.status.equals("running", ignoreCase = true) -> "运行中"

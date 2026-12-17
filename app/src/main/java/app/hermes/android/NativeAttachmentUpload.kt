@@ -31,7 +31,7 @@ internal fun NativeCheckpoint.verifyUploads(sessionId: String) {
     if (attachments.count { it.isImage } > MAX_COMPOSER_IMAGES) throw NativeAttachmentInvalid("一条消息最多可发送 $MAX_COMPOSER_IMAGES 张图片")
 }
 
-private fun uploadNotConfirmed(item: ComposerAttachment) = NativeSubmissionUnconfirmed("「${item.name}」的上传回执未确认。消息尚未发送，可以重试上传。")
+private fun uploadNotConfirmed(item: ComposerAttachment) = NativeSubmissionUnconfirmed("「${item.name}」未能确认上传，请重试。消息尚未发出")
 
 internal suspend fun NativeCheckpoint.stageAttachments(
     sessionId: String,
@@ -88,7 +88,7 @@ internal suspend fun NativeCheckpoint.stageAttachments(
                     (it.has("profile") && it.opt("profile") != current.uploads.owner?.profile)
             }
         ) {
-            throw NativeAttachmentInvalid("附件回执属于其他 Bot 或会话，请重新选择附件")
+            throw NativeAttachmentInvalid("请为当前会话重新选择附件")
         }
         val receipt =
             if (item.isImage) {

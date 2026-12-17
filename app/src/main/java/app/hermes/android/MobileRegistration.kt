@@ -18,9 +18,9 @@ internal class MobileRegistration(
     val status: String?
         get() =
             when (prefs.getString("$key:state", null)) {
-                "withdrawal" -> if (previous) "旧版撤权尚未确认，请重试" else "本机已停止，远端撤权待确认"
-                "registration" -> "本机未监听，远端登记状态待确认"
-                "registered" -> "本机未监听，远端仍可能保留共享权限"
+                "withdrawal" -> if (previous) "未能确认旧版共享是否已撤销，请重试" else "已停止接收，尚未确认撤销共享"
+                "registration" -> "已停止接收，尚未确认共享权限"
+                "registered" -> "已停止接收，服务器可能仍保留授权"
                 else -> null
             }
 

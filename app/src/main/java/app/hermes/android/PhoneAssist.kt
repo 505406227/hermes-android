@@ -30,6 +30,7 @@ internal sealed interface PhoneAssistPage {
     data class Pick(
         val reply: String?,
         val action: PageTask = PageTask.Excerpt,
+        val guide: GuideSource? = null,
     ) : PhoneAssistPage
 
     data class Preview(
@@ -162,6 +163,11 @@ internal object PhoneAssist {
 
     fun openSettings(context: Context) {
         launch(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun guide(context: Context, source: GuideSource) {
+        if (DashboardSessions.get(context).account !== source.account || !policy(context).canRead) return
+        open(context, PhoneAssistPage.Pick(null, guide = source))
     }
 
     fun read(context: Context, action: PageTask = PageTask.Excerpt) {

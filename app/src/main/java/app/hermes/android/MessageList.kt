@@ -80,7 +80,7 @@ internal fun MessageList(
     callbacks: SidebarMutationCallbacks,
     actions: HomeConversationActions,
     minimal: Boolean,
-    emptyText: String,
+    emptyText: String?,
     state: LazyListState = rememberLazyListState(),
     active: Boolean = true,
     underNavigation: Boolean = false,
@@ -114,7 +114,11 @@ internal fun MessageList(
             verticalArrangement = Arrangement.Center,
         ) {
             item {
-                Text(emptyText, Modifier.padding(28.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                if (emptyText == null) {
+                    ResponseWaitingDots(LocalPalette.current, "读取会话")
+                } else {
+                    Text(emptyText, Modifier.padding(28.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                }
             }
         }
         return

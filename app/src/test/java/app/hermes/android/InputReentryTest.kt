@@ -14,6 +14,13 @@ class InputReentryTest {
     private fun tool(id: Long) = SessionMessage("tool", "结果", toolName = "read", toolCallId = "call-$id", serverId = id)
     private val page = HistoryPage(listOf(record(21)) + (22L..45L).map { tool(it) }, false)
 
+    private fun List<ChatMsg>.timeline() = mapIndexed { i, row -> SubagentTimelineMessage(row, i) }
+
+    private fun assertNoAddedEcho(messages: List<ChatMsg>, stream: NativeTurnStream) {
+        val projected = messages.timeline().withLiveInput(stream)
+        assertEquals(messages, projected.map { it.message })
+    }
+
     private fun opened(
         saved: NativeCheckpoint = checkpoint,
         input: ChatMsg? = local,
@@ -41,7 +48,7 @@ class InputReentryTest {
             assertEquals(listOf(21L), session.messages.filter { it.role == "user" }.map { it.serverId })
             assertEquals(25, session.serverLoaded)
             assertEquals(24, session.messages.flatMap { it.toolCallIds }.size)
-            assertEquals("", native.inputMissingFromHistory(session.messages))
+            assertNoAddedEcho(session.messages, native)
         }
         native.completion = NativeCompletion("completed", userRowId = 21L, assistantRowId = 46L)
         val committed = session.messages.commitInput(native)
@@ -57,7 +64,7 @@ class InputReentryTest {
         session.nativePending = null
         session.pendingText = ""
         session.applyLatestPage(page)
-        assertEquals("", native.inputMissingFromHistory(session.messages))
+        assertNoAddedEcho(session.messages, native)
         assertEquals(21L, native.projectedRowId)
         assertEquals(21L, session.messages.commitInput(native).single { it.role == "user" }.serverId)
     }
@@ -162,7 +169,7 @@ class InputReentryTest {
         val hidden = HistoryPage(listOf(SessionMessage("hidden", "", serverId = 21), tool(22)), false)
         session.applyLatestPage(hidden)
         session.reconcileLiveInput()
-        assertEquals("", native.inputMissingFromHistory(session.messages))
+        assertNoAddedEcho(session.messages, native)
         assertTrue(session.messages.none { it.role == "user" })
         native.completion = NativeCompletion("completed", userRowId = 21L, assistantRowId = 46L)
         assertTrue(session.messages.commitInput(native).none { it.role == "user" })
@@ -319,7 +326,7 @@ class InputReentryTest {
         assertTrue(session.messages.commitInput(stream).none { it.role == "user" })
         session.reconcileLiveInput()
         assertTrue(session.messages.none { it.role == "user" })
-        assertEquals("", stream.inputMissingFromHistory(session.messages))
+        assertNoAddedEcho(session.messages, stream)
         assertTrue(session.messages.commitInput(stream).none { it.role == "user" })
         session.applyLatestPage(page)
         assertEquals(21L, session.messages.single { it.role == "user" }.serverId)
@@ -334,8 +341,69 @@ class InputReentryTest {
         session.pendingText = ""
         session.applyLatestPage(page)
         assertEquals(21L, session.messages.single { it.role == "user" }.serverId)
-        assertEquals("", stream.inputMissingFromHistory(session.messages))
+        assertNoAddedEcho(session.messages, stream)
         assertEquals(21L, session.messages.commitInput(stream).single { it.role == "user" }.serverId)
+    }
+
+    @Test fun missingInputIsAUserRowWithAttachmentsBeforeItsOwnTools() {
+        val input = local.copy(parts = emptyList(), attachmentNames = listOf("清单.xlsx"), attachmentIds = listOf("doc-1"))
+        val stream = opened(input = input).live!!.native!!
+        stream.completion = NativeCompletion("completed", userRowId = 21)
+        val rows = mapHistory(listOf(tool(22), tool(23)))
+        val projected = rows.timeline().withLiveInput(stream)
+        assertSame(input, projected.first().message)
+        assertNull(projected.first().historyIndex)
+        assertEquals(listOf(null, 0, 1), projected.map { it.historyIndex })
+        assertSame(projected, projected.withLiveInput(stream))
+        assertEquals(listOf(input) + rows, (rows + input).timeline().withLiveInput(stream).map { it.message })
+        assertEquals(listOf(21L, 22L, 23L), rows.commitInput(stream).map { it.serverId })
+        assertEquals(2, rows.size)
+    }
+
+    @Test fun aSearchMatchCanSupplyTheQuestionButNeverRevealAHiddenMessage() {
+        val stream = opened().live!!.native!!
+        stream.completion = NativeCompletion("completed", userRowId = 21)
+        val match = mapHistory(listOf(record(21))).single()
+        val rows = listOf(local).timeline().withSearchMatch(match)
+        assertSame(match, rows.withLiveInput(stream).single().message)
+        stream.rememberHiddenRows(setOf(21L), emptyList())
+        assertTrue(rows.withLiveInput(stream).isEmpty())
+        assertTrue(emptyList<SubagentTimelineMessage>().withLiveInput(stream).isEmpty())
+    }
+
+    @Test fun aDetachedHistoryKeepsAcceptedInputAndSkipsAnUnsentDraft() {
+        val stream = opened().live!!.native!!
+        stream.completion = NativeCompletion("completed")
+        val empty = emptyList<ChatMsg>()
+        assertSame(local, empty.timeline().withLiveInput(stream).single().message)
+        val committed = empty.commitInput(stream).single()
+        assertEquals(question, committed.plainText)
+        assertEquals("active", committed.nativeAdmissionId)
+        assertNull(committed.localSubmissionId)
+        val failed = opened(checkpoint.copy(admissionId = "", maybeAccepted = false)).live!!.native!!
+        failed.completion = NativeCompletion("failed")
+        assertTrue(empty.timeline().withLiveInput(failed).isEmpty())
+        assertTrue(empty.commitInput(failed).isEmpty())
+    }
+
+    @Test fun matchingSteerStaysAfterItsQuestionWithoutClaimingAQueuedQuestion() {
+        val stream = opened().live!!.native!!
+        val steering = listOf(steer("继续"))
+        val rows = steering.timeline()
+        assertEquals(listOf(local) + steering, rows.withLiveInput(stream).map { it.message })
+        val queued = opened(checkpoint.copy(inputQueued = true)).live!!.native!!
+        assertEquals(steering + local, rows.withLiveInput(queued).map { it.message })
+    }
+
+    @Test fun filteredPagesCountTowardOffsetWithoutInventingAMessage() {
+        val session = SessionState("filtered")
+        val hidden = HistoryPage(listOf(SessionMessage("hidden", "", serverId = 3)), true)
+        for (replace in listOf(false, true)) {
+            session.applyLatestPage(hidden, replaceExisting = replace)
+            assertTrue(session.messages.isEmpty())
+            assertEquals(1, session.serverLoaded)
+            assertFalse(session.noMore)
+        }
     }
 
     @Test fun replayingOnlyTheFirstToolKeepsItAboveASteerAndMapsLiveIndexes() {

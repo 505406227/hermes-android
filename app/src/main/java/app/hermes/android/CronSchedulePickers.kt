@@ -534,7 +534,7 @@ internal fun buildCronTaskPayload(
 
     val cleanTimezone = input.timezone?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanTimezone != null) {
-        require(isValidIanaTimezone(cleanTimezone)) { "请选择有效的 IANA 时区" }
+        require(isValidIanaTimezone(cleanTimezone)) { "请重新选择时区" }
     }
     val effectiveZone = cleanTimezone?.let { ZoneId.of(it) } ?: zone
 
@@ -556,16 +556,16 @@ internal fun buildCronTaskPayload(
             else -> cleanDeliver != cleanOriginalDeliver
         }
     if (cleanDeliver != null && cleanDeliver != CRON_DELIVER_LOCAL) {
-        require(cleanDeliver.none { it == '/' || it == '\\' || it.isISOControl() }) { "无效的投递目标" }
+        require(cleanDeliver.none { it == '/' || it == '\\' || it.isISOControl() }) { "请重新选择发送目标" }
         if (cleanDeliver.startsWith("room:")) {
-            require(isValidCronRoomDeliveryTarget(cleanDeliver)) { "托管群投递目标格式无效" }
+            require(isValidCronRoomDeliveryTarget(cleanDeliver)) { "请重新选择群聊" }
             if (deliverChanged) {
-                require(cleanDeliver in allowedRoomTargets) { "所选托管群不在当前账号已授权列表中" }
+                require(cleanDeliver in allowedRoomTargets) { "当前账号无法使用此群聊" }
             }
         } else if (deliverChanged) {
             val matched = deliveryTargets.firstOrNull { it.id == cleanDeliver }
             require(matched != null && isDeliveryTargetSelectable(matched)) {
-                "所选投递目标尚未在服务端配置，暂不可用"
+                "请重新选择发送目标"
             }
         }
     }
@@ -602,7 +602,7 @@ internal fun buildCronTaskPayload(
             null
         }
     if (cleanReasoning != null) {
-        require(cleanReasoning in allowedReasoningEfforts) { "不支持的推理档位" }
+        require(cleanReasoning in allowedReasoningEfforts) { "请重新选择思考等级" }
     }
 
     return JSONObject().apply {
@@ -1005,19 +1005,12 @@ internal fun CronTimezonePickerSheet(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!allowServerDefault) {
-                Text(
-                    text = "此任务已指定时区，可改选其他 IANA 时区",
-                    color = scheme.onSurfaceVariant,
-                    style = typography.bodySmall,
-                )
-            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 singleLine = true,
-                placeholder = { Text("搜索 IANA 时区，如 Asia/Shanghai") },
+                placeholder = { Text("搜索时区，如 Asia/Shanghai") },
                 leadingIcon = {
                     Icon(
                         painter = painterResource(R.drawable.ic_session_search),
@@ -1061,8 +1054,7 @@ internal fun CronTimezonePickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("跟随服务端默认时区", color = scheme.onSurface, style = typography.titleSmallEmphasized)
-                                Text("不额外指定时区参数", color = scheme.onSurfaceVariant, style = typography.bodySmall)
+                                Text("跟随服务器时区", color = scheme.onSurface, style = typography.titleSmallEmphasized)
                             }
                             RadioButton(selected = isSelected, onClick = null)
                         }
@@ -1097,7 +1089,7 @@ internal fun CronTimezonePickerSheet(
                 }
                 if (filtered.isEmpty()) {
                     item(key = "empty-tz") {
-                        SettingsNoticeCard(text = "未找到匹配的 IANA 时区。", tone = HermesBadgeTone.Neutral)
+                        SettingsNoticeCard(text = "没有匹配的时区", tone = HermesBadgeTone.Neutral)
                     }
                 }
             }
@@ -1137,11 +1129,6 @@ internal fun CronDeliveryTargetSheet(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "仅已授权托管群与已配置外部渠道可选。",
-                color = scheme.onSurfaceVariant,
-                style = typography.bodySmall,
-            )
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1153,7 +1140,6 @@ internal fun CronDeliveryTargetSheet(
                     val isSelected = isLocalCronDeliver(selectedTargetId)
                     HermesListRow(
                         title = "仅保存到服务器",
-                        subtitle = "显式设为本地保留，不向外部渠道发送结果",
                         icon = AppIconName.Inbox,
                         selected = isSelected,
                         trailingContent =
@@ -1196,7 +1182,7 @@ internal fun CronDeliveryTargetSheet(
                 if (externalTargets.isNotEmpty()) {
                     item(key = "group:external") {
                         Text(
-                            text = "已配置外部渠道",
+                            text = "外部渠道",
                             fontSize = 11.sp,
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 4.dp, top = 6.dp),
@@ -1207,7 +1193,7 @@ internal fun CronDeliveryTargetSheet(
                         val isSelected = selectable && selectedTargetId == option.id
                         HermesListRow(
                             title = option.name.ifBlank { option.id },
-                            subtitle = if (option.homeTargetSet) "已配置" else "未配置外部目标，暂不可选",
+                            subtitle = if (option.homeTargetSet) null else "未设置接收人",
                             icon = AppIconName.Cloud,
                             selected = isSelected,
                             enabled = selectable,
@@ -1268,7 +1254,6 @@ internal fun CronModelPickerSheet(
                         val isDefault = selectedModel.isNullOrBlank()
                         HermesListRow(
                             title = "跟随默认模型",
-                            subtitle = "使用 Bot 默认配置执行定时任务",
                             selected = isDefault,
                             trailingContent =
                                 if (isDefault) {
@@ -1338,16 +1323,8 @@ internal fun CronBlueprintPickerSheet(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "仅预填安全提示词与周期参数，不会自动创建任务或选择外部投递目标。",
-                color = scheme.onSurfaceVariant,
-                style = typography.bodySmall,
-            )
             if (blueprints.isEmpty()) {
-                SettingsNoticeCard(
-                    text = "当前没有符合纯提示词安全条件的可用模板，请手动填写定时任务。",
-                    tone = HermesBadgeTone.Neutral,
-                )
+                Text("暂无可用模板", color = scheme.onSurfaceVariant)
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),

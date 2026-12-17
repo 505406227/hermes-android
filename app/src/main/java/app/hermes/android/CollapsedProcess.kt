@@ -11,6 +11,7 @@ internal data class ProcessGroup(
     val steps: Int,
     val failed: Boolean,
     val activity: String?,
+    val targets: List<ToolTarget> = emptyList(),
 )
 
 internal class FoldedProcessRow(
@@ -36,6 +37,7 @@ private data class ProcessStep(
     val toolId: String = "",
     val failed: Boolean = false,
     val delegated: Boolean = false,
+    val target: ToolTarget? = null,
 )
 
 private val plainStep = ProcessStep()
@@ -43,7 +45,7 @@ private val delegatedStep = ProcessStep(delegated = true)
 
 private fun Part.processStep(): ProcessStep? =
     when (this) {
-        is Part.Tool -> ProcessStep(callId, failed = toolIsFailed(this))
+        is Part.Tool -> ProcessStep(callId, failed = toolIsFailed(this), target = target())
         is Part.Reasoning, is Part.Interim -> plainStep
         is Part.Subagent -> delegatedStep
         else -> null
@@ -116,16 +118,18 @@ private fun foldProcessRows(
     fun finish(current: String? = null) {
         val (firstRow, firstPart) = pending.firstOrNull() ?: return
         val tools = mutableSetOf<String>()
+        val targets = mutableSetOf<ToolTarget>()
         var failures = false
         var count = 0
         for ((row, part) in pending) {
             val step = checkNotNull(sources[row].parts[part])
             if (step.toolId.isBlank() || tools.add(step.toolId)) count++
             if (step.failed) failures = true
+            step.target?.let(targets::add)
         }
         // The same answer can change from one live row to many saved tool rows.
         val key = question?.let { "$it/process/${section++}" } ?: "${sources[firstRow].key}/$firstPart"
-        val group = ProcessGroup(key, firstRow, firstPart, count, failures, current)
+        val group = ProcessGroup(key, firstRow, firstPart, count, failures, current, targets.toList())
         pending.forEach { (row, part) -> cells[row][part] = group }
         pending.clear()
     }

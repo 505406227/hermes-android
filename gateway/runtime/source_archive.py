@@ -43,8 +43,10 @@ def package(cache, output, offline=False):
                      "boot.py", "cli.py", "phone_accounts.py", "verify_abi.py", "source_archive.py",
                      "phone_documents/__init__.py", "phone_documents/plugin.yaml",
                      "phone_documents/office.py", "phone_documents/feeds.py",
-                     "phone_documents/attachments.py"):
+                     "phone_documents/folder.py", "phone_documents/attachments.py"):
             dest.write(HERE / name, "gateway/runtime/" + name)
+        for name in ("prepare.py", "worker.js"):
+            dest.write(HERE.parent / "phone-shell" / name, "gateway/phone-shell/" + name)
         for notice in sorted((HERE.parent / "notices").glob("*.txt")):
             dest.write(notice, "gateway/notices/" + notice.name)
         dest.write(HERE.parents[1] / "docs" / "local-gateway.md", "docs/local-gateway.md")

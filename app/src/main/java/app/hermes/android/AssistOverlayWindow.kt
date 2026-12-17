@@ -13,11 +13,12 @@ import android.widget.LinearLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** One non-focusing accessibility window, limited to the visible controls. No listeners outside the handle. */
+/** One non-focusing accessibility window, limited to the visible controls. Optional takeover notices contain no touch coordinates. */
 internal class AssistOverlayWindow(
     private val context: Context,
     initialTop: Boolean,
     private val unavailable: () -> Unit,
+    private val onOutside: ((Boolean) -> Unit)? = null,
 ) {
     private val manager = context.getSystemService(WindowManager::class.java)
     private val params =
@@ -30,6 +31,8 @@ internal class AssistOverlayWindow(
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 title = context.getString(R.string.phone_assist_label)
+                if (onOutside != null) flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_SECURE
             }
     private var anchor = CapsuleAnchor(1f, if (initialTop) 0f else 0.5f, CapsuleDock.Right)
     private var open = false
@@ -51,6 +54,20 @@ internal class AssistOverlayWindow(
     private val reposition = Runnable { position() }
     val root: LinearLayout =
         object : LinearLayout(context) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                    // Android also posts a virtual OUTSIDE when performAction(CLICK)
+                    // succeeds. Pass only its signature, never the touch location.
+                    val virtualClick = event.deviceId == 0 && event.pointerCount == 1 &&
+                        event.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN &&
+                        event.source == android.view.InputDevice.SOURCE_TOUCHSCREEN &&
+                        event.downTime == event.eventTime
+                    onOutside?.invoke(virtualClick)
+                    return false
+                }
+                return super.dispatchTouchEvent(event)
+            }
+
             override fun onConfigurationChanged(newConfig: Configuration) {
                 super.onConfigurationChanged(newConfig)
                 post { if (open) position() }
@@ -183,6 +200,21 @@ internal class AssistOverlayWindow(
                 }
             }
             true
+        }
+    }
+
+    fun avoid(rect: android.graphics.Rect) {
+        if (!attached) return
+        val bounds = android.graphics.Rect()
+        if (root.getGlobalVisibleRect(bounds)) {
+            val at = IntArray(2)
+            root.getLocationOnScreen(at)
+            bounds.offsetTo(at[0], at[1])
+            if (android.graphics.Rect.intersects(rect, bounds)) {
+                val top = rect.centerY() > context.resources.displayMetrics.heightPixels / 2
+                anchor = CapsuleAnchor(1f, if (top) 0f else 1f, CapsuleDock.Right)
+                position()
+            }
         }
     }
 

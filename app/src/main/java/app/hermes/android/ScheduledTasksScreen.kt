@@ -54,13 +54,12 @@ private data class ScheduledWriteCheck(
     val accepted: ScheduledTask,
     val expectedEnabled: Boolean?,
     val run: Boolean,
-    val success: String,
     val ownerProfile: String? = null,
 ) {
     fun feedback(current: ScheduledTask?): String =
         when {
-            current == null -> "已重新读取任务列表，服务器暂未列出此任务。"
-            expectedEnabled != null && current.scheduleEnabled != expectedEnabled -> "重新核对后，服务器显示「${current.stateLabel}」"
+            current == null -> "暂未找到任务，请刷新后查看"
+            expectedEnabled != null && current.scheduleEnabled != expectedEnabled -> "更改未生效，当前为「${current.stateLabel}」"
             !run &&
                 expectedEnabled == null &&
                 (
@@ -71,8 +70,8 @@ private data class ScheduledWriteCheck(
                         accepted.timezone != current.timezone ||
                         accepted.deliver != current.deliver
                 ) ->
-                "任务内容已发生变化，已显示服务器上的最新内容。"
-            else -> success
+                "任务已在别处修改，请检查内容。"
+            else -> ""
         }
 }
 
@@ -136,8 +135,35 @@ internal fun sortMultiBotCronJobs(items: List<MultiBotCronJobItem>): List<MultiB
             .thenBy { it.task.name.lowercase() },
     )
 
+internal enum class ScheduledOperation(val action: String, val review: String) {
+    CREATE("创建任务", "请先查看任务列表，避免重复创建"),
+    EDIT("保存更改", "请先核对任务内容，避免重复保存"),
+    RUN("运行任务", "请先查看最近一次执行，避免重复运行"),
+    PAUSE("暂停任务", "请先查看任务是否已暂停"),
+    RESUME("恢复任务", "请先查看任务是否已恢复"),
+    CANCEL("取消运行", "请先查看本次运行是否已取消"),
+    DELETE("删除任务", "请先查看任务是否已删除"),
+}
+
+internal fun scheduledFailure(error: ApiException, operation: ScheduledOperation? = null): String =
+    when {
+        error is ScheduledCreateRetryForbidden && error.savedId != null -> "任务已保存，请检查定时设置"
+        error is ScheduledCreateRetryForbidden -> ScheduledOperation.CREATE.review
+        operation != null && error.maybeAccepted -> operation.review
+        error.httpCode == 401 -> "请重新登录"
+        error.httpCode == 403 -> "无法访问此任务，请检查所选 Bot"
+        error.httpCode == 404 && operation != ScheduledOperation.CREATE -> "找不到此任务，请刷新列表"
+        error.httpCode == 405 -> "此服务器不支持这项操作"
+        error.httpCode == 409 && operation == ScheduledOperation.RUN -> "任务正在运行"
+        error.httpCode == 409 -> "任务有变化，请刷新后查看"
+        operation == null -> "无法读取任务，请稍后刷新"
+        error.httpCode in listOf(400, 422) && operation in listOf(ScheduledOperation.CREATE, ScheduledOperation.EDIT) ->
+            "请检查任务设置后再保存"
+        else -> "未能${operation.action}，请稍后再试"
+    }
+
 internal data class CronCancelFeedback(
-    val message: String,
+    val message: String = "",
     val markUnsupported: Boolean = false,
     val markUncertain: Boolean = false,
     val shouldRefresh: Boolean = false,
@@ -147,28 +173,26 @@ internal fun cronCancelFeedback(outcome: CronCancelOutcome): CronCancelFeedback 
     when (outcome) {
         CronCancelOutcome.Cancelled ->
             CronCancelFeedback(
-                message = "已请求取消本次运行，正在核对最新状态…",
                 shouldRefresh = true,
             )
         CronCancelOutcome.NotRunning ->
             CronCancelFeedback(
-                message = "该次运行已结束或未在运行",
                 shouldRefresh = true,
             )
         CronCancelOutcome.Unsupported ->
             CronCancelFeedback(
-                message = "当前服务端暂不支持取消运行",
+                message = "此服务器不支持取消运行",
                 markUnsupported = true,
             )
         is CronCancelOutcome.Uncertain ->
             CronCancelFeedback(
-                message = outcome.reason.ifBlank { "未能确认是否取消，请刷新核对" },
+                message = "无法确认是否取消，请刷新后查看",
                 markUncertain = true,
                 shouldRefresh = true,
             )
         is CronCancelOutcome.Rejected ->
             CronCancelFeedback(
-                message = outcome.reason.ifBlank { "无法取消本次运行" },
+                message = "暂时无法取消，请稍后重试",
             )
     }
 
@@ -294,12 +318,13 @@ internal fun ScheduledTasksScreen(
     var verified by remember(client, selected, selectedOwnerProfile, authorizedBots) { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
-    var uncertain by rememberSaveable { mutableStateOf(false) }
+    var pendingOperation by rememberSaveable { mutableStateOf<ScheduledOperation?>(null) }
+    val uncertain = pendingOperation != null
     var missing by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var recheckList by remember { mutableStateOf(false) }
     var writeCheck by remember(client, cache) { mutableStateOf<ScheduledWriteCheck?>(null) }
-    var notice by rememberSaveable { mutableStateOf("") }
+    var notice by remember(client, cache) { mutableStateOf("") }
     var readError by remember(client, cache, selected) { mutableStateOf("") }
     val waitingForRun = remember { mutableStateMapOf<String, String>() }
     var cancelUnsupported by remember(client, selectedOwnerProfile) { mutableStateOf(false) }
@@ -503,14 +528,13 @@ internal fun ScheduledTasksScreen(
                         loaded = true
                         recheckList = false
                         if (refreshed.none { it.id == id }) {
-                            val triggered = writeCheck?.takeIf { it.accepted.id == id }?.run == true
                             waitingForRun.remove(id)
                             writeCheck = null
-                            uncertain = false
+                            pendingOperation = null
                             missing = true
                             verified = false
                             detail = null
-                            notice = if (triggered) "已核对，此任务触发后已从列表移除。" else "已核对，当前 Bot 的列表中已没有此任务。"
+                            notice = "此任务已不在列表中。"
                             readError = ""
                             return
                         }
@@ -553,10 +577,10 @@ internal fun ScheduledTasksScreen(
                     notice = receipt.feedback(confirmed)
                     writeCheck = null
                 }
-                if (uncertain) {
+                pendingOperation?.let { operation ->
                     if (id == null) editing = false
-                    notice = "已刷新，请核对任务和最近执行时间"
-                    uncertain = false
+                    notice = if (id == null) "" else operation.review
+                    pendingOperation = null
                 }
             } catch (error: ApiException) {
                 verified = false
@@ -577,8 +601,10 @@ internal fun ScheduledTasksScreen(
                     when {
                         id != null && error.httpCode == 404 -> "服务器上已找不到此任务"
                         cache != null && id == null && !loaded && error.httpCode in listOf(0, 408, 429, 502, 503, 504) ->
-                            "本机尚无定时任务记录。连接后可刷新。"
-                        else -> error.message.orEmpty()
+                            "连接后下拉刷新"
+                        id == null && error.httpCode == 403 -> "无法查看此 Bot 的定时任务"
+                        id == null && error.httpCode == 404 -> "无法读取任务列表，请稍后刷新"
+                        else -> scheduledFailure(error)
                     }
             }
         }
@@ -586,7 +612,7 @@ internal fun ScheduledTasksScreen(
         suspend fun visibleReads() {
             reading = true
             try {
-                check(revision > 0 || slot.submitted || editing)
+                check(revision > 0 || slot.submitted || editing || pendingOperation != null)
             } finally {
                 reading = false
             }
@@ -600,19 +626,26 @@ internal fun ScheduledTasksScreen(
     }
 
     fun change(
-        success: String,
         run: Boolean = false,
         expectedEnabled: Boolean? = null,
         targetOwnerProfile: String? = null,
         action: suspend () -> ScheduledTask,
     ) {
-        if (!verified || writing || reading || uncertain || missing || (selected != null && !itemWritesAllowed)) return
+        if (!verified || writing || reading || pendingOperation != null || missing || (selected != null && !itemWritesAllowed)) return
         if (run && active != null && waitingForRun.containsKey(active.id)) return
         val effectiveOwner = targetOwnerProfile?.trim()?.takeIf(String::isNotEmpty) ?: selectedOwnerProfile ?: activeClient.profile
         val effectiveCache = if (effectiveOwner == client.profile) cache else cacheForProfile?.invoke(effectiveOwner)
         val creation = slot.takeIf { targetOwnerProfile != null && selected == null }
+        val operation =
+            when {
+                creation != null -> ScheduledOperation.CREATE
+                run -> ScheduledOperation.RUN
+                expectedEnabled == false -> ScheduledOperation.PAUSE
+                expectedEnabled == true -> ScheduledOperation.RESUME
+                else -> ScheduledOperation.EDIT
+            }
         if (creation != null && !creation.reserve(effectiveOwner)) {
-            notice = "草稿已变化或保存失败，请返回后核对。尚未发送请求。"
+            notice = "草稿未保存，请返回后重新打开。"
             return
         }
         writing = true
@@ -632,15 +665,14 @@ internal fun ScheduledTasksScreen(
                 if (run && row.last == active?.last && !row.terminal) waitingForRun[row.id] = row.last
                 selected = row.id
                 editing = false
-                writeCheck = ScheduledWriteCheck(row, expectedEnabled, run, success, ownerProfile = effectiveOwner)
-                notice = "正在核对服务器上的任务状态…"
+                writeCheck = ScheduledWriteCheck(row, expectedEnabled, run, ownerProfile = effectiveOwner)
                 revision++
             } catch (error: ScheduledCreateRetryForbidden) {
                 currentCoroutineContext().ensureActive()
                 error.savedId?.let { creation?.partial(it) }
                 editing = false
                 verified = false
-                notice = error.message.orEmpty()
+                notice = if (creation?.submitted == true && !isSplitSecondary) "" else scheduledFailure(error, operation)
                 effectiveCache?.expireJob(null)
                 revision++
             } catch (error: ApiException) {
@@ -659,19 +691,19 @@ internal fun ScheduledTasksScreen(
                         verified = false
                     }
                 }
-                uncertain = creation == null && error.maybeAccepted
+                pendingOperation = operation.takeIf { creation == null && error.maybeAccepted }
                 if (unresolved || creation?.submitted == true) {
                     effectiveCache?.expireJob(selected)
                     recheckList = selected != null
                     revision++
                 }
-                if ((uncertain || error.httpCode == 409) && run && active != null) waitingForRun[active.id] = active.last
-                missing = error.httpCode == 404 && selected != null
+                if (unresolved && run && active != null) waitingForRun[active.id] = active.last
+                missing = !error.maybeAccepted && error.httpCode == 404 && selected != null
                 notice =
                     when {
                         missing -> "服务器上已找不到此任务"
-                        creation?.submitted == true -> ""
-                        else -> error.message.orEmpty()
+                        creation?.submitted == true && !isSplitSecondary -> ""
+                        else -> scheduledFailure(error, operation)
                     }
             } finally {
                 writing = false
@@ -680,7 +712,7 @@ internal fun ScheduledTasksScreen(
     }
 
     fun cancelActiveRun(job: ScheduledTask) {
-        if (!itemWritesAllowed || !supportsCancelRun || cancelUnsupported || !verified || writing || reading || uncertain || missing) return
+        if (!itemWritesAllowed || !supportsCancelRun || cancelUnsupported || !verified || writing || reading || pendingOperation != null || missing) return
         writing = true
         notice = ""
         scope.launch {
@@ -694,7 +726,7 @@ internal fun ScheduledTasksScreen(
                     }
                 val feedback = cronCancelFeedback(outcome)
                 if (feedback.markUnsupported) cancelUnsupported = true
-                if (feedback.markUncertain) uncertain = true
+                if (feedback.markUncertain) pendingOperation = ScheduledOperation.CANCEL
                 notice = feedback.message
                 if (feedback.shouldRefresh) {
                     activeCache?.expireJob(job.id)
@@ -706,7 +738,14 @@ internal fun ScheduledTasksScreen(
                 throw cancelled
             } catch (error: ApiException) {
                 if (error.httpCode == 401) onUnauthorized()
-                notice = error.message.orEmpty().ifBlank { "取消运行失败" }
+                if (error.maybeAccepted) {
+                    pendingOperation = ScheduledOperation.CANCEL
+                    activeCache?.expireJob(job.id)
+                    recheckList = true
+                    verified = false
+                    revision++
+                }
+                notice = scheduledFailure(error, ScheduledOperation.CANCEL)
             } finally {
                 writing = false
             }
@@ -714,7 +753,7 @@ internal fun ScheduledTasksScreen(
     }
 
     fun deleteActiveJob(job: ScheduledTask) {
-        if (!itemWritesAllowed || !verified || writing || reading || uncertain || missing) return
+        if (!itemWritesAllowed || !verified || writing || reading || pendingOperation != null || missing) return
         writing = true
         notice = ""
         scope.launch {
@@ -732,7 +771,6 @@ internal fun ScheduledTasksScreen(
                 editing = false
                 missing = false
                 onDeleteTask?.invoke(job)
-                notice = "任务已删除"
                 revision++
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -744,14 +782,14 @@ internal fun ScheduledTasksScreen(
                     jobs = jobs.filterNot { it.id == job.id }
                     detail = null
                 }
-                uncertain = error.maybeAccepted
-                if (uncertain || error.httpCode == 404) {
+                pendingOperation = ScheduledOperation.DELETE.takeIf { error.maybeAccepted }
+                if (error.maybeAccepted || error.httpCode == 404) {
                     activeCache?.expireJob(job.id)
-                    recheckList = error.httpCode != 404
+                    recheckList = error.maybeAccepted
                     revision++
                 }
-                missing = error.httpCode == 404
-                notice = if (missing) "服务器上已找不到此任务" else error.message.orEmpty()
+                missing = !error.maybeAccepted && error.httpCode == 404
+                notice = scheduledFailure(error, ScheduledOperation.DELETE)
             } finally {
                 writing = false
             }
@@ -768,7 +806,7 @@ internal fun ScheduledTasksScreen(
         }
     RefreshableContent(
         refreshing = reading,
-        onRefresh = if (inWorkbench && !editing && !writing && ownerAvailable) ({ revision++ }) else null,
+        onRefresh = if (!editing && !writing && ownerAvailable) ({ revision++ }) else null,
         modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
             .readingWallpaper(WallArea.Workbench).imePadding(),
     ) {
@@ -787,7 +825,7 @@ internal fun ScheduledTasksScreen(
                             }
                         }
                     }
-                    if ((!inWorkbench && !editing) || (editing && (uncertain || !verified))) {
+                    if (editing && !reading && !writing && (uncertain || !verified)) {
                         TextButton(onClick = { revision++ }, enabled = !reading && !writing) { Text("刷新") }
                     }
                 }
@@ -801,8 +839,9 @@ internal fun ScheduledTasksScreen(
                     }
                 }
             }
-            val feedback = listOf(notice, readError.takeUnless { selected == null && loaded && !uncertain }.orEmpty())
-                .filter(String::isNotBlank).joinToString("\n")
+            val feedback = notice.ifBlank {
+                readError.takeUnless { !uncertain && !missing && (selected == null && loaded || active != null) }.orEmpty()
+            }
             if (feedback.isNotBlank()) {
                 SettingsNoticeCard(
                     text = feedback,
@@ -834,7 +873,7 @@ internal fun ScheduledTasksScreen(
                                 selectedOwnerProfile = profile
                                 selected = jobId
                                 partialReceipt = null
-                            }) { Text("已保存，调度未注册 · 查看计划") }
+                            }) { Text("未能定时执行 · 查看任务") }
                         }
                     }
                 }
@@ -845,7 +884,7 @@ internal fun ScheduledTasksScreen(
                         when {
                             slot.invalid -> "无法恢复这份草稿，原记录已保留。"
                             lostDraftOwner -> "草稿所属 Bot 暂不可用，已保留原稿。"
-                            else -> "提交结果待核实"
+                            else -> "请先确认上次是否创建成功"
                         }
                     SettingsNoticeCard(message, tone = HermesBadgeTone.Warning)
                 }
@@ -887,7 +926,7 @@ internal fun ScheduledTasksScreen(
                         if (payload.length() == 0) {
                             editing = false
                         } else if (enabled && createClient != null) {
-                            change("任务已创建", targetOwnerProfile = createClient.profile) {
+                            change(targetOwnerProfile = createClient.profile) {
                                 createClient.create(payload)
                             }
                         }
@@ -908,7 +947,7 @@ internal fun ScheduledTasksScreen(
                         if (payload.length() == 0) {
                             editing = false
                         } else {
-                            change("任务修改已保存") {
+                            change {
                                 activeClient.edit(active.id, payload)
                             }
                         }
@@ -1013,7 +1052,6 @@ internal fun ScheduledTasksScreen(
                             ?: sortedMultiBot.firstOrNull { it.ownerProfile == ownerProfile }?.ownerLabel
                             ?: ownerProfile
                     ScheduledTaskDetail(
-                        client = activeClient,
                         avatars = avatars,
                         job = active,
                         enabled = enabled,
@@ -1026,12 +1064,6 @@ internal fun ScheduledTasksScreen(
                         },
                         onAction = { action ->
                             if (itemWritesAllowed) {
-                                val label =
-                                    when (action) {
-                                        TaskAction.PAUSE -> "任务已暂停"
-                                        TaskAction.RESUME -> "任务已启用"
-                                        TaskAction.TRIGGER -> "已请求立即执行"
-                                    }
                                 val expectedEnabled =
                                     when (action) {
                                         TaskAction.PAUSE -> false
@@ -1039,7 +1071,6 @@ internal fun ScheduledTasksScreen(
                                         TaskAction.TRIGGER -> null
                                     }
                                 change(
-                                    success = label,
                                     run = action == TaskAction.TRIGGER,
                                     expectedEnabled = expectedEnabled,
                                 ) {

@@ -49,9 +49,9 @@ internal fun sanitizeGroupApproval(info: ApprovalInfo): GroupApprovalPresentatio
     val notice =
         if (!actionable) {
             if (info.editUnavailable) {
-                "修改内容显示不全，暂时无法审批"
+                "修改内容不完整，暂时不能批准"
             } else {
-                "此审批仅包含手机群聊不支持的选项，暂无法直接操作。"
+                "请在桌面端处理这项审批"
             }
         } else {
             null
@@ -117,7 +117,7 @@ internal fun GroupActionCards(
                                     .background(p.surface, waitingShape)
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                             ) {
-                                Text("等待审批详情", color = p.ink2, style = typography.bodySmall)
+                                ResponseWaitingDots(p, description = "读取审批详情")
                             }
                         } else {
                             val presentation = sanitizeGroupApproval(info)

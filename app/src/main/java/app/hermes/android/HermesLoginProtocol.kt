@@ -123,15 +123,15 @@ internal class HermesLoginProtocol(
             val rows =
                 when (raw) {
                     is JSONArray -> raw
-                    is JSONObject -> raw.optJSONArray("providers") ?: throw NativeSignInException("服务器登录方式格式不完整。")
-                    else -> throw NativeSignInException("服务器登录方式格式不完整。")
+                    is JSONObject -> raw.optJSONArray("providers") ?: throw NativeSignInException("无法获取登录方式，请检查服务器地址。")
+                    else -> throw NativeSignInException("无法获取登录方式，请检查服务器地址。")
                 }
             buildList {
                 for (index in 0 until rows.length()) {
-                    val row = rows.optJSONObject(index) ?: throw NativeSignInException("服务器登录方式格式不完整。")
+                    val row = rows.optJSONObject(index) ?: throw NativeSignInException("无法获取登录方式，请检查服务器地址。")
                     val name =
                         (row.opt("name") as? String)?.trim()?.takeIf(nativeProfileName::matches)
-                            ?: throw NativeSignInException("服务器登录方式格式不完整。")
+                            ?: throw NativeSignInException("无法获取登录方式，请检查服务器地址。")
                     if (name == "session-token") continue
                     val displayName = (row.opt("display_name") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: name
                     val supportsPassword = name != "nous" && row.opt("supports_password") == true
@@ -139,15 +139,15 @@ internal class HermesLoginProtocol(
                 }
             }.distinctBy { it.name }
         } catch (error: AuthHttpFailure) {
-            if (error.status !in listOf(404, 405)) throw NativeSignInException("暂时无法读取服务器登录方式。")
+            if (error.status !in listOf(404, 405)) throw NativeSignInException("无法连接，请检查服务器地址和网络。")
             val announced =
                 try {
                     supportsNativeLogin()
                 } catch (statusError: AuthHttpFailure) {
-                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("暂时无法读取服务器登录方式。")
+                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("无法连接，请检查服务器地址和网络。")
                     false
                 }
-            if (!announced) throw NativeSignInException("此版本没有公布可用的手机登录方式。")
+            if (!announced) throw NativeSignInException("此服务器不支持手机登录")
             listOf(DashboardAuthProviderOption("nous", "Nous", supportsPassword = false))
         }
     }
@@ -168,7 +168,7 @@ internal class HermesLoginProtocol(
         val ephemeralCookies = EphemeralOriginCookieJar(origin)
         try {
             if (!nativeProfileName.matches(cleanProvider) || cleanProvider == "nous") {
-                throw NativeSignInException("无效的账号密码登录方式")
+                throw NativeSignInException("请重新选择登录方式")
             }
             if (cleanUsername.isEmpty() || password.isEmpty()) {
                 throw NativeSignInException("请输入账号和密码")
@@ -234,7 +234,7 @@ internal class HermesLoginProtocol(
                 throw NativeSignInException("账号或密码不正确，请检查后重试")
             }
             val nextRaw = (loginReply.opt("next") as? String)?.trim().orEmpty()
-            val nextUrl = nextRaw.toHttpUrlOrNull() ?: throw NativeSignInException("服务器未返回有效的授权跳转")
+            val nextUrl = nextRaw.toHttpUrlOrNull() ?: throw NativeSignInException("无法完成授权，请检查服务器地址后重试")
             val expectedRedirect = requireNotNull(PASSWORD_PKCE_REDIRECT_URI.toHttpUrlOrNull())
             if (nextRaw.substringBefore('?').substringBefore('#').contains('@') ||
                 nextUrl.scheme != expectedRedirect.scheme ||
@@ -244,20 +244,20 @@ internal class HermesLoginProtocol(
                 nextUrl.username.isNotEmpty() ||
                 nextUrl.password.isNotEmpty()
             ) {
-                throw NativeSignInException("授权回调地址不匹配，已终止登录")
+                throw NativeSignInException("授权地址不匹配，请检查服务器地址")
             }
             if (nextUrl.queryParameterNames.any { it.equals("error", ignoreCase = true) }) {
                 throw NativeSignInException("授权未通过，请重新登录")
             }
             val echoedState =
                 nextUrl.queryParameterValues("state").singleOrNull()
-                    ?: throw NativeSignInException("授权状态参数缺失，已终止登录")
+                    ?: throw NativeSignInException("授权无效，请重新登录")
             if (!MessageDigest.isEqual(state.encodeToByteArray(), echoedState.encodeToByteArray())) {
-                throw NativeSignInException("授权状态校验失败，请重新登录")
+                throw NativeSignInException("授权无效，请重新登录")
             }
             val code =
                 nextUrl.queryParameterValues("code").singleOrNull()?.takeIf(authCodePattern::matches)
-                    ?: throw NativeSignInException("授权码无效，请重新登录")
+                    ?: throw NativeSignInException("授权无效，请重新登录")
 
             // Step 3: cookie-free PKCE token exchange via standard /auth/native/token.
             val tokenBody = JSONObject().put("code", code).put("code_verifier", verifier)
@@ -283,7 +283,7 @@ internal class HermesLoginProtocol(
         val caller = currentCoroutineContext().minusKey(Job)
         try {
             if (!supportsNativeLogin()) {
-                throw NativeSignInException("服务器尚未启用 Nous 原生登录")
+                throw NativeSignInException("此服务器未启用 Nous 登录")
             }
             val verifier = randomString()
             val state = randomString()
@@ -315,7 +315,7 @@ internal class HermesLoginProtocol(
                 when (error.status) {
                     400, 401, 403 -> "本次授权未通过，请重新使用 Nous 登录"
                     429 -> "登录请求较多，请稍后重试"
-                    404 -> "服务器尚未启用 Nous 原生登录"
+                    404 -> "此服务器未启用 Nous 登录"
                     else -> "Hermes 登录服务暂时不可用"
                 },
             )
@@ -338,7 +338,7 @@ internal class HermesLoginProtocol(
                 throw error
             }
         if (!account.matchesNativeAccount(issued.userId, issued.provider)) {
-            throw NativeSignInException("服务器返回的账号身份与本次登录不一致")
+            throw NativeSignInException("账号不匹配，请重新登录")
         }
     }
 
@@ -399,7 +399,7 @@ internal class HermesLoginProtocol(
             user.isNullOrBlank() ||
             expires <= System.currentTimeMillis() / 1000
         ) {
-            throw NativeSignInException("Hermes 返回的登录信息无效")
+            throw NativeSignInException("登录未完成，请核对服务器地址")
         }
         return NativeCredentials(access, refresh.ifBlank { "" }, expires, user, provider = expectedProvider)
     }
@@ -409,11 +409,11 @@ internal class HermesLoginProtocol(
     private fun Response.readJson(): JSONObject {
         if (!isSuccessful) throw AuthHttpFailure(code)
         val source = body.source()
-        if (source.request(256 * 1024L + 1)) throw NativeSignInException("Hermes 登录服务返回的数据过大")
+        if (source.request(256 * 1024L + 1)) throw NativeSignInException("登录未完成，请核对服务器地址")
         return try {
             JSONObject(source.readUtf8())
         } catch (_: JSONException) {
-            throw NativeSignInException("服务器未返回有效的 Hermes 登录信息")
+            throw NativeSignInException("登录未完成，请核对服务器地址")
         }
     }
 
@@ -436,14 +436,14 @@ internal class HermesLoginProtocol(
                                 response.use {
                                     if (!it.isSuccessful) throw AuthHttpFailure(it.code)
                                     val source = it.body.source()
-                                    if (source.request(256 * 1024L + 1)) throw NativeSignInException("Hermes 登录服务返回的数据过大")
+                                    if (source.request(256 * 1024L + 1)) throw NativeSignInException("登录未完成，请核对服务器地址")
                                     StrictJsonReader(source.readUtf8()).read()
                                 }
                             }.recoverCatching { error ->
                                 when (error) {
                                     is AuthHttpFailure, is NativeSignInException -> throw error
                                     is JSONException, is IllegalArgumentException ->
-                                        throw NativeSignInException("服务器未返回有效的 Hermes 登录信息")
+                                        throw NativeSignInException("登录未完成，请核对服务器地址")
                                     else -> throw error
                                 }
                             },

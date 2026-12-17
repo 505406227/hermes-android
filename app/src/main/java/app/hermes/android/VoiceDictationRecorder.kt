@@ -65,20 +65,14 @@ internal fun formatVoiceDurationClock(elapsedSec: Int): String {
     return String.format(Locale.US, "%d:%02d", minutes, seconds)
 }
 
-/** Keeps user-visible failure toast strictly <= 10 Chinese characters per design_system.md §8. */
-internal fun shortVoiceFailureToast(rawReason: String?): String {
-    val clean = rawReason?.trim().orEmpty()
-    if (clean.isEmpty()) return "转写失败"
-    return when {
-        "权限" in clean -> "请先允许麦克风权限"
-        "太短" in clean -> "录音时间太短"
-        "上限" in clean || "过大" in clean || "8MB" in clean || "8 MiB" in clean -> "录音超过大小上限"
-        "未配置" in clean || "暂不支持" in clean -> "服务端未开启转写"
-        "取消" in clean -> "已取消录音"
-        clean.length <= 10 -> clean
-        else -> "转写失败"
+/** Only user-facing actions belong in the recorder's single inline error. */
+private fun voiceTranscriptionFailure(reason: String): String =
+    when {
+        "无权" in reason || "暂不支持" in reason || "未配置" in reason -> "请改用系统听写"
+        "超过" in reason || "过大" in reason -> "录音过长，请分段录制"
+        "重新录音" in reason -> "请重新录音"
+        else -> "未能转成文字"
     }
-}
 
 /** Appends a voice transcript onto an existing composer draft without ever auto-sending. */
 internal fun appendVoiceTranscriptToDraft(
@@ -124,7 +118,7 @@ internal fun cleanupVoiceDictationCache(cacheDir: File) {
  * Red lines & feedback rules:
  * - Transcript ONLY appends to composer draft; NEVER auto-sends.
  * - Temp audio file is deleted immediately on success, cancel, discard, size overflow, or background/account switch.
- * - ZERO Toast on recording completion or cancellation; ONLY short (<=10 chars) Toast on failure.
+ * - Recording and transcription failures belong to the composer that owns the recording.
  */
 internal class VoiceDictationController(
     private val backend: VoiceAudioRecorderBackend,
@@ -132,7 +126,6 @@ internal class VoiceDictationController(
     private val fileSizeBytes: (File) -> Long = { if (it.exists()) it.length() else 0L },
     private val onStateChanged: (VoiceDictationState) -> Unit = {},
     private val onAppendTranscriptToDraft: (String) -> Unit = {},
-    private val onFailureToast: (String) -> Unit = {},
 ) {
     var state: VoiceDictationState = VoiceDictationState.Idle
         private set
@@ -156,9 +149,8 @@ internal class VoiceDictationController(
         val started = backend.startRecording()
         val file = started.getOrNull()
         if (file == null) {
-            val toast = shortVoiceFailureToast(started.exceptionOrNull()?.message ?: "录音启动失败")
-            updateState(VoiceDictationState.Failed(shortReason = toast, canRetry = false))
-            onFailureToast(toast)
+            val reason = if (started.exceptionOrNull() is SecurityException) "请允许使用麦克风" else "麦克风不可用"
+            updateState(VoiceDictationState.Failed(reason))
             return false
         }
         activeFile = file
@@ -182,7 +174,6 @@ internal class VoiceDictationController(
         activeFile = null
         detector = null
         updateState(VoiceDictationState.Failed(reason, canRetry = false))
-        onFailureToast(reason)
         return true
     }
 
@@ -223,7 +214,7 @@ internal class VoiceDictationController(
         return shouldCancel
     }
 
-    /** Cancels recording, immediately deletes temp file, emits ZERO Toast. */
+    /** Cancels recording and removes its temporary file. */
     fun cancelRecording() {
         val jobToCancel = transcribeJob
         transcribeJob = null
@@ -237,7 +228,7 @@ internal class VoiceDictationController(
         jobToCancel?.cancel()
     }
 
-    /** Lifecycle / session / account switch cleanup: deletes all temp files immediately, ZERO Toast. */
+    /** The recording belongs to one foreground session and account. */
     fun onBackgroundOrReset() {
         val jobToCancel = transcribeJob
         transcribeJob = null
@@ -272,9 +263,7 @@ internal class VoiceDictationController(
         activeFile = null
         if (recordedFile == null) {
             deleteFile(previousActive)
-            val toast = "录音失败"
-            updateState(VoiceDictationState.Failed(shortReason = toast, canRetry = false))
-            onFailureToast(toast)
+            updateState(VoiceDictationState.Failed("请重新录音"))
             return false
         }
         if (previousActive != null && previousActive != recordedFile) {
@@ -283,16 +272,12 @@ internal class VoiceDictationController(
         val size = fileSizeBytes(recordedFile)
         if (size <= 0L) {
             deleteFile(recordedFile)
-            val toast = "录音时间太短"
-            updateState(VoiceDictationState.Failed(shortReason = toast, canRetry = false))
-            onFailureToast(toast)
+            updateState(VoiceDictationState.Failed("录音太短，请重新录音"))
             return false
         }
         if (size > VOICE_DICTATION_MAX_BYTES) {
             deleteFile(recordedFile)
-            val toast = "录音超过大小上限"
-            updateState(VoiceDictationState.Failed(shortReason = toast, canRetry = false))
-            onFailureToast(toast)
+            updateState(VoiceDictationState.Failed("录音过长，请分段录制"))
             return false
         }
         return runTranscription(recordedFile, transcribe)
@@ -303,9 +288,7 @@ internal class VoiceDictationController(
         val size = fileSizeBytes(file)
         if (size <= 0L || size > VOICE_DICTATION_MAX_BYTES) {
             discardRetryFile()
-            val toast = "录音文件已失效"
-            updateState(VoiceDictationState.Failed(shortReason = toast, canRetry = false))
-            onFailureToast(toast)
+            updateState(VoiceDictationState.Failed("录音已失效，请重新录音"))
             return false
         }
         retryFile = null
@@ -328,8 +311,8 @@ internal class VoiceDictationController(
                     deleteFile(file)
                     if (transcribingFile === file) updateState(VoiceDictationState.Idle)
                     throw cancelled
-                } catch (err: Exception) {
-                    VoiceTranscribeResult.Failed(reason = err.message ?: "转写失败", keepTempForRetry = true)
+                } catch (_: Exception) {
+                    VoiceTranscribeResult.Failed(reason = "转写失败", keepTempForRetry = true)
                 }
             // If controller was reset/backgrounded while transcribing, always wipe the file and abort.
             if (state !is VoiceDictationState.Transcribing || transcribingFile !== file) {
@@ -347,7 +330,7 @@ internal class VoiceDictationController(
                     true
                 }
                 is VoiceTranscribeResult.Failed -> {
-                    val shortMsg = shortVoiceFailureToast(outcome.reason)
+                    val shortMsg = voiceTranscriptionFailure(outcome.reason)
                     if (outcome.keepTempForRetry && fileSizeBytes(file) in 1L..VOICE_DICTATION_MAX_BYTES) {
                         retryFile = file
                         updateState(
@@ -366,7 +349,6 @@ internal class VoiceDictationController(
                             ),
                         )
                     }
-                    onFailureToast(shortMsg)
                     false
                 }
             }

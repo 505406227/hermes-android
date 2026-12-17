@@ -91,7 +91,6 @@ internal fun ThemeTransferMenu(
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { context.exportTheme(uri, request) }
-                            notice = if (request.includePhoto) "已导出主题和壁纸" else "已导出主题，未包含本机图片"
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -117,7 +116,7 @@ internal fun ThemeTransferMenu(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        notice = "无法读取主题包，请检查格式、完整性和图片大小"
+                        notice = "无法读取，请重新选择主题包"
                     } finally {
                         busy = false
                         if (preview == null) importing = null
@@ -161,7 +160,7 @@ internal fun ThemeTransferMenu(
                             "附带本机壁纸",
                             include,
                             { include = it },
-                            supporting = "会带上整张缩放后的图片，包括裁切区域以外的部分。",
+                            supporting = "包含裁剪范围以外的画面。",
                         )
                     }
                 }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,7 +20,6 @@ import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -106,8 +104,8 @@ private fun phoneFailure(reason: String) =
         "denied" -> "授权已取消。"
         "expired" -> "授权码已过期，请重新登录。"
         "login" -> "登录未完成，请稍后重试。"
-        "changed" -> "本机运行环境已更换，请重新连接。"
-        "directory" -> "本机已启动，暂时无法读取 Bot。"
+        "changed" -> "请重新连接本机。"
+        "directory" -> "暂时无法打开 Bot，请重新连接。"
         "launch" -> "系统未能启动 Hermes。"
         "timeout" -> "启动时间过长，请重试。"
         "startup", "exited" -> "启动中断，请重试。"
@@ -213,7 +211,7 @@ internal fun PhoneGatewaySheet(
         if (protect) window.addFlags(flag)
         onDispose { if (protect) window.clearFlags(flag) }
     }
-    var phase by remember(binding) { mutableStateOf("打开本机配置") }
+    var busy by remember(binding) { mutableStateOf(true) }
     var problem by remember(binding) { mutableStateOf<String?>(null) }
     var confirmForget by remember { mutableStateOf(false) }
     val endpoint = PhoneProtocol.endpoint(base)
@@ -237,10 +235,10 @@ internal fun PhoneGatewaySheet(
         draft?.address = base
     }
 
-    LaunchedEffect(binding, active, base, key, reuse, phase, authorizing) {
+    LaunchedEffect(binding, active, base, key, reuse, busy, authorizing) {
         models = emptyList()
         reading = false
-        if (authorizing != null || phase.isNotEmpty() || endpoint == null || !PhoneProtocol.validKey(key)) return@LaunchedEffect
+        if (authorizing != null || busy || endpoint == null || !PhoneProtocol.validKey(key)) return@LaunchedEffect
         if (account == null && key.isEmpty() && !reuse && base.isNotEmpty() && serviceTemplates.any { it.second == base }) return@LaunchedEffect
         val original = model
         delay(if (account != null || reuse) 80 else 660)
@@ -262,6 +260,7 @@ internal fun PhoneGatewaySheet(
     }
 
     suspend fun guarded(block: suspend () -> Unit) {
+        busy = true
         problem = null
         try {
             block()
@@ -276,17 +275,12 @@ internal fun PhoneGatewaySheet(
         } catch (_: Exception) {
             problem = "closed"
         } finally {
-            phase = ""
+            busy = false
         }
     }
 
     suspend fun open() {
-        phase = "启动 Hermes"
-        val access =
-            binding.start {
-                phase = if (it == PhoneProtocol.UNPACKING) "准备运行环境" else "启动 Hermes"
-            }
-        phase = "打开会话"
+        val access = binding.start {}
         dashboard.enterPhone(access, source)
     }
 
@@ -316,7 +310,6 @@ internal fun PhoneGatewaySheet(
                 TextButton(onClick = {
                     confirmForget = false
                     scope.launch {
-                        phase = "清除配置"
                         guarded {
                             binding.forget(active)
                             settings = binding.settings()
@@ -336,7 +329,7 @@ internal fun PhoneGatewaySheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (standalone) {
-                ConnectionHeader(true, phase.isEmpty()) {
+                ConnectionHeader(true, !busy) {
                     focus.clearFocus()
                     dashboard.dismissPhone()
                 }
@@ -361,15 +354,8 @@ internal fun PhoneGatewaySheet(
                     },
                     cancel = { authorizing = null },
                 )
-            } else if (phase.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 68.dp).testTag("local-progress"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(phase)
-                }
+            } else if (busy) {
+                SettingsProgress(Modifier.fillMaxWidth().heightIn(min = 68.dp).testTag("local-progress"))
             } else {
                 problem?.let {
                     Text(phoneFailure(it), Modifier.testTag("local-error"), color = MaterialTheme.colorScheme.error)
@@ -440,7 +426,6 @@ internal fun PhoneGatewaySheet(
                     Button(
                         onClick = {
                             focus.clearFocus()
-                            phase = "保存模型配置"
                             scope.launch {
                                 guarded {
                                     val current = settings

@@ -86,7 +86,7 @@ internal fun PromptBlocksScreen(
         onBack = onBack,
         action = { TextButton(onClick = { preview = true }) { Text("预览") } },
     ) {
-        failure?.let { SettingsNoticeCard(it) }
+        if (adding == null) failure?.let { SettingsNoticeCard(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HermesButton("添加区块", onClick = { edit = rows.size })
             HermesButton("模板与常用片段", onClick = { showLibrary = true }, style = HermesButtonStyle.Tonal)
@@ -113,15 +113,10 @@ internal fun PromptBlocksScreen(
                     },
                 )
             }
-            if (!active && indices.isNotEmpty()) Text("该组已关闭。", style = MaterialTheme.typography.bodySmall)
-            if (indices.isEmpty()) {
-                Text("还没有区块", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
             for ((position, index) in indices.withIndex()) {
                 val row = rows[index]
                 val summary =
                     buildList {
-                        if (!row.enabled) add("已停用")
                         if (row.group.isNotBlank()) add("互斥组 ${row.group}")
                         if (row.conditions.size == 1) add(row.conditions.single().label)
                         if (row.conditions.size > 1) add(if (row.any) "任一满足" else "全部满足")
@@ -181,13 +176,6 @@ internal fun PromptBlocksScreen(
             text = {
                 Column {
                     OutlinedTextField(name, { name = it }, label = { Text("名称") }, singleLine = true)
-                    Text(
-                        if (pending.snippet) {
-                            "只保存正文和变量。"
-                        } else {
-                            "只保存区块及其条件与顺序。固定文字会保留，不保存设备实时取值或权限。"
-                        },
-                    )
                     failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },

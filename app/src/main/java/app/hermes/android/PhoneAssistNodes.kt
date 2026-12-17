@@ -72,15 +72,15 @@ internal fun capturePhoneAssistPage(
 }
 
 internal enum class PhoneAssistFillResult(
-    val message: String,
+    val message: String?,
     val accepted: Boolean = false,
 ) {
     PickField("请先点选目标应用的输入框"),
     Private("这个输入框用于敏感内容"),
     TooLong("输入框容纳不下这段回复"),
     Rejected("目标应用未接受填入"),
-    Requested("已请求填入，请在目标应用核对", true),
-    Filled("已填入，请核对草稿", true),
+    Requested("请确认文字是否已填入", true),
+    Filled(null, true),
 }
 
 internal fun insertPhoneAssistText(

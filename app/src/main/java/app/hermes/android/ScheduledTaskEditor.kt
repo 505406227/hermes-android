@@ -362,7 +362,7 @@ internal fun ScheduledTaskEditor(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = if (activeTargetBot.isBlank()) "选 Bot" else "目标执行 Bot",
+                    text = "执行 Bot",
                     color = scheme.onSurfaceVariant,
                     fontSize = 12.sp,
                 )
@@ -394,7 +394,7 @@ internal fun ScheduledTaskEditor(
                 val owner = selectedTargetBot ?: original?.profile ?: executionBot
                 BotAvatar(botKey = owner, bitmap = avatars[owner], size = 24.dp)
                 Text(
-                    text = "执行 Bot · $executionBot",
+                    text = executionBot,
                     color = scheme.onSurface,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -404,8 +404,7 @@ internal fun ScheduledTaskEditor(
 
         if (original == null && safeBlueprints.isNotEmpty()) {
             ProfileSettingsRow(
-                title = "从常用模板预填",
-                value = "仅预填安全提示词与执行计划，保存前可自由修改",
+                title = "选用模板",
                 enabled = effectiveEditable,
                 iconRes = R.drawable.ic_template,
                 index = 0,
@@ -433,11 +432,9 @@ internal fun ScheduledTaskEditor(
                 enabled = effectiveEditable,
                 singleLine = true,
                 label = { Text("任务名称") },
+                placeholder = { if (original == null && prompt.isNotBlank()) Text(taskNameFromPrompt(prompt), maxLines = 1) },
                 shape = RoundedCornerShape(16.dp),
             )
-            if (original == null && name.isBlank() && prompt.isNotBlank()) {
-                Text("默认使用「${taskNameFromPrompt(prompt)}」", style = typography.bodySmall, color = scheme.onSurfaceVariant)
-            }
             OutlinedTextField(
                 value = prompt,
                 onValueChange = {
@@ -474,11 +471,6 @@ internal fun ScheduledTaskEditor(
                     color = scheme.onSurfaceVariant,
                     style = typography.bodyMedium,
                 )
-                SettingsNoticeCard(
-                    text = "此任务使用高级排程，修改名称或内容时会完整保留原计划，不会覆盖服务端扩展设置。",
-                    tone = HermesBadgeTone.Neutral,
-                    iconRes = R.drawable.ic_info,
-                )
             } else {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -498,11 +490,6 @@ internal fun ScheduledTaskEditor(
                 }
                 when (kind) {
                     CronScheduleKind.ONCE -> {
-                        Text(
-                            text = "按时区 ${effectiveZone.id} 执行一次",
-                            color = scheme.onSurfaceVariant,
-                            style = typography.bodySmall,
-                        )
                         OutlinedButton(
                             onClick = {
                                 DatePickerDialog(
@@ -521,18 +508,7 @@ internal fun ScheduledTaskEditor(
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) { Text("日期  $dateText", style = typography.labelLarge.tabular()) }
                     }
-                    CronScheduleKind.DAILY -> {
-                        Text(
-                            text =
-                                if (selectedTimezone != null) {
-                                    "按所选时区 $selectedTimezone 每天执行。"
-                                } else {
-                                    "按 Hermes 服务端时区每天执行。下次执行时间会换算为手机时间。"
-                                },
-                            color = scheme.onSurfaceVariant,
-                            style = typography.bodySmall,
-                        )
-                    }
+                    CronScheduleKind.DAILY -> Unit
                     CronScheduleKind.WEEKLY -> {
                         CronWeeklyDaySelector(
                             weekdays = weekdays,
@@ -599,8 +575,8 @@ internal fun ScheduledTaskEditor(
                             }
                             kind == CronScheduleKind.ONCE -> "下次执行  $timestamp"
                             kind == CronScheduleKind.INTERVAL -> "预计下次执行  $timestamp"
-                            selectedTimezone != null -> "按 $selectedTimezone 预计下次为 $timestamp"
-                            else -> "若服务端与手机同在 ${deviceZone.id}，预计下次为 $timestamp。保存后可核对服务器返回的时间。"
+                            selectedTimezone != null -> "预计下次执行  $timestamp"
+                            else -> "按服务器时区执行 · 手机时间预估 $timestamp"
                         }
                     Text(
                         text = preview,
@@ -610,8 +586,6 @@ internal fun ScheduledTaskEditor(
                 } else if (kind == CronScheduleKind.ONCE) {
                     val issue = runCatching { resolveOnceInstant(parsedDate, parsedTime, effectiveZone, now) }.exceptionOrNull()
                     Text(issue?.message ?: "请核对执行时间", color = scheme.error, style = typography.bodyMedium)
-                } else {
-                    Text("创建后由服务器确定", style = typography.bodyMedium)
                 }
             }
         }
@@ -644,9 +618,9 @@ internal fun ScheduledTaskEditor(
                 if (!isLocalCronDeliver(normalizedSelectedDeliver)) add("投递 $deliverDisplayLabel")
                 selectedModel?.takeIf(String::isNotBlank)?.let { add(shortModelDisplayName(it)) }
                 if (!preserveOriginal && kind != CronScheduleKind.ONCE && parsedRepeat != null) add("最多 $parsedRepeat 次")
-                if (catchUpEnabled) add("补跑 ${graceMinutes}m")
-                if (showReasoningEffort && !selectedReasoningEffort.isNullOrBlank()) add("推理 $selectedReasoningEffort")
-            }.joinToString(" · ").ifEmpty { "时区、投递群/渠道、模型、补跑与次数上限" }
+                if (catchUpEnabled) add("补跑 $graceMinutes 分钟")
+                if (showReasoningEffort && !selectedReasoningEffort.isNullOrBlank()) add("思考 ${reasoningEffortLabel(selectedReasoningEffort)}")
+            }.joinToString(" · ")
 
         Column(
             modifier =
@@ -667,7 +641,7 @@ internal fun ScheduledTaskEditor(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("高级选项", color = scheme.onSurface, style = typography.titleSmallEmphasized)
-                    Text(advancedSummary, color = scheme.onSurfaceVariant, style = typography.bodySmall)
+                    if (!advancedOpen && advancedSummary.isNotBlank()) Text(advancedSummary, color = scheme.onSurfaceVariant, style = typography.bodySmall)
                 }
                 AppIcon(
                     name = AppIconName.ChevronRight,
@@ -688,7 +662,7 @@ internal fun ScheduledTaskEditor(
                             !isLocalCronDeliver(normalizedSelectedDeliver)
                     HermesListRow(
                         title = "执行时区",
-                        subtitle = selectedTimezone ?: if (kind == CronScheduleKind.ONCE) effectiveZone.id else "跟随服务端默认时区",
+                        subtitle = selectedTimezone ?: if (kind == CronScheduleKind.ONCE) effectiveZone.id else "跟随服务器",
                         icon = AppIconName.Cron,
                         enabled = effectiveEditable,
                         trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant) },
@@ -705,7 +679,7 @@ internal fun ScheduledTaskEditor(
                         )
                     }
                     HermesListRow(
-                        title = "专用模型与服务商",
+                        title = "任务模型",
                         subtitle = modelDisplayLabel,
                         icon = AppIconName.Sparkle,
                         enabled = effectiveEditable,
@@ -719,7 +693,7 @@ internal fun ScheduledTaskEditor(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text("推理档位（仅编辑已有任务生效）", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                            Text("思考等级", fontSize = 12.sp, color = scheme.onSurfaceVariant)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -732,7 +706,7 @@ internal fun ScheduledTaskEditor(
                                 )
                                 listOf("low", "medium", "high", "xhigh", "max").forEach { effort ->
                                     HermesFilterChip(
-                                        label = effort,
+                                        label = reasoningEffortLabel(effort),
                                         selected = selectedReasoningEffort == effort,
                                         enabled = effectiveEditable,
                                         onClick = { selectedReasoningEffort = effort },
@@ -792,13 +766,13 @@ internal fun ScheduledTaskEditor(
                     ) {
                         ProfileSettingSwitch(
                             title = "错过时自动补跑",
-                            supporting = "服务重启错过触发时间后，在宽限时间内自动补执行",
+                            supporting = "仅在服务重启后补跑",
                             checked = catchUpEnabled,
                             enabled = effectiveEditable,
                             onCheckedChange = { catchUpEnabled = it },
                         )
                         if (catchUpEnabled) {
-                            Text("宽限时间（分钟）", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                            Text("最晚补跑时间", fontSize = 12.sp, color = scheme.onSurfaceVariant)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -833,7 +807,7 @@ internal fun ScheduledTaskEditor(
                 if (original == null && (form.model != null || form.provider != null)) {
                     val available = modelCatalog?.providers?.any { it.slug == form.provider && form.model in it.models }
                     if (available != true) {
-                        error = "无法核实该 Bot 的专用模型，请重新选择或跟随 Bot"
+                        error = "模型不可用，请重新选择或跟随 Bot"
                         return@HermesButton
                     }
                 }
@@ -848,7 +822,7 @@ internal fun ScheduledTaskEditor(
                 val repeatVal =
                     if (!preserveOriginal && kind != CronScheduleKind.ONCE && repeatLimitText.isNotBlank()) {
                         repeatLimitText.toIntOrNull()?.takeIf { it > 0 } ?: run {
-                            error = "重复次数须为正整数"
+                            error = "至少执行一次"
                             return@HermesButton
                         }
                     } else {

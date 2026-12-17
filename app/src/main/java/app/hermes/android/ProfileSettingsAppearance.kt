@@ -133,20 +133,16 @@ internal fun ProfileSettingsAppearance(
             title = "减少动态效果",
             checked = activeConfig.reduceMotion,
             onCheckedChange = { applyTheme(activeConfig.copy(reduceMotion = it)) },
-            supporting = "头像保持静止，状态点和文字照常显示。",
         )
         if (preferences != null) {
-            ProfileSettingsRow("保存为我的主题", showChevron = false) {
-                feedback = if (preferences.saveFavorite()) "已保存当前外观" else "未能保存主题，请重试"
+            ProfileSettingsRow("保存为我的主题", enabled = favorite != activeConfig, showChevron = false) {
+                feedback = if (preferences.saveFavorite()) "" else "未能保存主题，请重试"
             }
         }
-        if (feedback.isNotBlank()) Text(feedback, color = MaterialTheme.colorScheme.primary)
+        if (feedback.isNotBlank()) Text(feedback, color = MaterialTheme.colorScheme.error)
         ProfileSettingsRow("恢复默认外观", showChevron = false) { applyTheme(HermesAppearanceConfig(), true) }
         undo?.let { previous ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("已更换外观", Modifier.weight(1f))
-                TextButton(onClick = { applyTheme(previous) }) { Text("撤销") }
-            }
+            TextButton(onClick = { applyTheme(previous) }) { Text("撤销外观更改") }
         }
     }
     editor?.let { original ->

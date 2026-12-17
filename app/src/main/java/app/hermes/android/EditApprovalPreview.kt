@@ -15,15 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -80,7 +77,7 @@ internal fun rememberAsyncUnifiedDiffPreview(
     return state
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EditApprovalPreview(
     p: Palette,
@@ -94,29 +91,7 @@ internal fun EditApprovalPreview(
     val preview =
         when (resolvedState) {
             EditDiffPreviewState.Loading -> {
-                val shape = RoundedCornerShape(12.dp)
-                val reducedMotion = rememberReducedMotion()
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(shape)
-                            .background(p.chip, shape)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (reducedMotion) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(p.ink2))
-                    } else {
-                        LoadingIndicator(modifier = Modifier.size(16.dp), color = p.ink2)
-                    }
-                    Text(
-                        text = "正在解析修改预览…",
-                        color = p.ink2,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                SettingsProgress()
                 return
             }
             is EditDiffPreviewState.Ready -> resolvedState.preview
@@ -124,7 +99,7 @@ internal fun EditApprovalPreview(
 
     if (!preview.safeToApprove) {
         SettingsNoticeCard(
-            text = preview.unsafeReason ?: "无法辨清修改范围，仅允许拒绝",
+            text = "无法确认完整改动，只能拒绝",
             tone = HermesBadgeTone.Danger,
         )
         return
@@ -157,7 +132,7 @@ internal fun EditApprovalPreview(
         )
         if (inlineTruncated) {
             Text(
-                text = "改动较长，已展示前 ${inlineLines.size} 行（共 ${preview.totalLines} 行），可点右上角放大查看",
+                text = "仅显示前 ${inlineLines.size} 行，共 ${preview.totalLines} 行",
                 color = p.ink2,
                 style = MaterialTheme.typography.labelSmall.tabular(),
             )
@@ -201,7 +176,7 @@ internal fun EditApprovalPreview(
                 }
                 if (preview.truncated) {
                     Text(
-                        text = "文件差异超过 ${preview.lines.size} 行安全预览上限（共 ${preview.totalLines} 行）",
+                        text = "仅显示前 ${preview.lines.size} 行，共 ${preview.totalLines} 行",
                         color = p.ink2,
                         style = MaterialTheme.typography.labelSmall.tabular(),
                     )

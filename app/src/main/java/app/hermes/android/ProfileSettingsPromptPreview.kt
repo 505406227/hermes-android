@@ -12,9 +12,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 
@@ -59,6 +58,19 @@ private fun PhonePreview.enabledIn(value: PhonePrompts): Boolean =
         PhonePreview.DEVICE -> value.everyEnabled && value.deviceState
     }
 
+internal fun PhonePreview.canRefresh(value: PhonePrompts): Boolean {
+    if (!enabledIn(value)) return false
+    if (field != null) return this == PhonePreview.LOCATION || this == PhonePreview.TIME || this == PhonePreview.DEVICE
+    if (this != PhonePreview.FIRST && value.everyEnabled &&
+        (value.time || value.deviceState || value.location || "{{时间}}" in value.everyTurn)
+    ) return true
+    if (this != PhonePreview.EVERY && value.firstEnabled && "{{时间}}" in value.firstTurn) return true
+    return value.activeBlocks(first = this != PhonePreview.EVERY).any { block ->
+        (this != PhonePreview.FIRST || block.phase == PromptPhase.First) &&
+            (block.conditions.isNotEmpty() || PromptVariable.entries.any { (it.time || it.sensor) && it.token in block.body })
+    }
+}
+
 @Composable
 internal fun ProfileSettingsPromptPreview(
     item: PhonePreview,
@@ -74,12 +86,12 @@ internal fun ProfileSettingsPromptPreview(
     var refresh by remember(activeItem, value, chatContract) { mutableStateOf(0) }
     var loading by remember(activeItem, value, chatContract) { mutableStateOf(true) }
     LaunchedEffect(activeItem, value, chatContract, refresh) {
-        if (chatContract == NativeChatContract.PlainDesktop) {
-            text = DESKTOP_PHONE_PROMPT_NOTICE
-            return@LaunchedEffect
-        }
         try {
-            if (activeItem.field != null) {
+            if (chatContract == NativeChatContract.PlainDesktop) {
+                text = DESKTOP_PHONE_PROMPT_NOTICE
+            } else if (activeItem.field == null && !activeItem.enabledIn(value)) {
+                text = "已关闭"
+            } else if (activeItem.field != null) {
                 text = previewPhoneField(context, value, requireNotNull(activeItem.field), refresh > 0)
             } else {
                 val scope = if (activeItem == PhonePreview.FIRST) value.copy(everyEnabled = false) else value
@@ -100,7 +112,11 @@ internal fun ProfileSettingsPromptPreview(
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = scheme.surfaceContainerHigh,
-        title = { Text(if (showCompositeTabs) "预览发送内容" else activeItem.title) },
+        title = {
+            val title = if (showCompositeTabs) "预览发送内容" else activeItem.title
+            val off = activeItem.field != null && !activeItem.enabledIn(value) && chatContract != NativeChatContract.PlainDesktop
+            Text(if (off) "$title · 已关闭" else title)
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -114,11 +130,8 @@ internal fun ProfileSettingsPromptPreview(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (chatContract != NativeChatContract.PlainDesktop) {
-                    if (!activeItem.enabledIn(value)) Text("已关闭", color = scheme.onSurfaceVariant)
-                    if (includesLocation) {
-                        Text("位置可能保存在聊天记录中", style = MaterialTheme.typography.bodySmall)
-                    }
+                if (chatContract != NativeChatContract.PlainDesktop && includesLocation) {
+                    Text("位置可能保存在聊天记录中", style = MaterialTheme.typography.bodySmall)
                 }
                 Box(
                     modifier =
@@ -131,10 +144,12 @@ internal fun ProfileSettingsPromptPreview(
                     val current = preview
                     if (current != null) {
                         PromptPreviewRows(current)
+                    } else if (text == null) {
+                        SettingsProgress()
                     } else {
                         SelectionContainer {
                             Text(
-                                text = text ?: "正在读取…",
+                                text = text.orEmpty(),
                                 color = scheme.onSurface,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -144,11 +159,9 @@ internal fun ProfileSettingsPromptPreview(
             }
         },
         dismissButton = {
-            if (chatContract != NativeChatContract.PlainDesktop && activeItem.enabledIn(value) &&
-                (includesLocation || activeItem in listOf(PhonePreview.TIME, PhonePreview.DEVICE, PhonePreview.EVERY, PhonePreview.FULL_FIRST))
-            ) {
+            if (chatContract != NativeChatContract.PlainDesktop && activeItem.canRefresh(value)) {
                 TextButton(enabled = !loading, onClick = { loading = true; refresh++ }) {
-                    Text(if (loading) "更新中…" else "刷新")
+                    Text("刷新")
                 }
             }
         },
@@ -174,26 +187,27 @@ private fun PromptPreviewRows(preview: PhonePromptPreview) {
                     scheme.surface.luminance() < 0.4f -> Color(0xFFFFB66E)
                     else -> Color(0xFFA54400)
                 }
+            val expandable = conflict || row.source.isNotBlank()
+            val details =
+                if (expandable) {
+                    Modifier.clickable { open = !open }.semantics { stateDescription = if (open) "已展开" else "已折叠" }
+                } else Modifier
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clickable { open = !open }
+                    .then(details)
                     .padding(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = row.title + " · " + row.reason + if (open) "  ▴" else "  ▾",
+                    text = row.title + " · " + row.reason + if (!expandable) "" else if (open) "  ▴" else "  ▾",
                     color = labelColor,
                     style = MaterialTheme.typography.labelLarge,
                 )
                 if (open) {
-                    val subtitle =
-                        if (conflict) {
-                            "已采用「${row.winner}」，此区块不发送。"
-                        } else {
-                            "本次未发送此区块。"
-                        }
-                    Text(subtitle, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (conflict) {
+                        Text("已采用「${row.winner}」", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (row.source.isNotEmpty()) {
                         Text(row.source, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     }

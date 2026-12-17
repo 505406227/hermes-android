@@ -61,7 +61,7 @@ internal fun PromptLibraryScreen(
                     result = null
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
-                    result = "无法读取，请检查文件权限、提示词格式及大小（最多 2 MB）。"
+                    result = "请选择 2 MB 以内的提示词文件。"
                 } finally {
                     busy = false
                 }
@@ -78,10 +78,10 @@ internal fun PromptLibraryScreen(
                     withContext(Dispatchers.IO) {
                         resolver.writeSettingsDocument(uri, encodePromptLibrary(items))
                     }
-                    result = "已导出 ${items.size} 项"
+                    result = null
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
-                    result = "导出未确认，请检查所选文件。"
+                    result = "未能导出，请换个位置重试。"
                 } finally {
                     busy = false
                 }
@@ -99,9 +99,9 @@ internal fun PromptLibraryScreen(
             HermesFilterChip(label = "常用片段", selected = snippet, onClick = { snippet = true })
         }
         error?.let { SettingsNoticeCard(it) }
-        result?.let { SettingsNoticeCard(it) }
+        if (busy) SettingsProgress() else result?.let { SettingsNoticeCard(it) }
         val visible = (listOf(dailyPrompt) + library).filter { it.snippet == snippet }
-        if (visible.isEmpty()) Text("在区块的「更多」中把正文存为常用片段。")
+        if (visible.isEmpty()) Text("还没有常用片段")
         for (item in visible) {
             val builtIn = item === dailyPrompt
             val choices = if (builtIn) listOf("复制", "导出") else listOf("复制", "导出", "删除")
@@ -130,7 +130,7 @@ internal fun PromptLibraryScreen(
             }
         }
         Text(
-            "导出包括自写的正文和固定值，不含实时设备取值、授权和 Bot 绑定。",
+            "导出文件含提示词原文，请妥善保管。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -149,7 +149,7 @@ internal fun PromptLibraryScreen(
         AlertDialog(
             onDismissRequest = { remove = null },
             title = { Text("从本机库删除「${deleted.name}」？") },
-            text = { Text("不改变已经应用到 Bot 的副本。") },
+            text = { Text("Bot 正在使用的内容会保留。") },
             dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
@@ -166,7 +166,7 @@ internal fun PromptLibraryScreen(
             title = { Text("导入到本机库") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("同名项另存，不会直接应用到任何 Bot。")
+                    Text("同名项会另存，Bot 的设置不变。")
                     for (item in combined.drop(library.size)) {
                         Text(item.name, style = MaterialTheme.typography.titleSmall)
                         for (block in item.blocks) {
@@ -231,7 +231,10 @@ private fun ApplyBlocksDialog(
                     )
                 }
                 if (removed.isNotEmpty()) Text("将移除  " + removed.joinToString("、") { it.label })
-                Text("保留原有纯文本及开关，关闭的组不会启用。")
+                val disabled = chosen.map { it.phase }.distinct().filter {
+                    if (it == PromptPhase.First) !current.firstEnabled else !current.everyEnabled
+                }
+                if (disabled.isNotEmpty()) Text(disabled.joinToString("、") { it.label } + "仍将关闭")
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },

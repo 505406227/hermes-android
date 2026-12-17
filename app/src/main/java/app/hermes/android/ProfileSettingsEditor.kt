@@ -4,25 +4,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,7 +54,6 @@ internal fun ProfileSettingsEditor(
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val reducedMotion = rememberReducedMotion()
     var baseline by remember(field) { mutableStateOf(initial) }
     var value by rememberSaveable(field) { mutableStateOf(initial?.fieldText(field).orEmpty()) }
     var provider by rememberSaveable(field) { mutableStateOf(initial?.provider.orEmpty()) }
@@ -74,11 +67,10 @@ internal fun ProfileSettingsEditor(
     val model = field == BotProfileField.Model
     val catalogFeatureAvailable =
         model && (modelCatalog != null || modelCatalogLoading || modelCatalogError != null || onReloadModelCatalog != null)
-    val hasCatalogEntries = modelCatalog != null && modelCatalog.providers.isNotEmpty()
+    val hasCatalogEntries = modelCatalog?.providers?.any { it.models.isNotEmpty() } == true
     var useCatalogMode by rememberSaveable(field) { mutableStateOf(true) }
     var providerPickerOpen by remember { mutableStateOf(false) }
     var modelPickerOpen by remember { mutableStateOf(false) }
-    var modelSelectionHint by remember { mutableStateOf<String?>(null) }
 
     val changed = value != baseline?.fieldText(field).orEmpty() || (model && provider != baseline?.provider.orEmpty())
     val editable = !busy && warning == null
@@ -119,7 +111,8 @@ internal fun ProfileSettingsEditor(
                 baseline = refreshed
                 uncertain = false
                 showServerValue = value != refreshed.fieldText(field) || (model && provider != refreshed.provider)
-                feedback = if (showServerValue) "已刷新，请核对后保存" else "服务器已保存当前内容"
+                feedback = ""
+                if (!showServerValue) onSaved()
             } catch (e: Exception) {
                 feedback = botProfileFeedback(e)
             } finally {
@@ -133,7 +126,9 @@ internal fun ProfileSettingsEditor(
         onBack = onBack,
         backEnabled = !busy,
         action = {
-            if (uncertain && !busy) {
+            if (busy) {
+                SettingsProgress(Modifier.size(42.dp))
+            } else if (uncertain) {
                 TextButton(::reload, enabled = !busy) { Text("刷新") }
             } else {
                 TextButton(
@@ -162,87 +157,38 @@ internal fun ProfileSettingsEditor(
                     tint = scheme.primary,
                 )
                 Text(
-                    text = "Bot · " + (baseline?.summary?.label ?: owner ?: "Dashboard 默认 Bot"),
+                    text = baseline?.summary?.label ?: owner ?: "默认 Bot",
                     color = scheme.onSurfaceVariant,
                     style = typography.labelLarge,
                 )
             }
 
             if (catalogFeatureAvailable) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                ) {
-                    val modes = listOf(true to "从目录选择", false to "手动输入")
-                    modes.forEachIndexed { idx, (catalogTab, label) ->
-                        val checked = useCatalogMode == catalogTab
-                        FilledTonalToggleButton(
-                            checked = checked,
-                            onCheckedChange = { if (editable) useCatalogMode = catalogTab },
-                            enabled = editable,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = checked },
-                            shapes =
-                                if (idx == 0) {
-                                    ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                } else {
-                                    ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                },
-                            colors =
-                                ToggleButtonDefaults.colors(
-                                    containerColor = scheme.surfaceContainerHigh,
-                                    contentColor = scheme.onSurface,
-                                    checkedContainerColor = scheme.primaryContainer,
-                                    checkedContentColor = scheme.onPrimaryContainer,
-                                ),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                style = if (checked) typography.labelLargeEmphasized else typography.labelLarge,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
+                SettingsChoiceLine(
+                    listOf(true, false),
+                    useCatalogMode,
+                    title = { if (it) "从列表选择" else "手动输入" },
+                    enabled = editable,
+                ) { useCatalogMode = it }
             }
 
             if (catalogFeatureAvailable && useCatalogMode) {
-                if (modelCatalogLoading) {
-                    if (reducedMotion) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (!hasCatalogEntries) {
+                    if (modelCatalogLoading) {
+                        SettingsProgress()
                     } else {
-                        LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-                if (!modelCatalogError.isNullOrBlank()) {
-                    SettingsNoticeCard(
-                        text = "目录暂不可用（$modelCatalogError），可重试或切换手动填写",
-                        tone = HermesBadgeTone.Secondary,
-                    )
-                    if (onReloadModelCatalog != null) {
-                        TextButton(
-                            onClick = onReloadModelCatalog,
-                            enabled = editable && !modelCatalogLoading,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text("重试加载")
+                        Text(if (modelCatalogError == null) "暂无可选模型" else "暂时无法获取模型", color = scheme.onSurfaceVariant)
+                        if (onReloadModelCatalog != null) {
+                            TextButton(onClick = onReloadModelCatalog, enabled = editable) { Text("重试") }
                         }
                     }
-                } else if (!modelCatalogLoading && !hasCatalogEntries) {
-                    SettingsNoticeCard(
-                        text = "目录暂不可用，可切换手动输入自定义服务商与模型",
-                        tone = HermesBadgeTone.Secondary,
-                    )
                 }
 
                 val activeProviderObj =
                     modelCatalog?.providers?.firstOrNull { it.slug.equals(provider, ignoreCase = true) }
                 val providerLabel =
                     when {
-                        activeProviderObj != null -> {
-                            val title = activeProviderObj.name.ifBlank { activeProviderObj.slug }
-                            "$title (${activeProviderObj.slug})"
-                        }
+                        activeProviderObj != null -> activeProviderObj.name.ifBlank { activeProviderObj.slug }
                         provider.isNotBlank() -> provider
                         else -> "选择服务商"
                     }
@@ -260,27 +206,18 @@ internal fun ProfileSettingsEditor(
                     label = "模型名称",
                     displayValue = value.ifBlank { "选择模型" },
                     placeholder = value.isBlank(),
-                    error = !modelSelectionHint.isNullOrBlank(),
                     enabled = editable && hasCatalogEntries,
                     onClick = {
                         modelPickerOpen = true
                         if (modelCatalogWatch == null) onReloadModelCatalog?.invoke()
                     },
                 )
-                if (!modelSelectionHint.isNullOrBlank()) {
-                    Text(
-                        text = modelSelectionHint.orEmpty(),
-                        color = scheme.error,
-                        style = typography.labelSmall,
-                    )
-                }
             } else {
                 if (model) {
                     OutlinedTextField(
                         value = provider,
                         onValueChange = {
                             edited = true
-                            modelSelectionHint = null
                             provider = it
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -295,7 +232,6 @@ internal fun ProfileSettingsEditor(
                     value = value,
                     onValueChange = {
                         edited = true
-                        modelSelectionHint = null
                         value = it
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -305,13 +241,6 @@ internal fun ProfileSettingsEditor(
                     minLines = if (singleLine) 1 else 4,
                     maxLines = if (singleLine) 1 else 12,
                     shape = MaterialTheme.shapes.medium,
-                )
-            }
-            if (field == BotProfileField.Soul) {
-                Text(
-                    text = "保存到此 Bot 的 SOUL.md。",
-                    color = scheme.onSurfaceVariant,
-                    style = typography.bodySmall,
                 )
             }
         }
@@ -334,7 +263,7 @@ internal fun ProfileSettingsEditor(
                     baseline?.fieldText(field).orEmpty()
                 }
             SettingsNoticeCard(
-                text = "服务器当前内容：" + serverValue.ifEmpty { "（空）" },
+                text = "当前内容　" + serverValue.ifEmpty { "（空）" },
                 tone = HermesBadgeTone.Neutral,
             )
         }
@@ -350,12 +279,7 @@ internal fun ProfileSettingsEditor(
             onSelect = { chosen ->
                 edited = true
                 provider = chosen.slug
-                if (value.isNotBlank() && chosen.models.none { it == value }) {
-                    value = ""
-                    modelSelectionHint = "已切换服务商，请重新选择模型"
-                } else {
-                    modelSelectionHint = null
-                }
+                if (value.isNotBlank() && chosen.models.none { it == value }) value = ""
             },
             onSwitchToManual = { useCatalogMode = false },
             onDismiss = { providerPickerOpen = false },
@@ -373,7 +297,6 @@ internal fun ProfileSettingsEditor(
                 edited = true
                 provider = chosenProvider
                 value = chosenModel
-                modelSelectionHint = null
             },
             onSwitchToManual = { useCatalogMode = false },
             onDismiss = { modelPickerOpen = false },
@@ -399,7 +322,6 @@ private fun CatalogPickerField(
     displayValue: String,
     placeholder: Boolean,
     enabled: Boolean,
-    error: Boolean = false,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -412,7 +334,7 @@ private fun CatalogPickerField(
                 .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择$label", onClick = onClick),
         shape = MaterialTheme.shapes.medium,
         color = scheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, if (error) scheme.error else scheme.outline.copy(alpha = if (enabled) 0.7f else 0.35f)),
+        border = BorderStroke(1.dp, scheme.outline.copy(alpha = if (enabled) 0.7f else 0.35f)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -423,7 +345,7 @@ private fun CatalogPickerField(
                 Text(
                     text = label,
                     style = typography.labelSmall,
-                    color = if (error) scheme.error else scheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                 )
                 Text(
                     text = displayValue,

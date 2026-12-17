@@ -24,7 +24,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -79,23 +78,12 @@ internal enum class SlashCommandCategory(
     Parameters("状态与参数"),
 }
 
-internal enum class SlashCommandActionKind(
-    val badgeLabel: String,
-) {
-    NeedsInput("需输内容"),
-    Execute("执行"),
-    Confirm("确认"),
-    Select("选择"),
-    View("查看"),
-}
-
 @Immutable
 internal data class SlashCommandSpec(
     val id: SlashCommandId,
     val command: String,
     val description: String,
     val category: SlashCommandCategory,
-    val actionKind: SlashCommandActionKind,
     val keywords: List<String>,
 )
 
@@ -129,129 +117,113 @@ private val SAFE_SLASH_WHITELIST: List<SlashCommandSpec> =
         SlashCommandSpec(
             id = SlashCommandId.Btw,
             command = "/btw",
-            description = "旁路提问 · 不写入主对话历史",
+            description = "临时提问 · 不保存到对话",
             category = SlashCommandCategory.Ask,
-            actionKind = SlashCommandActionKind.NeedsInput,
             keywords = listOf("btw", "旁路", "顺便", "插问", "side"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Bg,
             command = "/bg",
-            description = "后台任务 · 不阻塞当前对话",
+            description = "在后台执行",
             category = SlashCommandCategory.Ask,
-            actionKind = SlashCommandActionKind.NeedsInput,
             keywords = listOf("bg", "background", "后台", "异步"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Moa,
             command = "/moa",
-            description = "多模型合成 · 汇聚多模型回答",
+            description = "综合多个模型的回答",
             category = SlashCommandCategory.Ask,
-            actionKind = SlashCommandActionKind.NeedsInput,
             keywords = listOf("moa", "多模型", "合成", "聚合"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Goal,
             command = "/goal",
-            description = "长程目标 · 持续推进直到达成",
+            description = "设定长期目标",
             category = SlashCommandCategory.Ask,
-            actionKind = SlashCommandActionKind.NeedsInput,
             keywords = listOf("goal", "目标", "长程", "推进"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Loop,
             command = "/loop",
-            description = "循环执行 · 按步骤反复校验",
+            description = "循环执行",
             category = SlashCommandCategory.Ask,
-            actionKind = SlashCommandActionKind.NeedsInput,
             keywords = listOf("loop", "循环", "反复", "校验"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Plan,
             command = "/plan",
-            description = "先规划 · 先出分步方案再动手",
+            description = "先制定计划",
             category = SlashCommandCategory.Ask,
-            actionKind = SlashCommandActionKind.NeedsInput,
             keywords = listOf("plan", "规划", "方案", "计划"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Refine,
             command = "/refine",
-            description = "润色迭代 · 基于上文继续打磨",
+            description = "润色上文",
             category = SlashCommandCategory.Session,
-            actionKind = SlashCommandActionKind.NeedsInput,
             keywords = listOf("refine", "润色", "打磨", "迭代"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Handoff,
             command = "/handoff",
-            description = "渠道转交 · 转给已配置渠道继续",
+            description = "转交会话",
             category = SlashCommandCategory.Session,
-            actionKind = SlashCommandActionKind.Confirm,
             keywords = listOf("handoff", "转交", "渠道"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Compact,
             command = "/compact",
-            description = "压缩上下文 · 总结较早历史释放空间",
+            description = "压缩上下文",
             category = SlashCommandCategory.Session,
-            actionKind = SlashCommandActionKind.Execute,
             keywords = listOf("compact", "compress", "压缩", "整理", "释放"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Undo,
             command = "/undo",
-            description = "撤销上一轮 · 回退最近一次问答",
+            description = "撤销上一轮",
             category = SlashCommandCategory.Session,
-            actionKind = SlashCommandActionKind.Confirm,
             keywords = listOf("undo", "撤销", "撤回", "上一轮"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Rewind,
             command = "/rewind",
-            description = "回退到指定节点 · 选择历史消息重来",
+            description = "从某一轮重新开始",
             category = SlashCommandCategory.Session,
-            actionKind = SlashCommandActionKind.Select,
             keywords = listOf("rewind", "回退", "倒带", "历史", "重来"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Context,
             command = "/context",
-            description = "上下文用量 · 查看 Token 拆解与缓存",
+            description = "上下文用量",
             category = SlashCommandCategory.Parameters,
-            actionKind = SlashCommandActionKind.View,
             keywords = listOf("context", "token", "上下文", "用量", "缓存", "stats"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Model,
             command = "/model",
-            description = "切换会话模型 · 搜索可选模型",
+            description = "切换模型",
             category = SlashCommandCategory.Parameters,
-            actionKind = SlashCommandActionKind.View,
             keywords = listOf("model", "模型", "切换"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Fast,
             command = "/fast",
-            description = "极速模式 · 切换快速响应档位",
+            description = "切换极速模式",
             category = SlashCommandCategory.Parameters,
-            actionKind = SlashCommandActionKind.Execute,
             keywords = listOf("fast", "极速", "快速", "speed", "tier"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.New,
             command = "/new",
-            description = "新建会话 · 开启一段全新对话",
+            description = "新建会话",
             category = SlashCommandCategory.Session,
-            actionKind = SlashCommandActionKind.Execute,
             keywords = listOf("new", "新建", "新会话", "清空"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Stop,
             command = "/stop",
-            description = "停止生成 · 中止当前回复",
+            description = "停止回复",
             category = SlashCommandCategory.Session,
-            actionKind = SlashCommandActionKind.Execute,
             keywords = listOf("stop", "停止", "中止", "取消"),
         ),
     )
@@ -313,12 +285,12 @@ internal fun blockedCommandNotice(input: String): String? {
     val trimmed = input.trimStart()
     if (trimmed.isEmpty()) return null
     if (trimmed.startsWith("!") && trimmed.length > 1 && !trimmed[1].isWhitespace()) {
-        return "手机端不支持执行主机终端命令"
+        return "这里无法直接运行命令"
     }
     if (trimmed.startsWith("/")) {
         val token = trimmed.substring(1).takeWhile { !it.isWhitespace() }.lowercase()
         if (token in BLOCKED_SLASH_COMMAND_NAMES) {
-            return "手机端出于安全红线未开放 /$token 命令"
+            return "此处无法使用 /$token"
         }
     }
     return null
@@ -508,13 +480,6 @@ internal fun SlashCommandOverlay(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = spec.actionKind.badgeLabel,
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            maxLines = 1,
-                        )
                     }
                 }
             }
@@ -541,7 +506,7 @@ internal fun BtwModeComposerBanner(
     ) {
         Box(Modifier.width(3.dp).heightIn(min = 44.dp).background(scheme.tertiary))
         Text(
-            text = "旁路提问 · 不写入主对话历史",
+            text = "临时提问 · 不保存到对话",
             fontSize = 12.sp,
             lineHeight = 16.sp,
             color = scheme.onSurface,
@@ -581,12 +546,6 @@ internal fun HandoffConfirmDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "选择已配置的投递渠道继续这段对话：",
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    color = scheme.onSurfaceVariant,
-                )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     cleanPlatforms.forEach { platform ->
                         HermesListRow(
@@ -662,7 +621,7 @@ internal fun UndoConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "将从当前会话移除最近一次提问与回答，原提问会为你保留到输入框草稿便于修改。",
+                    text = "移除上一轮问答，原问题会回到输入框。",
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
                     color = scheme.onSurfaceVariant,
@@ -742,7 +701,7 @@ internal fun RewindTargetSheet(
                 SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
             }
             if (candidates.isEmpty()) {
-                SettingsNoticeCard(text = "当前会话没有可回退的历史用户消息", tone = HermesBadgeTone.Neutral)
+                SettingsNoticeCard(text = "还没有可撤回的消息", tone = HermesBadgeTone.Neutral)
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
@@ -753,9 +712,9 @@ internal fun RewindTargetSheet(
                             title = item.previewText.ifBlank { "（附件消息）" },
                             subtitle =
                                 if (item.subsequentTurns > 0) {
-                                    "第 #${item.turnNumber} 轮 · 其后包含 ${item.subsequentTurns} 轮对话"
+                                    "第 ${item.turnNumber} 轮 · 后续 ${item.subsequentTurns} 轮"
                                 } else {
-                                    "第 #${item.turnNumber} 轮 · 最近一条提问"
+                                    "第 ${item.turnNumber} 轮 · 最近一次提问"
                                 },
                             enabled = !busy,
                             onClick = { picked = item },
@@ -781,7 +740,7 @@ internal fun RewindTargetSheet(
             containerColor = scheme.surfaceContainerHigh,
             title = {
                 Text(
-                    text = "从第 #${chosen.turnNumber} 轮继续",
+                    text = "从第 ${chosen.turnNumber} 轮继续",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
@@ -809,7 +768,7 @@ internal fun RewindTargetSheet(
                     )
                     if (onBranchInstead != null) {
                         HermesButton(
-                            text = "分叉新会话",
+                            text = "新建分支",
                             style = HermesButtonStyle.Tonal,
                             enabled = !busy,
                             onClick = {

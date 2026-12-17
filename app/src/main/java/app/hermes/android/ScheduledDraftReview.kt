@@ -28,33 +28,32 @@ internal fun ScheduledDraftReview(
 ) {
     var reviewing by remember(slot) { mutableStateOf(false) }
     val form = slot.draft ?: return
-    val status = if (slot.savedId == null) "提交结果待核实" else "已保存，调度未注册"
+    val status = if (slot.savedId == null) "尚未确认创建结果" else "已保存，未能定时执行"
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(status, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = { reviewing = true }, enabled = canReview) { Text("核对提交") }
+        TextButton(onClick = { reviewing = true }, enabled = canReview) { Text("查看详情") }
     }
     if (reviewing && canReview) {
         AlertDialog(
             title = { Text(status) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("请在「全部计划」里核对。可长按复制正文。完成后清除本次记录，不会再次提交。")
+                    Text("请先在「全部计划」中查看，避免重复创建。")
                     Text("执行 Bot · ${form.target}", modifier = Modifier.padding(top = 16.dp))
                     Text(form.title.ifBlank { taskNameFromPrompt(form.prompt) }, style = MaterialTheme.typography.titleMedium)
-                    slot.savedId?.let { Text("计划 ID · $it") }
                     SelectionContainer { Text(form.prompt, modifier = Modifier.padding(top = 8.dp)) }
                 }
             },
             onDismissRequest = { reviewing = false },
-            dismissButton = { TextButton(onClick = { reviewing = false }) { Text("继续核对") } },
+            dismissButton = { TextButton(onClick = { reviewing = false }) { Text("返回") } },
             confirmButton = {
                 TextButton(onClick = {
                     reviewing = false
                     onFinish()
-                }) { Text("已核对，完成") }
+                }) { Text("已核对") }
             },
         )
     }

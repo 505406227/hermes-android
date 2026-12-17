@@ -310,10 +310,7 @@ internal fun ProjectTimelineDialog(
         title = { Text("$project · 决策时间线", color = scheme.onSurface) },
         text = {
             if (entries.isEmpty()) {
-                SettingsNoticeCard(
-                    text = "在项目群的来源消息上点「记为决定」，各阶段确认的决定会出现在这里。",
-                    tone = HermesBadgeTone.Neutral,
-                )
+                Text("还没有项目决定", color = scheme.onSurfaceVariant)
             } else {
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 440.dp),

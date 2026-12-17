@@ -245,7 +245,7 @@ private fun LibraryActionTarget(
                     )
                 }
                 ContextActionItem(
-                    if (sharing) "正在准备分享" else "分享", R.drawable.ic_share,
+                    "分享", R.drawable.ic_share,
                     enabled = !sharing,
                     onClick = {
                         menu = false

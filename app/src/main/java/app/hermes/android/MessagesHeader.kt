@@ -164,9 +164,11 @@ internal fun MessagesHeader(
                                             }
                                         }
                                     }
+                                } else if (verifying && !canCreateBot) {
+                                    Box(Modifier.padding(16.dp)) { ResponseWaitingDots(LocalPalette.current, "读取 Bot 列表") }
                                 } else if (!canCreateBot) {
                                     Text(
-                                        if (verifying) "正在核对 Bot" else "当前没有可用的 Bot",
+                                        "暂无可用的 Bot",
                                         Modifier.padding(16.dp),
                                         style = typography.bodyMedium,
                                     )

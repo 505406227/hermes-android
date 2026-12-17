@@ -460,7 +460,7 @@ internal class BotProfileStore(
             val actual = client.details(name)
             checkAccess(name, grant)
             publish(actual.summary, actual)
-            if (!matches(actual)) throw BotProfileProblem("服务器回读与编辑内容不同，请刷新核对")
+            if (!matches(actual)) throw BotProfileProblem("已保存的内容和草稿不同，请刷新核对")
             errorsByName.remove(name)
             null
         }

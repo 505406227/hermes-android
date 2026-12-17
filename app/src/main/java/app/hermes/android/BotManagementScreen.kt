@@ -37,12 +37,16 @@ internal fun BotManagementScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
+    var refreshing by remember(store) { mutableStateOf(false) }
     LaunchedEffect(store, revision) {
+        refreshing = true
         try {
-            store.refreshIfStale()
+            if (revision == 0) store.refreshIfStale() else store.refresh()
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             // The store distinguishes a failed refresh from an empty directory.
+        } finally {
+            refreshing = false
         }
     }
     if (page == "approvals") {
@@ -64,6 +68,8 @@ internal fun BotManagementScreen(
     ProfileSettingsLayout(
         title = "Bot 管理",
         onBack = onBack,
+        refreshing = refreshing,
+        onRefresh = { revision++ },
         action = {
             if (creator != null && !creator.denied && store.directoryVerified) {
                 HermesIconButton(AppIconName.Add, "创建 Bot", onClick = { page = "create" })
@@ -87,18 +93,21 @@ internal fun BotManagementScreen(
             )
         }
         when {
-            store.directoryError.isNotBlank() -> {
+            store.directory == null && store.directoryError.isNotBlank() && !refreshing -> {
                 SettingsNoticeCard(store.directoryError)
-                HermesButton("重新读取", onClick = { revision++ }, style = HermesButtonStyle.Text)
+                HermesButton("重试", onClick = { revision++ }, style = HermesButtonStyle.Text)
             }
-            !store.directoryVerified -> Text("正在核对 Bot 名单…")
-            visible.isEmpty() -> Text(if (query.isBlank()) "此站暂无可查看的 Bot。" else "没有匹配的 Bot。")
+            store.directory == null -> SettingsProgress()
+            visible.isEmpty() -> Text(if (query.isBlank()) "暂无 Bot" else "没有匹配的 Bot")
         }
         SettingsSegmentedGroup {
             visible.forEachIndexed { index, id ->
                 HermesListRow(
                     title = store.summaries[id]?.label ?: id,
-                    subtitle = listOfNotNull("@$id", store.details[id]?.description?.takeIf(String::isNotBlank)).joinToString(" · "),
+                    subtitle = listOfNotNull(
+                        store.summaries[id]?.label?.takeIf { it != id }?.let { "@$id" },
+                        store.details[id]?.description?.takeIf(String::isNotBlank),
+                    ).joinToString(" · ").ifBlank { null },
                     modifier = Modifier.hermesSegmentedCard(index, visible.size),
                     leadingContent = { BotAvatar(id, 36.dp, bitmap = store.avatars[id]) },
                     trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp) },
@@ -198,32 +207,30 @@ private fun GlobalBotApprovalScreen(
             style = HermesButtonStyle.Tonal,
         )
         failure?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-        if (busy) Text("正在逐个核对服务器设置…")
+        if (busy) SettingsProgress()
         val result = last
         if (result != null) {
-            Text("已核实 ${result.confirmed.size} 个 Bot")
             if (result.failed.isNotEmpty()) {
                 SettingsNoticeCard("未完成  " + result.failed.keys.joinToString("、"))
                 HermesButton("仅重试未完成项", onClick = { apply(ApprovalChange(defaults.mode, result.failed)) })
             }
         }
         SettingsSectionHeader("单独设置")
-        if (!store.directoryVerified) Text("请先刷新 Bot 名单再设置审批。")
+        if (!store.directoryVerified && store.directoryError.isNotBlank()) Text("请返回 Bot 管理，下拉刷新后重试。")
         SettingsSegmentedGroup {
             profiles.forEachIndexed { index, id ->
                 val following = prefs.followsApproval(id)
-                val pending =
-                    result?.failed?.containsKey(id) == true ||
-                        (following && (!prefs.approvalVerified(id) || actual[id] != defaults.mode))
-                val reading = actual[id]?.label
+                val mode = actual[id]
+                val reading = mode?.label
                 HermesListRow(
                     title = store.summaries[id]?.label ?: id,
                     subtitle =
                         when {
-                            pending -> "待核实"
-                            following -> "跟随默认 · $reading"
-                            reading != null -> "独立设置 · $reading"
-                            else -> "独立设置 · 待核实"
+                            result?.failed?.containsKey(id) == true -> "未应用"
+                            following && mode == defaults.mode && prefs.approvalVerified(id) -> "跟随默认 · $reading"
+                            following && reading != null -> "当前 · $reading"
+                            reading != null -> "单独设置 · $reading"
+                            else -> null
                         },
                     modifier = Modifier.hermesSegmentedCard(index, profiles.size),
                     enabled = store.directoryVerified && !busy,
@@ -320,7 +327,7 @@ internal fun BotCreateScreen(
         allowed = false
         try {
             allowed = creator.verify()
-            error = if (allowed) null else "无法核实当前账号的创建入口。"
+            error = if (allowed) null else "暂时无法创建 Bot，请检查登录状态。"
         } catch (failure: Exception) {
             error = botProfileFeedback(failure)
         }
@@ -350,39 +357,37 @@ internal fun BotCreateScreen(
             if (!outcome.confirmed) {
                 Text(
                     if (outcome.visible) {
-                        "名单中出现了同名 Bot。无法核实是否来自这次操作，未修改资料和审批。"
+                        "已有同名 Bot，未更改它的资料和审批。"
                     } else {
-                        "名单里暂时没有这个 ID。可重新核对，手机不会再次提交。"
+                        "暂未找到此 Bot，请重查名单，避免重复创建。"
                     },
                 )
             } else {
-                if (!outcome.visible) Text("服务器已确认创建，名单中暂时不可见。")
-                if ((outcome.receipt?.warningCount ?: 0) > 0) Text("服务器有 ${outcome.receipt?.warningCount} 条创建提醒，请核对资料。")
+                if (!outcome.visible) Text("暂未出现在名单中。")
+                if ((outcome.receipt?.warningCount ?: 0) > 0) Text("请检查新 Bot 的资料。")
                 if (outcome.failures.isNotEmpty()) {
                     Text("待核实  " + outcome.failures.joinToString("、") { it.label })
-                } else if (outcome.modelConfirmation == null) {
-                    Text("已核对所选设置。")
                 }
                 outcome.modelConfirmation?.let { prompt ->
                     Text(prompt)
-                    HermesButton("仅确认模型", onClick = { run { provisioner.confirmModel(outcome) } }, enabled = !busy)
+                    HermesButton("确认模型", onClick = { run { provisioner.confirmModel(outcome) } }, enabled = !busy)
                 }
             }
             if (!outcome.confirmed || outcome.failures.isNotEmpty()) {
                 HermesButton(
-                    if (outcome.confirmed && outcome.visible) "只补未完成的设置" else "重新核对名单",
+                    if (outcome.confirmed && outcome.visible) "重试未完成的设置" else "重新核对名单",
                     onClick = { run { provisioner.retry(outcome) } },
                     enabled = !busy,
                 )
             }
             if (!outcome.confirmed && !outcome.visible) {
-                HermesButton("处理待核实记录", onClick = { release = outcome.spec.id }, enabled = !busy)
+                HermesButton("清除创建记录", onClick = { release = outcome.spec.id }, enabled = !busy)
             }
             if (outcome.confirmed && outcome.visible) HermesButton("打开 Bot", { onCreated(outcome.spec.id) }, enabled = !busy)
             return@ProfileSettingsLayout
         }
         if (busy) {
-            Text("正在核对 @${spec.id} 的创建结果和设置…")
+            SettingsProgress()
             return@ProfileSettingsLayout
         }
         BotField("显示名称", title, !busy, tag = "bot-title") {
@@ -418,15 +423,15 @@ internal fun BotCreateScreen(
             }
         }
         if (unresolved) {
-            SettingsNoticeCard("上次创建结果尚未核实。请先查看名单，不会再次提交。")
+            SettingsNoticeCard("上次创建结果未知，请先查看 Bot 名单。")
             if (spec.id !in store.directory?.profiles.orEmpty()) {
-                HermesButton("处理待核实记录", onClick = { release = spec.id }, enabled = !busy)
+                HermesButton("清除创建记录", onClick = { release = spec.id }, enabled = !busy)
             }
         }
-        if (!allowed && error != null && !creator.denied) HermesButton("重新核实", onClick = { revision++ })
+        if (!allowed && error != null && !creator.denied) HermesButton("重试", onClick = { revision++ })
         if (!creator.denied) {
             HermesButton(
-                "核对创建范围",
+                "创建 Bot",
                 onClick = {
                     focus.clearFocus()
                     review = spec
@@ -439,9 +444,9 @@ internal fun BotCreateScreen(
     release?.let { pendingId ->
         AlertDialog(
             onDismissRequest = { release = null },
-            title = { Text("清除 @$pendingId 的待核实标记？") },
+            title = { Text("清除 @$pendingId 的创建记录？") },
             text = {
-                Text("请先在服务器确认之前的创建没有生效。名单可能延迟，原请求仍可能完成。这里只清除本机标记，不会重新创建或删除 Bot。")
+                Text("请先确认 Bot 没有创建成功。清除后可重新提交，之前的请求仍可能生效。")
             },
             dismissButton = { TextButton(onClick = { release = null }) { Text("取消") } },
             confirmButton = {
@@ -463,14 +468,14 @@ internal fun BotCreateScreen(
                             }
                         }
                     },
-                ) { Text("核对名单并清除") }
+                ) { Text("确认清除") }
             },
         )
     }
     review?.let { frozen ->
         AlertDialog(
             onDismissRequest = { review = null },
-            title = { Text("核对创建范围") },
+            title = { Text("创建 Bot") },
             text = { Text(frozen.confirmation()) },
             dismissButton = { TextButton(onClick = { review = null }) { Text("取消") } },
             confirmButton = {

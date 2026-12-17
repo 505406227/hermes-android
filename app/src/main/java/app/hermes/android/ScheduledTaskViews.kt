@@ -165,7 +165,6 @@ internal fun ScheduledTaskList(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ScheduledTaskDetail(
-    client: ScheduledTaskClient,
     job: ScheduledTask,
     enabled: Boolean,
     waiting: Boolean,
@@ -175,7 +174,7 @@ internal fun ScheduledTaskDetail(
     canCancelRun: Boolean = false,
     onCancelRun: ((ScheduledTask) -> Unit)? = null,
     allowItemWrites: Boolean = false,
-    ownerBotProfile: String? = null,
+    ownerBotProfile: String,
     ownerBotLabel: String? = null,
     isSplitSecondary: Boolean = false,
     onBackToList: (() -> Unit)? = null,
@@ -186,8 +185,7 @@ internal fun ScheduledTaskDetail(
     var confirmRun by remember(job.id) { mutableStateOf(false) }
     var confirmDelete by remember(job.id) { mutableStateOf(false) }
     var confirmCancel by remember(job.id) { mutableStateOf(false) }
-    val resolvedOwnerProfile = ownerBotProfile ?: job.profile ?: client.profile
-    val resolvedOwnerLabel = ownerBotLabel?.takeIf(String::isNotBlank) ?: resolvedOwnerProfile
+    val resolvedOwnerLabel = ownerBotLabel?.takeIf(String::isNotBlank) ?: ownerBotProfile
 
     Column(
         Modifier
@@ -210,20 +208,6 @@ internal fun ScheduledTaskDetail(
                 )
             }
         }
-        if (allowItemWrites) {
-            SettingsNoticeCard(
-                text = CRON_ADMIN_MODE_ACTIVE_NOTICE,
-                tone = HermesBadgeTone.Neutral,
-                iconRes = R.drawable.ic_info,
-            )
-        } else {
-            Text(
-                text = CRON_ITEM_WRITE_RESTRICTED_NOTICE,
-                color = scheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 10.dp),
-            )
-        }
         Column(
             modifier =
                 Modifier
@@ -236,9 +220,9 @@ internal fun ScheduledTaskDetail(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                BotAvatar(botKey = resolvedOwnerProfile, bitmap = avatars[resolvedOwnerProfile], size = 20.dp)
+                BotAvatar(botKey = ownerBotProfile, bitmap = avatars[ownerBotProfile], size = 20.dp)
                 Text(
-                    text = "所属 Bot · $resolvedOwnerLabel",
+                    text = resolvedOwnerLabel,
                     color = scheme.onSurfaceVariant,
                     fontSize = 12.sp,
                 )
@@ -353,7 +337,7 @@ internal fun ScheduledTaskDetail(
                 )
                 if (!job.terminal) {
                     HermesButton(
-                        text = if (waiting) "等待执行记录" else "立即执行",
+                        text = if (waiting) "等待执行" else "立即执行",
                         onClick = { if (job.scheduleEnabled) onAction(TaskAction.TRIGGER) else confirmRun = true },
                         style = HermesButtonStyle.Primary,
                         enabled = enabled && !waiting,
@@ -371,24 +355,15 @@ internal fun ScheduledTaskDetail(
             }
         }
 
-        SettingsSectionHeader("最近一次执行")
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .hermesSegmentedCard(index = 0, count = 1)
-                    .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (job.last.isBlank() && job.lastStatus.isBlank()) {
-                Text("尚无执行状态", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-            } else {
-                Text(
-                    text = listOf(taskTimestamp(job.last), taskResultStatus(job.lastStatus)).filter(String::isNotBlank).joinToString(" · "),
-                    color = scheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium.tabular(),
-                )
-            }
+        val last = listOf(taskTimestamp(job.last), taskResultStatus(job.lastStatus)).filter(String::isNotBlank)
+        if (last.isNotEmpty()) {
+            SettingsSectionHeader("最近一次执行")
+            Text(
+                text = last.joinToString(" · "),
+                modifier = Modifier.fillMaxWidth().hermesSegmentedCard(index = 0, count = 1).padding(16.dp),
+                color = scheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium.tabular(),
+            )
         }
     }
 
@@ -398,7 +373,7 @@ internal fun ScheduledTaskDetail(
             containerColor = scheme.surfaceContainerHigh,
             shape = RoundedCornerShape(28.dp),
             title = { Text("执行并恢复此任务？", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-            text = { Text("Hermes 会启用「${job.name}」，并立即尝试执行一次。") },
+            text = { Text("将启用「${job.name}」并立即执行一次。") },
             confirmButton = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -432,7 +407,7 @@ internal fun ScheduledTaskDetail(
             title = { Text("删除定时任务", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    "确认删除「${job.name}」吗？删除后将停止后续调度，已开始的执行可能继续，且无法一键恢复。",
+                    "删除「${job.name}」后不能恢复。已经开始的任务可能继续运行。",
                     color = scheme.onSurfaceVariant,
                 )
             },
@@ -467,10 +442,10 @@ internal fun ScheduledTaskDetail(
             onDismissRequest = { confirmCancel = false },
             containerColor = scheme.surfaceContainerHigh,
             shape = RoundedCornerShape(28.dp),
-            title = { Text("取消正在进行的执行？", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("取消本次运行？", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    "本次运行会被中断，任务本身的后续定时计划不受影响。",
+                    "之后仍会按计划执行。",
                     color = scheme.onSurfaceVariant,
                 )
             },

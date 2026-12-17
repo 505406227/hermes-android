@@ -88,17 +88,13 @@ private class OfflineSummary(
 
 @Composable
 private fun TemporaryFileRows(
-    review: TemporaryReview?,
+    review: TemporaryReview,
     enabled: Boolean,
     reload: () -> Unit,
     remove: (Set<TemporaryArea>) -> Unit,
 ) {
     val context = LocalContext.current
     SettingsSectionHeader("临时文件")
-    if (review == null) {
-        Text("正在计算临时文件…")
-        return
-    }
     if (review.incomplete) {
         TextButton(onClick = reload, enabled = enabled) { Text("部分文件无法统计，重新计算") }
     }
@@ -123,7 +119,7 @@ private fun TemporaryFileRows(
         }
     }
     Text(
-        "仅统计本机已闲置一天的临时副本。保留拍照、分享、待保存和使用中的文件。",
+        "仅清理一天未使用的临时副本。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -215,7 +211,6 @@ internal fun DataAndStorage(
                     }
                     if (access.current()) {
                         inspecting = null
-                        report = "已导出个人配置"
                     }
                 }
             }
@@ -256,7 +251,7 @@ internal fun DataAndStorage(
                             }
                         if (access.current()) {
                             review = null
-                            report = if (done) "已导入个人配置" else "未能确认保存，或预览后设置已变化，请重新检查。"
+                            report = if (done) null else "设置已变化或未保存，请重新检查。"
                         }
                     }
                 } else {
@@ -275,27 +270,24 @@ internal fun DataAndStorage(
         return
     }
     ProfileSettingsLayout("数据与存储", onBack, backEnabled = !busy) {
-        if (busy) SettingsNoticeCard("正在处理…")
-        report?.let { SettingsNoticeCard(it) }
-        TemporaryFileRows(summary?.temporary, !busy, { revision++ }) { selected ->
-            val reviewed = summary?.temporary ?: return@TemporaryFileRows
-            execute("无法确认清理结果，请重新计算。") {
-                val result =
-                    withContext(Dispatchers.IO) {
-                        access.temporary.remove(reviewed, selected, access.current)
+        report?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
+        val snapshot = summary
+        if (busy || snapshot == null) SettingsProgress()
+        if (snapshot != null) {
+            TemporaryFileRows(snapshot.temporary, !busy, { revision++ }) { selected ->
+                val reviewed = snapshot.temporary
+                execute("无法确认清理结果，请重新计算。") {
+                    val result =
+                        withContext(Dispatchers.IO) {
+                            access.temporary.remove(reviewed, selected, access.current)
+                        }
+                    if (access.current()) {
+                        if (result.skipped > 0) report = "有 ${result.skipped} 项未清理"
+                        revision++
                     }
-                if (access.current()) {
-                    val amount = Formatter.formatShortFileSize(context, result.removed)
-                    report = if (result.skipped == 0) "已清理 $amount" else "已清理 $amount，跳过 ${result.skipped} 项"
-                    revision++
                 }
             }
-        }
-        SettingsSectionHeader("离线内容")
-        val snapshot = summary
-        if (snapshot == null) {
-            Text("正在计算…")
-        } else {
+            SettingsSectionHeader("离线内容")
             val rows = OfflinePart.entries.filter { (snapshot.count(it) ?: 0) > 0 }
             if (rows.isNotEmpty()) {
                 SettingsSegmentedGroup {
@@ -319,13 +311,13 @@ internal fun DataAndStorage(
         }
         SettingsSectionHeader("个人配置")
         SettingsSegmentedGroup {
-            ProfileSettingsRow("导出个人配置", "先检查模板正文和设置", enabled = !busy, index = 0, count = 2) {
+            ProfileSettingsRow("导出个人配置", enabled = !busy, index = 0, count = 2) {
                 execute("无法读取当前模板，请先检查提示词库。") {
                     val content = withContext(Dispatchers.IO) { access.personal.snapshot().also { it.export() } }
                     if (access.current()) inspecting = content
                 }
             }
-            ProfileSettingsRow("导入个人配置", "选择 JSON 文件，确认后应用", enabled = !busy, index = 1, count = 2) {
+            ProfileSettingsRow("导入个人配置", enabled = !busy, index = 1, count = 2) {
                 report = null
                 if (!access.current()) return@ProfileSettingsRow
                 fileOwner = access.owner
@@ -335,11 +327,6 @@ internal fun DataAndStorage(
                 }
             }
         }
-        Text(
-            "只处理本机数据。清理不会删除服务器会话、已保存的副本、草稿和待发消息。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
     }
 
     deleting?.let { part ->
@@ -367,7 +354,7 @@ internal fun DataAndStorage(
                                 }
                             }
                         if (access.current()) {
-                            report = if (done) "已清理${part.label}" else "清理未完成或记录已变化，请按最新数量重新检查。"
+                            report = if (done) null else "部分记录未清理，请重试。"
                             revision++
                         }
                     }
@@ -401,10 +388,9 @@ internal fun PersonalSettingsReview(
             }
         },
     ) {
-        Text("个人配置 · 版本 1", color = scheme.primary)
         if (report != null) SettingsNoticeCard(report)
-        if (same) SettingsNoticeCard("没有可以应用的变化")
-        if (busy) SettingsNoticeCard("正在处理…")
+        if (same) SettingsNoticeCard("与当前配置相同")
+        if (busy) SettingsProgress()
         if (review != null && review.skipped > 0) SettingsNoticeCard("${review.skipped} 个不支持的项目将跳过")
         if (review?.wallpaperFallback == true) SettingsNoticeCard("此设备不支持动态配色，将使用窗光。")
         if (review?.imageMissing == true) SettingsNoticeCard("个人配置没有附带图片，应用后将使用纯色背景。")
@@ -448,7 +434,7 @@ internal fun PersonalSettingsReview(
         if (templates.isNotEmpty()) {
             SettingsSectionHeader("模板与片段 · ${templates.size} 项")
             Text(
-                if (incoming) "同名项目已自动改名。保存到提示词库后，需手动应用到 Bot。" else "文件为明文，请检查模板里是否有私人内容。",
+                if (incoming) "导入后可在提示词库中应用到 Bot。" else "文件为明文，请检查模板里是否有私人内容。",
                 color = scheme.onSurfaceVariant,
             )
             var selected by remember(templates) { mutableIntStateOf(-1) }
@@ -470,7 +456,7 @@ internal fun PersonalSettingsReview(
             }
         }
         Text(
-            "不迁移登录信息、聊天记录、Bot 绑定、审批、语音服务、本机音色和设备授权。",
+            "不含登录信息、聊天记录、权限、Bot 绑定和语音服务。",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )

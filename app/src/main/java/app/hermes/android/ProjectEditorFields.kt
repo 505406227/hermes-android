@@ -58,7 +58,6 @@ internal fun ProjectFieldsForm(
         onValueChange = { onChange(fields.copy(description = it)) },
         label = { Text("简介") },
         maxLines = 4,
-        supportingText = { Text("仅用于辨认项目，不会加入系统提示词。") },
         modifier = full.testTag("project-description"),
         enabled = enabled,
     )
@@ -147,14 +146,10 @@ internal fun ProjectPathInput(
         singleLine = true,
         isError = invalid,
         label = { Text(if (optional) "主目录（可选）" else "目录路径") },
-        supportingText = {
-            val hint =
-                when {
-                    invalid -> "请填写已有目录的完整路径，去掉末尾分隔符"
-                    optional && value.isEmpty() -> "留空即可只做会话归类。"
-                    else -> "仅登记路径，不会新建目录或上传文件。"
-                }
-            Text(hint)
+        supportingText = if (invalid) {
+            { Text("请填写已有目录的完整路径，去掉末尾分隔符") }
+        } else {
+            null
         },
         modifier = Modifier.fillMaxWidth().testTag("project-path"),
     )
@@ -222,7 +217,7 @@ internal fun AddProjectDirectory(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("project-folder-label"),
                 )
-                if (record.folders.isEmpty()) Text("首个目录会成为主目录。")
+                if (record.folders.isEmpty()) Text("首个目录将作为主目录。")
             }
         },
         confirmButton = {

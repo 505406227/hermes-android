@@ -56,6 +56,8 @@ internal enum class AppIconName {
     Server,
     Cloud,
     Tool,
+    Terminal,
+    Pointer,
     Refresh,
     Edit,
     Close,
@@ -118,6 +120,8 @@ internal fun simpleIcon(name: AppIconName): Int =
         AppIconName.Server -> R.drawable.ic_server
         AppIconName.Cloud -> R.drawable.ic_cloud
         AppIconName.Tool -> R.drawable.ic_tool
+        AppIconName.Terminal -> R.drawable.ic_terminal
+        AppIconName.Pointer -> R.drawable.ic_pointer
     }
 
 @Composable

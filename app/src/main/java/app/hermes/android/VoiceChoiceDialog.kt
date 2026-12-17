@@ -135,9 +135,9 @@ internal fun VoiceEngineDialog(
                 val note =
                     when {
                         mode !in modes -> "当前服务器连接不可用"
-                        mode == ListeningTtsEngineMode.LOCAL_OFFLINE -> "只用手机已安装的离线音色"
-                        mode == ListeningTtsEngineMode.LOCAL_ONLINE_FALLBACK -> "缺少离线包时，允许系统联网朗读"
-                        else -> "正文逐段发给来源 Bot，临时音频在本机播完后删除"
+                        mode == ListeningTtsEngineMode.LOCAL_OFFLINE -> null
+                        mode == ListeningTtsEngineMode.LOCAL_ONLINE_FALLBACK -> "缺少离线音色时联网"
+                        else -> "正文发给原 Bot 朗读"
                     }
                 add(VoiceEntry(mode, mode.shortLabel, note, enabled = mode in modes))
             }
@@ -239,7 +239,7 @@ internal fun LocalVoiceDialog(
     val entries =
         buildList<VoiceEntry<VoiceChoice>> {
             if (profile != null) add(VoiceEntry(null, "跟随全局", global.label))
-            add(VoiceEntry(VoiceChoice.Auto, "自动匹配", if (actual == null) "正在读取本机音色…" else actual.status))
+            add(VoiceEntry(VoiceChoice.Auto, "自动匹配", actual?.status))
             val installed = actual?.choices.orEmpty()
             if (current is VoiceChoice.Installed && actual != null && current !in installed) {
                 add(VoiceEntry(current, current.name, "此音色当前不可用", enabled = false))

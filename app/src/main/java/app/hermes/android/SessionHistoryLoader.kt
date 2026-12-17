@@ -563,7 +563,11 @@ internal class SessionHistoryLoader(
                         cur.indices.all { i ->
                             sameMessageForStitch(cur[i], fetched[i])
                         }
-                s.messages = if (prefixSame) cur + fetched.drop(cur.size) else fetched
+                s.messages = when {
+                    prefixSame -> cur.retainToolOrigins(fetched) + fetched.drop(cur.size)
+                    page.hasMore -> fetched.retainToolOrigins(cur)
+                    else -> fetched
+                }
                 val kept = fetched.mapNotNull { it.serverId }.toSet()
                 s.reconcileLiveInput(page.messages.mapNotNull { it.serverId }.toSet() - kept)
                 s.forkPreview = emptyList()

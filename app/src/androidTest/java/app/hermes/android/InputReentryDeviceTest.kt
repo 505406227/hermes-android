@@ -20,6 +20,7 @@ class InputReentryDeviceTest {
         val text = "把刚才的结果整理一下"
         val checkpoint = NativeCheckpoint("epoch", 3, "active", maybeAccepted = true, inputAfterRow = 20L)
         val open = mutableStateOf(true)
+        val allowed = mutableStateOf(true)
         fun restore() {
             val saved = NativeCheckpoint.decode(checkpoint.encode())
             session.nativePending = saved
@@ -28,8 +29,8 @@ class InputReentryDeviceTest {
                 turn.native = NativeTurnStream(saved).also {
                     it.userMessage = ChatMsg("user", listOf(Part.Text(text)), localSubmissionId = "new")
                 }
-                turn.toolStarted("call-45", "read", "正在整理")
-                turn.toolCompleted("call-45", "read", 0.8, false, "已完成")
+                turn.toolStarted("call-45", "read_file", "正在整理")
+                turn.toolCompleted("call-45", "read_file", 0.8, false, "已完成")
             }
             session.reconcileLiveInput()
         }
@@ -37,7 +38,7 @@ class InputReentryDeviceTest {
         restore()
         val history = HistoryPage(
             listOf(SessionMessage("user", text, serverId = 21L)) + (22L..45L).map { id ->
-                SessionMessage("tool", "已完成", serverId = id, toolName = "read", toolCallId = "call-$id")
+                SessionMessage("tool", "已完成", serverId = id, toolName = "read_file", toolCallId = "call-$id")
             },
             false,
         )
@@ -46,7 +47,7 @@ class InputReentryDeviceTest {
             ui.setContent {
                 if (open.value) HermesTheme {
                     ChatScreen(
-                        LocalPalette.current, session, hint = null, loadScope = rememberCoroutineScope(),
+                        LocalPalette.current, session, hint = null, allowHistory = allowed.value, loadScope = rememberCoroutineScope(),
                         loadPage = { _, _ -> null }, onSend = {}, onStop = {},
                         queue = ComposerQueue(), queueActions = queueActions,
                         attachmentIntake = intake, onSendDroppedPhoto = { _, _ -> false },
@@ -57,6 +58,41 @@ class InputReentryDeviceTest {
             }
             ui.mainClock.advanceTimeBy(500)
             ui.onAllNodesWithText(text).assertCountEquals(1)
+            // An unfinished turn can be attached before even a single history row arrives.
+            ui.runOnIdle {
+                session.messages = emptyList()
+                session.input = "下一条草稿"
+                session.historyRetrying = true
+            }
+            ui.mainClock.advanceTimeBy(500)
+            ui.onAllNodesWithText(text).assertCountEquals(1)
+            ui.onNodeWithText(text).assertIsDisplayed()
+            ui.onNodeWithContentDescription("复制消息").assertIsDisplayed()
+            ui.onNodeWithTag("own-message-actions").assertIsDisplayed()
+            ui.onNodeWithTag("stop-current-turn").assertIsDisplayed().assertIsNotEnabled()
+            ui.onNodeWithText("恢复的消息").assertDoesNotExist()
+            ui.onNodeWithText("正在恢复连接").assertDoesNotExist()
+            ui.onNodeWithText("正在加载历史…").assertDoesNotExist()
+            ui.runOnIdle {
+                session.historyRetrying = false
+                session.historyError = "暂时无法读取历史消息"
+            }
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithText("暂时无法读取历史消息").assertDoesNotExist()
+            ui.onNodeWithText("下一条草稿").assertIsDisplayed()
+            ui.runOnIdle { allowed.value = false }
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithText(text).assertDoesNotExist()
+            ui.onNodeWithTag("own-message-actions").assertDoesNotExist()
+            ui.runOnIdle {
+                allowed.value = true
+                session.historyError = null
+                session.input = ""
+                session.applyLatestPage(history)
+            }
+            ui.mainClock.advanceTimeBy(300)
+            ui.onAllNodesWithText(text).assertCountEquals(1)
+            ui.onAllNodesWithTag("own-message-actions").assertCountEquals(1)
             repeat(3) { visit ->
                 ui.runOnIdle { open.value = false }
                 ui.mainClock.advanceTimeBy(300)
@@ -86,7 +122,8 @@ class InputReentryDeviceTest {
                     ui.onNodeWithText("执行过程 · 24 步").performClick()
                 }
                 ui.mainClock.advanceTimeBy(500)
-                ui.onAllNodesWithText("read").assertCountEquals(24)
+                ui.onAllNodesWithText("读取文件").assertCountEquals(24)
+                ui.onNodeWithText("read_file").assertDoesNotExist()
             }
         } finally {
             ui.mainClock.autoAdvance = true

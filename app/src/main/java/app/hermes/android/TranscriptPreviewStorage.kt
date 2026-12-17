@@ -16,6 +16,7 @@ internal class TranscriptPreviewCursor(
     val offset: Int,
     val oldestId: Long?,
     val noticeCount: Int,
+    val toolBoundary: Boolean = false,
 )
 
 internal class TranscriptPreviewRead(
@@ -69,6 +70,19 @@ internal fun SessionMessage.previewRow(): JSONObject =
         put("timestamp", timestamp)
         put("tool_name", toolName)
         put("tool_call_id", toolCallId)
+        ToolRoute.verified(toolName, toolDevice)?.let { put("mo_route", it.name) }
+        if (toolDevices.isNotEmpty()) {
+            put(
+                "tool_calls",
+                JSONArray().apply {
+                    toolDevices.forEach { (id, route) ->
+                        put(JSONObject().put("id", id).put("name", route.wireName).put("mo_route", route.name))
+                    }
+                },
+            )
+        } else if (orderedParts.any { it is Part.Interim }) {
+            put("mo_interim", true)
+        }
         put("reasoning_content", reasoning)
         put("content", if (orderedParts.isEmpty()) content else previewBlocks(orderedParts))
         put("display_kind", displayKind)
@@ -115,6 +129,7 @@ private fun previewBlocks(parts: List<Part>): JSONArray =
         for (part in parts) {
             when (part) {
                 is Part.Text -> put(JSONObject().put("type", "text").put("text", part.text))
+                is Part.Interim -> put(JSONObject().put("type", "text").put("text", part.text))
                 is Part.Reasoning -> put(JSONObject().put("type", "thinking").put("thinking", part.text))
                 is Part.Tool -> {
                     put(
@@ -122,7 +137,7 @@ private fun previewBlocks(parts: List<Part>): JSONArray =
                             .put("type", "tool_call")
                             .put("id", part.callId)
                             .put("name", part.name)
-                            .put("input", part.preview),
+                            .put("mo_route", ToolRoute.verified(part.name, part.device)?.name),
                     )
                     if (part.result.isNotEmpty() || part.failed) {
                         put(
@@ -136,7 +151,7 @@ private fun previewBlocks(parts: List<Part>): JSONArray =
                         )
                     }
                 }
-                else -> Unit // orderedAssistantParts supplies only the three history block kinds above.
+                else -> Unit
             }
         }
     }
@@ -145,6 +160,37 @@ private fun SessionMessage.isFinishedReply(): Boolean =
     role == "assistant" && mapHistory(listOf(this)).singleOrNull()?.replyBodyForActions() != null
 
 private fun SessionMessage.noticeOrInvisible(): Boolean = delegationNotice != null || mapHistory(listOf(this)).isEmpty()
+
+private fun SessionMessage.inToolBatch() = role == "tool" || (role == "user" && displayKind == "steer")
+
+private fun List<SessionMessage>.toolCursor(offset: Int, hasMore: Boolean): TranscriptPreviewCursor? {
+    if (!hasMore) return null
+    val first = firstOrNull()?.serverId ?: return null
+    val unresolved = asSequence().takeWhile(SessionMessage::inToolBatch).any {
+        it.role == "tool" && !it.toolCallId.isNullOrBlank() && it.toolDevice == null
+    }
+    return if (unresolved) TranscriptPreviewCursor(offset, first, 0, toolBoundary = true) else null
+}
+
+/** On an adjacent read, resolve the leading results in place. Never include the older page in the preview. */
+private fun SessionSearchDb.completePreviewTools(id: String, boundary: Long, older: List<SessionMessage>) {
+    val routes = HistoryToolRoutes()
+    older.forEach { routes.accept(it) }
+    if (!routes.hasPending) return
+    val page = readTranscriptPreview(id) ?: return
+    if (page.messages.firstOrNull()?.serverId != boundary) return
+    val updated = page.messages.toMutableList()
+    var changed = false
+    for ((index, row) in page.messages.withIndex()) {
+        if (!routes.hasPending || !row.inToolBatch()) break
+        val bound = routes.accept(row)
+        if (bound !== row) {
+            updated[index] = bound
+            changed = true
+        }
+    }
+    if (changed) saveTranscriptPreview(id, updated, page.hasMore)
+}
 
 internal fun SessionSearchDb.recordTranscriptPage(
     read: TranscriptPreviewRead,
@@ -158,11 +204,15 @@ internal fun SessionSearchDb.recordTranscriptPage(
     val fresh =
         if (read.offset == 0 || boundary == null) rows else rows.takeWhile { it.serverId == null || it.serverId < boundary }
     if (rows.isNotEmpty() && fresh.isEmpty()) return cursor
+    if (read.offset > 0 && cursor?.toolBoundary == true && boundary != null) {
+        completePreviewTools(read.storedId, boundary, fresh)
+        return null
+    }
     val onlyNotices = fresh.any { it.delegationNotice != null } && fresh.all(SessionMessage::noticeOrInvisible)
     val keepReading = onlyNotices && hasMore
     if (read.offset == 0 && !keepReading) {
         saveTranscriptPreview(read.storedId, fresh, hasMore)
-        return null
+        return fresh.toolCursor(rows.size, hasMore)
     }
 
     val old = readTranscriptPreview(read.storedId)?.messages.orEmpty()
@@ -185,7 +235,12 @@ internal fun SessionSearchDb.recordTranscriptPage(
         previousReply + visible + recentNotices,
         hasMore || recentNotices.size < (cursor?.noticeCount ?: 0),
     )
-    return if (keepReading) TranscriptPreviewCursor(read.offset + rows.size, head, (cursor?.noticeCount ?: 0) + visible.size) else null
+    val next = read.offset + rows.size
+    return if (keepReading) {
+        TranscriptPreviewCursor(next, head, (cursor?.noticeCount ?: 0) + visible.size)
+    } else {
+        visible.toolCursor(next, hasMore)
+    }
 }
 
 private fun SessionSearchDb.saveTranscriptPreview(
@@ -194,10 +249,13 @@ private fun SessionSearchDb.saveTranscriptPreview(
     hasMore: Boolean,
 ) {
     val latest = ArrayDeque<JSONObject>()
+    // Resolve before trimming so the retained result survives the loss of an older call row.
+    val routes = HistoryToolRoutes()
+    val resolved = if (rows.any { it.toolDevices.isNotEmpty() }) rows.map(routes::accept) else rows
     var bytes = 64
 
     fun prepend(index: Int): Boolean {
-        val value = rows[index].previewRow()
+        val value = resolved[index].previewRow()
         val size = value.toString().toByteArray().size + 1
         if (bytes + size > PAGE_BYTES) return false
         latest.addFirst(value)
@@ -247,7 +305,7 @@ internal fun SessionSearchDb.readTranscriptPreview(id: String): HistoryPage? =
             val stored = page.getJSONArray("messages")
             val known = page.optBoolean("public_bodies")
             val messages =
-                readHistoryRows(stored).mapIndexed { index, message ->
+                readHistoryRows(stored, fromPreview = true).mapIndexed { index, message ->
                     val rawRow = stored.optJSONObject(index)
                     val text =
                         if (known) {

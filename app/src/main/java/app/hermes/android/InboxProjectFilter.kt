@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal fun InboxProjects.availableProjects(): List<ProjectListing> =
@@ -119,7 +120,31 @@ internal fun MessageFeedRow.belongsToProject(
     return item.sessionIds.any(members::contains)
 }
 
-/** The tree is a preview. Automatically page the selected bucket, keeping the normal message list and actions. */
+/**
+ * Resolve the entire membership while letting both the inbox and project page
+ * show the first usable page. A superseded request cannot publish another page.
+ */
+internal suspend fun readProjectMembership(
+    isCurrent: () -> Boolean,
+    next: suspend (String?) -> ProjectSessionPage,
+    publish: (Set<String>, Boolean) -> Unit,
+) {
+    val found = linkedSetOf<String>()
+    val seen = mutableSetOf<String>()
+    var cursor: String? = null
+    do {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) return
+        val result = next(cursor)
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) return
+        cursor = result.cursor
+        if (cursor != null && !seen.add(cursor)) throw ApiException("项目会话已变化，请下拉刷新")
+        found.addAll(result.ids)
+        publish(found.toSet(), cursor == null)
+    } while (cursor != null)
+}
+
 @Composable
 internal fun projectFeed(
     gateway: NativeGateway,
@@ -127,7 +152,7 @@ internal fun projectFeed(
     filter: ProjectListing,
     rows: List<MessageFeedRow>,
     onUnauthorized: () -> Unit,
-): Pair<List<MessageFeedRow>, String> {
+): Pair<List<MessageFeedRow>, String?> {
     val project = filter.project
     var ids by remember(catalog, project.key) { mutableStateOf(filter.previewIds) }
     var loading by remember(catalog, project.key) { mutableStateOf(true) }
@@ -145,19 +170,13 @@ internal fun projectFeed(
         loading = true
         failed = false
         try {
-            val found = linkedSetOf<String>()
-            val seen = mutableSetOf<String>()
-            var cursor: String? = null
-            do {
-                val result = gateway.readProjectSessions(project, cursor)
-                coroutineContext.ensureActive()
-                if (catalog.revision != revision || project.profile !in catalog.visible) return@LaunchedEffect
-                found.addAll(result.ids)
-                cursor = result.cursor
-                if (cursor != null && !seen.add(cursor)) throw ApiException("项目分页已失效")
+            readProjectMembership(
+                isCurrent = { catalog.revision == revision && project.profile in catalog.visible },
+                next = { gateway.readProjectSessions(project, it) },
+            ) { found, complete ->
                 denied = false
-                ids = if (cursor == null) found.toSet() else ids + found
-            } while (cursor != null)
+                ids = if (complete) found else ids + found
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -175,8 +194,9 @@ internal fun projectFeed(
     }
     val empty =
         when {
-            failed -> "暂时无法读取项目会话"
-            loading -> "正在读取会话"
+            denied -> "此项目已无法访问"
+            failed -> "暂时无法查看会话，请下拉刷新"
+            loading -> null
             else -> "这个项目还没有私聊"
         }
     val showing = if (denied) emptyList() else rows.filter { it.belongsToProject(project, ids) }

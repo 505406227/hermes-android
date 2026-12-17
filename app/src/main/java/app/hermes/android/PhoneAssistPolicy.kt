@@ -23,7 +23,7 @@ internal data class PhoneAssistPolicy(
         controlled: Boolean,
     ): Boolean =
         when {
-            controlled -> canRead && canFill
+            controlled -> reply == null && canRead
             reply == null -> canRead
             else -> canFill
         }

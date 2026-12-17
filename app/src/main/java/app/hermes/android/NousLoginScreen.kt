@@ -73,7 +73,6 @@ internal data class LoginAuthModeUiState(
     val supportsNous: Boolean,
     val supportsPassword: Boolean,
     val passwordProviderName: String?,
-    val passwordProviderDisplayName: String?,
     val showModeSwitcher: Boolean,
 )
 
@@ -84,16 +83,10 @@ internal fun resolveLoginAuthModeUiState(
     val supportsNous = providers.any { it.name == "nous" }
     val passwordProvider = resolvePasswordAuthProvider(providers)
     val supportsPassword = passwordProvider != null && hasPasswordSignInHandler
-    val passwordLabel =
-        passwordProvider?.let { provider ->
-            val label = provider.displayName.trim().ifEmpty { provider.name }
-            if (provider.name == "basic" && label in setOf("basic", "Username & Password")) "此服务器的账号和密码" else label
-        }
     return LoginAuthModeUiState(
         supportsNous = supportsNous,
         supportsPassword = supportsPassword,
         passwordProviderName = passwordProvider?.name,
-        passwordProviderDisplayName = passwordLabel,
         showModeSwitcher = supportsNous && supportsPassword,
     )
 }
@@ -283,32 +276,22 @@ internal fun NousLoginScreen(
                 }
             })
             Spacer(Modifier.height(14.dp))
-            val subtitle =
-                when {
-                    loginSite == null -> "连接已有的 Hermes 服务器。"
-                    discoveryError != null -> discoveryError.orEmpty()
-                    providers == null -> "正在获取登录方式…"
-                    !modeState.supportsNous && !modeState.supportsPassword -> "此站没有可用的手机登录方式。"
-                    pending && activeTab == LoginAuthTab.PASSWORD -> "正在通过服务器验证账号密码…"
-                    pending -> "在浏览器中完成登录，然后返回 $appName。"
-                    activeTab == LoginAuthTab.PASSWORD ->
-                        "使用${modeState.passwordProviderDisplayName ?: "账号密码"}登录。"
-                    else -> "使用注册此服务的 Nous 账号登录。"
-                }
-            Text(
-                text = subtitle,
-                color = scheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            when {
+                loginSite == null -> Unit
+                discoveryError != null -> Text(discoveryError.orEmpty(), color = scheme.error)
+                providers == null -> SettingsProgress()
+                !modeState.supportsNous && !modeState.supportsPassword ->
+                    Text("此服务器不支持手机登录", color = scheme.onSurfaceVariant)
+                pending && activeTab == LoginAuthTab.NOUS -> Text("在浏览器中登录后，返回 $appName。", color = scheme.onSurfaceVariant)
+            }
             if (sharedCount > 0) {
                 Spacer(Modifier.height(16.dp))
                 SettingsNoticeCard(
-                    "已收到 $sharedCount 项分享内容，登录后可选择会话。",
+                    "登录后选择会话，发送 $sharedCount 项分享内容",
                     tone = HermesBadgeTone.Secondary,
                     iconRes = R.drawable.ic_share,
                 )
             }
-            Spacer(Modifier.height(14.dp))
             if (loginSite == null) {
                 OutlinedTextField(
                     value = address,

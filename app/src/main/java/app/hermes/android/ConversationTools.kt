@@ -7,7 +7,6 @@ internal fun buildConversationActions(
     canInviteGroup: Boolean,
     canViewGroup: Boolean,
     groupManage: HostedGroupManageCapabilities = HostedGroupManageCapabilities(),
-    groupWorking: Boolean = false,
     onTranscriptTool: (TranscriptTool) -> Unit,
     onOpenBranches: () -> Unit,
     onInviteGroup: () -> Unit,
@@ -21,7 +20,6 @@ internal fun buildConversationActions(
                 ConversationAction(
                     id = ConversationActionId.Search,
                     label = TranscriptTool.Search.label,
-                    subtitle = "定位关键词与上下文",
                     onClick = { onTranscriptTool(TranscriptTool.Search) },
                 ),
             )
@@ -29,7 +27,6 @@ internal fun buildConversationActions(
                 ConversationAction(
                     id = ConversationActionId.Share,
                     label = TranscriptTool.Share.label,
-                    subtitle = "选择消息并分享",
                     onClick = { onTranscriptTool(TranscriptTool.Share) },
                 ),
             )
@@ -42,7 +39,6 @@ internal fun buildConversationActions(
                 ConversationAction(
                     id = ConversationActionId.Branches,
                     label = "分支对照",
-                    subtitle = "对比分支回复并带回原对话",
                     onClick = onOpenBranches,
                 ),
             )
@@ -52,7 +48,6 @@ internal fun buildConversationActions(
                 ConversationAction(
                     id = ConversationActionId.ViewGroup,
                     label = "查看群成员",
-                    subtitle = "成员名单、角色与群内审批",
                     onClick = onViewGroup,
                 ),
             )
@@ -61,7 +56,6 @@ internal fun buildConversationActions(
                 ConversationAction(
                     id = ConversationActionId.InviteGroup,
                     label = "邀请 Bot 加入群聊",
-                    subtitle = "拉入多位 Bot 一起讨论",
                     onClick = onInviteGroup,
                 ),
             )
@@ -72,7 +66,6 @@ internal fun buildConversationActions(
                     ConversationAction(
                         id = ConversationActionId.RenameGroup,
                         label = "重命名群聊",
-                        subtitle = "修改当前群聊名称",
                         onClick = onOpenGroupManage,
                     ),
                 )
@@ -82,7 +75,6 @@ internal fun buildConversationActions(
                     ConversationAction(
                         id = ConversationActionId.StopGroup,
                         label = "停止整群工作",
-                        subtitle = if (groupWorking) "中断正在运行的群成员工作" else "停止本群进行中的成员任务",
                         onClick = onOpenGroupManage,
                     ),
                 )
@@ -92,7 +84,6 @@ internal fun buildConversationActions(
                     ConversationAction(
                         id = ConversationActionId.DisbandGroup,
                         label = "解散群聊",
-                        subtitle = "结束此群聊，无法一键恢复",
                         destructive = true,
                         onClick = onOpenGroupManage,
                     ),

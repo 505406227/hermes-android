@@ -49,9 +49,7 @@ internal data class BotCreation(
     fun confirmation(): String =
         buildString {
             append("创建「$title」  @$id\n\n")
-            append("服务器可能沿用启动配置的模型凭据、默认模型和语音设置，也可能共用根账号的登录。当前站点默认 Bot 为 @$source。")
-            append("新 Bot 使用这些服务时，可能消耗同一账号的额度。\n\n")
-            append("手机不会取回密钥。本次不克隆其他 Bot、渠道或聊天记录。\n")
+            append("新 Bot 可能沿用 @$source 的服务设置，并共用账号额度。\n\n")
             append("审批设置  ")
             append(if (follow) "跟随默认 · " else "")
             append(approval?.label ?: "保留服务器设置")

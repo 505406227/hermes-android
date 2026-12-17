@@ -1,7 +1,7 @@
 """Local document tools registered through the standard Hermes plugin API."""
 import json
 
-from . import attachments, feeds, office
+from . import attachments, feeds, folder, office
 
 _STRINGS = {"type": "array", "items": {"type": "string"}}
 _ROWS = {"type": "array", "items": {"type": "array", "items": {}}}
@@ -55,5 +55,6 @@ def handle(args, **kwargs):
 
 
 def register(ctx):
+    ctx.register_tool(name="phone_folder", toolset="phone_documents", schema=folder.SCHEMA, handler=folder.handle)
     ctx.register_tool(name="phone_feed", toolset="phone_documents", schema=feeds.SCHEMA, handler=feeds.handle)
     ctx.register_tool(name="phone_office", toolset="phone_documents", schema=SCHEMA, handler=handle)

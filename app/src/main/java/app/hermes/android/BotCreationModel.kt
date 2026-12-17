@@ -84,7 +84,7 @@ internal fun BotCreationModel(
         }
         if (manual || explicit) {
             Row {
-                if (manual && catalog != null) TextButton(onClick = ::open) { Text("从目录选择") }
+                if (manual && catalog != null) TextButton(onClick = ::open) { Text("从列表选择") }
                 TextButton(onClick = ::reset) { Text(if (explicit) inherit else "取消手动输入") }
             }
         }
@@ -102,15 +102,13 @@ internal fun BotCreationModel(
                     onSwitchToManual = { manual = true },
                 )
             } else {
-                Text(
-                    when {
-                        catalog.loading -> "正在读取可选模型…"
-                        catalog.failed -> "暂时读不到模型目录"
-                        else -> "当前目录没有可选模型"
-                    },
-                )
+                if (catalog.loading) {
+                    SettingsProgress()
+                } else {
+                    Text(if (catalog.failed) "暂时无法获取模型" else "暂无可选模型")
+                }
                 Row {
-                    if (!catalog.loading) TextButton(onClick = catalog.load) { Text("重新读取") }
+                    if (!catalog.loading) TextButton(onClick = catalog.load) { Text("重试") }
                     TextButton(onClick = {
                         choosing = false
                         manual = true

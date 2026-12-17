@@ -66,6 +66,11 @@ internal fun <T> PromptPicker(
     }
 }
 
+internal fun TextFieldValue.insertPromptValue(value: String): TextFieldValue {
+    val edited = text.replaceRange(selection.min, selection.max, value)
+    return TextFieldValue(edited, TextRange(selection.min + value.length))
+}
+
 @Composable
 internal fun PromptBlockEditor(
     original: PromptBlock,
@@ -80,9 +85,7 @@ internal fun PromptBlockEditor(
     var condition by rememberSaveable { mutableStateOf<Int?>(null) }
 
     fun insert(value: String) {
-        val start = body.selection.min
-        val edited = body.text.replaceRange(start, body.selection.max, value)
-        body = TextFieldValue(edited, TextRange(start + value.length))
+        body = body.insertPromptValue(value)
     }
 
     val edit = condition
@@ -142,9 +145,9 @@ internal fun PromptBlockEditor(
             if (snippets.isNotEmpty()) PromptPicker("常用片段", snippets, { it.label }) { insert(it.body) }
         }
         if (PromptVariable.Location.token in body.text) {
-            Text("位置受每轮位置开关和系统授权限制。缺少位置时跳过整个区块。", style = MaterialTheme.typography.bodySmall)
+            Text("没开位置或无法定位时，跳过整个区块。", style = MaterialTheme.typography.bodySmall)
         }
-        SettingsSectionHeader("附加条件")
+        if (block.conditions.isNotEmpty()) SettingsSectionHeader("附加条件")
         if (block.conditions.size > 1) {
             PromptPicker(if (block.any) "任一满足" else "全部满足", listOf(false, true), { if (it) "任一满足" else "全部满足" }) {
                 block = block.copy(any = it)
@@ -159,7 +162,7 @@ internal fun PromptBlockEditor(
             onValueChange = { block = block.copy(group = it) },
             singleLine = true,
             label = { Text("互斥组（可选）") },
-            supportingText = { Text("同名组只发送顺序最靠前的可用区块。留空可同时发送。") },
+            supportingText = if (block.group.isBlank()) null else ({ Text("同组只发送第一个符合条件的区块。") }),
             modifier = Modifier.fillMaxWidth(),
         )
     }

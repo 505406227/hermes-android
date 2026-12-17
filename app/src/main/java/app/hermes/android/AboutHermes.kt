@@ -45,6 +45,9 @@ internal class ClientBuild(
     private val code: Long,
     private val debug: Boolean,
 ) {
+    val displayVersion: String
+        get() = if (debug || name.contains("-preview")) version else "$name（$code）"
+
     val version: String
         get() {
             val kind =
@@ -103,9 +106,7 @@ private fun Context.copyForUser(
             val manager = checkNotNull(getSystemService(ClipboardManager::class.java))
             manager.setPrimaryClip(ClipData.newPlainText(label, content))
         }.isSuccess
-    if (!success || Build.VERSION.SDK_INT < 33) {
-        Toast.makeText(this, if (success) "已复制$label" else "未能复制$label", Toast.LENGTH_SHORT).show()
-    }
+    if (!success) Toast.makeText(this, "未能复制$label", Toast.LENGTH_SHORT).show()
 }
 
 private class Notice(
@@ -180,46 +181,43 @@ internal fun AboutHermes(
             val summary = build.diagnostics(Build.VERSION.RELEASE, signedIn, server)
             val export = rememberDiagnosticExport(summary)
             ProfileSettingsLayout(diagnosticsTitle, back) {
-                SettingsSectionHeader("诊断摘要")
                 SelectionContainer { Text(summary) }
                 if (signedIn && check != null) {
                     ProfileSettingsRow(
-                        "重新检测",
-                        "检查站点状态和登录方式，不发送聊天消息",
+                        "重新检查连接",
+                        showChevron = false,
                         enabled = server?.health?.state != ServerHealthState.CHECKING,
                         onClick = check,
                     )
                 }
                 SettingsSegmentedGroup {
-                    ProfileSettingsRow("复制诊断摘要", index = 0, count = diagnosticActions) {
+                    ProfileSettingsRow("复制诊断摘要", index = 0, count = diagnosticActions, showChevron = false) {
                         ctx.copyForUser("诊断摘要", summary)
                     }
                     ProfileSettingsRow("导出诊断日志", index = 1, count = diagnosticActions, showChevron = false, onClick = export)
                     if (repository != null) LinkRow("反馈问题", "$repository/issues", 2, 3)
                 }
-                if (repository != null) {
-                    Text(
-                        "日志含诊断摘要和更新记录，不含聊天内容或密钥。只保存到你选择的位置。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    "日志不含聊天内容和密钥，仅保存到所选位置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         "privacy" ->
             ProfileSettingsLayout("隐私与数据", back) {
                 SettingsSectionHeader("会发送什么")
-                Text("远端会收到你发送的消息、附件、引用和已启用的提示词。登录信息交给所选站点或登录服务。")
-                Text("本机会话保存在手机上，消息和上下文发给所选模型服务。密钥由 Android Keystore 保护。卸载应用会删除本机会话和模型配置。")
+                Text("使用远端时，消息、附件、引用和提示词会发给所选服务器。登录信息交给所选站点或登录服务。")
+                Text("使用本机时，会话保存在手机上，消息和上下文发给所选模型服务。密钥由系统加密保护。卸载会删除本机会话和模型配置。")
                 Text("默认手动检查更新。打开自动更新后，应用会向 GitHub 检查版本，在不计费网络下载，安装前由你确认。")
-                Text("生成的网页和 SVG 在本机预览。点播放才会运行网页脚本。打开网址后，浏览器会连接相应网站。")
-                Text("启用设备信息、语音服务或自动化后，可能按你的设置发送设备信息、音频、朗读文字或授权的页面内容。")
+                Text("生成的网页和 SVG 在手机上预览。播放网页时会运行脚本，打开网址会连接相应网站。")
+                Text("设备信息、录音、朗读内容和其他应用的页面文字按你的设置与授权发送。")
                 SettingsSectionHeader("本机留存")
                 Text("本机会保存登录凭据和偏好，并保留消息预览、搜索记录、阅读位置、草稿、待发内容和部分附件。")
                 Text("本机最多保留 32 条更新成功记录和 32 条失败记录。诊断日志由你选择是否导出。")
                 Text("导出文件和主动保存的副本由你管理。个人配置文件含模板原文，请妥善保存。")
                 SettingsSectionHeader("权限和清理")
-                Text("可在系统设置撤销相机、照片、麦克风、定位等权限。在自动化中检查共享和设备协助，停止使用前先确认登记状态。")
+                Text("相机、照片、麦克风和位置权限可在系统设置撤销。停用前，请先在「自动化」撤销共享。")
                 Text("清理本机缓存不会删除服务器记录。移除账号前请先检查草稿、队列和需要保留的内容。")
                 if (onStorage != null) ProfileSettingsRow("数据与存储", onClick = onStorage)
             }
@@ -235,8 +233,8 @@ internal fun AboutHermes(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                ProfileSettingsRow("应用版本", build.version, showChevron = false) {
-                    ctx.copyForUser("版本", build.version)
+                ProfileSettingsRow("应用版本", build.displayVersion, showChevron = false) {
+                    ctx.copyForUser("版本", build.displayVersion)
                 }
                 SettingsSegmentedGroup {
                     if (repository == null) {
@@ -275,15 +273,14 @@ private fun NoticesScreen(onBack: () -> Unit) {
         SettingsSectionHeader("随安装包提供的声明")
         val current = notices
         when {
-            current == null -> Text("正在读取…")
+            current == null -> SettingsProgress()
             current.isEmpty() -> Text("未能读取安装包中的许可文件")
             else ->
                 current.forEach { notice ->
                     val open = expanded == notice.modules
                     ProfileSettingsRow(
                         notice.modules,
-                        if (open) "收起" else "查看声明",
-                        showChevron = false,
+                        showChevron = !open,
                     ) { expanded = if (open) null else notice.modules }
                     if (open) SelectionContainer { Text(notice.body, style = MaterialTheme.typography.bodySmall) }
                 }
@@ -302,20 +299,18 @@ internal fun rememberDiagnosticExport(summary: String? = null, updates: AppUpdat
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val status = try {
+            try {
                 withContext(Dispatchers.IO) {
                     val log = AndroidUpdates.journal(context).report()
                     val mode = updates?.automatic?.value?.let { if (it) "自动" else "手动" } ?: "不可用"
                     val content = "$base\nAPI ${Build.VERSION.SDK_INT}\n应用更新　$mode\n\n更新记录（UTC）\n$log\n"
                     context.contentResolver.writeSettingsDocument(uri, content)
                 }
-                "诊断日志已保存"
             } catch (stop: CancellationException) {
                 throw stop
             } catch (_: Exception) {
-                "未能保存，请重新选择位置"
+                Toast.makeText(context, "未能保存，请重新选择位置", Toast.LENGTH_SHORT).show()
             }
-            Toast.makeText(context, status, Toast.LENGTH_SHORT).show()
         }
     }
     return {

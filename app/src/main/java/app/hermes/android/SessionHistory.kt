@@ -2,9 +2,6 @@ package app.hermes.android
 
 import kotlin.math.abs
 
-/** 服务端有记录但没有任何可渲染正文时，历史区显示的说明 */
-private const val NO_TEXT_HISTORY_NOTE = "（这段会话只有工具调用，没有正文）"
-
 /** 历史分页每页条数 */
 internal const val PAGE_SIZE = 50
 
@@ -40,7 +37,94 @@ internal fun parseSentAt(timestamp: String?): Long =
  *   看起来“一条正文都没有”，冷启动直接落到欢迎语）；
  * - session_meta 等其余角色丢弃。
  */
-internal fun mapHistory(list: List<SessionMessage>): List<ChatMsg> = list.mapNotNull(::mapHistoryMessage)
+internal fun mapHistory(list: List<SessionMessage>): List<ChatMsg> {
+    val routes = HistoryToolRoutes()
+    return list.mapNotNull { row ->
+        val resolved = routes.accept(row)
+        mapHistoryMessage(resolved, routes.leading)
+    }
+}
+
+/** Flat history splits a request and its results into rows. Only a steer may interrupt a batch. */
+internal class HistoryToolRoutes {
+    private val pending = mutableMapOf<String, ToolRoute>()
+    val hasPending: Boolean get() = pending.isNotEmpty()
+    var leading = true
+        private set
+
+    fun consume(id: String?, name: String?): ToolRoute? {
+        val route = id?.let(pending::remove) ?: return null
+        return route.takeIf { name.isNullOrBlank() || name == "工具" || name == it.wireName }
+    }
+
+    fun accept(row: SessionMessage): SessionMessage {
+        when {
+            row.role == "tool" -> {
+                val route = consume(row.toolCallId, row.toolName) ?: return row
+                if (row.toolDevice == null) return row.copy(toolDevice = route.device, toolName = route.wireName)
+            }
+            row.role == "user" && row.displayKind == "steer" -> Unit
+            else -> {
+                leading = false
+                pending.clear()
+                if (row.role == "assistant") pending.putAll(row.toolDevices)
+            }
+        }
+        return row
+    }
+}
+
+/** Resolve just this page boundary, ignoring overlapping rows. Never retain raw calls beyond this pass. */
+internal fun List<ChatMsg>.bindEarlierTools(older: List<SessionMessage>, anchor: Long?): List<ChatMsg> {
+    val first = firstOrNull { it.interjectionLabel == null }?.parts?.singleOrNull() as? Part.Tool
+    if (first?.awaitsDevice != true) return this
+    val routes = HistoryToolRoutes()
+    for (row in older) {
+        if (anchor != null && row.serverId != null && row.serverId >= anchor) break
+        routes.accept(row)
+    }
+    if (routes.leading) return this
+    val copy = toMutableList()
+    for ((index, message) in withIndex()) {
+        if (message.interjectionLabel != null) continue
+        val tool = message.parts.singleOrNull() as? Part.Tool ?: break
+        if (!tool.awaitsDevice) break
+        val route = routes.consume(tool.callId, tool.name)?.takeIf { tool.device == null }
+        val resolved = tool.copy(
+            name = route?.wireName ?: tool.name,
+            device = route?.device ?: tool.device,
+            awaitsDevice = false,
+        )
+        copy[index] = message.copy(parts = listOf(resolved))
+    }
+    return copy
+}
+
+/** A latest-page refresh can drop the request at its left edge. Only copy provenance for the very same server result. */
+internal fun List<ChatMsg>.retainToolOrigins(previous: List<ChatMsg>): List<ChatMsg> {
+    if (previous.isEmpty()) return this
+    val awaiting = mutableMapOf<Long, Int>()
+    for ((index, message) in withIndex()) {
+        if (message.interjectionLabel != null) continue
+        val tool = message.parts.singleOrNull() as? Part.Tool ?: break
+        if (!tool.awaitsDevice) break
+        if (message.serverId != null && tool.device == null) awaiting[message.serverId] = index
+    }
+    if (awaiting.isEmpty()) return this
+    var result: MutableList<ChatMsg>? = null
+    for (old in previous) {
+        val index = awaiting.remove(old.serverId ?: continue) ?: continue
+        val source = old.parts.singleOrNull() as? Part.Tool ?: continue
+        val target = this[index].parts.single() as Part.Tool
+        if (source.callId != target.callId || (target.name != "工具" && source.name != target.name)) continue
+        val route = ToolRoute.verified(source.name, source.device) ?: continue
+        val restored = target.copy(device = route.device, name = route.wireName)
+        if (result == null) result = toMutableList()
+        result[index] = this[index].copy(parts = listOf(restored))
+        if (awaiting.isEmpty()) break
+    }
+    return result ?: this
+}
 
 internal val ChatMsg.interjectionLabel: String?
     get() =
@@ -61,7 +145,7 @@ internal fun storedInterjection(content: String): String? {
     return text.substring(start.length, text.length - end.length).trim().takeIf(String::isNotEmpty)
 }
 
-private fun mapHistoryMessage(m: SessionMessage): ChatMsg? {
+private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg? {
     m.delegationNoticeMessage()?.let { return it }
     val text = m.content.trim()
     val sentAt = parseSentAt(m.timestamp)
@@ -131,6 +215,8 @@ private fun mapHistoryMessage(m: SessionMessage): ChatMsg? {
                         open = false,
                         serverMessageId = m.serverId,
                         truncated = m.truncated,
+                        device = m.toolDevice,
+                        awaitsDevice = awaitsDevice,
                     ),
                 ),
                 serverId = m.serverId,
@@ -152,7 +238,8 @@ internal fun SessionState.applyLatestPage(
     replaceExisting: Boolean = false,
     clearConfirmedOnEmpty: Boolean = false,
 ) {
-    val rows = mapHistory(page.messages)
+    val fetched = mapHistory(page.messages)
+    val rows = if (replaceExisting || !page.hasMore) fetched else fetched.retainToolOrigins(messages)
     val rawPageIds = page.messages.mapNotNull { it.serverId }.toSet()
     val visibleRowIds = rows.mapNotNull { it.serverId }.toSet()
     val hiddenIds =
@@ -161,14 +248,8 @@ internal fun SessionState.applyLatestPage(
             .mapNotNull { it.serverId }
             .toSet()
     val hiddenOrDroppedIds = hiddenIds + (rawPageIds - visibleRowIds)
-    val content =
-        if (rows.isEmpty() && page.messages.isNotEmpty()) {
-            listOf(ChatMsg("assistant", listOf(Part.Note(NO_TEXT_HISTORY_NOTE))))
-        } else {
-            rows
-        }
     if (replaceExisting) {
-        messages = content
+        messages = rows
         forkPreview = emptyList()
         awaitingEarlierReply =
             page.hasMore &&
@@ -208,15 +289,9 @@ internal fun SessionState.applyLatestPage(
                     val id = item.serverId
                     id != null && id in hiddenOrDroppedIds
                 }
-            val nextMessages =
-                if (cleaned.isEmpty()) {
-                    content
-                } else {
-                    cleaned
-                }
-            MergedHistory(nextMessages, knownServerCount(cleaned))
+            MergedHistory(cleaned, knownServerCount(cleaned))
         } else {
-            mergeHistoryPages(content, messages, evictedServerIds = hiddenOrDroppedIds)
+            mergeHistoryPages(rows, messages, evictedServerIds = hiddenOrDroppedIds)
         }
     messages = merged.messages
     forkPreview = emptyList()
@@ -275,7 +350,6 @@ internal fun pageDriftedPastAnchor(
 internal suspend fun runLoadMore(
     host: LoadMoreHost,
     fetch: suspend (offset: Int) -> HistoryPage?,
-    merge: (List<SessionMessage>, List<ChatMsg>) -> List<ChatMsg>,
     pageSize: Int = PAGE_SIZE,
     stillValid: () -> Boolean = { true },
     stillOwnsLock: () -> Boolean = { true },
@@ -300,7 +374,8 @@ internal suspend fun runLoadMore(
             // 先按原始页撤回 hidden 及映射丢弃的同号行（含正文与 cachedPreview），再判定偏移漂移。
             val anchorId = host.messages.firstNotNullOfOrNull { it.serverId }
             val rawPageIds = page.messages.mapNotNull { it.serverId }.toSet()
-            val visibleRowIds = mapHistory(page.messages).mapNotNull { it.serverId }.toSet()
+            val mapped = mapHistory(page.messages)
+            val visibleRowIds = mapped.mapNotNull { it.serverId }.toSet()
             val hiddenIds =
                 page.messages
                     .filter { it.role == "hidden" }
@@ -323,7 +398,10 @@ internal suspend fun runLoadMore(
                 host.serverLoaded = offset
                 return false
             }
-            val add = merge(page.messages, host.messages)
+            val original = host.messages
+            val bound = original.bindEarlierTools(page.messages, anchorId)
+            if (bound !== original) host.messages = bound
+            val add = mergeOlder(mapped, bound)
             // 兜底按 serverId 去重：offset 一旦偏小（服务端分页与本地可见条数不一致），
             // 重拉页会与已有消息重叠，直接拼会复制整段（P1-7）。
             val existingIds = host.messages.mapNotNull { it.serverId }.toSet()

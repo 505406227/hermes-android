@@ -398,7 +398,7 @@ internal fun buildCronWritePayload(
     require(original != null || input.prompt.isNotBlank()) { "请填写任务内容" }
     val cleanTz = input.timezone?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanTz != null) {
-        require(isValidIanaTimezone(cleanTz)) { "请选择合法的 IANA 时区" }
+        require(isValidIanaTimezone(cleanTz)) { "请重新选择时区" }
     }
     val rawDeliverInput =
         advanced?.roomDeliveryTarget?.trim()?.takeIf { it.isNotEmpty() }
@@ -420,12 +420,12 @@ internal fun buildCronWritePayload(
     if (normalizedDeliver != null && normalizedDeliver != CRON_DELIVER_LOCAL) {
         if (normalizedDeliver.startsWith("room:", ignoreCase = true)) {
             require(isValidCronRoomDelivery(normalizedDeliver, authorizedRoomDeliveries)) {
-                "托管群投递目标无效或不在当前账号已授权群列表中"
+                "请重新选择群聊"
             }
         } else {
             require(normalizedDeliver.none { it == '/' || it == '\\' || it.isISOControl() }) { "无效的投递目标" }
             if (deliverChanged && allowedDeliverTargets != null) {
-                require(normalizedDeliver in allowedDeliverTargets) { "所选投递目标不在当前 Bot 已校验列表中" }
+                require(normalizedDeliver in allowedDeliverTargets) { "请重新选择发送目标" }
             }
         }
     }
@@ -449,7 +449,7 @@ internal fun buildCronWritePayload(
     }
     val cleanReasoning = advanced?.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanReasoning != null) {
-        require(cleanReasoning in allowedReasoningEfforts) { "无效的推理档位" }
+        require(cleanReasoning in allowedReasoningEfforts) { "请重新选择思考等级" }
     }
     return JSONObject().apply {
         if (original?.name != cleanName) put("name", cleanName)

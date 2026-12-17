@@ -163,7 +163,7 @@ internal fun previewPhonePrompt(
     ) {
         val line = snapshot.text(value)
         if (line == null) {
-            rows += PromptPreviewRow(phase, title, reason = "字段不可用")
+            rows += PromptPreviewRow(phase, title, reason = "未获取")
         } else {
             add(phase, title, line)
         }

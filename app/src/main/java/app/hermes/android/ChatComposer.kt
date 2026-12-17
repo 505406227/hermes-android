@@ -133,7 +133,6 @@ internal fun ChatComposer(
     onDismissPendingRewind: (() -> Unit)? = null,
     serverQueueHeld: Boolean = false,
     serverQueueCount: Int = 0,
-    serverQueueReason: String = "",
     serverQueueResuming: Boolean = false,
     serverQueueError: String? = null,
     onResumeServerQueue: (() -> Unit)? = null,
@@ -151,6 +150,7 @@ internal fun ChatComposer(
     onSendBackground: ((String) -> Unit)? = null,
     onDispatchSafeWorkflow: ((name: String, arg: String) -> Unit)? = null,
     onRequestHandoff: (() -> Unit)? = null,
+    externalChannelLabel: String? = null,
 ) {
     val input = session.input
     val live = session.live
@@ -284,15 +284,15 @@ internal fun ChatComposer(
         }
     val placeholder =
         when {
-            !allowSend -> "当前不可对话，草稿已保留"
-            session.directoryViewOnly -> "此会话仅支持查看"
-            btwModeActive -> "输入旁路提问（不记入主对话）"
+            session.directoryViewOnly -> externalChannelLabel?.takeIf { it.isNotBlank() }?.let { "$it · 只读" } ?: "只读"
+            !allowSend -> "暂时无法发送"
+            btwModeActive -> "输入问题"
             running && !needsAnswer ->
                 if (runningInput.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) "输入文字插话" else "输入下一条消息"
-            needsAnswer && native != null -> "可以先写下一条"
-            pendingClarify -> "请在问题卡片中回答"
-            pendingApproval -> "等待批准…"
-            locationSharingRoom != null -> "发消息，@ 指定 Bot"
+            needsAnswer && native != null -> "输入下一条消息"
+            pendingClarify -> "等待回答"
+            pendingApproval -> "等待审批"
+            locationSharingRoom != null -> "发消息，@ 成员"
             else -> "发消息"
         }
     var frame by remember { mutableStateOf(Rect.Zero) }
@@ -340,7 +340,6 @@ internal fun ChatComposer(
     if (serverQueueHeld && onResumeServerQueue != null && !slashOverlayVisible) {
         ServerQueueHeldBanner(
             queuedCount = serverQueueCount,
-            reason = serverQueueReason,
             resuming = serverQueueResuming,
             error = serverQueueError,
             onResume = onResumeServerQueue,
@@ -436,29 +435,6 @@ internal fun ChatComposer(
         }
     }
     if (references != null && queue.draftReferences != null) ReferenceDraftBar(references)
-    if (separateStop && !inline) {
-        Row(
-            modifier = Modifier.fillMaxWidth().testTag("active-turn-controls"),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text =
-                    when {
-                        native.stopping -> "正在停止…"
-                        native.notice == "停止结果未确认" -> "停止结果未确认"
-                        pendingApproval -> "等待审批"
-                        pendingClarify -> "等待回答"
-                        native.canControl -> "正在执行"
-                        else -> "正在恢复连接"
-                    },
-                modifier = Modifier.weight(1f).padding(start = 12.dp),
-                style = MaterialTheme.typography.labelLarge,
-                color = scheme.onSurfaceVariant,
-            )
-            ComposerStopButton(canStop) { onStop(live) }
-        }
-    }
-
     Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 2.dp else 4.dp)) {
         when (voiceState) {
             is VoiceDictationState.Recording -> {
@@ -606,7 +582,7 @@ internal fun ChatComposer(
                                 }
                             },
                             trailing = {
-                                if (inline && separateStop) {
+                                if (separateStop) {
                                     ComposerStopButton(canStop) { onStop(live) }
                                 }
                                 ComposerRightActionButton(

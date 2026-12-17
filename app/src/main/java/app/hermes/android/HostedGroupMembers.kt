@@ -17,12 +17,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -51,12 +49,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal const val SECONDARY_BOT_MEMBER_ONLY_NOTICE: String =
-    "此 Bot 仅可作为群成员加入，暂不支持作为群主建群，请切换至支持托管群的 Bot 建群。"
+    "这个 Bot 不能建群，请换一个 Bot"
 
 @Immutable
 internal data class HostedGroupInviteBanner(
-    val statusText: String,
-    val memberOnlyWarning: String? = null,
+    val statusText: String?,
     val canSaveDraft: Boolean,
 )
 
@@ -68,20 +65,17 @@ internal fun resolveHostedGroupInviteBanner(
     chosenCount: Int,
 ): HostedGroupInviteBanner {
     val cannotHost = host != null && hostAllowed && seats != null && hostSupportsCreate == false
-    val warning = if (cannotHost) SECONDARY_BOT_MEMBER_ONLY_NOTICE else null
     val status =
         when {
-            !hostAllowed -> "当前没有可邀请的 Bot"
-            seats == null -> "正在核对可邀请的成员"
-            cannotHost -> "此 Bot 仅可作为群成员加入"
-            seats.isEmpty() -> "群聊当前只读或尚无可邀请的 Bot，工作组草稿可继续编辑"
-            seats.size == 1 -> "还需 1 位 Bot 才能建群"
-            hostSupportsCreate == null -> "已选 $chosenCount 位，发送前将核对群主和成员"
-            else -> "已选 $chosenCount 位，最多 6 位"
+            !hostAllowed -> "暂无可邀请的成员"
+            seats == null -> null
+            cannotHost -> SECONDARY_BOT_MEMBER_ONLY_NOTICE
+            seats.isEmpty() -> "暂无可邀请的成员"
+            seats.size == 1 -> "建群还需要 1 位成员"
+            else -> "已选 $chosenCount / 6"
         }
     return HostedGroupInviteBanner(
         statusText = status,
-        memberOnlyWarning = warning,
         canSaveDraft = !cannotHost && hostAllowed && !host.isNullOrBlank() && seats != null && seats.size >= 2,
     )
 }
@@ -143,7 +137,7 @@ internal fun HostedGroupInvite(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                error = failure.message ?: "无法刷新名单，请检查连接"
+                error = failure.groupActionNotice("无法读取成员")
             } finally {
                 refreshing = false
             }
@@ -169,7 +163,7 @@ internal fun HostedGroupInvite(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message ?: "无法读取可邀请的 Bot"
+            error = failure.groupActionNotice("无法读取成员")
         }
     }
     ModalBottomSheet(
@@ -212,18 +206,11 @@ internal fun HostedGroupInvite(
                             if (workgroup != null) onWorkgroupChange(null)
                             onDismiss()
                         } catch (failure: Exception) {
-                            error = failure.message ?: "无法保存群成员"
+                            error = failure.groupActionNotice("未能保存群成员")
                         }
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("完成") }
-            }
-            if (banner.memberOnlyWarning != null) {
-                SettingsNoticeCard(
-                    text = banner.memberOnlyWarning,
-                    tone = HermesBadgeTone.Neutral,
-                    iconRes = R.drawable.ic_info,
-                )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(
@@ -239,14 +226,12 @@ internal fun HostedGroupInvite(
                     enabled = editable,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text(if (workgroup == null) "建立工作组" else "继续编辑工作组") }
-                TextButton(
-                    onClick = ::refresh,
-                    enabled = !refreshing,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text(if (refreshing) "刷新中…" else "刷新名单") }
             }
-            val message = error ?: profiles.directoryError.takeIf { host == null && it.isNotBlank() }
-            Text(banner.statusText, color = p.ink2, fontSize = 13.sp)
+            val message = error ?: "无法读取成员".takeIf { host == null && profiles.directoryError.isNotBlank() }
+            if (message == null) {
+                if (banner.statusText != null) Text(banner.statusText, color = p.ink2, fontSize = 13.sp)
+                else ResponseWaitingDots(p, description = "读取成员")
+            }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                 items(roster, key = { it }) { name ->
                     val checked = name in chosen
@@ -375,7 +360,7 @@ internal fun HostedGroupMembers(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (isLead) {
-                                HermesTonalBadge(text = "领衔", tone = HermesBadgeTone.Primary, tabular = false)
+                                HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
                             }
                             if (!member.isLocal) {
                                 HermesTonalBadge(
@@ -390,48 +375,6 @@ internal fun HostedGroupMembers(
                             }
                         }
                         Text("@${member.handle}", color = p.ink2)
-                    }
-                }
-            }
-            val extraRoutes =
-                remember(room.members, peerLinkStatus) {
-                    val memberKeys = room.members.flatMap { listOf(it.id, it.handle, it.profile) }.toSet()
-                    peerLinkStatus?.peerRoutes.orEmpty().filter { (id, _) -> id.isNotBlank() && id !in memberKeys }
-                }
-            if (extraRoutes.isNotEmpty()) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .hermesSegmentedCard(index = 0, count = 1)
-                            .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "跨机节点路由",
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    extraRoutes.forEach { (peerId, status) ->
-                        val (statusText, tone) = formatPeerRouteStatus(status)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BotAvatar(botKey = peerId, size = 24.dp, isRemote = true)
-                            Text(
-                                text = peerId,
-                                modifier = Modifier.weight(1f),
-                                color = scheme.onSurface,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            HermesTonalBadge(text = "远程", tone = HermesBadgeTone.Primary, tabular = false)
-                            HermesTonalBadge(text = statusText, tone = tone, tabular = false)
-                        }
                     }
                 }
             }

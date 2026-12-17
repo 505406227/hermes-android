@@ -40,9 +40,6 @@ import kotlinx.coroutines.launch
 internal const val GROUP_PURPOSE_MAX_CHARS: Int = 500
 internal const val GROUP_NOTES_MAX_UTF8_BYTES: Int = 4096
 
-internal const val GROUP_CONTEXT_CONCURRENCY_NOTICE: String =
-    "保存后会覆盖当前房间目标与笔记（无跨人并发版本锁，建议先刷新核对）。"
-
 @Immutable
 internal data class HostedGroupContextValidation(
     val purposeChars: Int,
@@ -63,7 +60,7 @@ internal fun groupRoutingModeLabel(mode: String): String =
         "mention", "mentions" -> "按 @提及"
         "everyone", "broadcast", "all", "open" -> "全员讨论"
         "auto" -> "自动选择"
-        "directed" -> "定向路由"
+        "directed" -> "指定成员"
         else -> mode.trim()
     }
 
@@ -99,11 +96,11 @@ internal fun validateGroupContextDraft(
 
     val error =
         when {
-            !contextLoaded -> "尚未完整读取房间目标与共享笔记，请先刷新房间状态后再编辑。"
-            purposeTooLong -> "房间目标最多 $GROUP_PURPOSE_MAX_CHARS 字（当前 $purposeChars 字）。"
-            notesTooLarge -> "共享笔记最多 $GROUP_NOTES_MAX_UTF8_BYTES 字节 UTF-8（当前 $notesUtf8Bytes 字节）。"
-            routingInvalid -> "所选路由模式不在服务端支持列表中。"
-            leadInvalid -> "请指定一位已入席的负责人。"
+            !contextLoaded -> null
+            purposeTooLong -> "群目标最多 $GROUP_PURPOSE_MAX_CHARS 字"
+            notesTooLarge -> "请缩短共享笔记"
+            routingInvalid -> "请重新选择回答方式"
+            leadInvalid -> "请指定负责人"
             else -> null
         }
 
@@ -120,17 +117,12 @@ internal fun validateGroupContextDraft(
     )
 }
 
-internal const val GROUP_CONTEXT_UNAVAILABLE_NOTICE: String =
-    "正在读取房间目标与共享笔记，当前暂不可用，请稍候或刷新房间状态后再查看与编辑。"
-
 @Immutable
 internal data class HostedGroupContextSheetDisplay(
     val effectiveInitial: HostedGroupRoomContext,
     val draft: HostedGroupContextDraft,
     val allowedRoutingModes: List<String>,
-    val hasExistingLead: Boolean,
     val showLeadSelector: Boolean,
-    val unavailableNotice: String?,
 )
 
 internal fun resolveHostedGroupContextSheetDisplay(
@@ -144,18 +136,14 @@ internal fun resolveHostedGroupContextSheetDisplay(
             effectiveInitial = HostedGroupRoomContext(),
             draft = HostedGroupContextDraft(purpose = "", notes = "", routing = null, leadMemberId = null),
             allowedRoutingModes = emptyList(),
-            hasExistingLead = false,
             showLeadSelector = false,
-            unavailableNotice = GROUP_CONTEXT_UNAVAILABLE_NOTICE,
         )
     }
     return HostedGroupContextSheetDisplay(
         effectiveInitial = initial,
         draft = draft,
         allowedRoutingModes = initial.routingModes.filter { it.isNotBlank() }.distinct(),
-        hasExistingLead = !initial.leadMemberId.isNullOrBlank(),
         showLeadSelector = members.isNotEmpty() && (draft.routing ?: initial.routing)?.trim() == "lead",
-        unavailableNotice = null,
     )
 }
 
@@ -213,6 +201,16 @@ internal fun syncHostedGroupContextDraftOnExternalUpdate(
         current.copy(draft = merged, initializedFromLoaded = true)
     }
 }
+
+/** Only warn about a change to a field the user is actually editing. */
+internal fun HostedGroupContextDraftState.overlapsUpdate(
+    before: HostedGroupRoomContext,
+    now: HostedGroupRoomContext,
+): Boolean =
+    (purposeDirty && before.purpose != now.purpose && draft.purpose != now.purpose) ||
+        (notesDirty && before.notes != now.notes && draft.notes != now.notes) ||
+        (routingDirty && before.routing != now.routing && draft.routing != now.routing) ||
+        (leadDirty && before.leadMemberId != now.leadMemberId && draft.leadMemberId != now.leadMemberId)
 
 internal fun editHostedGroupContextDraft(
     current: HostedGroupContextDraftState,
@@ -274,8 +272,13 @@ internal fun HostedGroupContextSheet(
             contextLoaded = contextLoaded,
         )
 
+    var previous by remember(roomKey) { mutableStateOf(initial.takeIf { contextLoaded }) }
+    var overlaps by rememberSaveable(roomKey) { mutableStateOf(false) }
     LaunchedEffect(roomKey, contextLoaded, effectiveInitial) {
         if (contextLoaded) {
+            val before = previous
+            if (before != null && draftState.overlapsUpdate(before, effectiveInitial)) overlaps = true
+            previous = effectiveInitial
             val synced =
                 syncHostedGroupContextDraftOnExternalUpdate(
                     current =
@@ -351,13 +354,13 @@ internal fun HostedGroupContextSheet(
                 onSave(submitDraft).fold(
                     onSuccess = { onDismiss() },
                     onFailure = { failure ->
-                        localError = failure.message?.takeIf { it.isNotBlank() } ?: "保存房间目标与共享笔记失败，请重试"
+                        localError = failure.groupActionNotice("未能保存群信息，请重试")
                     },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                localError = failure.message?.takeIf { it.isNotBlank() } ?: "保存房间目标与共享笔记失败，请重试"
+                localError = failure.groupActionNotice("未能保存群信息，请重试")
             } finally {
                 localBusy = false
             }
@@ -380,7 +383,7 @@ internal fun HostedGroupContextSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "房间目标与共享笔记",
+                    text = "群目标与共享笔记",
                     color = scheme.onSurface,
                     style = typography.titleLargeEmphasized,
                 )
@@ -395,11 +398,9 @@ internal fun HostedGroupContextSheet(
                 }
             }
 
-            SettingsNoticeCard(
-                text = display.unavailableNotice ?: GROUP_CONTEXT_CONCURRENCY_NOTICE,
-                tone = HermesBadgeTone.Neutral,
-                iconRes = R.drawable.ic_info,
-            )
+            if (overlaps && validation.canSubmit) {
+                SettingsNoticeCard(text = "其他成员也修改了这一项，保存会覆盖对方的修改", tone = HermesBadgeTone.Warning)
+            }
 
             val shownError = error?.takeIf { it.isNotBlank() } ?: localError
             if (shownError != null) {
@@ -426,15 +427,7 @@ internal fun HostedGroupContextSheet(
                     minLines = 2,
                     maxLines = 5,
                     isError = validation.purposeTooLong,
-                    label = { Text("房间目标（Purpose）") },
-                    placeholder = { Text(if (contextLoaded) "说明本群讨论要达成的目标" else "正在读取，暂不可用") },
-                    supportingText = {
-                        Text(
-                            text = "${validation.purposeChars} / $GROUP_PURPOSE_MAX_CHARS 字",
-                            style = typography.labelSmall.tabular(),
-                            color = if (validation.purposeTooLong) scheme.error else scheme.onSurfaceVariant,
-                        )
-                    },
+                    label = { Text("群目标") },
                     shape = MaterialTheme.shapes.medium,
                 )
 
@@ -450,15 +443,7 @@ internal fun HostedGroupContextSheet(
                     minLines = 4,
                     maxLines = 10,
                     isError = validation.notesTooLarge,
-                    label = { Text("共享笔记（Shared Notes）") },
-                    placeholder = { Text(if (contextLoaded) "记录关键前提、结论或约束，成员发言时共享" else "正在读取，暂不可用") },
-                    supportingText = {
-                        Text(
-                            text = "${validation.notesUtf8Bytes} / $GROUP_NOTES_MAX_UTF8_BYTES 字节（UTF-8）",
-                            style = typography.labelSmall.tabular(),
-                            color = if (validation.notesTooLarge) scheme.error else scheme.onSurfaceVariant,
-                        )
-                    },
+                    label = { Text("共享笔记") },
                     shape = MaterialTheme.shapes.medium,
                 )
             }
@@ -473,7 +458,7 @@ internal fun HostedGroupContextSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "新话题没有点名时，由谁回答？",
+                        text = "默认回答方式",
                         color = scheme.onSurface,
                         style = typography.titleSmallEmphasized,
                     )
@@ -498,11 +483,6 @@ internal fun HostedGroupContextSheet(
                             )
                         }
                     }
-                    Text(
-                        text = "用 @ 点名成员，可指定新话题的首轮回答者。",
-                        color = scheme.onSurfaceVariant,
-                        style = typography.bodySmall,
-                    )
                 }
             }
 
@@ -560,7 +540,7 @@ internal fun HostedGroupContextSheet(
                     onClick = ::submit,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(if (isBusy) "正在保存…" else "保存")
+                    Text("保存")
                 }
             }
         }

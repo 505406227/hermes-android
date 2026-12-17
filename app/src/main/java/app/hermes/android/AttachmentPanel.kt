@@ -85,9 +85,11 @@ internal fun AttachmentPanel(
                 PhotoAlbumHeader(session, intake, selected, albums, gesturesEnabled) { filter = it }
             },
             empty = {
-                if (allowed) {
+                if (allowed && images == null) {
+                    ResponseWaitingDots(p, description = "读取照片")
+                } else if (allowed) {
                     Text(
-                        if (images == null) "正在读取照片…" else "暂无最近照片",
+                        "暂无最近照片",
                         Modifier.fillMaxWidth().padding(12.dp),
                         color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,

@@ -200,6 +200,7 @@ internal fun ReadingTranscript(
     holdReadingPosition: () -> Unit,
     fade: () -> Float = { 1f },
     cardActions: CardActions? = null,
+    devices: ToolLocations = ToolLocations(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // An independent content node gives every measurement an unscrolled coordinate system.
@@ -215,6 +216,7 @@ internal fun ReadingTranscript(
             LocalTranscriptDisplay provides display,
             LocalHoldReadingPosition provides holdReadingPosition,
             LocalCardActions provides cardActions,
+            LocalToolLocations provides devices,
         ) {
             ReadingDensity {
                 Column(

@@ -105,12 +105,6 @@ internal fun ProjectEditor(
                             "projects.add_folder", "projects.set_primary", "projects.remove_folder" -> {
                                 saved = fresh
                                 changed = true
-                                notice =
-                                    when (attempt.change.method) {
-                                        "projects.add_folder" -> "已关联目录"
-                                        "projects.set_primary" -> "已更新主目录"
-                                        else -> "已解除目录关联"
-                                    }
                             }
                             else -> onOpen(fresh)
                         }
@@ -120,12 +114,12 @@ internal fun ProjectEditor(
                         existing = outcome.record
                     }
                     ProjectOutcome.Changed -> {
-                        notice = "项目已变化或标识冲突，未提交。请回到项目列表重新核对。"
+                        notice = "项目已变化，请返回列表重新选择。"
                         needsRefresh = true
                     }
                     ProjectOutcome.Unconfirmed -> {
                         pending = attempt
-                        notice = "尚未核实结果，请回到项目列表核对。不会重复提交。"
+                        notice = "无法确认是否保存，请返回项目列表查看。"
                     }
                     ProjectOutcome.Unavailable -> {
                         needsRefresh = true
@@ -133,7 +127,7 @@ internal fun ProjectEditor(
                     }
                     ProjectOutcome.Rejected -> {
                         needsRefresh = true
-                        notice = "服务器未接受更改，请返回核对项目和权限"
+                        notice = "无法保存，请检查项目权限。"
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -147,9 +141,9 @@ internal fun ProjectEditor(
                         )
                     attempt.dispatched -> {
                         pending = attempt
-                        notice = "尚未核实结果，请回到项目列表核对。不会重复提交。"
+                        notice = "无法确认是否保存，请返回项目列表查看。"
                     }
-                    else -> notice = "暂时无法核对项目，未提交更改"
+                    else -> notice = "暂时无法保存，请稍后重试。"
                 }
             } finally {
                 inFlight = false
@@ -161,7 +155,9 @@ internal fun ProjectEditor(
     BackHandler { leave() }
     Column(Modifier.fillMaxSize()) {
         HermesPageTopBar(if (creating) "新建项目" else "项目资料", ::leave, backEnabled = !inFlight) {
-            if (pending != null) {
+            if (inFlight) {
+                SettingsProgress(Modifier.padding(horizontal = 16.dp))
+            } else if (pending != null) {
                 TextButton(enabled = !inFlight, onClick = { pending?.let(::submit) }) { Text("重新核对") }
             } else if (record?.archived != true) {
                 TextButton(
@@ -178,10 +174,10 @@ internal fun ProjectEditor(
                 ) { Text(if (creating) "创建" else "保存") }
             }
         }
-        if (notice.isNotBlank() || inFlight) {
+        if (notice.isNotBlank() && !inFlight) {
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text(if (inFlight) "正在核对…" else notice, style = MaterialTheme.typography.bodyMedium)
+                    Text(notice, style = MaterialTheme.typography.bodyMedium)
                     existing?.let { known -> TextButton(onClick = { onOpen(known) }) { Text("打开已有项目") } }
                 }
             }
@@ -198,7 +194,6 @@ internal fun ProjectEditor(
             Text("所属 Bot　$bot", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
             if (record?.archived == true) {
                 Text(record.fields.name, style = MaterialTheme.typography.titleLarge)
-                Text("项目已归档，原会话仍保留各自的归档状态。")
                 Button(enabled = editable, onClick = { confirmation = ProjectChange.archive(record) }) { Text("恢复项目") }
             } else {
                 ProjectFieldsForm(fields, editable) {
@@ -214,7 +209,6 @@ internal fun ProjectEditor(
                         notice = ""
                     }
                 } else {
-                    if (record.folders.isEmpty()) Text("尚未关联目录", style = MaterialTheme.typography.bodyMedium)
                     record.folders.forEach { folder ->
                         ProjectFolderRow(folder, editable && !unsaved) { primary ->
                             confirmation =

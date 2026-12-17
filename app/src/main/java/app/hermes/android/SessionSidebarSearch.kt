@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -312,7 +311,7 @@ internal fun SidebarSearchField(
     cloudSearchEnabled: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val searchLabel = if (cloudSearchEnabled) "搜索全部会话与正文" else "搜索本机已缓存会话"
+    val searchLabel = if (cloudSearchEnabled) "搜索全部会话与正文" else "搜索本机会话"
     val field =
         Modifier
             .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -427,7 +426,6 @@ internal fun SidebarSearchResults(
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val reducedMotion = rememberReducedMotion()
     var localHits by remember(source, query) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
     var localLoaded by remember(source, query) { mutableStateOf(source == null) }
     var localFailed by remember(source, query) { mutableStateOf(false) }
@@ -538,66 +536,12 @@ internal fun SidebarSearchResults(
         state = list,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (remoteSearch != null || isOffline) {
-            item(key = "search:mode-header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    when (mode) {
-                        SidebarSearchMode.CloudFullText -> {
-                            HermesTonalBadge(text = "服务端全文搜索", tone = HermesBadgeTone.Primary, tabular = false)
-                            Text(
-                                text = "已检索服务器完整历史 · ${matched.size} 条",
-                                style = typography.labelSmall.tabular(),
-                                color = scheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        SidebarSearchMode.CloudSearching -> {
-                            HermesTonalBadge(text = "服务端全文搜索", tone = HermesBadgeTone.Primary, tabular = false)
-                            if (!reducedMotion) {
-                                LoadingIndicator(modifier = Modifier.size(14.dp), color = scheme.primary)
-                            }
-                            Text(
-                                text = "正在检索服务器…",
-                                style = typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        SidebarSearchMode.LocalOfflineFallback -> {
-                            HermesTonalBadge(text = "本机离线缓存", tone = HermesBadgeTone.Warning, tabular = false)
-                            Text(
-                                text = "仅含本机打开过的记录",
-                                style = typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        SidebarSearchMode.LocalErrorFallback -> {
-                            HermesTonalBadge(text = "本机离线缓存", tone = HermesBadgeTone.Warning, tabular = false)
-                            Text(
-                                text = "已回退至本机缓存搜索",
-                                style = typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            TextButton(
-                                onClick = { remoteRetryTick++ },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text("重试云端", style = typography.labelMedium)
-                            }
-                        }
-                    }
+        if (mode == SidebarSearchMode.CloudSearching && matched.isEmpty()) {
+            item(key = "search:loading") { ResponseWaitingDots(LocalPalette.current, "搜索会话") }
+        } else if (mode == SidebarSearchMode.LocalErrorFallback) {
+            item(key = "search:retry") {
+                TextButton(onClick = { remoteRetryTick++ }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("重新搜索全部会话", style = typography.labelMedium)
                 }
             }
         }
@@ -635,20 +579,8 @@ internal fun SidebarSearchResults(
                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val emptyText =
-                        when (mode) {
-                            SidebarSearchMode.CloudFullText -> "服务器与本机中均未找到与「$query」匹配的会话"
-                            SidebarSearchMode.LocalOfflineFallback, SidebarSearchMode.LocalErrorFallback ->
-                                if (remoteSearch == null) {
-                                    "没有找到匹配的本地会话"
-                                } else {
-                                    "本机已缓存的会话中未找到「$query」；联网后可搜索云端全部历史"
-                                }
-                            SidebarSearchMode.CloudSearching -> ""
-                        }
-                    if (emptyText.isNotEmpty()) {
-                        Text(text = emptyText, color = scheme.onSurfaceVariant, style = typography.bodySmall)
-                    }
+                    val empty = if (mode == SidebarSearchMode.CloudFullText) "没有匹配的会话" else "本机没有匹配的会话"
+                    Text(text = empty, color = scheme.onSurfaceVariant, style = typography.bodySmall)
                     if (selectedBotProfile != null && onClearBotFilter != null) {
                         OutlinedButton(
                             onClick = onClearBotFilter,

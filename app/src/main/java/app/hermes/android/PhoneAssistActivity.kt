@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -13,9 +15,9 @@ class PhoneAssistActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val page = PhoneAssist.page(intent)
         if (page !is PhoneAssistPage.Pick && page !is PhoneAssistPage.Preview) {
-            PhoneAssist.notice(this, "本次协助已结束")
             finish()
             return
         }
@@ -31,13 +33,24 @@ class PhoneAssistActivity : ComponentActivity() {
                             if (!PhoneAssist.returnToChat(this, intent, text)) PhoneAssist.notice(this, "请重新读取当前页面")
                             finish()
                         }
-                    is PhoneAssistPage.Pick ->
-                        PhoneAssistPicker(
-                            resumeVersion,
-                            page.reply != null,
-                            ::finish,
-                            { PhoneAssist.openSettings(this) },
-                        ) { target -> openTarget(target, page) }
+                    is PhoneAssistPage.Pick -> {
+                        val source = page.guide
+                        var selected by remember(page) { mutableStateOf<PhoneAssistTarget?>(null) }
+                        val target = selected
+                        if (source != null && target != null) {
+                            GuideSetup(source, target, { selected = null }) { goal -> openTarget(target, page, goal) }
+                        } else {
+                            PhoneAssistPicker(
+                                resumeVersion,
+                                page.reply != null,
+                                ::finish,
+                                { PhoneAssist.openSettings(this) },
+                                guide = source != null,
+                            ) { picked ->
+                                if (source == null) openTarget(picked, page) else selected = picked
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -58,19 +71,27 @@ class PhoneAssistActivity : ComponentActivity() {
     private fun openTarget(
         target: PhoneAssistTarget,
         page: PhoneAssistPage.Pick,
+        goal: GuideGoal? = null,
     ) {
         if (PhoneAssist.page(intent) !== page) {
-            PhoneAssist.notice(this, "本次协助已结束")
             finish()
             return
         }
         val service = PhoneAssistService.active
         if (service == null) {
-            PhoneAssist.notice(this, "手机协助尚未连接，请检查系统设置后重试")
+            if (PhoneAssist.isEnabled(this)) {
+                PhoneAssist.notice(this, "手机协助尚未就绪，请稍后再试")
+            } else {
+                PhoneAssist.openSettings(this)
+            }
             return
         }
-        if (!service.begin(target, page.reply, action = page.action)) {
-            PhoneAssist.notice(this, "未能开始协助，请核对目标应用、当前任务和权限")
+        val controller = page.guide?.let { source ->
+            if (source.account !== DashboardSessions.get(this).account || goal == null) return finish()
+            ScreenGuideSession(service, source, target, goal)
+        }
+        if (!service.begin(target, page.reply, client = controller, action = page.action)) {
+            PhoneAssist.notice(this, "暂时无法打开协助，请重试")
             resumeVersion++
             return
         }

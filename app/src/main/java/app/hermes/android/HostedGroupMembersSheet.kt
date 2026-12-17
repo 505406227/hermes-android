@@ -103,10 +103,10 @@ internal fun validateGroupMemberEdit(
     val revisionValid = state.roomRevision != null && state.roomRevision >= 0L
     val roomBlocking =
         when {
-            state.hasPeerOrUnknownMembers -> "群内包含非本地或未识别席位，暂不支持在手机端增删成员。"
-            !contextLoaded -> "尚未完整读取房间上下文与领衔成员信息，请先刷新后再调整成员。"
-            !state.idle -> "群成员正在发言或有待办，空闲后可调整成员。"
-            !revisionValid -> "当前群聊状态版本未就绪，请刷新后再调整成员。"
+            state.hasPeerOrUnknownMembers -> "有远程成员，暂时不能调整成员"
+            !contextLoaded -> "暂时不能调整成员"
+            !state.idle -> "讨论结束后可调整成员"
+            !revisionValid -> "暂时不能调整成员"
             else -> null
         }
 
@@ -132,11 +132,11 @@ internal fun validateGroupMemberEdit(
     val selectionBlocking =
         when {
             roomBlocking != null -> roomBlocking
-            normalizedSelected.any { it !in seatableSet } -> "仅可选择当前群主允许的本地席位成员。"
+            normalizedSelected.any { it !in seatableSet } -> "请重新选择可邀请的成员"
             normalizedSelected.size !in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS ->
-                "请选择 $GROUP_MIN_MEMBERS 至 $GROUP_MAX_MEMBERS 位本地席位成员。"
-            leadRemovalBlocked -> "请先更换领衔成员后再移出当前领衔成员。"
-            leadChanged && !canChangeLead -> "当前无法更换领衔成员，请保留原领衔成员。"
+                "请选择 $GROUP_MIN_MEMBERS 至 $GROUP_MAX_MEMBERS 位成员"
+            leadRemovalBlocked -> "请先更换负责人"
+            leadChanged && !canChangeLead -> "暂时不能更换负责人"
             else -> null
         }
 
@@ -231,13 +231,13 @@ internal fun HostedGroupMembersSheet(
                 onSave(draft).fold(
                     onSuccess = { onDismiss() },
                     onFailure = { failure ->
-                        localError = failure.message?.takeIf { it.isNotBlank() } ?: "保存群成员失败，请刷新群状态后重试"
+                        localError = failure.groupActionNotice("未能保存群成员，请重试")
                     },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                localError = failure.message?.takeIf { it.isNotBlank() } ?: "保存群成员失败，请刷新群状态后重试"
+                localError = failure.groupActionNotice("未能保存群成员，请重试")
             } finally {
                 localBusy = false
             }
@@ -266,7 +266,7 @@ internal fun HostedGroupMembersSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 HermesTonalBadge(
-                    text = "已选 ${selectedProfiles.size} 位（需 $GROUP_MIN_MEMBERS~$GROUP_MAX_MEMBERS 位）",
+                    text = "已选 ${selectedProfiles.size} / $GROUP_MAX_MEMBERS",
                     tone =
                         if (selectedProfiles.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS) {
                             HermesBadgeTone.Secondary
@@ -294,7 +294,7 @@ internal fun HostedGroupMembersSheet(
             if (state.leadMemberId?.isNotBlank() == true && canChangeLead && validation.canEditRoom && updatedMembers.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "领衔成员（移出原领衔前需先改选）",
+                        text = "负责人",
                         color = scheme.onSurfaceVariant,
                         style = typography.labelMedium,
                     )
@@ -322,7 +322,7 @@ internal fun HostedGroupMembersSheet(
             if (remoteMembers.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
                     Text(
-                        text = "远程跨机成员（只读）",
+                        text = "远程成员",
                         color = scheme.onSurfaceVariant,
                         style = typography.labelMedium,
                     )
@@ -401,7 +401,7 @@ internal fun HostedGroupMembersSheet(
                                     role = Role.Checkbox,
                                     onValueChange = { nextChecked ->
                                         if (!nextChecked && isLead) {
-                                            localError = "请先更换领衔成员后再移出当前领衔成员。"
+                                            localError = "请先更换负责人"
                                             return@toggleable
                                         }
                                         localError = null
@@ -433,10 +433,10 @@ internal fun HostedGroupMembersSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (isLead) {
-                                    HermesTonalBadge(text = "领衔", tone = HermesBadgeTone.Primary, tabular = false)
+                                    HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
                                 }
                                 if (!isSeatable) {
-                                    HermesTonalBadge(text = "不可入席", tone = HermesBadgeTone.Neutral, tabular = false)
+                                    HermesTonalBadge(text = "暂不可选", tone = HermesBadgeTone.Neutral, tabular = false)
                                 }
                             }
                             if (label != profile) {
@@ -483,7 +483,7 @@ internal fun HostedGroupMembersSheet(
                     onClick = ::submit,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(if (isBusy) "正在保存…" else "保存成员")
+                    Text("保存")
                 }
             }
     }

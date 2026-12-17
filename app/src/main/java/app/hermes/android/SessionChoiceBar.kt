@@ -425,13 +425,11 @@ private fun ModelList(
                 }
             }
         }
-        if (providers.isEmpty()) {
+        if (providers.isEmpty() && controls.loading) {
+            Box(Modifier.padding(14.dp)) { ResponseWaitingDots(LocalPalette.current, "读取模型") }
+        } else if (providers.isEmpty()) {
             Text(
-                when {
-                    controls.loading -> "正在读取模型…"
-                    term.isNotEmpty() -> "没有匹配的模型"
-                    else -> "暂无可选模型"
-                },
+                if (term.isNotEmpty()) "没有匹配的模型" else "暂无可选模型",
                 modifier = Modifier.padding(14.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,

@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -21,10 +22,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -45,24 +49,26 @@ internal fun MobileSharingPanel(profile: String?) {
 private enum class SharingOperation(
     val stopLabel: String,
 ) {
-    Check("取消检查"),
     ListCalendars("取消读取"),
     Verify("取消核对"),
-    Listen("停止本机监听"),
-    Withdraw("停止等待撤权"),
-    WithdrawLegacy("停止等待旧版撤权"),
+    Listen("停止接收"),
+    Withdraw("停止等待"),
+    WithdrawLegacy("停止等待"),
 }
 
-private fun connectorProblem(error: Exception): String =
-    when (error) {
-        is MobileSetupProblem -> error.explanation
-        is ApiException ->
-            when (error.httpCode) {
-                401, 403 -> "当前账号没有连接器访问权限，请核对登录和授权"
-                404 -> "此服务器未提供可用的手机连接器入口"
-                else -> "暂时无法核实连接器，请检查服务器和网络"
-            }
-        else -> "未能核实连接器，请检查网络或稍后重试"
+internal enum class SharingAvailability(val problem: String? = null) {
+    Ready,
+    NotSupported("此 Bot 暂不支持共享"),
+    Denied("这个账号没有共享权限"),
+    Offline("暂时无法连接"),
+}
+
+internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
+    when {
+        error is MobileSetupProblem -> SharingAvailability.NotSupported
+        error is ApiException && error.httpCode in listOf(401, 403) -> SharingAvailability.Denied
+        error is ApiException && error.httpCode in listOf(404, 405, 501) -> SharingAvailability.NotSupported
+        else -> SharingAvailability.Offline
     }
 
 private class MobileConsent(
@@ -82,7 +88,7 @@ private class SharingScope(
     val description =
         listOfNotNull(
             calendar?.let { "${it.name} · 仅忙闲" },
-            "位置 · 每次选精度".takeIf { location },
+            "位置".takeIf { location },
         ).joinToString("、")
 }
 
@@ -107,18 +113,19 @@ internal fun MobileSharingControls(
     val legacy = remember(account, profile) { MobileRegistration(context, account.storage, profile, true) }
     var showPrevious by remember { mutableStateOf(false) }
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
-    val unconfirmed = "上次回执待核对。只查询原请求，不会再次读取手机数据。"
+    val unconfirmed = "上次共享结果未知，核对时不会重新读取手机数据。"
 
-    fun idleStatus(): String =
+    fun idleStatus(): String? =
         when {
             registration.withdrawalPending -> checkNotNull(registration.status)
             receipts.hasPending -> unconfirmed
-            else -> registration.status ?: legacy.status ?: "本机未监听"
+            else -> registration.status ?: legacy.status
         }
 
     var status by remember { mutableStateOf(idleStatus()) }
-    var operation by remember { mutableStateOf(SharingOperation.Check) }
-    var connection by remember { mutableStateOf<String?>(null) }
+    var operation by remember { mutableStateOf(SharingOperation.ListCalendars) }
+    var availability by remember { mutableStateOf<SharingAvailability?>(null) }
+    var attempt by remember { mutableStateOf(0) }
     var pending by remember { mutableStateOf<MobileConsent?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
 
@@ -131,7 +138,6 @@ internal fun MobileSharingControls(
         if (activeScope != null) includeLocation = false
         activeScope = null
         calendars = emptyList()
-        connection = null
         if (job != null) status = idleStatus()
     }
 
@@ -146,14 +152,34 @@ internal fun MobileSharingControls(
         }
     }
 
+    // This read-only check cannot grant permission, register a device or touch the calendar or location.
+    // Never gate withdrawal or verification of earlier requests on the result.
+    LaunchedEffect(account, profile, lifecycle, attempt, job) {
+        if (job != null || receipts.hasPending || registration.withdrawalPending) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (availability == SharingAvailability.Ready) return@repeatOnLifecycle
+            val result = try {
+                MobileSharingSession(context, account, profile, null, source).checkAvailability()
+                SharingAvailability.Ready
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                sharingAvailabilityFailure(error)
+            }
+            ensureActive()
+            if (job == null) availability = result
+        }
+    }
+
     fun load() {
-        if (job != null || registration.withdrawalPending || receipts.hasPending) return
+        if (job != null || availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending) return
         operation = SharingOperation.ListCalendars
+        status = null
         job =
-            scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     calendars = withContext(Dispatchers.IO) { source.calendars() }
-                    status = if (calendars.isEmpty()) "没有可读取的日历" else "选择一个日历并登记到 $profile"
+                    status = if (calendars.isEmpty()) "没有可读取的日历" else idleStatus()
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
@@ -162,6 +188,7 @@ internal fun MobileSharingControls(
                     job = null
                 }
             }
+        job?.start()
     }
 
     val permission =
@@ -171,7 +198,7 @@ internal fun MobileSharingControls(
 
     fun enableLocation() {
         includeLocation = location.permission() != null
-        if (!includeLocation) status = "请开启系统定位并允许在使用时访问位置"
+        status = if (includeLocation) idleStatus() else "请开启定位并允许在使用时访问位置"
     }
 
     val locationPermission =
@@ -200,27 +227,18 @@ internal fun MobileSharingControls(
         activeScope = selection
         operation = action
         val withdrawPrevious = action == SharingOperation.WithdrawLegacy
-        if (action != SharingOperation.Check) calendars = emptyList()
-        connection = null
-        when (action) {
-            SharingOperation.Check -> connection = "正在检查连接器"
-            SharingOperation.Verify -> status = "正在核对上次回执"
-            SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> status = "正在撤销远端权限"
-            SharingOperation.Listen -> status = "正在检查手机连接器"
-            SharingOperation.ListCalendars -> error("Use the local calendar picker")
+        calendars = emptyList()
+        status = when (action) {
+            SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> "正在撤销共享权限"
+            else -> null
         }
         job =
-            scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val session = MobileSharingSession(context, account, profile, selected, source, flow)
-                    if (action == SharingOperation.Check) {
-                        val version = session.checkAvailability()
-                        connection = "连接器 $version · 协议 2 · 可用于 $profile"
-                        return@launch
-                    }
                     if (action == SharingOperation.Verify) {
                         session.verifyPending()
-                        status = "上次回执已确认，未重新读取手机数据"
+                        status = idleStatus()
                         return@launch
                     }
                     session.run({ status = it }, withdrawPrevious) { review ->
@@ -232,31 +250,30 @@ internal fun MobileSharingControls(
                             pending = null
                         }
                     }
+                    status = idleStatus()
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: MissingMobileBinding) {
-                    status = "原安装密钥不可用，无法确认旧设备已撤权。请在原服务器核对登记。"
+                    status = "无法确认是否已撤销共享，请在原服务器检查设备权限。"
                 } catch (error: Exception) {
-                    if (action == SharingOperation.Check) {
-                        connection = connectorProblem(error)
-                    } else {
-                        status =
-                            when {
-                                action == SharingOperation.Verify -> "上次回执仍未确认。可稍后核对，或撤权后重新选择共享范围。"
-                                withdrawPrevious && legacy.withdrawalPending -> checkNotNull(legacy.status)
-                                registration.withdrawalPending || receipts.hasPending -> idleStatus()
-                                error is MobileSetupProblem -> error.explanation
-                                else -> "本机已停止，远端权限未确认。请检查登录、连接器及系统权限后重试"
-                            }
-                    }
+                    status =
+                        when {
+                            action == SharingOperation.Verify -> "仍无法确认上次共享，请稍后重试。"
+                            withdrawPrevious && legacy.withdrawalPending -> checkNotNull(legacy.status)
+                            registration.withdrawalPending || receipts.hasPending -> idleStatus()
+                            error is MobileSetupProblem -> SharingAvailability.NotSupported.problem
+                            else -> "共享已停止，请检查网络和系统权限。"
+                        }
                 } finally {
                     activeScope = null
                     job = null
                 }
             }
+        job?.start()
     }
 
     fun listen(calendar: DeviceCalendar?) {
+        if (availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending) return
         val next = SharingScope(calendar, includeLocation)
         if (registration.deviceId == null || registration.withdrawn) {
             start(SharingOperation.Listen, next)
@@ -266,22 +283,20 @@ internal fun MobileSharingControls(
     }
 
     SettingsSectionHeader("${account.api.origin.host} · $profile")
-    SettingsNoticeCard("能使用此 Bot 手机工具的会话都可申请。仅在本页前台逐次确认。日历只返回忙闲和时区。离开后停止监听，远端登记保留。")
-    ProfileSettingsRow(
-        title = "检查连接器",
-        value = connection ?: "只检查兼容性和 Bot 范围，不登记设备或读取手机数据",
-        enabled = job == null,
-        iconRes = R.drawable.ic_settings,
-    ) { start(SharingOperation.Check) }
-    Text(status, color = MaterialTheme.colorScheme.primary)
+    if (availability == SharingAvailability.Ready && !registration.withdrawalPending && !receipts.hasPending) {
+        Text(
+            "此 Bot 的各个会话都能申请，每次由你确认。离开本页即停止接收，服务器保留授权。",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+    status?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     activeScope?.let { Text(it.description) }
     if (job == null) {
         if (receipts.hasPending && !registration.withdrawalPending) {
-            OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对上次回执") }
-        } else if (!registration.withdrawalPending) {
+            OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
+        } else if (!registration.withdrawalPending && availability == SharingAvailability.Ready) {
             ProfileSettingSwitch(
-                title = "本次接收位置请求",
-                supporting = "每次先选精度，再核对内容。与聊天自动附加位置无关。",
+                title = "接收位置请求",
                 checked = includeLocation,
                 onCheckedChange = { enabled ->
                     when {
@@ -295,24 +310,30 @@ internal fun MobileSharingControls(
                 },
             )
             if (includeLocation) {
-                OutlinedButton(onClick = { listen(null) }) { Text("仅登记位置并监听") }
+                OutlinedButton(onClick = { listen(null) }) { Text("仅接收位置请求") }
             }
             OutlinedButton(onClick = {
                 if (source.permitted()) load() else permission.launch(Manifest.permission.READ_CALENDAR)
-            }) { Text("选择日历") }
-        }
-        for (calendar in calendars) {
-            OutlinedButton(onClick = { listen(calendar) }) {
-                Text(if (includeLocation) "登记并监听 · ${calendar.name} 和位置" else "登记并监听 · ${calendar.name}")
+            }) { Text("选择日历 · 仅共享忙闲") }
+            for (calendar in calendars) {
+                OutlinedButton(onClick = { listen(calendar) }) {
+                    Text(if (includeLocation) "开始接收 · ${calendar.name} 和位置" else "开始接收 · ${calendar.name}")
+                }
+            }
+        } else if (!registration.withdrawalPending) {
+            if (availability == null) SettingsProgress()
+            availability?.problem?.let { Text(it) }
+            if (availability == SharingAvailability.Offline) {
+                TextButton(onClick = { availability = null; attempt++ }) { Text("重试") }
             }
         }
         if (registration.deviceId != null && !registration.withdrawn) {
             TextButton(onClick = { start(SharingOperation.Withdraw) }) {
-                Text(if (registration.withdrawalPending) "重试撤销远端共享权限" else "撤销此 Bot 的远端共享权限")
+                Text(if (registration.withdrawalPending) "重试撤销共享权限" else "撤销此 Bot 的共享权限")
             }
         }
         if (previous != null && !legacy.withdrawn) {
-            TextButton(onClick = { showPrevious = true }) { Text("撤销旧版登记") }
+            TextButton(onClick = { showPrevious = true }) { Text("撤销旧版共享权限") }
         }
     } else {
         OutlinedButton(onClick = ::stop) { Text(operation.stopLabel) }
@@ -323,13 +344,13 @@ internal fun MobileSharingControls(
             onDismissRequest = { replacing = null },
             title = { Text("替换 $profile 的共享范围？") },
             text = {
-                Text("${account.api.origin.host}\n\n${next.description}\n\n新登记会替换本机原有范围，旧请求和结果可能失效。")
+                Text("${account.api.origin.host}\n\n${next.description}\n\n原有请求和结果可能失效。")
             },
             confirmButton = {
                 TextButton(onClick = {
                     replacing = null
                     start(SharingOperation.Listen, next)
-                }) { Text("替换并监听") }
+                }) { Text("替换并接收") }
             },
             dismissButton = { TextButton(onClick = { replacing = null }) { Text("取消") } },
         )
@@ -337,18 +358,18 @@ internal fun MobileSharingControls(
     if (showPrevious) {
         AlertDialog(
             onDismissRequest = { showPrevious = false },
-            title = { Text("核对旧版登记") },
+            title = { Text("撤销旧版共享权限？") },
             text = {
                 Text(
                     "${account.api.origin.host} · ${account.api.authProvider.orEmpty()} · $profile\n" +
-                        "只在确认旧版由此账号向这个 Bot 共享过日历时继续。将用原安装密钥提交空权限。服务器可能保留或新建一条空记录。",
+                        "仅在此前用同一账号向此 Bot 共享过日历时继续。服务器可能保留或新增一条没有权限的设备记录。",
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     showPrevious = false
                     start(SharingOperation.WithdrawLegacy)
-                }) { Text("确认撤销旧版权限") }
+                }) { Text("撤销") }
             },
             dismissButton = { TextButton(onClick = { showPrevious = false }) { Text("取消") } },
         )
@@ -364,7 +385,7 @@ internal fun MobileSharingControls(
             title = { Text("向 $profile 共享本次忙闲？") },
             text = {
                 Text(
-                    "${account.api.origin.host} · ${request.calendar}\n$from\n至 $until\n仅发送忙闲区间和时区。剩余 $seconds 秒。",
+                    "${account.api.origin.host} · ${request.calendar}\n$from\n至 $until\n仅发送忙闲和时区 · $seconds 秒",
                 )
             },
             confirmButton = { TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) { Text("仅允许这次") } },

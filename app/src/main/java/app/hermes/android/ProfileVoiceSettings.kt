@@ -90,7 +90,7 @@ internal fun ProfileVoiceSettings(
         ProfileSettingsRow("适用范围", scopeTitle) { panel = VoicePanel.Scope }
         error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
         if (!current) {
-            SettingsNoticeCard("请重新选择适用范围，或等 Bot 列表恢复。", tone = HermesBadgeTone.Warning)
+            SettingsNoticeCard("请选择其他 Bot 或全局默认。", tone = HermesBadgeTone.Warning)
             return@ProfileSettingsLayout
         }
         val options = settings.effective(profile)
@@ -159,7 +159,7 @@ internal fun ProfileVoiceSettings(
                 panel = VoicePanel.Read
             }
             if (server) {
-                VoiceSwitch("流式朗读", options.streamOutput, bot, overrides.streamOutput, 5, rows) { next ->
+                VoiceSwitch("边回复边朗读", options.streamOutput, bot, overrides.streamOutput, 5, rows) { next ->
                     update { it.copy(streamOutput = next) }
                 }
             }
@@ -209,8 +209,8 @@ internal fun ProfileVoiceSettings(
             val entries =
                 buildList<VoiceEntry<VoiceInputMode>> {
                     if (profile != null) add(VoiceEntry(null, "跟随全局", global.label))
-                    add(VoiceEntry(VoiceInputMode.Hermes, VoiceInputMode.Hermes.label, "由当前 Bot 转写，可选录音时实时上传或结束后上传"))
-                    add(VoiceEntry(VoiceInputMode.System, VoiceInputMode.System.label, "由手机语音服务识别并填入草稿，可能联网"))
+                    add(VoiceEntry(VoiceInputMode.Hermes, VoiceInputMode.Hermes.label, "录音发给当前 Bot 转写"))
+                    add(VoiceEntry(VoiceInputMode.System, VoiceInputMode.System.label, "系统语音服务可能联网"))
                 }
             VoiceChoiceDialog("转写服务", entries, input, close) { choice -> update { it.copy(input = choice) } }
         }
@@ -220,9 +220,9 @@ internal fun ProfileVoiceSettings(
             val entries =
                 buildList<VoiceEntry<AutoRead>> {
                     if (profile != null) add(VoiceEntry(null, "跟随全局", global.label))
-                    add(VoiceEntry(AutoRead.Off, "关闭", "点回复下方的喇叭手动朗读"))
-                    add(VoiceEntry(AutoRead.Output, "全部设备", "只读当前私聊的新回复，可能外放"))
-                    add(VoiceEntry(AutoRead.Headphones, "仅耳机", "当前私聊，无法确认耳机时静音"))
+                    add(VoiceEntry(AutoRead.Off, "关闭"))
+                    add(VoiceEntry(AutoRead.Output, "全部设备", "当前私聊的新回复可能外放"))
+                    add(VoiceEntry(AutoRead.Headphones, "仅耳机", "仅朗读当前私聊"))
                 }
             VoiceChoiceDialog("自动朗读回复", entries, selectedOutput, close) { choice -> update { it.copy(autoRead = choice) } }
         }

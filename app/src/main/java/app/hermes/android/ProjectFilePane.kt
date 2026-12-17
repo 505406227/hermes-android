@@ -108,8 +108,8 @@ internal fun ProjectFilePane(
                     code == 409 -> "项目目录或服务已变化，请返回项目核对"
                     code == 404 || code == 405 || code == 501 -> "文件不存在或此 Bot 未提供文件浏览"
                     code == 413 -> "文件过大，暂时无法预览"
-                    e is ApiException -> e.message.orEmpty().ifBlank { "读取失败，请重试" }
-                    else -> "暂时无法核实文件来源"
+                    e is ApiException -> "暂时无法打开，请重试"
+                    else -> "暂时无法打开，请重试"
                 }
         } finally {
             if (start == revision) loading = false
@@ -145,61 +145,57 @@ internal fun ProjectFilePane(
                     }
                 }
             }
-            IconButton(onClick = { revision++ }, enabled = !loading) {
-                AppIcon(AppIconName.Refresh, contentDescription = "刷新文件")
+        }
+        if (content == null) {
+            if (loading) {
+                SettingsProgress()
+            } else if (error.isNotEmpty()) {
+                Text(error, color = scheme.error)
+                TextButton(onClick = { revision++ }) { Text("重试") }
             }
         }
-        if (loading) Text("正在读取…", style = MaterialTheme.typography.bodySmall)
-        if (error.isNotEmpty()) {
-            Text(error, color = scheme.error)
-            if (content != null) Text("保留上一次读取的内容", style = MaterialTheme.typography.labelMedium)
-        }
-        when (val loaded = content) {
-            is ProjectContent.Listing -> {
-                if (path.parent != null) TextButton(onClick = { browser.back() }) { Text("上一级目录") }
-                if (loaded.items.isEmpty()) Text("这里没有可见的文件")
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = position,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(loaded.items, key = { it.path }) { entry ->
-                        val subtitle =
-                            when {
-                                entry.directory -> "目录"
-                                entry.instructions -> "目录指令"
-                                else -> ""
+        RefreshableContent(loading, { revision++ }, Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                when (val loaded = content) {
+                    is ProjectContent.Listing -> {
+                        if (path.parent != null) TextButton(onClick = { browser.back() }) { Text("上一级目录") }
+                        if (loaded.items.isEmpty()) Text("暂无文件")
+                        LazyColumn(
+                            Modifier.fillMaxSize(),
+                            state = position,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(loaded.items, key = { it.path }) { entry ->
+                                val subtitle =
+                                    when {
+                                        entry.directory -> "目录"
+                                        entry.instructions -> "目录指令"
+                                        else -> ""
+                                    }
+                                ProfileSettingsRow(entry.name, subtitle) { browser.enter(entry) }
                             }
-                        ProfileSettingsRow(entry.name, subtitle) { browser.enter(entry) }
-                    }
-                }
-            }
-            is ProjectContent.Text -> {
-                if (path.instructions) {
-                    Text(
-                        "找到目录指令 · 尚未核实本轮是否加载",
-                        color = scheme.primary,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                }
-                if (loaded.truncated) Text("仅显示文件开头 · 共 ${loaded.byteSize} 字节", style = MaterialTheme.typography.bodySmall)
-                if (loaded.body.isEmpty()) Text("空文件")
-                val sections = remember(loaded) { projectTextChunks(loaded.body) }
-                SelectionContainer {
-                    LazyColumn(Modifier.fillMaxSize(), state = position) {
-                        items(sections) { chunk ->
-                            Text(
-                                text = chunk,
-                                color = scheme.onSurface,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
-                            )
                         }
                     }
+                    is ProjectContent.Text -> {
+                        if (loaded.truncated) Text("仅显示文件开头 · 共 ${loaded.byteSize} 字节", style = MaterialTheme.typography.bodySmall)
+                        if (loaded.body.isEmpty()) Text("空文件")
+                        val sections = remember(loaded) { projectTextChunks(loaded.body) }
+                        SelectionContainer {
+                            LazyColumn(Modifier.fillMaxSize(), state = position) {
+                                items(sections) { chunk ->
+                                    Text(
+                                        text = chunk,
+                                        color = scheme.onSurface,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    null -> Unit
                 }
             }
-            null -> Unit
         }
     }
 }

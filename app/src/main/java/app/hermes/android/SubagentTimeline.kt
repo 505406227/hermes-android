@@ -344,9 +344,7 @@ internal fun SubagentTimelineMessage.sourcePart(
 
 private fun SubagentTimelineMessage.isBackgroundUpdate(): Boolean {
     if (message.delegationNoticePart() != null) return true
-    return message.role == "assistant" &&
-        message.parts.any { it is Part.Subagent } &&
-        message.parts.all { it is Part.Subagent || (historyIndex == null && admissionId != null && it is Part.Note) }
+    return message.role == "assistant" && message.parts.isNotEmpty() && message.parts.all { it is Part.Subagent }
 }
 
 internal fun List<SubagentTimelineMessage>.nextConversationMessage(index: Int): ChatMsg? {
@@ -444,8 +442,7 @@ internal fun subagentTimelineMessages(
                     it.role == "user" && turn.userRowId != null && it.serverId == turn.userRowId
                 }
             if (user < 0 && !showUnanchored) continue
-            val hint = if (user >= 0) "该回合的子任务" else "子任务 · 原回复暂不可见"
-            val message = ChatMsg("assistant", listOf(Part.Note(hint)) + cards, sentAt = turn.startedAt)
+            val message = ChatMsg("assistant", cards, sentAt = turn.startedAt)
             val entry = SubagentTimelineMessage(message, admissionId = turn.admissionId)
             if (user >= 0) afterUser.getOrPut(user) { mutableListOf() }.add(entry) else orphaned.add(entry)
         }

@@ -137,7 +137,7 @@ private fun ProjectPlacementChoices(
                 when (result) {
                     is SessionMutationOutcome.Applied -> onSuccess()
                     is SessionMutationOutcome.Conflict -> note = "另一端已经修改过会话，请重新核对"
-                    is SessionMutationOutcome.Rejected -> note = result.reason
+                    is SessionMutationOutcome.Rejected -> note = "无法归类，请检查项目权限"
                     SessionMutationOutcome.Unavailable -> note = "当前服务器暂不支持整理会话"
                     else -> note = "归类结果尚未确认，请重新核对"
                 }
@@ -160,11 +160,9 @@ private fun ProjectPlacementChoices(
         }
         Text(row.title, style = MaterialTheme.typography.titleLarge)
         Text("${project.profile} · ${project.name}", color = MaterialTheme.colorScheme.primary)
-        Text("工作目录和文件保持原样")
-        if (row.item.sessionIds.size > 1) Text("同一会话的压缩历史会一起归类")
         val current = review?.membership
         if (current == null) {
-            Text(note.ifBlank { if (saving) "正在确认归类" else "正在核对当前归类" })
+            if (note.isBlank()) SettingsProgress() else Text(note)
             if (!saving && note.isNotEmpty()) TextButton(onClick = { revision++ }) { Text("重新核对") }
             return@Column
         }
@@ -184,7 +182,7 @@ private fun ProjectPlacementChoices(
             ProfileSettingsRow("移至未归属", showChevron = false) { submit(ProjectMembership.Detached) }
         }
         if (current != ProjectMembership.Auto) {
-            ProfileSettingsRow("恢复自动归类", "由服务器根据原目录判断", showChevron = false) { submit(ProjectMembership.Auto) }
+            ProfileSettingsRow("按目录自动归类", showChevron = false) { submit(ProjectMembership.Auto) }
         }
     }
 }

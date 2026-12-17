@@ -32,14 +32,12 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -175,7 +172,7 @@ internal fun HostedGroupTimeline(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    status = failure.message ?: "操作未完成"
+                    status = failure.groupActionNotice("未能处理，请重试")
                 } finally {
                     busy = false
                 }
@@ -188,7 +185,7 @@ internal fun HostedGroupTimeline(
                 groups.setFollowUp(room, row)
                 status = null
             } catch (failure: Exception) {
-                status = failure.message ?: "未能更改跟进目标"
+                status = failure.groupActionNotice("未能切换跟进消息")
             }
         }
         val scheme = MaterialTheme.colorScheme
@@ -223,11 +220,6 @@ internal fun HostedGroupTimeline(
                             room.members.joinToString("、") { it.label },
                             color = scheme.onSurface,
                             style = typography.titleLargeEmphasized,
-                        )
-                        Text(
-                            "发出第一条消息后创建群聊",
-                            color = scheme.onSurfaceVariant,
-                            style = typography.bodyMedium,
                         )
                     }
                 }
@@ -279,19 +271,14 @@ internal fun HostedGroupTimeline(
                         onEventRevealed()
                     },
                 )
-                when {
-                    synced && !history.warmOnly && !history.hasMore && !history.driver ->
-                        Box(Modifier.padding(vertical = 4.dp)) {
-                            HermesTonalBadge(text = "群聊服务暂不可用", tone = HermesBadgeTone.Warning, tabular = false)
-                        }
-                    history.working ->
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            GroupResponders(room, groups.responding(room), avatars)
-                        }
+                if (history.working) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GroupResponders(room, groups.responding(room), avatars)
+                    }
                 }
                 if (shouldShowBoundedContinueBar(
                         boundedState = boundedState,
@@ -317,13 +304,13 @@ internal fun HostedGroupTimeline(
                                     onContinueDiscussion(boundedState.discussionEventId).fold(
                                         onSuccess = { continueError = null },
                                         onFailure = { failure ->
-                                            continueError = failure.message?.takeIf { it.isNotBlank() } ?: "继续讨论失败，请刷新群状态后重试"
+                                            continueError = failure.groupActionNotice("暂时无法继续讨论")
                                         },
                                     )
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: Exception) {
-                                    continueError = failure.message?.takeIf { it.isNotBlank() } ?: "继续讨论失败，请刷新群状态后重试"
+                                    continueError = failure.groupActionNotice("暂时无法继续讨论")
                                 } finally {
                                     continuing = false
                                 }
@@ -332,7 +319,7 @@ internal fun HostedGroupTimeline(
                     )
                 }
             }
-            if (pending != null && !sending) {
+            if (pending != null && !sending && (!pending.accepted || recovered == pending.id)) {
                 val pendingShape = RoundedCornerShape(16.dp)
                 Row(
                     Modifier
@@ -345,7 +332,7 @@ internal fun HostedGroupTimeline(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        if (pending.accepted) "群消息已送达" else "群消息待确认",
+                        if (pending.accepted) "已送达，草稿还没清除" else "还不确定消息是否已送达",
                         Modifier.weight(1f),
                         color = scheme.onSurfaceVariant,
                         style = typography.bodySmall,
@@ -356,7 +343,7 @@ internal fun HostedGroupTimeline(
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text(if (pending.accepted) "完成" else "重试", style = typography.labelLarge)
+                        Text(if (pending.accepted) "更新草稿" else "重试", style = typography.labelLarge)
                     }
                 }
             }
@@ -377,23 +364,14 @@ internal fun HostedGroupTimeline(
                 onAnswer = { action, choice -> runAction { groups.act(room, action, choice) } },
                 onDiscard = { discard = it },
             )
-            (status ?: syncError)?.let { noticeText ->
-                val isError = status == null && syncError != null
-                val stripShape = RoundedCornerShape(12.dp)
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clip(stripShape)
-                        .background(if (isError) scheme.errorContainer else scheme.surfaceContainerHigh, stripShape)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        noticeText,
-                        color = if (isError) scheme.onErrorContainer else scheme.onSurfaceVariant,
-                        style = typography.labelMedium,
-                    )
-                }
+            val notice = syncError ?: status
+            if (notice != null) {
+                Text(
+                    notice,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    color = if (syncError != null) scheme.error else scheme.onSurfaceVariant,
+                    style = typography.labelMedium,
+                )
             }
             groups.followUp(room)?.let { selected ->
                 val row = remember(selected, room.key, history.events) { selected.resolve(room, history) }
@@ -519,7 +497,7 @@ private fun GroupFollowUpBar(
             color = scheme.primary,
         )
         Text(
-            if (row == null) "原消息待核对" else "${row.author} · $text",
+            if (row == null) "找不到原消息" else "${row.author} · $text",
             Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -710,10 +688,7 @@ internal fun GroupResponders(
 ) {
     val members = room.members.filter { it.id in responding.orEmpty() }
     if (responding == null || members.size != responding.size) {
-        if (!rememberReducedMotion()) {
-            LoadingIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.primary)
-        }
-        HermesTonalBadge(text = "成员正在回复…", tone = HermesBadgeTone.Primary, tabular = false)
+        ResponseWaitingDots(LocalPalette.current, description = "成员正在回复")
         return
     }
     if (members.isEmpty()) return
@@ -766,14 +741,9 @@ private fun GroupBoundedContinueCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "本轮讨论已达上限",
+            text = "本轮讨论已暂停",
             color = scheme.onSurface,
             style = typography.titleSmallEmphasized,
-        )
-        Text(
-            text = "成员已暂停发言，可继续讨论或发送新指引",
-            color = scheme.onSurfaceVariant,
-            style = typography.bodySmall,
         )
         if (!error.isNullOrBlank()) {
             SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
@@ -785,7 +755,7 @@ private fun GroupBoundedContinueCard(
             colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.accentInk),
             modifier = Modifier.heightIn(min = 48.dp),
         ) {
-            Text(if (continuing) "正在继续…" else "继续讨论", style = typography.labelLarge)
+            if (continuing) ResponseWaitingDots(p, "继续讨论") else Text("继续讨论", style = typography.labelLarge)
         }
     }
 }

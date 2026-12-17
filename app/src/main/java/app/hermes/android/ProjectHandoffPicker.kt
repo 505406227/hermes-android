@@ -88,7 +88,7 @@ internal fun ProjectHandoffPicker(
                 }
                 if (actions.busy) {
                     item(key = "busy") {
-                        SettingsNoticeCard(text = "正在准备交接材料…", tone = HermesBadgeTone.Neutral)
+                        SettingsProgress()
                     }
                 }
                 if (actions.error.isNotBlank()) {

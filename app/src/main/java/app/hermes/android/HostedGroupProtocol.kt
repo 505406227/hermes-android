@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -28,6 +29,18 @@ internal suspend fun listGroupRooms(
     }
 }
 
+/** Group replies may contain protocol details, server paths or raw exception messages. */
+internal fun Throwable.groupActionNotice(fallback: String): String =
+    when {
+        this is CancellationException -> throw this
+        this is ApiException && httpCode == 401 -> "请重新登录"
+        this is Exception && groupAccessLost(roomQuery = true) -> GROUP_ACCESS_LOST
+        this is ApiException && httpCode == 409 -> "群信息已变化，请重新打开"
+        message == "群聊状态已变更，请刷新核对" -> "群信息已变化，请重新打开"
+        message == "群聊已不可访问" -> GROUP_ACCESS_LOST
+        else -> fallback
+    }
+
 internal fun Exception.groupAccessLost(roomQuery: Boolean = false): Boolean =
     when (this) {
         is NativeGatewayRpcException -> reason in setOf("permission_denied", "profile_mismatch") || (roomQuery && reason == "not_found")
@@ -55,7 +68,7 @@ internal data class GroupCapabilitiesSnapshot(
     val hostUnsupportedReason: String?
         get() =
             when {
-                !supportsCreation -> "此 Bot 当前仅可作为群成员加入，请切换至支持托管群的 Bot 建群"
+                !supportsCreation -> SECONDARY_BOT_MEMBER_ONLY_NOTICE
                 seats.isEmpty() -> "尚无可邀请的 Bot"
                 seats.size == 1 -> "还需 1 位 Bot 才能建群"
                 else -> null

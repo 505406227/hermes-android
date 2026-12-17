@@ -100,16 +100,15 @@ internal fun MobileHome(
             when {
                 profiles.directoryDenied -> "当前账号没有读取 Bot 的权限"
                 profiles.directoryError.isNotBlank() -> "暂时无法连接"
-                directory.error != null -> directory.error
+                directory.error != null -> "暂时无法打开会话"
                 else -> null
             }
         val empty =
             when {
-                profiles.directoryDenied -> "当前账号没有读取 Bot 的权限"
                 error != null -> error
-                !profiles.directoryVerified -> "正在核对账号和 Bot"
+                !profiles.directoryVerified -> null
                 roster.isEmpty() -> "当前账号还没有可用的 Bot"
-                directory.loading && !directory.hasResult -> "正在读取会话"
+                directory.loading && !directory.hasResult -> null
                 else -> "暂无私聊"
             }
         when (page) {
@@ -231,7 +230,7 @@ internal fun MobileHome(
                                 if (!group && filter != null) {
                                     projectFeed(gateway, catalog, filter, rows, onUnauthorized)
                                 } else {
-                                    val label = if (group && !profiles.directoryDenied) "暂无群聊" else empty
+                                    val label = if (group && error == null) { if (home.fetchingRooms) null else "暂无群聊" } else empty
                                     rows.filter { !it.archived && (it.room != null) == group } to label
                                 }
                             MessageList(

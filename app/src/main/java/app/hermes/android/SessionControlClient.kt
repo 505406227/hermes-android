@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 
 private const val MAX_CONTROL_HTTP_BYTES = 1024L * 1024L
 private const val MAX_WORKTREE_GOAL_CHARS = 300
-private const val BTW_GENERIC_FAILURE = "旁路提问执行失败，请稍后重试"
+private const val BTW_GENERIC_FAILURE = "暂时无法回答，稍后再试"
 private const val BACKGROUND_GENERIC_FAILURE = "后台任务执行失败，请稍后重试"
 private const val MAX_BULK_DELETE_IDS = 100
 
@@ -1151,7 +1151,7 @@ internal class BtwCorrelator {
                 taskId = key.taskId,
                 question = question,
                 answer = null,
-                error = "旁路提问等待超时，未自动重发",
+                error = "还没收到回答，稍后再试",
                 pending = false,
             )
         } else {
@@ -2427,7 +2427,7 @@ internal class SessionControlClient(
             throw NativeGatewayRpcException(-32601, "method_not_found")
         }
         val trimmed = text.trim()
-        require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "旁路提问须为 1 至 4000 字" }
+        require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "临时提问限 1 至 4000 字" }
         val authGen = gateway.authenticationGeneration
         val ack =
             connection.call(
@@ -2485,7 +2485,7 @@ internal class SessionControlClient(
         }
         val cleanName = name.trim().removePrefix("/").lowercase()
         if (cleanName !in SAFE_WORKFLOW_COMMAND_NAMES || cleanName in FORBIDDEN_WORKFLOW_COMMAND_NAMES) {
-            return SafeWorkflowDispatchResult.Rejected("手机端不支持指令 /$cleanName")
+            return SafeWorkflowDispatchResult.Unavailable
         }
         val cleanArg = arg?.trim().orEmpty()
         if (cleanArg.codePointCount(0, cleanArg.length) > 2000) {
@@ -2507,12 +2507,11 @@ internal class SessionControlClient(
                 "send" -> {
                     val apiText = (reply.opt("message") as? String)?.trim().orEmpty()
                     if (apiText.isEmpty()) {
-                        SafeWorkflowDispatchResult.Rejected("指令回执缺少待发送正文")
+                        SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
                     } else {
                         val rawDisplay = (reply.opt("display") as? String)?.trim().orEmpty().ifBlank { apiText }
                         val display = sanitizeFreeTextHostPaths(rawDisplay)
-                        val notice = (reply.opt("notice") as? String)?.let(::sanitizeFreeTextHostPaths)?.takeIf { it.isNotEmpty() }
-                        SafeWorkflowDispatchResult.SendTurn(apiText = apiText, displayText = display, notice = notice)
+                        SafeWorkflowDispatchResult.SendTurn(apiText = apiText, displayText = display)
                     }
                 }
                 "exec" -> {
@@ -2526,7 +2525,7 @@ internal class SessionControlClient(
                 else -> {
                     val err = (reply.opt("error") as? String)?.let(::sanitizeFreeTextHostPaths)?.takeIf { it.isNotEmpty() }
                     if (err != null) {
-                        SafeWorkflowDispatchResult.Rejected(err)
+                        SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
                     } else {
                         val fallback = (reply.opt("output") as? String)?.let(::sanitizeFreeTextHostPaths).orEmpty()
                         SafeWorkflowDispatchResult.OutputNotice(fallback)
@@ -2542,11 +2541,11 @@ internal class SessionControlClient(
                     SafeWorkflowDispatchResult.Unavailable
                 }
                 error.code == 4003 || error.reason in setOf("permission_denied", "profile_mismatch", "profile_not_found") -> throw error
-                else -> SafeWorkflowDispatchResult.Rejected("工作流指令未能执行（${error.reason.ifBlank { error.code.toString() }}）")
+                else -> SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
             }
         } catch (error: ApiException) {
             if (error.httpCode == 401 || error.httpCode == 403) throw error
-            SafeWorkflowDispatchResult.Rejected(error.message.orEmpty().ifBlank { "指令发送失败" })
+            SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
         }
     }
 

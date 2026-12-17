@@ -1,52 +1,34 @@
 package app.hermes.android
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import java.util.Locale
 
 internal fun reasoningEffortLabel(effort: String?): String =
@@ -257,7 +239,6 @@ internal fun computeContextBarLayout(summary: SessionContextSummary): ContextBar
 
 internal data class PendingRewindBannerSpec(
     val headline: String,
-    val subtitle: String,
     val primaryLabel: String,
     val secondaryBringBackLabel: String? = null,
 )
@@ -266,47 +247,17 @@ internal fun pendingRewindBannerSpec(
     recovery: PendingRewindRecovery,
     hasBringBackDraftOnly: Boolean,
 ): PendingRewindBannerSpec =
-    when {
-        recovery.canCheckProgressOnly ->
-            PendingRewindBannerSpec(
-                headline =
-                    if (recovery.rewoundConfirmed) {
-                        "上次提交结果待核对，草稿已保留"
-                    } else {
-                        "上次编辑重发待核对，草稿已保留"
-                    },
-                subtitle = "核对服务端执行状态，不会重复回退或重发",
-                primaryLabel = "核对进度",
-                secondaryBringBackLabel = null,
-            )
-        recovery.rewoundConfirmed ->
-            PendingRewindBannerSpec(
-                headline = "历史已回退，修改后的草稿已为你保留",
-                subtitle =
-                    recovery.reason.ifBlank {
-                        if (hasBringBackDraftOnly) {
-                            "可带回输入框修改，或直接继续重发"
-                        } else {
-                            "点击继续重发修改后的草稿"
-                        }
-                    },
-                primaryLabel = "继续重发",
-                secondaryBringBackLabel = if (hasBringBackDraftOnly) "带回草稿" else null,
-            )
-        else ->
-            PendingRewindBannerSpec(
-                headline = "上次编辑重发尚未发出，草稿已保留",
-                subtitle =
-                    recovery.reason.ifBlank {
-                        if (hasBringBackDraftOnly) {
-                            "可带回输入框修改，或继续重发"
-                        } else {
-                            "点击继续重发修改后的草稿"
-                        }
-                    },
-                primaryLabel = "继续重发",
-                secondaryBringBackLabel = if (hasBringBackDraftOnly) "带回草稿" else null,
-            )
+    if (recovery.canCheckProgressOnly) {
+        PendingRewindBannerSpec(
+            headline = if (recovery.rewoundConfirmed) "还不确定修改后是否已送达" else "还不确定是否已撤回",
+            primaryLabel = "核对结果",
+        )
+    } else {
+        PendingRewindBannerSpec(
+            headline = if (recovery.rewoundConfirmed) "已撤回，修改尚未发送" else "修改尚未发送",
+            primaryLabel = "继续发送",
+            secondaryBringBackLabel = if (hasBringBackDraftOnly) "编辑草稿" else null,
+        )
     }
 
 internal fun resolvePendingRewindPrimaryAction(
@@ -351,19 +302,10 @@ internal fun PendingRewindRecoveryBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(spec.headline, style = typography.labelLarge, color = semantic.onWarningContainer)
-                Text(
-                    text = spec.subtitle,
-                    style = typography.bodySmall,
-                    color = semantic.onWarningContainer.copy(alpha = 0.86f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(spec.headline, modifier = Modifier.weight(1f), style = typography.labelLarge, color = semantic.onWarningContainer)
             HermesIconButton(
                 icon = AppIconName.Close,
-                contentDescription = "关闭恢复提示",
+                contentDescription = "关闭",
                 compact = true,
                 tint = semantic.onWarningContainer,
                 onClick = onDismiss,
@@ -394,11 +336,9 @@ internal fun PendingRewindRecoveryBanner(
 @Composable
 internal fun ServerQueueHeldBanner(
     queuedCount: Int,
-    reason: String,
     resuming: Boolean,
     error: String? = null,
     onResume: () -> Unit,
-    onClearOrInspect: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalHermesSemanticColors.current
@@ -415,32 +355,14 @@ internal fun ServerQueueHeldBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (queuedCount > 0) "待发队列已暂停（$queuedCount 条待发）" else "待发队列已暂停",
-                    style = typography.titleSmallEmphasized.tabular(),
-                    color = semantic.onWarningContainer,
-                )
-                Text(
-                    text = reason.ifBlank { "上次回复中断，确认后再继续发送" },
-                    style = typography.bodySmall,
-                    color = semantic.onWarningContainer.copy(alpha = 0.86f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (onClearOrInspect != null) {
-                HermesIconButton(
-                    icon = AppIconName.More,
-                    contentDescription = "管理暂停队列",
-                    compact = true,
-                    enabled = !resuming,
-                    tint = semantic.onWarningContainer,
-                    onClick = onClearOrInspect,
-                )
-            }
+            Text(
+                text = if (queuedCount > 0) "$queuedCount 条消息已暂停发送" else "已暂停发送",
+                modifier = Modifier.weight(1f),
+                style = typography.titleSmallEmphasized.tabular(),
+                color = semantic.onWarningContainer,
+            )
             HermesButton(
-                text = if (resuming) "恢复中" else "恢复发送",
+                text = "继续发送",
                 style = HermesButtonStyle.Primary,
                 enabled = !resuming,
                 onClick = onResume,
@@ -464,18 +386,8 @@ internal fun BtwExchangeCard(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val actionAccent = LocalActionAccent.current
     val typography = MaterialTheme.typography
-    val context = LocalContext.current
-    val reducedMotion = rememberReducedMotion()
     var collapsed by remember(exchange.taskId) { mutableStateOf(false) }
-    var copiedFlash by remember(exchange.taskId) { mutableIntStateOf(0) }
-    LaunchedEffect(copiedFlash) {
-        if (copiedFlash > 0) {
-            delay(700L)
-            copiedFlash = 0
-        }
-    }
     val shape = RoundedCornerShape(16.dp)
 
     Row(
@@ -500,44 +412,24 @@ internal fun BtwExchangeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                HermesTonalBadge(text = "旁路回答 · 未记入主对话", tone = HermesBadgeTone.Tertiary, tabular = false)
+                HermesTonalBadge(text = "临时提问", tone = HermesBadgeTone.Tertiary, tabular = false)
                 Spacer(Modifier.weight(1f))
-                if (!exchange.answer.isNullOrBlank()) {
-                    HermesIconButton(
-                        icon = AppIconName.Copy,
-                        contentDescription = "复制旁路回答",
-                        compact = true,
-                        tint = if (copiedFlash > 0) actionAccent else Color.Unspecified,
-                        onClick = {
-                            try {
-                                val cb = context.getSystemService(ClipboardManager::class.java)
-                                checkNotNull(cb).setPrimaryClip(ClipData.newPlainText("旁路回答", exchange.answer))
-                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                    copiedFlash++
-                                } else {
-                                    copiedFlash++
-                                }
-                            } catch (_: RuntimeException) {
-                                Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                    )
-                }
+                if (!exchange.answer.isNullOrBlank()) CopyMessageButton(exchange.answer, reply = true)
                 HermesIconButton(
                     icon = if (collapsed) AppIconName.ChevronRight else AppIconName.ChevronDown,
-                    contentDescription = if (collapsed) "展开旁路回答" else "折叠旁路回答",
+                    contentDescription = if (collapsed) "展开回答" else "折叠回答",
                     compact = true,
                     onClick = { collapsed = !collapsed },
                 )
                 HermesIconButton(
                     icon = AppIconName.Close,
-                    contentDescription = "关闭旁路卡片",
+                    contentDescription = "关闭临时提问",
                     compact = true,
                     onClick = onDismiss,
                 )
             }
             Text(
-                text = "问：${exchange.question}",
+                text = exchange.question,
                 style = typography.labelMedium,
                 color = scheme.onSurfaceVariant,
                 maxLines = if (collapsed) 1 else 3,
@@ -545,17 +437,7 @@ internal fun BtwExchangeCard(
             )
             if (!collapsed) {
                 when {
-                    exchange.pending -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (!reducedMotion) {
-                                LoadingIndicator(modifier = Modifier.size(16.dp), color = scheme.tertiary)
-                            }
-                            Text("正在思考旁路提问…", style = typography.bodySmall, color = scheme.onSurfaceVariant)
-                        }
-                    }
+                    exchange.pending -> ResponseWaitingDots(p)
                     !exchange.error.isNullOrBlank() -> {
                         SettingsNoticeCard(text = exchange.error, tone = HermesBadgeTone.Danger)
                     }

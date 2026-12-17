@@ -12,9 +12,11 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 文档工具使用 python-docx、openpyxl 和 python-pptx。打包的文档依赖还包括 et-xmlfile、lxml、XlsxWriter、pypdf 和 ReportLab。订阅读取使用 Hermes 自带的 [RSS 解析器](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/optional-skills/research/rss-feeds/scripts/feed.py)。[Android 工具代码](gateway/runtime/phone_documents)与上游源码分开存放。
 
+手机文件工具采用 [just-bash 3.6.4](https://github.com/vercel-labs/just-bash/tree/90521ae048d957909000eae53d30220b3c876c01) 浏览器版，配合 diff、sprintf-js 和 turndown。[构建脚本](gateway/phone-shell/prepare.py)校验软件包，替换浏览器入口依赖，在离线 Worker 中运行。许可与版权信息见 APK 中的 PhoneShell.txt 和[依赖声明](gateway/notices/PhoneShellModules.txt)。
+
 APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
 
-[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-41/Hermes-Android-1.0.4-41-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
+[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-42/Hermes-Android-1.0.4-42-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
 
 ## 内置浏览器
 

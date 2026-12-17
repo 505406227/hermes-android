@@ -214,7 +214,6 @@ fun SubagentBlock(
     val state = subStateOf(part)
     val holdReading = LocalHoldReadingPosition.current
     val armed = rememberMotionArmed()
-    val reducedMotion = rememberReducedMotion()
     val running = state == SubState.RUNNING
     val threadOpen = threadOpenOverride ?: part.threadOpen
     var filesOpen by remember(part.subagentId) { mutableStateOf(false) }
@@ -466,20 +465,10 @@ fun SubagentBlock(
                     ) {
                         val msgs = threadMessages
                         when {
-                            threadLoading || (msgs == null && threadError == null) -> {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                ) {
-                                    if (!reducedMotion) {
-                                        LoadingIndicator(modifier = Modifier.size(16.dp), color = p.accent)
-                                    }
-                                    Text("正在读取子任务过程…", color = p.ink2, style = typography.bodySmall)
-                                }
-                            }
+                            threadLoading || (msgs == null && threadError == null) ->
+                                ResponseWaitingDots(p, "读取子任务")
                             threadError != null -> {
-                                SettingsNoticeCard(text = threadError.ifBlank { "暂无法读取子任务记录" }, tone = HermesBadgeTone.Danger)
+                                SettingsNoticeCard(text = if (threadDenied) "没有查看权限" else "暂时无法打开子任务", tone = HermesBadgeTone.Danger)
                                 if (!threadDenied) {
                                     HermesButton(
                                         text = "重试",
@@ -497,7 +486,7 @@ fun SubagentBlock(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = if (running) "子任务刚启动，稍后可点右上角刷新" else "该子任务暂无可展示记录",
+                                        text = "暂无记录",
                                         color = p.ink2,
                                         style = typography.bodySmall,
                                         modifier = Modifier.weight(1f),
@@ -612,13 +601,13 @@ fun ToolBlock(
     val display = LocalTranscriptDisplay.current
     val holdReading = LocalHoldReadingPosition.current
     val armed = rememberMotionArmed()
-    val reducedMotion = rememberReducedMotion()
     val open = display.expanded(part)
     val failed = toolIsFailed(part)
     val running = toolIsRunning(part)
     val mcp = remember(part.name, part.preview) { part.mcpLabel() }
     val link = part.name == LinkReaderTool
-    val toolName = if (link) LinkReaderLabel else mcp ?: part.name.ifBlank { "工具" }
+    val action = part.action()
+    val toolName = mcp ?: action.label
     val sourceHost = remember(link, part.preview) { if (link) linkHost(part.preview) else null }
     val reading = remember(link, part.result, fullOutputText, failed, open) {
         if (link && (open || failed)) readingResult(fullOutputText ?: part.result, failed) else null
@@ -649,16 +638,14 @@ fun ToolBlock(
             failed -> "失败"
             else -> "完成"
         }
+    val target = LocalToolLocations.current.resolve(part.target())
+    val targetText = target?.displayLabel()?.let { "，$it" }.orEmpty()
     val actionText = if (open) "收起" else "展开"
+    // Expanded details retain the command, error, and result. Never put raw wire data in a one-line preview.
     val summary =
-        when {
-            open -> ""
-            display.mode != TranscriptDisplayMode.Partial || mcp != null -> ""
-            link -> reading ?: sourceHost.orEmpty()
-            failed && part.result.isNotBlank() -> transcriptPreviewLine(part.result)
-            running && part.progress.isNotBlank() -> transcriptPreviewLine(part.progress, tail = true)
-            else -> transcriptPreviewLine(part.preview)
-        }
+        if (!open && link && display.mode == TranscriptDisplayMode.Partial) {
+            reading ?: sourceHost.orEmpty()
+        } else ""
     val containerShape = RoundedCornerShape(16.dp)
 
     Column(
@@ -671,22 +658,25 @@ fun ToolBlock(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .semantics { contentDescription = "工具 $toolName，$stateText，$actionText" }
+                .semantics { contentDescription = "工具 $toolName$targetText，$stateText，$actionText" }
                 .clickable(role = Role.Button, onClickLabel = actionText) {
                     holdReading()
                     onToggle()
                 }.padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            AppIcon(name = AppIconName.Tool, size = 16.dp, tint = toolTint)
+            AppIcon(name = action.icon, size = 16.dp, tint = toolTint)
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = toolName,
-                    color = p.ink,
-                    style = typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                ToolLabels {
+                    Text(
+                        text = toolName,
+                        color = p.ink,
+                        style = typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    DeviceBadge(p, target)
+                }
                 if (summary.isNotBlank()) {
                     Text(
                         text = summary,
@@ -772,8 +762,6 @@ fun ToolBlock(
                     }
                     if (fullOutputLoading) {
                         RunningDotOrIndicator(p)
-                    } else if (!running && reading == null) {
-                        Text("这条记录里没有可显示的正文。", color = p.ink2, style = typography.bodySmall)
                     }
                 } else if (activeOutput.isNotBlank()) {
                     Row(
@@ -845,34 +833,16 @@ fun ToolBlock(
                         )
                     }
                     if (truncated && !expandedFull && onLoadFullOutput != null) {
-                        Text(
-                            text =
-                                if (!truncatedSizeHint.isNullOrBlank()) {
-                                    "已折叠较长输出（$truncatedSizeHint）"
-                                } else {
-                                    "已折叠较长输出"
-                                },
-                            color = p.ink2,
-                            style = typography.labelSmall.tabular(),
-                        )
                         if (fullOutputTooLarge) {
-                            SettingsNoticeCard(
-                                text = "输出超过手机单条安全上限，仅显示截断预览",
-                                tone = HermesBadgeTone.Danger,
-                            )
-                        } else if (!fullOutputError.isNullOrBlank()) {
-                            SettingsNoticeCard(
-                                text = fullOutputError,
-                                tone = HermesBadgeTone.Danger,
-                            )
+                            Text("仅显示开头部分", color = p.ink2, style = typography.labelSmall)
                         }
                         if (!fullOutputTooLarge) {
                             HermesButton(
                                 text =
                                     when {
-                                        fullOutputLoading -> "加载中"
-                                        !fullOutputError.isNullOrBlank() -> "重试加载"
-                                        else -> "加载完整"
+                                        !fullOutputError.isNullOrBlank() -> "重新读取"
+                                        !truncatedSizeHint.isNullOrBlank() -> "查看全部 · $truncatedSizeHint"
+                                        else -> "查看全部"
                                     },
                                 style = HermesButtonStyle.Tonal,
                                 enabled = !fullOutputLoading,
@@ -884,9 +854,6 @@ fun ToolBlock(
                             )
                         }
                     }
-                }
-                if (!link && part.preview.isBlank() && activeOutput.isBlank()) {
-                    Text("（无输出）", color = p.ink2, style = typography.labelSmall)
                 }
             }
         }

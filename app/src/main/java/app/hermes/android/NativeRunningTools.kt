@@ -48,6 +48,8 @@ private fun Part.Tool.withRunningTool(current: Part.Tool): Part.Tool {
     return copy(
         result = if (preferLive) current.result else result,
         preview = current.preview.ifBlank { preview },
+        device = current.device ?: device,
+        deviceTurn = current.deviceTurn ?: deviceTurn,
         durationMs = durationMs.takeIf { it > 0L } ?: current.durationMs,
         status = if (failed) "failed" else status,
         failed = failed,

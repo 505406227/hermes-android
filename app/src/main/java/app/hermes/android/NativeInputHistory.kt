@@ -133,6 +133,33 @@ internal fun SessionState.reconcileLiveInput(evicted: Set<Long> = emptySet()) {
     }
 }
 
+/**
+ * A cached preview or an incomplete page can briefly lack the pending question.
+ * Keep it in the conversation as the original user row, including files and references.
+ * Project after matching search results, without shifting the history's physical indexes.
+ */
+internal fun List<SubagentTimelineMessage>.withLiveInput(stream: NativeTurnStream?): List<SubagentTimelineMessage> {
+    val user = stream?.userMessage ?: return this
+    if (stream.hiddenInputRow != null) return filterNot { stream.ownsInput(it.message) }
+    val id = stream.confirmedInputRow ?: stream.projectedRowId
+    val local = indexOfFirst { it.message.isLocalCopyOf(user) }
+    if (id != null && any { it.message.role == "user" && it.message.serverId == id }) {
+        return if (local < 0) this else filterNot { it.message.isLocalCopyOf(user) }
+    }
+    // Rejected submissions may have already returned to the composer.
+    if (local < 0 && stream.completion?.status == "failed" && stream.admissionId.isBlank() && id == null) return this
+    val before = indexOfFirst {
+        val message = it.message
+        (id != null && (message.serverId ?: 0L) > id) ||
+            (!stream.inputQueued && stream.admissionId.isNotBlank() && message.localInterjectionOf == stream.admissionId)
+    }
+    if (local >= 0 && (before < 0 || local < before)) return this
+    return toMutableList().apply {
+        val echo = if (local >= 0) removeAt(local) else SubagentTimelineMessage(user)
+        add(if (before < 0) size else before, echo)
+    }
+}
+
 /** Settle to the physical row once the receipt arrives. Never infer a server ID from text. */
 internal fun List<ChatMsg>.commitInput(stream: NativeTurnStream): List<ChatMsg> {
     val user = stream.userMessage ?: return this
@@ -149,7 +176,10 @@ internal fun List<ChatMsg>.commitInput(stream: NativeTurnStream): List<ChatMsg> 
         }
     }
     val committed = user.copy(serverId = row, nativeAdmissionId = admission, localSubmissionId = null)
-    if (row == null) return map { if (it.isLocalCopyOf(user)) committed else it }
+    if (row == null) {
+        if (none(stream::ownsInput) && (admission != null || stream.completion?.status == "completed")) return this + committed
+        return map { if (it.isLocalCopyOf(user)) committed else it }
+    }
     // The question can be on the next page while its tools already occupy the latest page.
     val at = indexOfFirst { it.isLocalCopyOf(user) || (it.serverId ?: 0L) > row }
     if (at < 0) return this + committed

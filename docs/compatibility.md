@@ -10,13 +10,16 @@
 
 站点管理员可查看上游的[网关 Webapp 说明](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/docs/content/en/user-guide/features/web-dashboard.md)与[远程登录配置](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/docs/content/en/user-guide/features/webapp-auth.md)。按上游建议，单独使用密码认证的站点应限制在受信任的局域网或 VPN 内。本客户端仍要求 HTTPS。已有可用地址的用户无需为更新 App 重建站点。
 
-## 这次更新的行为
+## 旧版服务器
 
-- **模型选择**　打开列表先显示当前 Bot 已读取的模型，同时向站点重读。普通打开沿用站点自身的模型商缓存。站点发出 `model_catalog.changed` 时，可见的列表再读取一次。关闭后停止监听。界面不会因目录变化自动更换会话模型或提交草稿。
-- **首轮会话**　选择模型会更新本地草稿，发送时再按当前 Bot 和可用模型校验。已有会话的模型切换以服务端回执为准。
-- **语音**　输入框使用听写流程。实时转写的中途文字仅供查看，最终结果用于草稿。语音合成支持带可选错误说明的回退消息，已经开始播音时不会因一条回退消息重新朗读整段。
-- **日历和位置**　站点启用移动连接器后，在共享页按次确认。连接空闲过久时，下一次领取会建立新连接。已发送的领取请求不会因丢失响应自动重发。结果回执不明时，先查询原请求，避免重复读取手机数据。
-- **关于**　从「关于 Hermes」可打开项目主页、Nous Research 官网、发布页和问题反馈。浏览器只在点按相应链接时打开。
+手机和服务器不必同步升级。能用哪些功能取决于站点和当前 Bot。服务器没有提供手机文件访问时，开关不可用，仍可继续聊天。
+
+在隔离测试环境中，用 Android 模拟器连接以下上游版本，逐一发送消息并重开会话。
+
+- **0.22.7、0.23.6**　能聊天和查看历史。这两版没有提供共享手机文件的接口。
+- **1.0.0 至 1.0.4**　以上五版都验证了从手机共享目录读取文件。1.0.4 还验证了搜索、保存和拒绝访问。
+
+测试使用临时身份与本地 HTTPS 入口，未覆盖每种自托管登录配置。手机端无需给服务器打补丁。文件和屏幕操作见[使用说明](android.md#让助手使用手机)。
 
 ## 站点排查
 
@@ -25,10 +28,10 @@
 | 无法选择登录方式 | 核对根地址、证书以及站点返回的[可交互登录方式](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/hermes_cli/dashboard_auth/routes.py#L283-L299)。 |
 | 可以登录，打开会话却失败 | 检查反向代理能否转发 `/api/auth/ws-ticket` 和 `/api/ws` 的 WebSocket 升级，及当前账号对所选 Bot 的访问权限。 |
 | 模型列表与预期不同 | 先核对所选 Bot 的模型商和模型权限。客户端优先读取 [`model.options`](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/tui_gateway/methods_complete.py#L320-L334)，必要时按权限使用 [HTTP 目录](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/hermes_cli/web_routers/models.py#L175-L206)。站点未发送[变化通知](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/tui_gateway/contracts/events.py#L960-L961)时，可关闭再打开列表。 |
-| 文字可用，语音或设备能力不可用 | 分别核对 Bot 的[语音配置](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/hermes_cli/web_routers/audio.py#L582-L625)、手机授权与站点所需的[移动连接器](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/plugin-catalog/hermes-mobile-app-connector.yaml)。基础文字聊天无需额外安装移动连接器。 |
+| 文字可用，语音、日历或位置不可用 | 分别核对 Bot 的[语音配置](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/hermes_cli/web_routers/audio.py#L582-L625)、手机授权与站点所需的[移动连接器](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/plugin-catalog/hermes-mobile-app-connector.yaml)。基础文字聊天无需额外安装移动连接器。 |
 
 ## 在本地验证
 
-按 [README](https://github.com/505406227/hermes-android#从源码构建) 配好环境后运行 `./gradlew :app:testDebugUnitTest --tests '*ModelCatalogRefreshTest'`。该测试使用本机一次性证书、回环 HTTPS 和模拟的 WebSocket 对端，覆盖模型列表、连接回收、迟到通知和跨 Bot 隔离。设备测试 `ModelCatalogDeviceTest` 覆盖打开、收起、重复打开和更新期间保留搜索条件。测试无需服务器账号和模型密钥。
+按 [构建说明](local-gateway.md#从源码构建) 配好环境后运行 `./gradlew :app:testDebugUnitTest --tests '*ModelCatalogRefreshTest'`。该测试使用本机一次性证书、回环 HTTPS 和模拟的 WebSocket 对端，覆盖模型列表、连接回收、迟到通知和跨 Bot 隔离。设备测试 `ModelCatalogDeviceTest` 覆盖打开、收起、重复打开和更新期间保留搜索条件。测试无需服务器账号和模型密钥。
 
 公开反馈请只附客户端版本、Android 版本、复现步骤及已脱敏的提示。不要附站点地址、授权链接、密钥、聊天原文或个人图片。

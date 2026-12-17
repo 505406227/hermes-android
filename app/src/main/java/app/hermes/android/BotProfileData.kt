@@ -60,8 +60,8 @@ internal fun botProfileFeedback(
         is BotProfileProblem -> error.message.orEmpty()
         is NativeGatewayRpcException ->
             when {
-                error.code == -32601 || error.reason == "unknown_method" -> "服务器未提供此 Bot 资料操作"
-                error.reason in setOf("profile_mismatch", "profile_not_found") -> "服务器无法确认所选 Bot"
+                error.code == -32601 || error.reason == "unknown_method" -> "此服务器不支持这项更改"
+                error.reason in setOf("profile_mismatch", "profile_not_found") -> "请重新选择 Bot"
                 error.reason == "permission_denied" || error.code == 4003 -> "当前账号无权访问此 Bot"
                 writing -> "保存结果未确认，请刷新核对"
                 else -> "暂时无法读取此 Bot 的资料"
@@ -70,7 +70,7 @@ internal fun botProfileFeedback(
             when {
                 error.httpCode == 401 -> LOGIN_EXPIRED_MESSAGE
                 error.httpCode == 403 -> "当前账号无权访问此 Bot"
-                error.httpCode in setOf(404, 405) -> "服务器未提供此 Bot 资料接口"
+                error.httpCode in setOf(404, 405) -> "此服务器不支持 Bot 资料"
                 writing -> "保存结果未确认，请刷新核对"
                 else -> "网络或服务器暂不可用，请稍后重试"
             }

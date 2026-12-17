@@ -1,43 +1,26 @@
 package app.hermes.android
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -48,26 +31,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -251,45 +221,7 @@ internal fun TeammateDeliveryWaitCard(
 ) {
     if (waits.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
-    val semantic = LocalHermesSemanticColors.current
-    val typography = MaterialTheme.typography
-    val reducedMotion = rememberReducedMotion()
-    val shape = RoundedCornerShape(16.dp)
-
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(scheme.surfaceContainerHigh, shape)
-                .border(BorderStroke(1.5.dp, semantic.waiting.copy(alpha = 0.55f)), shape)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (reducedMotion) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(semantic.waiting))
-            } else {
-                LoadingIndicator(modifier = Modifier.size(16.dp), color = semantic.waiting)
-            }
-            Text(
-                text = "正在等待队友回复",
-                style = typography.titleSmallEmphasized,
-                color = scheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            HermesTonalBadge(
-                text = "${waits.size} 位队友",
-                tone = HermesBadgeTone.Waiting,
-                tabular = true,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             waits.forEach { item ->
                 val canJump = item.canNavigateToTarget && onOpenTarget != null
                 val elapsed = item.sinceEpochSec?.takeIf { it > 0L }?.let { (nowEpochSec - it).coerceAtLeast(0L) }
@@ -313,10 +245,9 @@ internal fun TeammateDeliveryWaitCard(
                     } else {
                         item.targetProfile.ifBlank { item.targetHandle.ifBlank { "队友 Bot" } }
                     }
-                val detail = item.waitingOn?.takeIf(String::isNotBlank) ?: "跨 Bot 协作进行中"
                 HermesListRow(
                     title = title,
-                    subtitle = "$detail · $stateLabel",
+                    subtitle = stateLabel,
                     leadingContent = { SmallAvatar(botKey = item.targetProfile, size = 28.dp) },
                     trailingContent =
                         if (canJump) {
@@ -327,7 +258,6 @@ internal fun TeammateDeliveryWaitCard(
                     onClick = if (canJump) ({ onOpenTarget?.invoke(item) }) else null,
                 )
             }
-        }
     }
 }
 
@@ -344,7 +274,8 @@ internal fun SubagentThreadMessageRow(
     val role = message.role.lowercase()
     if (role == "tool") {
         var expanded by remember(message.serverId, message.toolCallId, message.content) { mutableStateOf(false) }
-        val toolTitle = message.toolName?.takeIf(String::isNotBlank) ?: "工具调用"
+        val toolTitle = message.toolName?.takeIf(String::isNotBlank) ?: "工具"
+        val output = remember(message.content) { sanitizeFreeTextHostPaths(message.content) }
         val shape = RoundedCornerShape(10.dp)
         Column(
             modifier =
@@ -357,8 +288,8 @@ internal fun SubagentThreadMessageRow(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp)
-                        .clickable(role = Role.Button, onClickLabel = if (expanded) "收起工具结果" else "展开工具结果") {
+                        .heightIn(min = 48.dp)
+                        .clickable(enabled = output.isNotBlank(), role = Role.Button, onClickLabel = if (expanded) "收起工具结果" else "展开工具结果") {
                             expanded = !expanded
                         }.padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -366,23 +297,25 @@ internal fun SubagentThreadMessageRow(
             ) {
                 AppIcon(name = AppIconName.Tool, size = 14.dp, tint = p.ink2)
                 Text(
-                    text = if (expanded) toolTitle else "$toolTitle · 点开看结果",
+                    text = toolTitle,
                     style = typography.labelMedium,
                     color = p.ink2,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                AppIcon(
-                    name = AppIconName.ChevronRight,
-                    size = 14.dp,
-                    tint = p.ink2,
-                    modifier = Modifier.hermesChevron(expanded),
-                )
+                if (output.isNotBlank()) {
+                    AppIcon(
+                        name = AppIconName.ChevronRight,
+                        size = 14.dp,
+                        tint = p.ink2,
+                        modifier = Modifier.hermesChevron(expanded),
+                    )
+                }
             }
             if (expanded) {
                 Text(
-                    text = sanitizeFreeTextHostPaths(message.content).ifBlank { "（无输出）" },
+                    text = output,
                     color = p.ink,
                     style = HermesCodeTextStyle,
                     modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
@@ -585,7 +518,6 @@ internal enum class SubagentFullscreenBodyMode {
 internal data class SubagentFullscreenDisplayState(
     val mode: SubagentFullscreenBodyMode,
     val statusTitle: String,
-    val statusDetail: String,
     val showMessages: Boolean,
     val showRefreshAction: Boolean,
 )
@@ -597,21 +529,18 @@ internal fun resolveSubagentFullscreenDisplayState(
     running: Boolean,
     hasRefreshHandler: Boolean,
 ): SubagentFullscreenDisplayState {
-    val cleanError = error?.trim()?.takeIf { it.isNotEmpty() }
     if (denied) {
         return SubagentFullscreenDisplayState(
             mode = SubagentFullscreenBodyMode.Denied,
-            statusTitle = "无权查看此子任务记录",
-            statusDetail = cleanError ?: "该子任务记录已失效或当前账号无访问权限，原有内容已清除。",
+            statusTitle = "无法查看这项任务",
             showMessages = false,
             showRefreshAction = false,
         )
     }
-    if (messageCount <= 0 && cleanError != null) {
+    if (messageCount <= 0 && !error.isNullOrBlank()) {
         return SubagentFullscreenDisplayState(
             mode = SubagentFullscreenBodyMode.UnavailableError,
-            statusTitle = "暂时无法读取子任务记录",
-            statusDetail = cleanError,
+            statusTitle = "暂时无法读取记录",
             showMessages = false,
             showRefreshAction = hasRefreshHandler,
         )
@@ -619,9 +548,8 @@ internal fun resolveSubagentFullscreenDisplayState(
     return SubagentFullscreenDisplayState(
         mode = SubagentFullscreenBodyMode.Messages,
         statusTitle = "",
-        statusDetail = cleanError.orEmpty(),
         showMessages = true,
-        showRefreshAction = running && hasRefreshHandler,
+        showRefreshAction = (running || !error.isNullOrBlank()) && hasRefreshHandler,
     )
 }
 
@@ -806,91 +734,44 @@ internal fun SubagentThreadReader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle =
-                    when (displayState.mode) {
-                        SubagentFullscreenBodyMode.Denied -> "访问受限或已失效"
-                        SubagentFullscreenBodyMode.UnavailableError -> "当前不可用"
-                        SubagentFullscreenBodyMode.Messages -> when {
-                        loading && visibleMessages.isEmpty() -> "读取中…"
-                        visibleMessages.isEmpty() -> status.label
-                        else -> "${status.label} · ${visibleMessages.size} 条记录"
-                    }
-                    }
-                Text(
-                    text = subtitle,
-                    style = typography.labelSmall.tabular(),
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            if (displayState.showRefreshAction && onRefresh != null) {
-                HermesIconButton(
-                    icon = AppIconName.Refresh,
-                    contentDescription = "刷新子任务过程",
-                    compact = true,
-                    onClick = onRefresh,
-                )
+                if (displayState.showMessages) {
+                    Text(status.label, style = typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
             }
         }
-        if (displayState.showMessages && visibleMessages.isEmpty()) {
-            Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (loading) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-                androidx.compose.foundation.text.selection.SelectionContainer {
-                    Text(summary, style = typography.bodyMedium, color = scheme.onSurface)
-                }
-            }
-        } else if (!displayState.showMessages) {
-            val isDenied = displayState.mode == SubagentFullscreenBodyMode.Denied
-            val cardShape = RoundedCornerShape(16.dp)
-            val containerColor = if (isDenied) scheme.errorContainer else scheme.surfaceContainerHigh
-            val titleColor = if (isDenied) scheme.onErrorContainer else scheme.onSurface
-            val detailColor = if (isDenied) scheme.onErrorContainer else scheme.onSurfaceVariant
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp)
-                            .clip(cardShape)
-                            .background(containerColor, cardShape)
-                            .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(text = displayState.statusTitle, style = typography.titleSmallEmphasized, color = titleColor)
-                    Text(text = displayState.statusDetail, style = typography.bodySmall, color = detailColor)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!isDenied && onRefresh != null) {
-                            HermesButton(
-                                text = "重试",
-                                style = HermesButtonStyle.Tonal,
-                                onClick = onRefresh,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        HermesButton(
-                            text = "关闭",
-                            style = HermesButtonStyle.Tonal,
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f),
-                        )
+        if (!displayState.showMessages) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(displayState.statusTitle, style = typography.bodyMedium, color = scheme.onSurfaceVariant)
+                    if (displayState.showRefreshAction && onRefresh != null) {
+                        HermesButton(text = "重试", style = HermesButtonStyle.Text, onClick = onRefresh)
                     }
                 }
             }
-        } else {
-            if (displayState.statusDetail.isNotEmpty()) {
-                SettingsNoticeCard(text = displayState.statusDetail, tone = HermesBadgeTone.Danger)
+            return@Column
+        }
+        RefreshableContent(
+            refreshing = loading,
+            onRefresh = onRefresh.takeIf { displayState.showRefreshAction },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            if (visibleMessages.isEmpty()) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (loading && summary.isBlank()) ResponseWaitingDots(p, description = "读取任务")
+                    if (summary.isNotBlank()) {
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(summary, style = typography.bodyMedium, color = scheme.onSurface)
+                        }
+                    }
+                }
+                return@RefreshableContent
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(keyedMessages, key = { it.first }) { (_, message) ->

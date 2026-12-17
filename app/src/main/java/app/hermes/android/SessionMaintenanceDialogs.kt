@@ -251,7 +251,6 @@ internal fun EmptySessionsCleanupDialog(
     onCountEmpty: (suspend () -> Result<Int>)?,
     onDeleteEmpty: (suspend () -> Result<Int>)?,
     onDismiss: () -> Unit,
-    onCompleted: ((Int) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -273,7 +272,7 @@ internal fun EmptySessionsCleanupDialog(
             loadingCount = false
             res
                 .onSuccess { count -> emptyCount = count.coerceAtLeast(0) }
-                .onFailure { err -> errorText = err.message?.takeIf(String::isNotBlank) ?: "读取空会话数量失败" }
+                .onFailure { errorText = "暂时无法统计空会话" }
         }
     }
 
@@ -292,11 +291,7 @@ internal fun EmptySessionsCleanupDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when {
                     loadingCount -> {
-                        Text(
-                            text = "正在统计可清理的空会话数量…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = scheme.onSurfaceVariant,
-                        )
+                        ResponseWaitingDots(LocalPalette.current, "统计空会话")
                     }
                     emptyCount != null && emptyCount == 0 -> {
                         Text(
@@ -341,11 +336,10 @@ internal fun EmptySessionsCleanupDialog(
                                 val res = onDeleteEmpty()
                                 deleting = false
                                 res
-                                    .onSuccess { deleted ->
-                                        onCompleted?.invoke(deleted)
+                                    .onSuccess {
                                         onDismiss()
                                     }.onFailure { err ->
-                                        errorText = err.message?.takeIf(String::isNotBlank) ?: "清理空会话失败"
+                                        errorText = "未能清理空会话，请重试"
                                     }
                             }
                         },
@@ -467,12 +461,7 @@ internal fun ForeignSessionImportInlinePanel(
 
         when {
             loading && sanitizedItems.isEmpty() -> {
-                Text(
-                    text = "正在扫描可导入的外部对话…",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
+                ResponseWaitingDots(LocalPalette.current, "查找对话")
             }
             sanitizedItems.isEmpty() -> {
                 Column(
@@ -526,7 +515,7 @@ internal fun ForeignSessionImportInlinePanel(
                                         res
                                             .onSuccess { raw -> previewData = sanitizeForeignPreviewForUi(raw) }
                                             .onFailure { err ->
-                                                previewError = err.message?.takeIf(String::isNotBlank) ?: "预览加载失败"
+                                                previewError = "暂时无法打开预览"
                                             }
                                     }
                                 } else {
@@ -574,7 +563,7 @@ internal fun ForeignSessionImportInlinePanel(
                 }
                 when {
                     previewLoading -> {
-                        Text("正在加载脱敏预览…", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                        ResponseWaitingDots(LocalPalette.current, "读取预览")
                     }
                     previewData != null -> {
                         val messages = previewData!!.messages
@@ -651,7 +640,7 @@ internal fun ForeignSessionImportInlinePanel(
                                         statusNotice = "已导入「${activeItem.title}」"
                                         dismissPreview()
                                     }.onFailure { err ->
-                                        previewError = err.message?.takeIf(String::isNotBlank) ?: "导入失败"
+                                        previewError = "请先查看会话列表，确认是否已导入"
                                     }
                             }
                         },

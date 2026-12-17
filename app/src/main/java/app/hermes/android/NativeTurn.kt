@@ -347,8 +347,8 @@ internal fun retryableNativeFailure(error: Exception): Boolean =
 internal class NativeTurnStream(
     initial: NativeCheckpoint,
 ) {
-    var userMessage: ChatMsg? = null
-    var submittedRowId: Long? = null
+    var userMessage by mutableStateOf<ChatMsg?>(null)
+    var submittedRowId by mutableStateOf<Long?>(null)
         private set
     var projectedRowId by mutableStateOf<Long?>(null)
     var inputEvidence: NativeInputEvidence? = null
@@ -371,7 +371,7 @@ internal class NativeTurnStream(
     var inputQueued by mutableStateOf(initial.inputQueued)
         private set
     val referenceReads = initial.references?.let(::ReferenceReads)
-    var completion: NativeCompletion? = null
+    var completion by mutableStateOf<NativeCompletion?>(null)
     var delegationNotice by mutableStateOf<Part.DelegationNotice?>(null)
         private set
     var epoch by mutableStateOf(initial.epoch)
@@ -419,9 +419,6 @@ internal class NativeTurnStream(
         val id = confirmedInputRow ?: projectedRowId
         return row.isLocalCopyOf(user) || (row.role == "user" && id != null && row.serverId == id)
     }
-
-    fun inputMissingFromHistory(messages: List<ChatMsg>): String =
-        if (userMessage == null || hiddenInputRow != null || messages.any(::ownsInput)) "" else userMessage?.plainText.orEmpty()
 
     fun beginAt(
         replayEpoch: String,
@@ -875,7 +872,7 @@ internal class NativeTurnStream(
                         .nativeText("preview")
                         .ifBlank { payload.nativeText("args_text") }
                         .ifBlank { payload.optJSONObject("args")?.toString().orEmpty() }
-                turn.toolStarted(payload.clean("tool_id"), payload.clean("name"), preview)
+                turn.toolStarted(payload.clean("tool_id"), payload.clean("name"), preview, payload.toolDevice())
                 if (projectedRowId == null) onInputEvidence?.invoke()
             }
             "tool.complete" -> {
@@ -883,7 +880,7 @@ internal class NativeTurnStream(
                 val result = payload.nativeToolResult()
                 val name = payload.clean("name")
                 val failed = nativeToolFailed(name, payload.opt("result"), payload.opt("is_error") as? Boolean)
-                turn.toolCompleted(payload.clean("tool_id"), name, payload.optDouble("duration_s", 0.0), failed, result)
+                turn.toolCompleted(payload.clean("tool_id"), name, payload.optDouble("duration_s", 0.0), failed, result, payload.toolDevice())
                 if (projectedRowId == null) onInputEvidence?.invoke()
                 if (event.nativeSubagentDispatch().isNotEmpty()) onSubagentEvent(event)
             }

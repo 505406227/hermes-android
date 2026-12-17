@@ -107,6 +107,63 @@ internal fun formatSplitPaneCollapsedSummary(
         SplitSecondaryPane.ANALYTICS -> "统计 · 近 $analyticsPeriodDays 天"
     }
 
+internal data class AnalyticsOwner(
+    val profile: String,
+    val auth: Int,
+    val grant: Pair<Long, Long>,
+)
+
+/** Each refresh gets a distinct token, even when the same period is selected twice. */
+internal class AnalyticsReads {
+    class Read(val owner: AnalyticsOwner, val days: Int)
+
+    private var current by mutableStateOf<Read?>(null)
+    var snapshot by mutableStateOf(AnalyticsDashboardSnapshot())
+        private set
+
+    fun forOwner(owner: AnalyticsOwner?): AnalyticsDashboardSnapshot =
+        when {
+            owner == null -> AnalyticsDashboardSnapshot(periodDays = snapshot.periodDays, error = "无法查看统计")
+            current?.owner == owner -> snapshot
+            else -> AnalyticsDashboardSnapshot(periodDays = snapshot.periodDays, loading = true)
+        }
+
+    fun begin(owner: AnalyticsOwner, days: Int): Read {
+        val previous = forOwner(owner).takeIf { it.periodDays == days } ?: AnalyticsDashboardSnapshot(periodDays = days)
+        val read = Read(owner, days)
+        current = read
+        snapshot = previous.copy(loading = true, error = null)
+        return read
+    }
+
+    fun finish(read: Read, result: CachedProbeResult<AnalyticsDashboardSnapshot>): Boolean {
+        if (current !== read) return false
+        val denied = AnalyticsDashboardSnapshot(periodDays = read.days, error = "无法查看统计")
+        snapshot =
+            when (result) {
+                is CachedProbeResult.Available -> result.value.copy(periodDays = read.days, loading = false, error = null)
+                is CachedProbeResult.TransientFailure -> {
+                    if ((result.error as? ApiException)?.httpCode in listOf(401, 403, 404)) {
+                        denied
+                    } else {
+                        snapshot.copy(loading = false, error = "暂时无法查看统计")
+                    }
+                }
+                else -> denied
+            }
+        return true
+    }
+
+    fun retain(profiles: Set<String>) {
+        if (current?.owner?.profile !in profiles) clear()
+    }
+
+    fun clear() {
+        current = null
+        snapshot = AnalyticsDashboardSnapshot()
+    }
+}
+
 /**
  * Thin Wave 2 workspace controller scoped strictly to `(api, accountKey, authGeneration)`.
  *
@@ -152,7 +209,6 @@ internal class Wave2WorkspaceController(
             backend = voiceRecorder,
             onStateChanged = ::showVoiceState,
             onAppendTranscriptToDraft = { text -> activeVoice?.deliver(text) },
-            onFailureToast = { shortMsg -> onToast(shortMsg) },
         )
 
     var splitState by mutableStateOf(SplitWorkspaceState(accountKey = accountKey))
@@ -163,8 +219,8 @@ internal class Wave2WorkspaceController(
         private set
     var analyticsAvailable by mutableStateOf(true)
         private set
-    var analyticsSnapshot by mutableStateOf(AnalyticsDashboardSnapshot())
-        private set
+    private val analyticsReads = AnalyticsReads()
+    val analyticsSnapshot get() = analyticsReads.snapshot
 
     @Volatile
     private var cloudReadRevision = 0L
@@ -473,7 +529,11 @@ internal class Wave2WorkspaceController(
                     beforeSend = ::checkSource,
                 )
             checkSource()
-            if (result is VoiceTranscribeResult.Failed && result.unsupported) voiceUnavailable[target.profile] = true
+            if (result is VoiceTranscribeResult.Failed && result.unsupported) {
+                // This is the one case in which the composer removes the recorder and its inline retry.
+                voiceUnavailable[target.profile] = true
+                onToast("请在语音设置中改用系统听写")
+            }
             result
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -542,7 +602,7 @@ internal class Wave2WorkspaceController(
                         if (err is ApiException && err.httpCode == 401) {
                             onUnauthorized(authGen)
                         } else {
-                            kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = err.message ?: "无法读取看板")
+                            kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "暂时无法打开看板")
                         }
                     }
                 }
@@ -551,7 +611,7 @@ internal class Wave2WorkspaceController(
             } catch (error: ApiException) {
                 if (error.httpCode == 401) onUnauthorized(authGen)
                 if (isCurrent(authGen, capturedEpoch)) {
-                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = error.message ?: "无法读取看板")
+                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "暂时无法打开看板")
                 }
             } catch (_: Exception) {
                 if (isCurrent(authGen, capturedEpoch)) {
@@ -586,7 +646,7 @@ internal class Wave2WorkspaceController(
                 if (err is ApiException && err.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (isCurrent(authGen, capturedEpoch)) {
-                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = err.message ?: "无法加载看板列")
+                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "暂时无法打开看板")
                 }
             }
             is CachedProbeResult.Unsupported -> {
@@ -597,12 +657,12 @@ internal class Wave2WorkspaceController(
             }
             is CachedProbeResult.ResourceUnavailable -> {
                 if (isCurrent(authGen, capturedEpoch)) {
-                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = loaded.reason)
+                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "无法查看此看板")
                 }
             }
             is CachedProbeResult.Denied -> {
                 if (isCurrent(authGen, capturedEpoch)) {
-                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = loaded.reason)
+                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "无法查看此看板")
                 }
             }
         }
@@ -784,6 +844,13 @@ internal class Wave2WorkspaceController(
     // Read-Only Analytics & GitHub PR / Linear Proxy Previews
     // ------------------------------------------------------------------------
 
+    private fun analyticsOwner(profile: String?, authGen: Int): AnalyticsOwner? =
+        profile?.takeIf { isCurrentAuth(authGen) && isProfileAllowed(it) }
+            ?.let { AnalyticsOwner(it, authGen, sprint.captureProfileEpoch(it)) }
+
+    fun analyticsFor(profile: String?, authGen: Int): AnalyticsDashboardSnapshot =
+        analyticsReads.forOwner(analyticsOwner(profile, authGen))
+
     fun loadAnalytics(
         profile: String,
         days: Int = analyticsSnapshot.periodDays,
@@ -791,55 +858,29 @@ internal class Wave2WorkspaceController(
         onUnauthorized: (Int) -> Unit = {},
     ) {
         val capturedEpoch = boundaryEpoch
-        if (!isCurrent(authGen, capturedEpoch) || !isProfileAllowed(profile)) return
+        val owner = analyticsOwner(profile, authGen) ?: return
+        val read = analyticsReads.begin(owner, days)
         scope.launch {
-            analyticsSnapshot = analyticsSnapshot.copy(periodDays = days, loading = true, error = null)
-            try {
-                when (val result = analytics.fetchAnalytics(profile = profile, days = days)) {
-                    is CachedProbeResult.Available -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
-                        analyticsAvailable = true
-                        analyticsSnapshot = result.value.copy(loading = false, error = null)
-                    }
-                    is CachedProbeResult.Unsupported -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
-                        analyticsAvailable = false
-                        analyticsSnapshot = analyticsSnapshot.copy(loading = false, error = "当前服务器暂不支持用量统计")
-                        if (splitState.activePane == SplitSecondaryPane.ANALYTICS) {
-                            splitState = splitState.close()
-                        }
-                    }
-                    is CachedProbeResult.Denied -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
-                        analyticsSnapshot = analyticsSnapshot.copy(loading = false, error = result.reason)
-                    }
-                    is CachedProbeResult.ResourceUnavailable -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
-                        analyticsSnapshot = analyticsSnapshot.copy(loading = false, error = result.reason)
-                    }
-                    is CachedProbeResult.TransientFailure -> {
-                        if (result.error is ApiException && result.error.httpCode == 401) {
-                            onUnauthorized(authGen)
-                        } else if (isCurrent(authGen, capturedEpoch)) {
-                            analyticsSnapshot =
-                                analyticsSnapshot.copy(
-                                    loading = false,
-                                    error = result.error.message ?: "无法加载统计",
-                                )
-                        }
-                    }
+            val result =
+                try {
+                    analytics.fetchAnalytics(profile = profile, days = days)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    CachedProbeResult.TransientFailure(error)
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: ApiException) {
-                if (error.httpCode == 401) onUnauthorized(authGen)
-                if (isCurrent(authGen, capturedEpoch)) {
-                    analyticsSnapshot = analyticsSnapshot.copy(loading = false, error = error.message ?: "无法加载统计")
+            if (!isCurrent(authGen, capturedEpoch) || owner != analyticsOwner(profile, authGen)) return@launch
+            if (!analyticsReads.finish(read, result)) return@launch
+            when (result) {
+                is CachedProbeResult.Available -> analyticsAvailable = true
+                CachedProbeResult.Unsupported -> {
+                    analyticsAvailable = false
+                    if (splitState.activePane == SplitSecondaryPane.ANALYTICS) splitState = splitState.close()
                 }
-            } catch (_: Exception) {
-                if (isCurrent(authGen, capturedEpoch)) {
-                    analyticsSnapshot = analyticsSnapshot.copy(loading = false, error = "无法加载统计")
+                is CachedProbeResult.TransientFailure -> {
+                    if ((result.error as? ApiException)?.httpCode == 401) onUnauthorized(authGen)
                 }
+                else -> Unit
             }
         }
     }
@@ -998,7 +1039,7 @@ internal class Wave2WorkspaceController(
             } catch (error: ApiException) {
                 if (current() && error.httpCode == 401) onUnauthorized(authGen)
                 if (current()) {
-                    cloudSnapshot = cloudSnapshot.copy(loading = false, error = error.message ?: "无法读取云端机器")
+                    cloudSnapshot = cloudSnapshot.copy(loading = false, error = "无法读取云端机器")
                 }
             } catch (_: Exception) {
                 if (current()) {
@@ -1041,7 +1082,6 @@ internal class Wave2WorkspaceController(
         if (!isProfileAllowed(signal.profile)) return
         val item = backgroundCorrelator.onNotification(api.nativeGateway.authenticationGeneration, signal) ?: return
         val targets = matchingSessionKeys(signal.profile, signal.sessionId)
-        var matchedAny = false
         for (sessionKey in targets) {
             val existing = backgroundTasksBySession[sessionKey].orEmpty()
             if (existing.any { it.taskId == item.taskId }) {
@@ -1053,14 +1093,9 @@ internal class Wave2WorkspaceController(
                             row
                         }
                     }
-                matchedAny = true
             } else {
                 backgroundTasksBySession[sessionKey] = existing + item
-                matchedAny = true
             }
-        }
-        if (matchedAny) {
-            onToast("后台任务完成")
         }
     }
 
@@ -1136,13 +1171,13 @@ internal class Wave2WorkspaceController(
                 if (isCurrent(authGen, capturedEpoch)) {
                     backgroundTasksBySession[session.key] =
                         backgroundTasksBySession[session.key].orEmpty().filterNot { it.taskId == tempId }
-                    onToast("后台任务失败")
+                    onToast("无法确认后台任务是否已开始")
                 }
             } catch (_: Exception) {
                 if (isCurrent(authGen, capturedEpoch)) {
                     backgroundTasksBySession[session.key] =
                         backgroundTasksBySession[session.key].orEmpty().filterNot { it.taskId == tempId }
-                    onToast("后台任务失败")
+                    onToast("无法确认后台任务是否已开始")
                 }
             }
         }
@@ -1159,7 +1194,7 @@ internal class Wave2WorkspaceController(
         onUnauthorized: (Int) -> Unit,
     ) {
         if (!isSafeWorkflowDispatchName(name)) {
-            onToast("命令已拦截")
+            onToast("此指令不可用")
             return
         }
         val capturedEpoch = boundaryEpoch
@@ -1192,20 +1227,19 @@ internal class Wave2WorkspaceController(
                 if (!isCurrent(authGen, capturedEpoch)) return@launch
                 when (result) {
                     is SafeWorkflowDispatchResult.SendTurn -> {
-                        result.notice?.takeIf(String::isNotBlank)?.let(onNotice)
                         onSendTurn(result.apiText, result.displayText)
                     }
-                    is SafeWorkflowDispatchResult.OutputNotice -> onNotice(result.text)
-                    is SafeWorkflowDispatchResult.Rejected -> onToast(result.reason.take(10).ifBlank { "命令已拦截" })
-                    is SafeWorkflowDispatchResult.Unavailable, null -> onToast("当前服务不支持")
+                    is SafeWorkflowDispatchResult.OutputNotice -> result.text.takeIf(String::isNotBlank)?.let(onNotice)
+                    is SafeWorkflowDispatchResult.Rejected -> onToast(result.reason)
+                    is SafeWorkflowDispatchResult.Unavailable, null -> onToast("此指令不可用")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
                 if (error.httpCode == 401) onUnauthorized(authGen)
-                if (isCurrent(authGen, capturedEpoch)) onToast("执行失败")
+                if (isCurrent(authGen, capturedEpoch)) onToast("未能执行这条指令")
             } catch (_: Exception) {
-                if (isCurrent(authGen, capturedEpoch)) onToast("执行失败")
+                if (isCurrent(authGen, capturedEpoch)) onToast("未能执行这条指令")
             }
         }
     }
@@ -1293,12 +1327,15 @@ internal class Wave2WorkspaceController(
                 if (!isCurrent(authGen, capturedEpoch)) return@launch
                 when (outcome) {
                     is SessionMutationOutcome.Applied -> {
-                        onToast("已提交转交")
-                        onSuccess()
+                        if (outcome.value.state == "failed") {
+                            handoffErrorBySession[session.key] = "未能转交，请检查接收平台"
+                        } else {
+                            onSuccess()
+                        }
                     }
                     is SessionMutationOutcome.Rejected -> handoffErrorBySession[session.key] = outcome.reason
                     is SessionMutationOutcome.Conflict -> handoffErrorBySession[session.key] = outcome.reason
-                    is SessionMutationOutcome.UnknownOutcome -> handoffErrorBySession[session.key] = outcome.reason
+                    is SessionMutationOutcome.UnknownOutcome -> handoffErrorBySession[session.key] = "转交结果未知，请先查看接收平台"
                     else -> handoffErrorBySession[session.key] = "当前会话暂不支持渠道转交"
                 }
             } catch (cancelled: CancellationException) {
@@ -1306,7 +1343,7 @@ internal class Wave2WorkspaceController(
             } catch (error: ApiException) {
                 if (error.httpCode == 401) onUnauthorized(authGen)
                 if (isCurrent(authGen, capturedEpoch)) {
-                    handoffErrorBySession[session.key] = error.message ?: "转交失败"
+                    handoffErrorBySession[session.key] = "未能转交，请检查接收平台"
                 }
             } catch (_: Exception) {
                 if (isCurrent(authGen, capturedEpoch)) {
@@ -1605,7 +1642,7 @@ internal class Wave2WorkspaceController(
                         if (result.error is ApiException && result.error.httpCode == 401) {
                             onUnauthorized(authGen)
                         } else if (isCurrent(authGen, capturedEpoch)) {
-                            foreignSessionsError = result.error.message ?: "无法读取外部会话列表"
+                            foreignSessionsError = "无法读取外部会话列表"
                         }
                     }
                 }
@@ -1614,7 +1651,7 @@ internal class Wave2WorkspaceController(
             } catch (error: ApiException) {
                 if (error.httpCode == 401) onUnauthorized(authGen)
                 if (isCurrent(authGen, capturedEpoch)) {
-                    foreignSessionsError = error.message ?: "无法读取外部会话列表"
+                    foreignSessionsError = "无法读取外部会话列表"
                 }
             } catch (_: Exception) {
                 if (isCurrent(authGen, capturedEpoch)) {
@@ -1748,6 +1785,7 @@ internal class Wave2WorkspaceController(
     // ------------------------------------------------------------------------
 
     fun retainAuthorizedProfiles(authorizedProfiles: Set<String>) {
+        analyticsReads.retain(authorizedProfiles)
         libraryIndex.retainProfiles(authorizedProfiles)
         refreshLibraryArtifacts()
         handoffPlatformsByProfile.keys.toList().forEach { profile ->
@@ -1781,7 +1819,7 @@ internal class Wave2WorkspaceController(
         kanbanAvailable = false
         kanbanSnapshot = KanbanBoardSnapshot()
         analyticsAvailable = true
-        analyticsSnapshot = AnalyticsDashboardSnapshot()
+        analyticsReads.clear()
         cloudSnapshot = CloudMachinesSnapshot()
         foreignSessions = emptyList()
         foreignImportSupported = true
