@@ -48,8 +48,13 @@ class GroupReplyDeviceTest {
             ui.onNodeWithText("第一条", substring = true).assertIsDisplayed()
             ui.onNodeWithText(first.text).assertDoesNotExist()
             ui.onNodeWithText("第二条", substring = true).assertDoesNotExist()
+            val refreshed = first.copy(text = first.text + "好。")
+            ui.runOnIdle { history.value = history.value.copy(events = listOf(old, refreshed, second)) }
+            ui.mainClock.advanceTimeBy(32)
+            ui.onNodeWithText("第一条", substring = true).assertIsDisplayed()
+            ui.onNodeWithText(refreshed.text).assertDoesNotExist()
             ui.mainClock.advanceTimeBy(800)
-            ui.onNodeWithText(first.text).assertIsDisplayed()
+            ui.onNodeWithText(refreshed.text).assertIsDisplayed()
             ui.onNodeWithText("第二条", substring = true).assertIsDisplayed()
             ui.onNodeWithText(second.text).assertDoesNotExist()
             ui.runOnIdle { reduced.value = true }

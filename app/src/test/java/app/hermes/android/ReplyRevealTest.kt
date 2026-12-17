@@ -22,6 +22,31 @@ class ReplyRevealTest {
     }
 
     @Test
+    fun readingPositionSurvivesWhitespaceChangesAtEveryStep() {
+        val draft = "\n\n  结果\r\n👩🏽‍💻 已完成。"
+        val saved = "结果\n👩🏽‍💻已完成。\n下一条"
+        val turn = LiveTurn().also { it.appendText(draft) }
+        val letters = { text: String -> text.filterNot(Char::isWhitespace) }
+        do {
+            val end = saved.reconciledReplyEnd(draft, turn.displayedChars)
+            assertEquals(letters(draft.take(turn.displayedChars)), letters(saved.take(end)))
+            if (turn.backlog == 0) break
+            turn.advance(1)
+        } while (true)
+    }
+
+    @Test
+    fun correctedHeadingKeepsUnreadBodyAndAnUnseenReplyStillStartsAtZero() {
+        val rest = "后面的内容".repeat(40)
+        val saved = "结论\n$rest"
+        val draft = "**结论**\n$rest"
+        assertEquals(0, saved.reconciledReplyEnd(draft, 0))
+        assertEquals("结论\n".length, saved.reconciledReplyEnd(draft, draft.length - rest.length))
+        assertEquals(0, saved.reconciledReplyEnd("\n\n", 2))
+        assertEquals("👩🏽‍💻".length, "👩🏽‍💻收到".reconciledReplyEnd("\n👩", 3))
+    }
+
+    @Test
     fun oneBurstKeepsSegmentsInOrderAcrossToolEvents() {
         val turn = LiveTurn()
         turn.appendText("前半段")

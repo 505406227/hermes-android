@@ -41,6 +41,36 @@ internal fun String.revealEnd(limit: Int): Int {
     return end
 }
 
+/**
+ * Carry the reading position from a streamed body to its saved version. A tool separator
+ * or different line endings can move every offset even when all the words are identical.
+ * If visible words were corrected, apply the correction in place, never replay them.
+ */
+internal fun String.reconciledReplyEnd(previous: String, visible: Int): Int {
+    val read = visible.coerceIn(0, previous.length)
+    if (read == 0 || isEmpty()) return 0
+    if (this == previous) return read
+    if (regionMatches(0, previous, 0, read)) return revealEnd(read)
+
+    var end = 0
+    for (i in 0 until read) {
+        val c = previous[i]
+        if (c.isWhitespace()) continue
+        while (end < length && this[end].isWhitespace()) end++
+        if (end == length || this[end] != c) {
+            // A changed heading can still leave an exact unread suffix.
+            val unread = previous.length - read
+            val start = length - unread
+            return if (unread > 0 && start > 0 && regionMatches(start, previous, read, unread)) revealEnd(start) else length
+        }
+        end++
+    }
+    if (end > 0 && previous[read - 1].isWhitespace()) {
+        while (end < length && this[end].isWhitespace()) end++
+    }
+    return revealEnd(end)
+}
+
 /** One page is one visual event. Keep the surrounding prose on its normal reading clock. */
 internal class DocumentReveal {
     private var text: String? = null

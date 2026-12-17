@@ -1475,10 +1475,7 @@ class LiveTurn(
         val list = parts.toMutableList()
         list[index] = Part.Text(text)
         if (displayedPartIndex == index) {
-            val old = (parts[index] as Part.Text).text
-            var keep = minOf(displayedChars, text.length, old.length)
-            if (!text.regionMatches(0, old, 0, keep)) keep = text.commonPrefixWith(old).length.coerceAtMost(keep)
-            displayedChars = text.revealEnd(keep)
+            displayedChars = text.reconciledReplyEnd((parts[index] as Part.Text).text, displayedChars)
         }
         parts = list
     }

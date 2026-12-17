@@ -201,13 +201,17 @@ private fun GroupEventFiles(
 
 @Composable
 private fun groupReplyLength(id: String, body: String, onRevealed: () -> Unit): Int {
-    var visible by remember(id, body) { mutableIntStateOf(0) }
+    var source by remember(id) { mutableStateOf(body) }
+    var shown by remember(id) { mutableIntStateOf(0) }
+    val visible = body.reconciledReplyEnd(source, shown)
     LaunchedEffect(id, body) {
+        source = body
+        shown = visible
         val pace = ReplyPace()
         val documents = DocumentReveal()
-        while (visible < body.length) {
+        while (shown < body.length) {
             withFrameNanos { time ->
-                visible = documents.end(body, visible + pace.step(time, body.length - visible))
+                shown = documents.end(body, shown + pace.step(time, body.length - shown))
             }
         }
         onRevealed()

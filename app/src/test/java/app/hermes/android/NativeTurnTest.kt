@@ -140,6 +140,8 @@ class NativeTurnTest {
         apply(5, "tool.start", JSONObject().put("tool_id", "call7").put("name", "clarify"))
         apply(6, "tool.complete", JSONObject().put("tool_id", "call7").put("name", "clarify").put("result", "ok"))
         apply(7, "message.delta", stamped("\n\n$answer\n", 0, 0))
+        turn.advance(turn.backlog)
+        assertEquals(0, turn.backlog)
         val persisted = JSONObject().put("user_row_id", 1L).put("final_assistant_row_id", 4L)
         val complete = JSONObject().put("text", answer).put("status", "complete").put("persisted_turn", persisted)
         apply(8, "message.complete", complete)
@@ -148,6 +150,36 @@ class NativeTurnTest {
         assertEquals(answer, row.replyBodyForActions())
         assertEquals(answer, turn.streamedText)
         assertEquals(1, row.parts.filterIsInstance<Part.Text>().size)
+        assertEquals("A saved reply must not start typing again", 0, turn.backlog)
+        assertEquals(answer.length, turn.displayedChars)
+    }
+
+    @Test
+    fun finishingWhileReadingKeepsTheVisibleWordsAndTypesOnlyTheRemainder() {
+        val read = "已核对 👩🏽‍💻\n第二行"
+        val rest = "，这里还没读完。"
+        val sent = "\n\n" + read.replace("\n", "\r\n")
+        apply(5, "message.delta", stamped(sent + rest, 0, 0))
+        turn.advance(sent.length)
+        val answer = read + rest + "补回的尾句。"
+        apply(6, "message.complete", JSONObject().put("status", "completed").put("text", answer))
+        assertEquals(answer, turn.streamedText)
+        assertEquals(read, answer.take(turn.displayedChars))
+        assertEquals(answer.length - read.length, turn.backlog)
+        turn.advance(1)
+        assertEquals(read + "，", answer.take(turn.displayedChars))
+    }
+
+    @Test
+    fun correctedOpeningInTheReceiptDoesNotEraseAFullyVisibleAnswer() {
+        val body = "这部分已经读完。".repeat(40)
+        apply(5, "message.delta", stamped("**结论**\n$body", 0, 0))
+        turn.advance(turn.backlog)
+        val answer = "结论\n$body"
+        apply(6, "message.complete", JSONObject().put("status", "completed").put("text", answer))
+        assertEquals(answer, turn.streamedText)
+        assertEquals(0, turn.backlog)
+        assertEquals(answer.length, turn.displayedChars)
     }
 
     @Test
@@ -368,6 +400,29 @@ class NativeTurnTest {
         assertEquals("", stream.inputMissingFromHistory(listOf(older, input)))
         stream.completion = NativeCompletion("completed", userRowId = 13L)
         assertEquals("", stream.inputMissingFromHistory(listOf(older, input.copy(serverId = 13L))))
+    }
+
+    @Test
+    fun recoveredReceiptResumesAtTheLastDisplayedWord() {
+        val opening = "已完成第一项。"
+        val missing = "\n\n第二项也完成了。"
+        apply(5, "message.delta", stamped("\n\n$opening", 0, 0))
+        turn.advance(turn.backlog)
+        stream.markGap(turn)
+        val receipt =
+            JSONObject()
+                .put("admission_id", "admission-1")
+                .put("ref", JSONObject().put("session_id", "session-1"))
+                .put("status", "terminal")
+                .put("outcome", "completed")
+                .put("result", JSONObject().put("final_response", opening + missing))
+        stream.completeFromReceipt(turn, "session-1", receipt)
+        assertEquals(opening, turn.streamedText.take(turn.displayedChars))
+        assertEquals(missing.length, turn.backlog)
+        turn.advance(3)
+        stream.completeFromReceipt(turn, "session-1", receipt)
+        assertEquals(missing.length - 3, turn.backlog)
+        assertEquals(opening + missing, turn.streamedText)
     }
 
     @Test
