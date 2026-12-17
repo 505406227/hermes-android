@@ -11,7 +11,6 @@ import android.os.PowerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.ZonedDateTime
-import java.util.Locale
 
 internal suspend fun buildPhonePrompt(
     context: Context,
@@ -23,6 +22,7 @@ internal suspend fun preparePhonePrompt(
     context: Context,
     model: PhonePrompts,
     first: Boolean,
+    freshLocation: Boolean = false,
 ): PhonePromptPreview {
     val now = ZonedDateTime.now()
     val active = model.activeBlocks(first)
@@ -32,12 +32,11 @@ internal suspend fun preparePhonePrompt(
     val showState = model.everyEnabled && model.deviceState
     val readFacts = showState || active.any { it.conditions.isNotEmpty() } || PromptVariable.entries.any { it.sensor && uses(it) }
     val facts = if (readFacts) currentDeviceFacts(context) else PhoneFacts()
-    val location = if (model.everyEnabled && model.location) readPhoneLocation(context, model.precision, now.zone) else null
+    val location = if (model.everyEnabled && model.location) readPhoneLocation(context, model.precision, now.zone, preview = freshLocation, fresh = freshLocation, minutes = model.reuseMinutes) else null
     val snapshot =
         PhoneContextSnapshot(
             now = now,
             language = if (readLanguage) phoneLanguage(context) else null,
-            deviceState = if (showState) facts.summary() else null,
             location = location,
             facts = facts,
             model = if (uses(PromptVariable.Model)) Build.MODEL.takeUnless { it == Build.UNKNOWN } else null,
@@ -69,12 +68,13 @@ internal suspend fun previewPhoneField(
     context: Context,
     model: PhonePrompts,
     field: PhonePromptField,
+    freshLocation: Boolean = false,
 ): String {
     val now = ZonedDateTime.now()
     val snapshot =
         when (field) {
             PhonePromptField.LANGUAGE -> PhoneContextSnapshot(now, language = phoneLanguage(context))
-            PhonePromptField.DEVICE_STATE -> PhoneContextSnapshot(now, deviceState = currentDeviceFacts(context).summary())
+            PhonePromptField.DEVICE_STATE -> PhoneContextSnapshot(now, facts = currentDeviceFacts(context))
             PhonePromptField.LOCATION -> {
                 if (!model.location || !model.everyEnabled) {
                     return if (model.precision == PhoneLocationPrecision.PRECISE) {
@@ -83,16 +83,16 @@ internal suspend fun previewPhoneField(
                         "开启后可附加城市或区县名称。"
                     }
                 }
-                PhoneContextSnapshot(now, location = readPhoneLocation(context, model.precision, now.zone, preview = true))
+                PhoneContextSnapshot(now, location = readPhoneLocation(context, model.precision, now.zone, preview = true, fresh = freshLocation, minutes = model.reuseMinutes))
             }
             else -> PhoneContextSnapshot(now)
         }
-    return snapshot.text(field, model) ?: if (field == PhonePromptField.LOCATION) "本轮略过位置，暂未取得可分享的定位。" else "本轮暂无可附加的信息。"
+    return snapshot.text(field, model) ?: if (field == PhonePromptField.LOCATION) "暂时没有定位" else "暂无数据"
 }
 
 private fun phoneLanguage(context: Context): String? {
     val locale = context.resources.configuration.locales[0] ?: return null
-    return "${locale.getDisplayName(Locale.SIMPLIFIED_CHINESE)}（${locale.toLanguageTag()}）"
+    return locale.toLanguageTag()
 }
 
 private suspend fun currentDeviceFacts(context: Context): PhoneFacts =

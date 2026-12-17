@@ -65,9 +65,9 @@ internal fun ProfileSettingsPrompts(
     }
     val customSummary =
         buildList {
-            if (value.firstTurn.isNotBlank()) add("已设首轮自定义")
-            if (value.everyTurn.isNotBlank()) add("已设每轮自定义")
-        }.joinToString(" · ").ifEmpty { "补充自定义首轮或每轮说明" }
+            if (value.firstTurn.isNotBlank()) add("已设首轮")
+            if (value.everyTurn.isNotBlank()) add("已设每轮")
+        }.joinToString(" · ").ifEmpty { "未设置" }
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     ProfileSettingsLayout("系统提示词", onBack) {
         if (profile != null) {
@@ -82,8 +82,8 @@ internal fun ProfileSettingsPrompts(
         }
         SettingsSegmentedGroup {
             ProfileSettingsRow(
-                title = "编辑区块",
-                value = if (value.blocks.isEmpty()) "文字、时间戳、附加条件与互斥组" else "共 ${value.blocks.size} 个区块",
+                title = "提示词区块",
+                value = if (value.blocks.isEmpty()) "添加变量和条件" else "共 ${value.blocks.size} 个区块",
                 iconRes = R.drawable.ic_edit,
                 index = 0,
                 count = 2,
@@ -128,7 +128,7 @@ internal fun ProfileSettingsPrompts(
                     enabled = value.everyEnabled,
                     onPreview = { preview = PhonePreview.TIME_ZONE },
                 )
-                ProfileSettingsLocation(value, ::save) { preview = PhonePreview.LOCATION }
+                ProfileSettingsLocation(value, ::save, { preview = PhonePreview.LOCATION }, chatContract != NativeChatContract.PlainDesktop)
                 ProfileSettingSwitch(
                     "手机状态",
                     value.deviceState,
@@ -180,7 +180,7 @@ internal fun ProfileSettingsPrompts(
             }
         }
 
-        SettingsSectionHeader("纯文本说明")
+        SettingsSectionHeader("自定义")
         SettingsSegmentedGroup {
             ProfileSettingsRow(
                 title = "自定义提示词",

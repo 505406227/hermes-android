@@ -10,7 +10,7 @@ internal class MobilePageDestination(
     draft: PhoneAssistDraft,
     val dismiss: () -> Unit,
 ) {
-    val batch = SharedContentBatch(UUID.randomUUID().toString(), emptyList(), "来自 ${draft.appLabel} 的页面摘录\n${draft.text}")
+    val batch = SharedContentBatch(UUID.randomUUID().toString(), emptyList(), draft.asPrompt())
     var notice by mutableStateOf<String?>(null)
         private set
 

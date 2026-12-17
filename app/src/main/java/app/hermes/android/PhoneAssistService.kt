@@ -37,15 +37,18 @@ class PhoneAssistService : AccessibilityService() {
         val owner: DashboardAccount,
         val client: PhoneTaskControl?,
         var durationMs: Long,
+        val action: PageTask,
     ) {
         val opened = SystemClock.elapsedRealtime()
         var reachedTarget = false
         var approvedWindow: Int? = null
+        var reading: PageCollection? = null
     }
 
     private var task: Task? = null
     private var overlay: PhoneAssistOverlay? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val nextPage = Runnable { task?.let { collectPage(it) } }
     private val expire = Runnable { finishSession() }
     private val refresh = Runnable { updateTarget() }
     private var registered = false
@@ -83,6 +86,7 @@ class PhoneAssistService : AccessibilityService() {
         target: PhoneAssistTarget,
         reply: String?,
         client: PhoneTaskControl? = null,
+        action: PageTask = PageTask.Excerpt,
     ): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         val account = DashboardSessions.get(this).account ?: return false
@@ -90,7 +94,7 @@ class PhoneAssistService : AccessibilityService() {
         if (active !== this || task != null || !policy.permitsTask(reply, client != null)) return false
         if (target !in phoneAssistTargets(this)) return false
         val duration = policy.effectiveDuration(PhoneTaskState.DURATION_MS)
-        task = Task(target, reply, account, client, duration)
+        task = Task(target, reply, account, client, duration, action)
         handler.postDelayed(expire, duration)
         handler.postDelayed(refresh, 300L)
         return true
@@ -103,6 +107,7 @@ class PhoneAssistService : AccessibilityService() {
         handler.removeCallbacks(refresh)
         overlay?.remove()
         overlay = null
+        handler.removeCallbacks(nextPage)
         ended?.client?.onClosed()
     }
 
@@ -200,6 +205,7 @@ class PhoneAssistService : AccessibilityService() {
         val pkg = root?.packageName?.toString()
         val window = root?.windowId
         root?.recycle()
+        if (current.reading != null && (pkg != current.target.pkg || window != current.approvedWindow)) return finishSession()
         if (pkg == current.target.pkg) {
             val first = !current.reachedTarget
             current.reachedTarget = true
@@ -213,7 +219,10 @@ class PhoneAssistService : AccessibilityService() {
                 val control = PhoneAssistOverlay(this)
                 overlay = control
                 val stop: () -> Unit = { if (task === current) finishSession() }
-                if (!control.show(current.reply != null, { applyTask(current) }, stop)) {
+                val collect: (() -> Unit)? = if (current.reply == null && PhoneAssist.policy(this).pages > 1) {
+                    { toggleCollection(current) }
+                } else null
+                if (!control.show(current.reply != null, { applyTask(current) }, stop, collect)) {
                     finishSession()
                     PhoneAssist.notice(this, "系统暂时无法显示本次协助按钮")
                 }
@@ -226,7 +235,51 @@ class PhoneAssistService : AccessibilityService() {
         }
     }
 
+    private fun toggleCollection(current: Task) {
+        if (current !== task || current.reply != null || !permitted(current)) return
+        val pages = current.reading
+        if (pages != null) {
+            finishReading(current, pages)
+        } else {
+            current.reading = PageCollection(PhoneAssist.policy(this).pages)
+            collectPage(current)
+        }
+    }
+
+    private fun collectPage(current: Task) {
+        val pages = current.reading ?: return
+        if (!permitted(current)) return finishSession()
+        val root = activeRoot() ?: return finishSession()
+        try {
+            if (current.approvedWindow == null) current.approvedWindow = root.windowId
+            if (root.windowId != current.approvedWindow || root.packageName?.toString() != current.target.pkg) return finishSession()
+            val page = capturePhoneAssistPage(root, current.target)
+            if (page == null) {
+                finishSession()
+                PhoneAssist.notice(this, "这页没有可读文字")
+                return
+            }
+            val more = pages.append(page)
+            overlay?.collecting(pages.size)
+            if (more && pages.size < PhoneAssist.policy(this).pages && scrollReadingPage(root, current.target.pkg)) {
+                handler.postDelayed(nextPage, 850L)
+            } else {
+                finishReading(current, pages)
+            }
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun finishReading(current: Task, pages: PageCollection) {
+        val draft = pages.draft(current.target.label).copy(action = current.action)
+        if (!permitted(current)) return finishSession()
+        finishSession()
+        if (draft.text.isNotBlank()) PhoneAssist.preview(this, draft)
+    }
+
     private fun applyTask(current: Task) {
+        if (current.reading != null) return toggleCollection(current)
         if (task !== current || current.client != null) return
         if (!permitted(current)) return finishSession()
         val root = activeRoot()
@@ -268,7 +321,7 @@ class PhoneAssistService : AccessibilityService() {
         root: AccessibilityNodeInfo,
         target: PhoneAssistTarget,
     ) {
-        val draft = capturePhoneAssistPage(root, target)
+        val draft = capturePhoneAssistPage(root, target)?.copy(action = task?.action ?: PageTask.Excerpt)
         if (draft == null) {
             PhoneAssist.notice(this, "这页没有可分享的文字")
         } else {

@@ -22,6 +22,8 @@ internal enum class AppIconName {
     Stop,
     Copy,
     Branch,
+    FillApp,
+    Translate,
     Speaker,
     Send,
     Settings,
@@ -73,6 +75,8 @@ internal fun simpleIcon(name: AppIconName): Int =
         AppIconName.Mic -> R.drawable.ic_mic
         AppIconName.Stop -> R.drawable.ic_stop
         AppIconName.Copy -> R.drawable.ic_reply_copy
+        AppIconName.Translate -> R.drawable.ic_translate
+        AppIconName.FillApp -> R.drawable.ic_phone_fill
         AppIconName.Branch -> R.drawable.ic_branch
         AppIconName.Send -> R.drawable.ic_send
         AppIconName.Share -> R.drawable.ic_share

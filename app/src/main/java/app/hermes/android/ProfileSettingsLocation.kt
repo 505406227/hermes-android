@@ -6,6 +6,8 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.LaunchedEffect
+import java.time.ZoneId
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenu
@@ -33,16 +35,17 @@ internal fun ProfileSettingsLocation(
     value: PhonePrompts,
     onChange: (PhonePrompts) -> Unit,
     onPreview: () -> Unit,
+    available: Boolean = true,
 ) {
     val context = LocalContext.current
     val access = rememberPhoneLocationAccess()
-    val active = value.everyEnabled && value.location
+    val active = available && value.everyEnabled && value.location
     ProfileSettingSwitch(
         "位置",
         value.location,
         { enabled ->
             onChange(value.copy(location = enabled))
-            if (enabled) access.requestIfNeeded(value.precision)
+            if (enabled && available) access.requestIfNeeded(value.precision)
         },
         enabled = value.everyEnabled,
         onPreview = onPreview,
@@ -66,21 +69,37 @@ internal fun ProfileSettingsLocation(
             )
         },
     )
-    val status =
-        when {
-            !active -> ""
-            !access.approximate && !access.precise -> "未获得位置权限，本轮略过位置。"
-            value.precision == PhoneLocationPrecision.PRECISE && !access.precise -> "系统仅允许近似位置"
-            else -> ""
+    if (!active) return
+    val resume = rememberProfileResumeRevision()
+    val allowed = access.approximate || access.precise
+    val key = listOf(value.precision, resume, access.approximate, access.precise)
+    var refresh by remember(key) { mutableStateOf(0) }
+    var sample by remember(key) { mutableStateOf<PhonePlace?>(null) }
+    var loading by remember(key) { mutableStateOf(false) }
+    var failed by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, refresh) {
+        if (!allowed) return@LaunchedEffect
+        loading = true
+        try {
+            val next = readPhoneLocation(context, value.precision, ZoneId.systemDefault(), preview = true,
+                fresh = refresh > 0, minutes = value.reuseMinutes)
+            failed = next == null
+            if (next != null) sample = next
+        } finally {
+            loading = false
         }
-    if (status.isNotEmpty()) {
-        Text(
-            text = status,
-            modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
-            color = LocalHermesSemanticColors.current.warning,
-            style = MaterialTheme.typography.bodySmall,
-        )
     }
+    LocationDial(
+        value.reuseMinutes, sample, loading,
+        when {
+            !allowed -> "未授权 · 不发送位置"
+            failed -> "未获取新位置"
+            value.precision == PhoneLocationPrecision.PRECISE && !access.precise -> "仅限近似位置"
+            else -> ""
+        },
+        refresh = if (allowed) ({ refresh++ }) else null,
+        change = { onChange(value.copy(reuseMinutes = it)) },
+    )
 }
 
 @Composable

@@ -32,16 +32,14 @@ internal fun PhoneAssistPreview(
     onUse: (String) -> Unit,
 ) {
     var text by remember(page) { mutableStateOf(page.edited) }
-    ProfileSettingsLayout("问 ${appDisplayName()} 当前页", onBack) {
-        Text("来自 " + page.draft.appLabel, color = LocalPalette.current.ink, fontWeight = FontWeight.SemiBold)
-        Text(
-            if (page.draft.truncated) {
-                "此页较长，只摘取了部分文字，已跳过识别出的输入框。请检查内容，再选择私聊。"
-            } else {
-                "已跳过识别出的输入框。请检查或删改摘录，再选择私聊。"
-            },
-            color = LocalPalette.current.ink2,
-        )
+    var action by remember(page) { mutableStateOf(page.action) }
+    ProfileSettingsLayout("处理页面", onBack) {
+        Text("${page.draft.appLabel} · ${page.draft.pages} 屏", color = LocalPalette.current.ink, fontWeight = FontWeight.SemiBold)
+        if (page.draft.truncated) Text("仅摘录了部分内容")
+        SettingsChoiceLine(PageTask.entries, action, { it.label }) {
+            action = it
+            page.action = it
+        }
         OutlinedTextField(
             value = text,
             onValueChange = {
@@ -89,7 +87,7 @@ internal fun PhoneAssistPicker(
                 if (fill) {
                     "打开目标页，点选输入框，再点「填入此处」。"
                 } else {
-                    "打开要提问的页面，再点「读取本页」。"
+                    "打开目标页面后，再开始读取。"
                 },
                 color = LocalPalette.current.ink2,
                 modifier = Modifier.padding(vertical = 8.dp),
@@ -107,7 +105,7 @@ internal fun PhoneAssistPicker(
                 else ->
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         items(choices, key = { it.pkg }) { entry ->
-                            ProfileSettingsRow(entry.label, entry.pkg) { onPick(entry) }
+                            ProfileSettingsRow(entry.label, "") { onPick(entry) }
                         }
                     }
             }

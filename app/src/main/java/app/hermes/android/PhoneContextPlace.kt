@@ -8,8 +8,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 import kotlin.math.round
 
-private val locationTimestamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT)
-private val locationMaxAgeNanos = TimeUnit.MINUTES.toNanos(5)
+internal fun locationLifetime(minutes: Int): Long =
+    if (minutes == 0) TimeUnit.SECONDS.toNanos(15) else TimeUnit.MINUTES.toNanos(minutes.coerceIn(1, 9).toLong())
+
+internal class PhonePlace(val precision: PhoneLocationPrecision, val tag: String, val label: String, val sampledNanos: Long)
 
 internal data class PhoneLocationFix(
     val latitude: Double,
@@ -18,19 +20,34 @@ internal data class PhoneLocationFix(
     val elapsedNanos: Long,
     val timestampMillis: Long,
 ) {
-    fun isRecent(nowNanos: Long): Boolean =
+    fun isRecent(nowNanos: Long, minutes: Int = 5): Boolean =
         latitude in -90.0..90.0 &&
             longitude in -180.0..180.0 &&
             timestampMillis > 0 &&
             elapsedNanos > 0 &&
             elapsedNanos <= nowNanos &&
-            nowNanos - elapsedNanos <= locationMaxAgeNanos
+            nowNanos - elapsedNanos <= locationLifetime(minutes)
 
-    fun coordinates(zone: ZoneId): String? {
+    private fun sampledAt(zone: ZoneId) = Instant.ofEpochMilli(timestampMillis).atZone(zone)
+    private fun clock(zone: ZoneId) = sampledAt(zone).format(DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT))
+
+    fun city(name: String, zone: ZoneId) = PhonePlace(
+        PhoneLocationPrecision.APPROXIMATE,
+        phoneTag("location", "precision" to "city", "city" to name, "sampled_at" to Instant.ofEpochMilli(timestampMillis)),
+        "$name · ${clock(zone)}", elapsedNanos,
+    )
+
+    fun coordinates(zone: ZoneId): PhonePlace? {
         val meters = accuracyMeters?.takeIf { it.isFinite() && it > 0f } ?: return null
-        val position = String.format(Locale.ROOT, "%.5f, %.5f", latitude, longitude)
-        val timestamp = locationTimestamp.format(Instant.ofEpochMilli(timestampMillis).atZone(zone))
-        return "手机位置 $position（纬度，经度），定位时间 $timestamp，估算水平误差约 ${ceil(meters.toDouble()).toLong()} 米"
+        val lat = String.format(Locale.ROOT, "%.5f", latitude)
+        val lon = String.format(Locale.ROOT, "%.5f", longitude)
+        val error = ceil(meters.toDouble()).toLong()
+        return PhonePlace(
+            PhoneLocationPrecision.PRECISE,
+            phoneTag("location", "precision" to "precise", "lat" to lat, "lon" to lon,
+                "accuracy_m" to error, "sampled_at" to Instant.ofEpochMilli(timestampMillis)),
+            "$lat, $lon · ±${error} 米 · ${clock(zone)}", elapsedNanos,
+        )
     }
 }
 

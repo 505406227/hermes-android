@@ -1788,6 +1788,9 @@ private fun MinimalMessageContainer(
                             onSpeak = onSpeakReply,
                         )
 
+                        if (fillAction != null) {
+                            HermesIconButton(AppIconName.FillApp, "填入其他应用", fillAction, compact = true)
+                        }
                         if (onBranch != null && (m.serverId ?: 0L) > 0L) {
                             HermesIconButton(
                                 icon = AppIconName.Branch,

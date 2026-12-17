@@ -22,17 +22,21 @@ internal data class PhoneAssistDraft(
     val appLabel: String,
     val text: String,
     val truncated: Boolean = false,
+    val pages: Int = 1,
+    val action: PageTask = PageTask.Excerpt,
 )
 
 internal sealed interface PhoneAssistPage {
     data class Pick(
         val reply: String?,
+        val action: PageTask = PageTask.Excerpt,
     ) : PhoneAssistPage
 
     data class Preview(
         val draft: PhoneAssistDraft,
     ) : PhoneAssistPage {
         var edited: String = draft.text
+        var action = draft.action
     }
 
     data class Return(
@@ -160,8 +164,8 @@ internal object PhoneAssist {
         launch(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    fun read(context: Context) {
-        open(context, PhoneAssistPage.Pick(null))
+    fun read(context: Context, action: PageTask = PageTask.Excerpt) {
+        open(context, PhoneAssistPage.Pick(null, action))
     }
 
     fun fill(
@@ -200,7 +204,7 @@ internal object PhoneAssist {
         if (!policy(context).canRead) return false
         val selection = page(request) as? PhoneAssistPage.Preview ?: return false
         if (text.isBlank()) return false
-        val token = tickets.issue(PhoneAssistPage.Return(selection.draft.copy(text = text)))
+        val token = tickets.issue(PhoneAssistPage.Return(selection.draft.copy(text = text, action = selection.action)))
         val intent =
             Intent(context, MainActivity::class.java)
                 .setAction(DRAFT_ACTION)
@@ -221,7 +225,7 @@ internal object PhoneAssist {
         page: PhoneAssistPage,
     ) {
         if (!policy(context).permits(page)) {
-            notice(context, "请先在「自动化 → 能力管理」允许本次操作")
+            notice(context, "请先在「自动化」允许本次操作")
             return
         }
         PhoneAssistService.active?.finishSession()

@@ -57,7 +57,7 @@ internal fun GroupLocationDialog(
         sampleNeedsFine = precision == PhoneLocationPrecision.PRECISE && access.precise
         val actualPrecision = if (sampleNeedsFine) PhoneLocationPrecision.PRECISE else PhoneLocationPrecision.APPROXIMATE
         val value = readPhoneLocation(context, actualPrecision, ZoneId.systemDefault(), preview = true)
-        sample = value
+        sample = value?.label
         if (value == null) feedback = "暂未取得可分享的位置，请检查系统定位后重试。"
         busy = false
     }

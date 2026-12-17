@@ -44,6 +44,7 @@ class AppUpdatesTest {
     private fun controller(
         installed: Long = 35,
         beforeLookup: () -> Unit = {},
+        accepted: () -> Boolean = { true },
         beforeDownload: () -> Unit = {},
     ): AppUpdates {
         val store = AppUpdateStore(folder.root, { item, _ ->
@@ -51,7 +52,7 @@ class AppUpdatesTest {
             beforeDownload()
             Response.Builder().request(Request.Builder().url(item.apkUrl).build())
                 .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
-        }) { _, _ -> true }
+        }) { _, _ -> accepted() }
         return AppUpdates(
             scope, installed,
             ReleaseLookup { _, _ ->
@@ -61,6 +62,53 @@ class AppUpdatesTest {
             },
             store, { free }, { queued = it },
         )
+    }
+
+    @Test
+    fun skipVersionsAndRecheckIntactPackageOfflineWithoutDownloadingTwice() = runBlocking {
+        latest = build(39)
+        free = true
+        val old = controller(36, accepted = { false })
+        old.foreground()
+        withTimeout(5000) { old.state.first { it.stage == UpdateStage.Recheck } }
+        assertNull(old.forInstaller(latest!!))
+        assertTrue(old.backgroundDownload())
+        assertTrue(old.check().await())
+        assertNull(queued)
+        free = false
+        offline = true
+        val restored = controller(36)
+        assertFalse(restored.check().await())
+        assertEquals(UpdateStage.Recheck, restored.state.value.stage)
+        assertTrue(restored.request(latest!!, false).await())
+        assertTrue(restored.forInstaller(latest!!)?.isFile == true)
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun failedJobPausesAcrossWakeRestartAndConcurrentTapsUntilExplicitRetry() = runBlocking {
+        free = true
+        val start = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val old = controller {
+            start.countDown()
+            finish.await(5, TimeUnit.SECONDS)
+            throw IOException()
+        }
+        old.check().await()
+        val first = old.request(release, false)
+        assertTrue(start.await(5, TimeUnit.SECONDS))
+        assertSame(first, old.request(release, false))
+        finish.countDown()
+        assertFalse(first.await())
+        assertTrue(old.backgroundDownload())
+        val restored = controller()
+        restored.check().await()
+        assertEquals(UpdateStage.Retry, restored.state.value.stage)
+        assertTrue(restored.backgroundDownload())
+        assertEquals(1, downloads.get())
+        assertTrue(restored.request(release, false).await())
+        assertEquals(2, downloads.get())
     }
 
     @After

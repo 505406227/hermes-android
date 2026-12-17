@@ -26,7 +26,7 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Device(
         "手机操作",
-        """<device calendar="ask" location="ask" cross-app="user-initiated" permissions="tool-result-only"/>""",
+        """<device calendar="ask" location="ask" cross-app="user-initiated" page="read,scroll,review" fill="draft-only" permissions="tool-result-only"/>""",
     ),
 }
 

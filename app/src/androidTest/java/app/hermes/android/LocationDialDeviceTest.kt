@@ -1,0 +1,37 @@
+package app.hermes.android
+
+import android.os.SystemClock
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.Assert.assertEquals
+
+class LocationDialDeviceTest {
+    @get:Rule val ui = createComposeRule()
+
+    @Test fun changeWindowAndRefresh() {
+        val minutes = mutableIntStateOf(5)
+        var count = 0
+        val place = PhonePlace(PhoneLocationPrecision.APPROXIMATE, "", "上海市 · 14:30:00",
+            SystemClock.elapsedRealtimeNanos() - 180_000_000_000L)
+        ui.setContent {
+            HermesTheme {
+                ProfileSettingsLayout("系统提示词", {}) {
+                    SettingsControlSection("每轮上下文") {
+                        LocationDial(minutes.intValue, place, false, "", { count++ }) { minutes.intValue = it }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("最多沿用 5 分钟").assertIsDisplayed()
+        ui.onNodeWithContentDescription("位置有效期").performTouchInput { swipe(center, centerRight) }
+        ui.onNodeWithText("最多沿用 9 分钟").assertIsDisplayed()
+        ui.onNodeWithContentDescription("位置有效期").performTouchInput { swipe(centerRight.copy(x = width * .97f), centerLeft) }
+        ui.runOnIdle { assertEquals(0, minutes.intValue) }
+        ui.onNodeWithText("每次重新定位").assertIsDisplayed()
+        ui.onNodeWithContentDescription("刷新位置").performClick()
+        ui.runOnIdle { assertEquals(1, count) }
+    }
+}

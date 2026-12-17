@@ -11,8 +11,7 @@ internal enum class PhonePromptField { MOBILE_READING, LANGUAGE, TIME, TIME_ZONE
 internal data class PhoneContextSnapshot(
     val now: ZonedDateTime,
     val language: String? = null,
-    val deviceState: String? = null,
-    val location: String? = null,
+    val location: PhonePlace? = null,
     val facts: PhoneFacts = PhoneFacts(),
     val model: String? = null,
     val system: String? = null,
@@ -21,18 +20,22 @@ internal data class PhoneContextSnapshot(
     fun text(field: PhonePromptField, preferences: PhonePrompts = PhonePrompts()): String? =
         when (field) {
             PhonePromptField.MOBILE_READING -> preferences.readingTags
-            PhonePromptField.LANGUAGE -> language?.let { "手机界面语言 $it" }
-            PhonePromptField.TIME -> "手机本地时间 " + now.format(localTimeFormat)
-            PhonePromptField.TIME_ZONE -> {
-                val utc = if (now.offset.totalSeconds == 0) "UTC" else "UTC${now.offset.id}"
-                "手机时区 ${now.zone.id}（$utc）"
-            }
-            PhonePromptField.DEVICE_STATE -> deviceState?.let { "手机状态 $it" }
-            PhonePromptField.LOCATION -> location
+            PhonePromptField.LANGUAGE -> language?.let { phoneTag("language", "locale" to it) }
+            PhonePromptField.TIME -> phoneTag("time", "local" to now.toLocalDateTime().withNano(0).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))
+            PhonePromptField.TIME_ZONE -> phoneTag("timezone", "id" to now.zone.id, "offset" to now.offset.id)
+            PhonePromptField.DEVICE_STATE -> facts.tag()
+            PhonePromptField.LOCATION -> location?.tag
         }
 }
 
-private val localTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd EEEE HH:mm", Locale.SIMPLIFIED_CHINESE)
+internal fun xmlValue(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    .replace("\"", "&quot;").replace("'", "&apos;").replace("\r", "&#13;").replace("\n", "&#10;")
+
+internal fun phoneTag(name: String, vararg attributes: Pair<String, Any?>): String =
+    attributes.filter { it.second != null }.joinToString("", "<$name", "/>") { (key, value) ->
+        " $key=\"${xmlValue(value.toString())}\""
+    }
+
 private val legacyTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm XXX", Locale.ROOT)
 internal const val DESKTOP_PHONE_PROMPT_NOTICE = "此会话只发送你输入的内容。"
 
@@ -47,11 +50,14 @@ internal val workgroupProposalGuide =
 // quoted example inside the guide cannot become the boundary of the user's caption.
 internal const val PHOTO_CAPTION_TITLE = "【用户消息】"
 
-internal fun photoGuideTitle(text: String): String = "【手机附加说明 · ${1 + text.count { it == '\n' }} 行】"
-
 internal fun PhonePromptPreview.forMessage(withImages: Boolean): String =
-    if (withImages && text.isNotBlank()) "${photoGuideTitle(text)}\n$text\n\n$PHOTO_CAPTION_TITLE" else text
+    if (withImages && text.isNotBlank()) {
+        "<phone-context lines=\"${1 + text.count { it == '\n' }}\">\n$text\n</phone-context>"
+    } else {
+        text
+    }
 
+private val taggedHeader = Regex("""^<phone-context lines="([1-9][0-9]{0,6})">\n""")
 private val photoGuideHeader = Regex("""^【手机附加说明 · ([1-9][0-9]{0,6}) 行】\n""")
 
 // Before counted headers, identical stock reading guides could be stored inside image turns.
@@ -83,14 +89,15 @@ internal fun unmarkedImageCaption(
 }
 
 internal fun imageCaption(text: String): String {
-    val header = photoGuideHeader.find(text) ?: return unmarkedImageCaption(text)
+    val tagged = taggedHeader.find(text)
+    val header = tagged ?: photoGuideHeader.find(text) ?: return unmarkedImageCaption(text)
     var cursor = header.value.length
     repeat(header.groupValues[1].toInt()) {
         val lineEnd = text.indexOf('\n', cursor)
         if (lineEnd < 0) return text
         cursor = lineEnd + 1
     }
-    val divider = "\n$PHOTO_CAPTION_TITLE\n\n"
+    val divider = if (tagged != null) "</phone-context>\n\n" else "\n$PHOTO_CAPTION_TITLE\n\n"
     return if (text.startsWith(divider, cursor)) text.substring(cursor + divider.length) else text
 }
 
@@ -185,11 +192,6 @@ internal fun previewPhonePrompt(
         add(PromptPhase.Every, "自定义每轮", legacy(everyText))
         rows += blocks.filter { it.phase == PromptPhase.Every }
     }
-    val use =
-        if (model.everyEnabled && model.location && !snapshot.location.isNullOrBlank()) {
-            if (snapshot.location.startsWith("手机近似位置 ")) PhoneLocationPrecision.APPROXIMATE else model.precision
-        } else {
-            null
-        }
+    val use = snapshot.location?.precision?.takeIf { model.everyEnabled && model.location }
     return PhonePromptPreview(rows, use)
 }

@@ -170,7 +170,7 @@ private fun AppUpdateSheet(
             try {
                 val file = updates.forInstaller(target) ?: return@launch
                 lifecycle.withResumed {
-                    if (updates.state.value.release?.fileId == target.fileId) {
+                    if (updates.state.value.release?.fileId == target.fileId && file.exists()) {
                         context.startActivity(AndroidUpdates.installation(context, file))
                     }
                 }
@@ -235,7 +235,7 @@ private fun AppUpdateSheet(
             if (state.stage == UpdateStage.Downloading) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.weight(1f))
-                    Text("${state.progress}%", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+                    Text(if (state.progress == 100) "正在检查安装包" else "${state.progress}%", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
                 }
             } else {
                 val size = "${(target.bytes + 999999L) / 1000000L} MB"
@@ -243,10 +243,15 @@ private fun AppUpdateSheet(
                 val action = when {
                     fallback -> "在 GitHub 下载 ↗"
                     ready -> "立即安装"
+                    state.stage == UpdateStage.Recheck -> "重新检查安装包"
+                    state.stage == UpdateStage.LowSpace && unmetered -> "腾出空间后重试"
+                    state.stage == UpdateStage.Retry && state.progress in 1..99 ->
+                        (if (online && !unmetered) "用流量继续下载" else "继续下载") + " · ${state.progress}%"
                     online && !unmetered -> "用流量下载并安装 · $size"
                     state.stage == UpdateStage.Retry -> "重新下载 · $size"
                     else -> "下载并安装 · $size"
                 }
+                if (state.stage == UpdateStage.LowSpace) Text("手机存储空间不足", color = scheme.onSurfaceVariant)
                 HermesButton(
                     action,
                     onClick = {
@@ -267,9 +272,15 @@ private fun AppUpdateSheet(
                         }
                     },
                     modifier = Modifier.fillMaxWidth().testTag("update-install"),
-                    leadingIcon = if (ready || fallback) null else AppIconName.Download,
-                    enabled = !busy && (ready || online),
+                    leadingIcon = if (ready || fallback || state.stage == UpdateStage.Recheck) null else AppIconName.Download,
+                    enabled = !busy && (ready || online || state.stage == UpdateStage.Recheck),
                 )
+                if (!fallback && state.stage in setOf(UpdateStage.Retry, UpdateStage.Recheck)) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { runCatching { browser.openUri(target.page) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("在 GitHub 打开 ↗") }
+                }
             }
         }
     }

@@ -50,8 +50,24 @@ internal data class PhoneFacts(
 
     val powerLabel: String? get() = powerSave?.let { if (it) "省电模式开启" else "省电模式关闭" }
 
-    fun summary(): String? =
-        listOfNotNull(network, battery?.let { "电量 $it%" }, chargeLabel, powerLabel).joinToString(" · ").ifEmpty { null }
+    fun tag(): String? =
+        phoneTag(
+            "device",
+            "battery_pct" to battery,
+            "charging" to charging,
+            "full" to true.takeIf { full },
+            "power_save" to powerSave,
+            "network" to when (network) {
+                "Wi-Fi" -> "wifi"
+                "蜂窝网络" -> "cellular"
+                "有线网络" -> "ethernet"
+                "蓝牙网络" -> "bluetooth"
+                "无活动网络" -> "offline"
+                "VPN" -> "vpn"
+                null -> null
+                else -> "other"
+            },
+        ).takeUnless { it == "<device/>" }
 }
 
 /** Unknown deliberately remains distinct from an off switch or an unmet threshold. */
@@ -182,7 +198,7 @@ internal enum class PromptVariable(
             Model -> snapshot.model
             Version -> snapshot.system
             Display -> snapshot.display
-            Location -> snapshot.location?.takeIf { locationAllowed }
+            Location -> snapshot.location?.tag?.takeIf { locationAllowed }
             Language -> snapshot.language
         }
 }

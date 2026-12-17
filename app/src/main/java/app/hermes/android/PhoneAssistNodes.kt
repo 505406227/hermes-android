@@ -126,3 +126,32 @@ internal fun fillPhoneAssistField(
         node.recycle()
     }
 }
+
+/** Scroll one vertical container in the page the user selected. Never tap a "next" link. */
+internal fun scrollReadingPage(root: AccessibilityNodeInfo, pkg: String): Boolean {
+    var left = 500
+    fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
+        if (--left < 0 || depth > 50 || node.packageName?.toString() != pkg || node.windowId != root.windowId ||
+            !node.isVisibleToUser || node.isEditable || node.sensitive()
+        ) return false
+        if (node.isEnabled && node.isScrollable) {
+            val down = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+            val actions = node.actionList
+            if (actions.any { it.id == down }) return node.performAction(down)
+            if (actions.none { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id } &&
+                actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
+            ) return node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+        for (i in 0 until node.childCount) {
+            if (left <= 0) break
+            val child = node.getChild(i) ?: continue
+            try {
+                if (visit(child, depth + 1)) return true
+            } finally {
+                child.recycle()
+            }
+        }
+        return false
+    }
+    return visit(root, 0)
+}

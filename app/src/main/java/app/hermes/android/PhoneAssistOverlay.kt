@@ -14,12 +14,14 @@ import kotlin.math.roundToInt
 internal class PhoneAssistOverlay(
     private val context: Context,
 ) {
+    private var progress: Button? = null
     private var window: AssistOverlayWindow? = null
 
     fun show(
         fill: Boolean,
         onApply: () -> Unit,
         onStop: () -> Unit,
+        onCollect: (() -> Unit)? = null,
     ): Boolean {
         val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val display = AssistOverlayWindow(context, initialTop = true, unavailable = onStop)
@@ -69,10 +71,19 @@ internal class PhoneAssistOverlay(
         column.addView(grip, LinearLayout.LayoutParams(dp(36), dp(48)))
         display.handle(grip)
         button(if (fill) "填入此处" else "读取本页", onApply)
+        if (onCollect != null) {
+            button("连读", onCollect)
+            progress = column.getChildAt(column.childCount - 1) as Button
+        }
         button("停止", onStop)
         if (!display.attach()) return false
         window = display
         return true
+    }
+
+    fun collecting(count: Int) {
+        progress?.text = "完成 · $count"
+        window?.root?.getChildAt(1)?.visibility = View.GONE
     }
 
     fun remove() {

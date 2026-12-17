@@ -9,6 +9,7 @@ internal data class PhoneAssistPolicy(
     val fill: Boolean = true,
     val shortcut: Boolean = false,
     val minutes: Int = 3,
+    val pages: Int = 3,
 ) {
     val canRead get() = enabled && read
     val canFill get() = enabled && fill
@@ -41,6 +42,7 @@ internal data class PhoneAssistPolicy(
                 FILL to fill,
                 SHORTCUT to shortcut,
                 MINUTES to minutes,
+                PAGES to pages,
             ),
         )
 
@@ -49,6 +51,8 @@ internal data class PhoneAssistPolicy(
         private const val READ = "phone_assist_read"
         private const val FILL = "phone_assist_fill"
         private const val SHORTCUT = "phone_assist_shortcut"
+        val pageChoices = listOf(1, 3, 5, 10)
+        private const val PAGES = "phone_assist_pages"
         private const val MINUTES = "phone_assist_minutes"
 
         fun stageMinutes(
@@ -71,6 +75,7 @@ internal data class PhoneAssistPolicy(
                     fill = prefs.getBoolean(FILL, true),
                     // Existing opt-ins could already read from the Android accessibility button.
                     shortcut = prefs.getBoolean(SHORTCUT, enabled),
+                    pages = prefs.getInt(PAGES, 3).takeIf { it in pageChoices } ?: 1,
                     minutes = prefs.getInt(MINUTES, 3).takeIf { it in 1..3 } ?: 1,
                 )
             } catch (_: ClassCastException) {

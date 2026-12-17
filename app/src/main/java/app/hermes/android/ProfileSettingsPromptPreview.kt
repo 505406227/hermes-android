@@ -71,40 +71,31 @@ internal fun ProfileSettingsPromptPreview(
     var activeItem by remember(item) { mutableStateOf(item) }
     var text by remember(activeItem, value, chatContract) { mutableStateOf<String?>(null) }
     var preview by remember(activeItem, value, chatContract) { mutableStateOf<PhonePromptPreview?>(null) }
-    LaunchedEffect(activeItem, value, chatContract) {
+    var refresh by remember(activeItem, value, chatContract) { mutableStateOf(0) }
+    var loading by remember(activeItem, value, chatContract) { mutableStateOf(true) }
+    LaunchedEffect(activeItem, value, chatContract, refresh) {
         if (chatContract == NativeChatContract.PlainDesktop) {
             text = DESKTOP_PHONE_PROMPT_NOTICE
             return@LaunchedEffect
         }
         try {
             if (activeItem.field != null) {
-                text = previewPhoneField(context, value, requireNotNull(activeItem.field))
+                text = previewPhoneField(context, value, requireNotNull(activeItem.field), refresh > 0)
             } else {
                 val scope = if (activeItem == PhonePreview.FIRST) value.copy(everyEnabled = false) else value
-                preview = preparePhonePrompt(context, scope, first = activeItem != PhonePreview.EVERY)
+                preview = preparePhonePrompt(context, scope, first = activeItem != PhonePreview.EVERY, freshLocation = refresh > 0)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            text = "暂时无法读取此项。"
+            preview = null
+            text = "暂时无法读取"
+        } finally {
+            loading = false
         }
     }
-    val description =
-        if (activeItem == PhonePreview.FULL_FIRST) {
-            if (activeItem.enabledIn(value)) {
-                "以下是手机在新私聊首轮附加的内容。时间等动态值在准备发送时更新。"
-            } else {
-                "首轮和每轮附加均已关闭。"
-            }
-        } else {
-            val frequency =
-                when (activeItem) {
-                    PhonePreview.FIRST, PhonePreview.LANGUAGE -> "新私聊首轮"
-                    else -> "每轮私聊"
-                }
-            val status = if (activeItem.enabledIn(value)) "" else "此项当前关闭。"
-            "${status}开启时随${frequency}发给 Hermes 模型。"
-        }
+    val includesLocation = value.everyEnabled && value.location &&
+        activeItem in listOf(PhonePreview.LOCATION, PhonePreview.FULL_FIRST, PhonePreview.EVERY)
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onClose,
@@ -123,29 +114,11 @@ internal fun ProfileSettingsPromptPreview(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Text(
-                    text =
-                        when (chatContract) {
-                            NativeChatContract.PlainDesktop -> "当前连接的实际发送内容"
-                            NativeChatContract.SessionAuthority -> description
-                            null -> "连接就绪后按实际支持情况发送。普通 Desktop 私聊只发送输入框正文。"
-                        },
-                    color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (chatContract != NativeChatContract.PlainDesktop && activeItem.enabledIn(value)) {
-                    val details = preview?.text?.takeIf { it.isNotBlank() }
-                    val prefix =
-                        if (details != null) {
-                            "带图时，以${photoGuideTitle(details)}和${PHOTO_CAPTION_TITLE}分隔说明与配文。"
-                        } else {
-                            ""
-                        }
-                    Text(
-                        prefix + "服务器可能把附加内容（含已启用的位置）保存在会话记录中。",
-                        color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                if (chatContract != NativeChatContract.PlainDesktop) {
+                    if (!activeItem.enabledIn(value)) Text("已关闭", color = scheme.onSurfaceVariant)
+                    if (includesLocation) {
+                        Text("位置可能保存在聊天记录中", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 Box(
                     modifier =
@@ -170,6 +143,15 @@ internal fun ProfileSettingsPromptPreview(
                 }
             }
         },
+        dismissButton = {
+            if (chatContract != NativeChatContract.PlainDesktop && activeItem.enabledIn(value) &&
+                (includesLocation || activeItem in listOf(PhonePreview.TIME, PhonePreview.DEVICE, PhonePreview.EVERY, PhonePreview.FULL_FIRST))
+            ) {
+                TextButton(enabled = !loading, onClick = { loading = true; refresh++ }) {
+                    Text(if (loading) "更新中…" else "刷新")
+                }
+            }
+        },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
     )
 }
@@ -177,7 +159,7 @@ internal fun ProfileSettingsPromptPreview(
 @Composable
 private fun PromptPreviewRows(preview: PhonePromptPreview) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (preview.rows.isEmpty()) Text("当前设置没有附加内容。")
+        if (preview.rows.isEmpty()) Text("无附加内容")
         for ((index, row) in preview.rows.withIndex()) {
             if (row.reason == null) {
                 SelectionContainer { Text(row.text, style = MaterialTheme.typography.bodyMedium) }

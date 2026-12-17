@@ -30,6 +30,6 @@ internal fun JSONObject.readPhoneLocationUse(): PhoneLocationPrecision? {
     }
     // Old drafts used separate, fixed-prefix lines for these fields.
     val lines = optString("phonePrompt", "").lineSequence()
-    if (lines.any { it.startsWith("手机位置 ") && "定位时间" in it }) return PhoneLocationPrecision.PRECISE
-    return PhoneLocationPrecision.APPROXIMATE.takeIf { lines.any { it.startsWith("手机近似位置 ") } }
+    if (lines.any { it.contains("<location precision=\"precise\"") || (it.startsWith("手机位置 ") && "定位时间" in it) }) return PhoneLocationPrecision.PRECISE
+    return PhoneLocationPrecision.APPROXIMATE.takeIf { lines.any { it.startsWith("手机近似位置 ") || it.contains("<location precision=\"city\"") } }
 }

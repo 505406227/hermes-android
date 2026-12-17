@@ -69,7 +69,7 @@ class PhoneAssistActivity : ComponentActivity() {
             PhoneAssist.notice(this, "手机协助尚未连接，请检查系统设置后重试")
             return
         }
-        if (!service.begin(target, page.reply)) {
+        if (!service.begin(target, page.reply, action = page.action)) {
             PhoneAssist.notice(this, "未能开始协助，请核对目标应用、当前任务和权限")
             resumeVersion++
             return

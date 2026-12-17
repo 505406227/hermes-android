@@ -94,6 +94,35 @@ class AppUpdateStoreTest {
     }
 
     @Test
+    fun ignoredRangeAndAnInterruptedReplacementPreserveTheSavedPrefix() = runBlocking {
+        val dir = folder.newFolder()
+        val offsets = mutableListOf<Long>()
+        val store = AppUpdateStore(dir, { _, offset ->
+            offsets += offset
+            when (offsets.size) {
+                1 -> response(bytes.copyOf(9))
+                2 -> response(bytes.copyOf(3))
+                else -> response(bytes)
+            }
+        }) { _, _ -> true }
+        repeat(2) { assertTrue(runCatching { store.fetch(release, { true }) {} }.isFailure) }
+        assertTrue(store.fetch(release, { true }) {}.readBytes().contentEquals(bytes))
+        assertEquals(listOf(0L, 9L, 9L), offsets)
+    }
+
+    @Test
+    fun diskFullDoesNotStartTransfer() = runBlocking {
+        val directory = object : java.io.File(folder.newFolder().absolutePath) {
+            override fun getUsableSpace(): Long = 0
+        }
+        var calls = 0
+        val store = AppUpdateStore(directory, { _, _ -> calls++; response(bytes) }) { _, _ -> true }
+        assertTrue(runCatching { store.fetch(release, { true }) {} }.isFailure)
+        assertEquals(0, calls)
+        assertTrue(store.spaceLow(release))
+    }
+
+    @Test
     fun meteringAndWrongRangeCannotAppendBadBytes() = runBlocking {
         var opened = 0
         val store = AppUpdateStore(folder.newFolder(), { _, offset ->

@@ -36,7 +36,25 @@ internal class AppUpdateStore(
         if (!pending.renameTo(metadata)) throw IOException("Update cache")
     }
 
+    private val paused = File(root, "paused")
+    fun paused(target: ClientRelease) = runCatching { paused.readText() == target.fileId }.getOrDefault(false)
+    fun pause(target: ClientRelease) {
+        root.mkdirs()
+        runCatching { paused.writeText(target.fileId) }
+    }
+
+    fun spaceLow(target: ClientRelease): Boolean {
+        val remaining = target.bytes - partial(target).length()
+        return root.isDirectory && !ready(target) && remaining > 0 && root.usableSpace < remaining
+    }
+
+    fun progress(target: ClientRelease) =
+        (100L * partial(target).length() / target.bytes).coerceIn(0L, 100L).toInt()
+
+    fun staged(target: ClientRelease) = partial(target).length() == target.bytes || ready(target)
+
     fun prune(keep: ClientRelease?) {
+        if (keep == null || !paused(keep)) paused.delete()
         val retained = keep?.let { setOf(apk(it), partial(it)) }.orEmpty()
         for (dir in listOf(root, installedFiles)) {
             dir.listFiles()?.forEach { file ->
@@ -58,12 +76,18 @@ internal class AppUpdateStore(
                 digest.update(buffer, 0, n)
             }
         }
-        return digest.digest().toByteString().hex() == target.sha256 && matchesInstalledApp(file, target)
+        if (digest.digest().toByteString().hex() != target.sha256) return false
+        // The OS can fail to inspect an intact file. Keep it private for a local recheck.
+        if (!matchesInstalledApp(file, target)) throw IOException("Package not verified")
+        return true
     }
 
     fun checked(target: ClientRelease): File? {
         val file = apk(target)
-        if (valid(file, target)) return file
+        if (valid(file, target)) {
+            paused.delete()
+            return file
+        }
         file.delete()
         return null
     }
@@ -73,26 +97,29 @@ internal class AppUpdateStore(
         allowed: () -> Boolean,
         progress: (Int) -> Unit,
     ): File {
+        val complete = staged(target)
         checked(target)?.let { return it }
+        if (complete && !staged(target)) throw IOException("Invalid cache")
         val context = currentCoroutineContext()
         fun checkTransfer() {
             context.ensureActive()
             if (!allowed()) throw IOException("Transfer paused")
         }
 
-        checkTransfer()
+        context.ensureActive()
         root.mkdirs()
         val part = partial(target)
         if (part.length() > target.bytes) part.delete()
         val offset = part.length()
         if (offset < target.bytes) {
+            checkTransfer()
+            if (spaceLow(target)) throw IOException("Storage full")
             open(target, offset).use { response ->
                 val resume = when (response.code) {
                     200 -> false // Servers may ignore Range and return the entire file.
                     206 -> {
                         val expected = "bytes $offset-${target.bytes - 1}/${target.bytes}"
                         if (response.header("Content-Range") != expected) {
-                            part.delete()
                             throw IOException("Unexpected range")
                         }
                         true
@@ -103,14 +130,25 @@ internal class AppUpdateStore(
                     }
                     else -> throw IOException("Package unavailable")
                 }
-                var done = if (resume) offset else 0L
+                var done = offset
                 val length = response.body.contentLength()
-                if (length >= 0 && length != target.bytes - done && (resume || length > target.bytes)) {
+                if (length >= 0 && length != target.bytes - (if (resume) offset else 0L) && (resume || length > target.bytes)) {
                     throw IOException("Unexpected size")
                 }
                 checkTransfer()
-                FileOutputStream(part, resume).use { output ->
-                    val input = response.body.source()
+                if (!resume && offset > 0 && length != target.bytes) throw IOException("Cannot resume")
+                val input = response.body.source()
+                // A server may ignore Range. Do not truncate the saved prefix if the full response also stalls.
+                if (!resume && offset > 0) {
+                    var skip = offset
+                    while (skip > 0L) {
+                        checkTransfer()
+                        val n = minOf(skip, 256L * 1024)
+                        input.skip(n)
+                        skip -= n
+                    }
+                }
+                FileOutputStream(part, offset > 0).use { output ->
                     val buffer = ByteArray(128 * 1024)
                     var previous = -1
                     var sincePolicyCheck = 0
@@ -142,6 +180,9 @@ internal class AppUpdateStore(
         }
         context.ensureActive()
         installedFiles.mkdirs()
-        return apk(target).also { if (!part.renameTo(it)) throw IOException("Package unavailable") }
+        return apk(target).also {
+            if (!part.renameTo(it)) throw IOException("Package unavailable")
+            paused.delete()
+        }
     }
 }

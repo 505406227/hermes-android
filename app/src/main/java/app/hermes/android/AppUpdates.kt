@@ -14,7 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
-internal enum class UpdateStage { Available, Downloading, Ready, Retry }
+internal enum class UpdateStage { Available, Downloading, Ready, Retry, Recheck, LowSpace }
 
 internal data class AppUpdateState(
     val release: ClientRelease? = null,
@@ -35,6 +35,7 @@ internal class AppUpdates(
     private val mutable = MutableStateFlow(AppUpdateState())
     val state = mutable.asStateFlow()
     private val transfers = Mutex()
+    private var requested: Pair<String, Deferred<Boolean>>? = null
     private var pending: Deferred<Boolean>? = null
     private val restored = scope.async {
         val cached = store.cached(installed)
@@ -43,7 +44,13 @@ internal class AppUpdates(
             store.save(null)
         } else {
             val ready = store.ready(cached) && runCatching { store.checked(cached) != null }.getOrDefault(false)
-            mutable.value = AppUpdateState(cached, if (ready) UpdateStage.Ready else UpdateStage.Available)
+            mutable.value = AppUpdateState(cached, when {
+                ready -> UpdateStage.Ready
+                store.staged(cached) -> UpdateStage.Recheck
+                store.paused(cached) && store.spaceLow(cached) -> UpdateStage.LowSpace
+                store.paused(cached) -> UpdateStage.Retry
+                else -> UpdateStage.Available
+            }, store.progress(cached))
         }
     }
 
@@ -77,7 +84,9 @@ internal class AppUpdates(
             } finally {
                 mutable.update { it.copy(checking = false) }
                 val current = state.value
-                runCatching { schedule(current.release?.takeUnless { current.stage == UpdateStage.Ready }) }
+                if (current.stage != UpdateStage.Downloading) {
+                    runCatching { schedule(current.release?.takeIf { current.stage == UpdateStage.Available }) }
+                }
             }
         }.also { pending = it }
     }
@@ -89,9 +98,7 @@ internal class AppUpdates(
             // A request still bound to the old network may fail just after the new one comes up.
             if (!lookup.await() && inFlight != null) check().await()
             val current = state.value
-            if (current.release != null && current.stage != UpdateStage.Ready &&
-                current.stage != UpdateStage.Downloading && unmetered()
-            ) {
+            if (current.release != null && current.stage == UpdateStage.Available && unmetered()) {
                 prepare(current.release)
             }
         }
@@ -100,21 +107,35 @@ internal class AppUpdates(
     suspend fun backgroundDownload(): Boolean {
         restored.await()
         val current = state.value
-        return current.release == null || current.stage == UpdateStage.Ready || prepare(current.release)
+        if (current.release == null || current.stage != UpdateStage.Available) return true
+        return prepare(current.release) || state.value.stage != UpdateStage.Available
     }
 
     /** A visible sheet can opt into a metered download. Auto jobs always keep the network guard. */
-    fun request(target: ClientRelease, allowMetered: Boolean) =
-        scope.async { prepare(target, allowMetered) }
+    @Synchronized
+    fun request(target: ClientRelease, allowMetered: Boolean): Deferred<Boolean> {
+        requested?.let { (id, task) -> if (id == target.fileId && task.isActive) return task }
+        val observed = state.value.stage
+        return scope.async {
+            prepare(target, allowMetered, manual = true, observed = observed)
+        }.also { requested = target.fileId to it }
+    }
 
-    private suspend fun prepare(target: ClientRelease, allowMetered: Boolean = false): Boolean =
+    private suspend fun prepare(target: ClientRelease, allowMetered: Boolean = false, manual: Boolean = false, observed: UpdateStage? = null): Boolean =
         withContext(Dispatchers.IO) {
             restored.await()
             transfers.withLock {
                 if (!current(target)) return@withLock false
                 if (state.value.stage == UpdateStage.Ready && store.ready(target)) return@withLock true
-                if (!allowMetered && !unmetered()) return@withLock false
-                change(target, UpdateStage.Downloading)
+                if (!manual && state.value.stage != UpdateStage.Available) return@withLock true
+                if (manual && observed != state.value.stage) return@withLock false
+                val local = store.staged(target)
+                if (observed == UpdateStage.Recheck && !local) {
+                    failed(target)
+                    return@withLock false
+                }
+                if (!local && !allowMetered && !unmetered()) return@withLock false
+                change(target, UpdateStage.Downloading, if (local) 100 else store.progress(target))
                 try {
                     store.fetch(target, { current(target) && (allowMetered || unmetered()) }) {
                         change(target, UpdateStage.Downloading, it)
@@ -129,7 +150,8 @@ internal class AppUpdates(
                     change(target, UpdateStage.Available)
                     throw cancelled
                 } catch (_: Exception) {
-                    change(target, if (!allowMetered && !unmetered()) UpdateStage.Available else UpdateStage.Retry)
+                    if (!store.staged(target) && !allowMetered && !unmetered()) change(target, UpdateStage.Available)
+                    else failed(target)
                     false
                 }
             }
@@ -139,9 +161,20 @@ internal class AppUpdates(
         transfers.withLock {
             if (!current(target) || state.value.stage != UpdateStage.Ready) return@withLock null
             val verified = runCatching { store.checked(target) }.getOrNull()
-            if (verified == null) change(target, UpdateStage.Retry)
+            if (verified == null) failed(target)
             verified?.takeIf { current(target) }
         }
+    }
+
+    private fun failed(target: ClientRelease) {
+        if (!current(target)) return
+        store.pause(target)
+        val stage = when {
+            store.staged(target) -> UpdateStage.Recheck
+            store.spaceLow(target) -> UpdateStage.LowSpace
+            else -> UpdateStage.Retry
+        }
+        change(target, stage, store.progress(target))
     }
 
     private fun current(target: ClientRelease) = state.value.release?.fileId == target.fileId

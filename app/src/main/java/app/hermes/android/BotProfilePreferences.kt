@@ -30,6 +30,7 @@ internal data class PhonePrompts(
     val timeZone: Boolean = false,
     val deviceState: Boolean = false,
     val location: Boolean = false,
+    val reuseMinutes: Int = 5,
     val precision: PhoneLocationPrecision = PhoneLocationPrecision.APPROXIMATE,
     val blocks: List<PromptBlock> = emptyList(),
     val readingOverrides: Map<ReadingPart, String> = emptyMap(),
@@ -270,6 +271,7 @@ internal class BotProfilePreferences(
             timeZone = prefs.getBoolean(scope + "timeZone", false),
             deviceState = prefs.getBoolean(scope + "deviceState", false),
             location = prefs.getBoolean(scope + "location", false),
+            reuseMinutes = prefs.getInt(scope + "reuseMinutes", 5).coerceIn(0, 9),
             precision =
                 if (prefs.getBoolean(scope + "preciseLocation", false)) {
                     PhoneLocationPrecision.PRECISE
@@ -306,6 +308,7 @@ internal class BotProfilePreferences(
             putBoolean(scope + "timeZone", value.timeZone)
             putBoolean(scope + "deviceState", value.deviceState)
             putBoolean(scope + "location", value.location)
+            putInt(scope + "reuseMinutes", value.reuseMinutes.coerceIn(0, 9))
             putBoolean(scope + "preciseLocation", value.precision == PhoneLocationPrecision.PRECISE)
             putString(scope + "blocks", encodePromptBlocks(value.blocks).toString())
         }
