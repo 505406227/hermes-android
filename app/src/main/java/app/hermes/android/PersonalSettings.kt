@@ -15,7 +15,6 @@ internal data class PersonalSettings(
     val runningInput: RunningInput,
     val transcript: TranscriptDisplayMode,
     val speech: PortableSpeech? = null,
-    val assistMinutes: Int? = null,
 ) {
     fun export(): String {
         val raw =
@@ -33,7 +32,6 @@ internal data class PersonalSettings(
                         put("speechRateTenths", it.rate)
                         put("skipCodeBlocks", it.skipCode)
                     }
-                    assistMinutes?.let { put("assistMinutes", it) }
                 }.put("templates", encodePromptItems(templates))
                 .toString(2)
         require(raw.encodeToByteArray().size <= MAX_PORTABLE_SETTINGS_BYTES)
@@ -69,7 +67,6 @@ private val knownPreferences =
         "templates",
         "speechRateTenths",
         "skipCodeBlocks",
-        "assistMinutes",
     )
 
 private fun preferenceFile(raw: String): JSONObject {
@@ -84,7 +81,6 @@ internal class PersonalSettingsStore(
     private val display: TranscriptDisplaySettings,
     private val theme: HermesThemePreferences,
     private val voices: SharedPreferences? = null,
-    private val assist: SharedPreferences? = null,
 ) {
     fun snapshot() =
         PersonalSettings(
@@ -93,7 +89,6 @@ internal class PersonalSettingsStore(
             runningInput = preferences.runningInput(),
             transcript = display.choice.mode,
             speech = voices?.let(PortableSpeech::read),
-            assistMinutes = assist?.let { PhoneAssistPolicy.load(it).minutes },
         )
 
     fun preview(raw: String): ImportReview {
@@ -130,8 +125,6 @@ internal class PersonalSettingsStore(
 
         val rate = readPortable("speechRateTenths", before.speech?.rate) { it as Int }
         val skip = readPortable("skipCodeBlocks", before.speech?.skipCode) { it as Boolean }
-        val minutes = readPortable("assistMinutes", before.assistMinutes) { it as Int }
-        require(minutes == null || minutes in 1..3)
         val reading = if (file.has("reading")) file.get("reading") as JSONObject else null
         val fallback = color == HermesColorSource.DYNAMIC && !theme.supportsDynamicColor
         val after =
@@ -154,7 +147,6 @@ internal class PersonalSettingsStore(
                     ),
                 runningInput = setting("runningInput", RunningInput.entries, before.runningInput),
                 speech = if (rate != null && skip != null) PortableSpeech(rate, skip) else null,
-                assistMinutes = minutes,
                 transcript = setting("transcript", TranscriptDisplayMode.entries, before.transcript),
             )
         return ImportReview(before, after, skipped, fallback, reading?.get("wall") == WallKind.Photo.name, this)
@@ -170,9 +162,6 @@ internal class PersonalSettingsStore(
         preferences.stageTransfer(changes, before, after)
         if (before.transcript != after.transcript) display.stageTransfer(changes, after.transcript)
         if (before.appearance != after.appearance) theme.stageTransfer(changes, after.appearance)
-        if (before.assistMinutes != after.assistMinutes) {
-            PhoneAssistPolicy.stageMinutes(changes, checkNotNull(assist), checkNotNull(after.assistMinutes))
-        }
         if (before.speech != after.speech) checkNotNull(after.speech).stage(changes, checkNotNull(voices))
         return changes.save()
     }

@@ -3,11 +3,11 @@ package app.hermes.android
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.LaunchedEffect
-import java.time.ZoneId
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenu
@@ -29,6 +29,13 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import java.time.ZoneId
+
+internal fun PhonePlace.canReuse(now: Long, minutes: Int): Boolean =
+    minutes > 0 && sampledNanos in 1L..now && now - sampledNanos <= locationLifetime(minutes)
 
 @Composable
 internal fun ProfileSettingsLocation(
@@ -70,23 +77,44 @@ internal fun ProfileSettingsLocation(
         },
     )
     if (!active) return
-    val resume = rememberProfileResumeRevision()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val allowed = access.approximate || access.precise
-    val key = listOf(value.precision, resume, access.approximate, access.precise)
+    val zone = ZoneId.systemDefault()
+    // Keep the last sample in memory only, and never reuse it after a permission or precision change.
+    val key = listOf(value.precision, access.approximate, access.precise, zone)
     var refresh by remember(key) { mutableStateOf(0) }
+    var consumed by remember(key) { mutableStateOf(0) }
     var sample by remember(key) { mutableStateOf<PhonePlace?>(null) }
     var loading by remember(key) { mutableStateOf(false) }
     var failed by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key, refresh) {
+    LaunchedEffect(lifecycle, key, value.reuseMinutes, refresh) {
         if (!allowed) return@LaunchedEffect
-        loading = true
-        try {
-            val next = readPhoneLocation(context, value.precision, ZoneId.systemDefault(), preview = true,
-                fresh = refresh > 0, minutes = value.reuseMinutes)
-            failed = next == null
-            if (next != null) sample = next
-        } finally {
-            loading = false
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val required = if (access.precise) value.precision else PhoneLocationPrecision.APPROXIMATE
+            if (!context.allowsPhoneLocation(value, required)) {
+                sample = null
+                failed = true
+                return@repeatOnLifecycle
+            }
+            val force = refresh != consumed
+            consumed = refresh
+            val valid = sample?.canReuse(SystemClock.elapsedRealtimeNanos(), value.reuseMinutes) == true
+            if (valid && !force) return@repeatOnLifecycle
+            loading = true
+            try {
+                val next = readPhoneLocation(
+                    context, value.precision, zone, preview = true, fresh = force, minutes = value.reuseMinutes,
+                )
+                if (!context.allowsPhoneLocation(value, next?.precision ?: required)) {
+                    sample = null
+                    failed = true
+                } else {
+                    failed = next == null
+                    if (next != null) sample = next
+                }
+            } finally {
+                loading = false
+            }
         }
     }
     LocationDial(

@@ -211,7 +211,9 @@ internal fun AboutHermes(
                 Text("使用本机时，会话保存在手机上，消息和上下文发给所选模型服务。密钥由系统加密保护。卸载会删除本机会话和模型配置。")
                 Text("默认手动检查更新。打开自动更新后，应用会向 GitHub 检查版本，在不计费网络下载，安装前由你确认。")
                 Text("生成的网页和 SVG 在手机上预览。播放网页时会运行脚本，打开网址会连接相应网站。")
-                Text("设备信息、录音、朗读内容和其他应用的页面文字按你的设置与授权发送。")
+                Text("设备信息、录音和朗读内容按你的设置与授权发送。")
+                Text("陪伴时，提问、交代任务或开启主动说话会把相关页面文字发给所选服务。只有勾选附图并发送，模型才会收到选区图片。")
+                Text("识字和留意文字变化在手机上完成。Google ML Kit 会收集使用和性能数据。")
                 SettingsSectionHeader("本机留存")
                 Text("本机会保存登录凭据和偏好，并保留消息预览、搜索记录、阅读位置、草稿、待发内容和部分附件。")
                 Text("本机最多保留 32 条更新成功记录和 32 条失败记录。诊断日志由你选择是否导出。")
@@ -269,6 +271,7 @@ private fun NoticesScreen(onBack: () -> Unit) {
         Text("本客户端是个人项目，与 Nous Research 及 Hermes Agent 项目无隶属关系，未获其背书。")
         LinkRow("Hermes Agent 上游项目", UPSTREAM_HERMES)
         ProfileSettingsRow("浏览器组件声明", "GeckoView") { browserNotices = true }
+        LinkRow("文字识别与隐私", "https://developers.google.com/ml-kit/terms")
         LinkRow("浏览器源码", "https://archive.mozilla.org/pub/firefox/releases/162.0/source/")
         SettingsSectionHeader("随安装包提供的声明")
         val current = notices

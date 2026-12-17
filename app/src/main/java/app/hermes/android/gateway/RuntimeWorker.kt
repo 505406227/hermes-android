@@ -37,6 +37,8 @@ internal class RuntimeWorker(
 
     @Volatile private var disposed = false
     private val relays = mutableListOf<ModelRelay>()
+    @Volatile var guides: GuideCalls? = null
+        private set
     val accounts = AccountSignIn(io, watchdog) { provider ->
         val root = synchronized(unpackLock) { unpack() }
         ToolHosts(context).refresh(root, setOf(provider))
@@ -56,6 +58,7 @@ internal class RuntimeWorker(
         return JSONObject()
             .put("state", if (current == PhoneProtocol.RUNNING && !ready) "exited" else current)
             .put("port", if (ready) port else 0)
+            .put("guideLease", if (ready) guides?.lease else null)
             .toString()
     }
 
@@ -119,7 +122,14 @@ internal class RuntimeWorker(
                             .toString(),
                     )
                     port = receive("READY ").toInt().also { require(it in 1..65535) }
-                    if (!cancelled()) {
+                    synchronized(this@RuntimeWorker) {
+                        if (cancelled()) return@execute
+                        if (apiProfiles.isNotEmpty()) {
+                            val bound = apiProfiles.map { it.copy(route = routes.getValue(it.id).route) }
+                            guides = GuideCalls(bound, running = {
+                                !disposed && state == PhoneProtocol.RUNNING && child === process && process.isAlive
+                            })
+                        }
                         transition(PhoneProtocol.RUNNING)
                         // The new gateway now owns the home lock. Only retire previous
                         // installations after a replacement has actually started.
@@ -173,6 +183,7 @@ internal class RuntimeWorker(
         if (disposed || state == PhoneProtocol.STOPPING || state == PhoneProtocol.STOPPED) return
         val starting = state == PhoneProtocol.STARTING
         transition(PhoneProtocol.STOPPING)
+        closeGuides()
         if (starting) runCatching { child?.outputStream?.close() }
         io.execute {
             closeProcesses()
@@ -182,7 +193,13 @@ internal class RuntimeWorker(
 
     private fun cancelled() = disposed || state == PhoneProtocol.STOPPING
 
+    private fun closeGuides() {
+        guides?.close()
+        guides = null
+    }
+
     private fun closeProcesses() {
+        closeGuides()
         val active = child
         if (active != null) {
             if (active.isAlive) runCatching { send("EXIT") }

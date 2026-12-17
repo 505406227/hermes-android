@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -71,6 +72,34 @@ internal class HomeConversationActions(
     val onVisible: (List<DirectorySession>) -> Unit,
 )
 
+/** Multiple conversations may expose actions. Back dismisses that layer only on the active page. */
+internal class ConversationSwipes {
+    private val rows = mutableStateMapOf<String, Unit>()
+
+    operator fun contains(key: String): Boolean = key in rows
+
+    fun reveal(key: String, open: Boolean) {
+        if (open) rows[key] = Unit else rows.remove(key)
+    }
+
+    fun dismiss(key: String): Boolean = rows.remove(key) != null
+
+    fun dismissAll(): Boolean {
+        if (rows.isEmpty()) return false
+        rows.clear()
+        return true
+    }
+
+    fun retain(keys: Set<String>) {
+        rows.keys.toList().filterNot(keys::contains).forEach(rows::remove)
+    }
+
+    @Composable
+    fun HandleBack(active: Boolean) {
+        BackHandler(enabled = active && LocalPaneBackEnabled.current && rows.isNotEmpty()) { dismissAll() }
+    }
+}
+
 @Composable
 internal fun MessageList(
     rows: List<MessageFeedRow>,
@@ -84,12 +113,12 @@ internal fun MessageList(
     state: LazyListState = rememberLazyListState(),
     active: Boolean = true,
     underNavigation: Boolean = false,
+    swiped: ConversationSwipes = remember { ConversationSwipes() },
 ) {
     val colors = MaterialTheme.colorScheme
-    val swiped = remember { mutableStateMapOf<String, Unit>() }
+    swiped.HandleBack(active)
     LaunchedEffect(rows.map { it.key }) {
-        val keys = rows.mapTo(hashSetOf()) { it.key }
-        swiped.keys.toList().filterNot(keys::contains).forEach(swiped::remove)
+        swiped.retain(rows.mapTo(hashSetOf()) { it.key })
     }
     var edit by remember { mutableStateOf<Pair<Pair<String, String>, ChatEdit>?>(null) }
     val currentRows by rememberUpdatedState(rows)
@@ -176,18 +205,16 @@ internal fun MessageList(
                     height = height,
                     profiles = profiles,
                     showProfile = row.title in ambiguous,
-                    showMenu = !minimal,
+                    showMenu = !minimal && active,
                     marked = marked,
                     clear = actions.reads::mark,
                     expanded = row.key in swiped,
-                    reveal = { show ->
-                        if (show) swiped[row.key] = Unit else swiped.remove(row.key)
-                    },
+                    reveal = { show -> swiped.reveal(row.key, show) },
                     delete = delete,
                     pin = pin,
                     archive = archive,
                     open = {
-                        if (swiped.remove(row.key) == null) actions.open(row)
+                        if (!swiped.dismiss(row.key)) actions.open(row)
                     },
                 ) { dismiss ->
                     fun choose(action: () -> Unit) {
@@ -265,7 +292,7 @@ internal fun MessageList(
             }
         }
     }
-    edit?.let { (target, operation) ->
+    edit?.takeIf { active }?.let { (target, operation) ->
         val row = rows.singleOrNull { resolveSidebarPhysicalSessionId(it.item) == target && profiles.directoryVerified }
         val policy = resolveSidebarRowActionPolicy(row?.item, false, callbacks, row?.shelf)
         SessionEditDialog(operation, row?.item, target, callbacks, policy) { edit = null }
@@ -302,8 +329,12 @@ private fun SwipeConversation(
     val side = if (isGroup) -1f else 1f
     val count = listOfNotNull(pin, archive, delete).size
     val pressSide = remember(row.key) { MenuPressSide() }
-    var openMenu by remember(row.key) { mutableStateOf(false) }
+    var openMenu by remember(row.key, showMenu) { mutableStateOf(false) }
     val revealLatest by rememberUpdatedState(reveal)
+    if (expanded && count == 0) {
+        // Access may change while the row itself remains in the list.
+        LaunchedEffect(row.key) { revealLatest(false) }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth().height(height).clipToBounds()) {
         val width = minOf(76.dp, maxWidth * .76f / count.coerceAtLeast(1))
         val distance = with(density) { (width * count).toPx() }

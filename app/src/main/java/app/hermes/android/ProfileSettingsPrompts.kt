@@ -9,11 +9,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -23,8 +26,24 @@ internal fun ProfileSettingsPrompts(
     preferences: BotProfilePreferences,
     chatContract: NativeChatContract? = null,
     profile: String? = null,
+    owner: String? = null,
     onBack: () -> Unit,
 ) {
+    key(owner, profile) {
+        PromptPreferencesContent(preferences, chatContract, profile, owner.orEmpty(), onBack)
+    }
+}
+
+@Composable
+private fun PromptPreferencesContent(
+    preferences: BotProfilePreferences,
+    chatContract: NativeChatContract?,
+    profile: String?,
+    owner: String,
+    onBack: () -> Unit,
+) {
+    val scroll = rememberScrollState()
+    val drafts = rememberSaveableStateHolder()
     var value by remember(preferences, profile) { mutableStateOf(preferences.prompts(profile)) }
     var reading by rememberSaveable(preferences, profile) { mutableStateOf(false) }
     var custom by rememberSaveable(preferences, profile) { mutableStateOf(false) }
@@ -34,6 +53,7 @@ internal fun ProfileSettingsPrompts(
     val previous = remember(preferences, profile) { preferences.prompts() }
 
     fun save(next: PhonePrompts) {
+        if (value == next) return
         preferences.savePrompts(next, profile)
         value = next
     }
@@ -42,25 +62,31 @@ internal fun ProfileSettingsPrompts(
         return
     }
     if (editing) {
-        PromptBlocksScreen(
-            profile = profile,
-            preferences = preferences,
-            model = value,
-            onSave = ::save,
-            chatContract = chatContract,
-            onBack = { editing = false },
-        )
+        drafts.SaveableStateProvider("blocks") {
+            PromptBlocksScreen(
+                owner = owner,
+                profile = profile,
+                preferences = preferences,
+                model = value,
+                onSave = ::save,
+                chatContract = chatContract,
+                onBack = { editing = false },
+            )
+        }
         return
     }
     if (custom) {
-        ProfileSettingsCustomPrompts(
-            value,
-            onBack = { custom = false },
-            onSave = {
-                save(it)
-                custom = false
-            },
-        )
+        drafts.SaveableStateProvider("custom") {
+            ProfileSettingsCustomPrompts(
+                value,
+                onBack = { custom = false },
+                onSave = {
+                    save(it)
+                    drafts.removeState("custom")
+                    custom = false
+                },
+            )
+        }
         return
     }
     val customSummary =
@@ -69,7 +95,7 @@ internal fun ProfileSettingsPrompts(
             if (value.everyTurn.isNotBlank()) add("每轮")
         }.joinToString(" · ")
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    ProfileSettingsLayout("系统提示词", onBack) {
+    ProfileSettingsLayout("系统提示词", onBack, scrollState = scroll) {
         if (profile != null) {
             SettingsSectionHeader("@$profile")
         }

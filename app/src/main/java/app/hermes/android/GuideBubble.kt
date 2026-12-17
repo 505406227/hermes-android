@@ -5,68 +5,76 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 
-/** Only the status line is visible when parked over the middle of the screen. */
+/** New words change the paper, never the controls. Only a tap opens the small toolbar. */
 internal class GuideBubble(
     context: Context,
-    bot: String,
-    onOutside: (Boolean) -> Unit,
+    onOutside: (Long?) -> Unit,
     private val pause: () -> Unit,
     private val resume: () -> Unit,
     private val stop: () -> Unit,
-    private val voice: () -> Unit,
+    private val write: (Boolean) -> Unit,
+    private val pin: () -> Unit,
+    private val touch: () -> Unit,
+    private val region: () -> Unit,
 ) {
     private val window = AssistOverlayWindow(context, initialTop = true, unavailable = stop, onOutside = onOutside)
     private val root = window.root
     private val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private val ink = if (night) Color.rgb(227, 233, 254) else Color.rgb(28, 44, 91)
-    private val tint = if (night) Color.rgb(163, 190, 255) else Color.rgb(48, 73, 160)
-    private val paper = if (night) Color.rgb(29, 35, 57) else Color.rgb(249, 249, 247)
-    private val name = TextView(context)
+    private val ink = if (night) Color.rgb(236, 239, 253) else Color.rgb(30, 38, 66)
+    private val tint = if (night) Color.rgb(169, 191, 255) else Color.rgb(54, 76, 158)
+    private val paper = if (night) Color.rgb(33, 41, 64) else Color.rgb(251, 251, 246)
+    private val accent = if (night) Color.rgb(255, 181, 98) else Color.rgb(204, 98, 29)
     private val status = TextView(context)
-    private val review = TextView(context)
-    private val reviewPane = object : ScrollView(context) {
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val budget = (resources.displayMetrics.heightPixels - dp(186)).coerceIn(dp(48), dp(320))
-            val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) budget
-            else minOf(budget, MeasureSpec.getSize(heightMeasureSpec))
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
-        }
-    }
     private val actions = LinearLayout(context)
-    private val approval = LinearLayout(context)
+    private val toggle = TextView(context)
+    private val clip = TextView(context)
+    private val select = TextView(context)
     private var paused = false
-    private var done = false
-    private var compact = false
-    private var dock = CapsuleDock.Right
-    private val fold = Runnable { if (!paused && !done && approval.visibility != View.VISIBLE) expand(false) }
-    private val stopControl = object : View(context) {
+    private var pinned = false
+    private var expanded = false
+    private var waiting = false
+    private val fold = Runnable { expand(false) }
+    private val message = LinearLayout(context)
+    private val corner = object : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val triangle = Path()
         override fun onDraw(canvas: Canvas) {
-            val u = resources.displayMetrics.density
-            val x = width / 2f
-            val y = height / 2f
-            if (paused || done) {
-                paint.color = if (done) tint else Color.rgb(194, 70, 60)
-                canvas.drawRoundRect(x-7*u, y-7*u, x+7*u, y+7*u, 3*u, 3*u, paint)
+            val unit = resources.displayMetrics.density
+            canvas.save()
+            canvas.translate(width / 2f, height / 2f)
+            canvas.scale(unit, unit)
+            if (paused) {
+                paint.color = ink
+                for (x in listOf(-3f, 3f)) canvas.drawRoundRect(x-1.3f,-5f,x+1.3f,5f,1.3f,1.3f,paint)
             } else {
-                paint.color = tint
-                for (i in listOf(-4f,4f)) canvas.drawRoundRect(x+(i-2)*u, y-8*u, x+(i+2)*u, y+8*u, 2*u, 2*u, paint)
+                paint.color = when { pinned -> accent; waiting -> tint; else -> Color.argb(90, 115, 133, 193) }
+                triangle.rewind()
+                triangle.moveTo(-5f, -5f)
+                triangle.lineTo(6f, -3f)
+                triangle.lineTo(-1f, 5f)
+                triangle.close()
+                canvas.drawPath(triangle, paint)
+                paint.color = if (pinned) tint else Color.argb(128, 125, 151, 224)
+                triangle.rewind()
+                triangle.moveTo(-1f, 5f)
+                triangle.lineTo(6f, -3f)
+                triangle.lineTo(5f, 6f)
+                triangle.close()
+                canvas.drawPath(triangle, paint)
             }
+            canvas.restore()
         }
     }
-    private val microphone = ImageButton(context)
-    private val play = ImageButton(context)
 
     init {
         root.orientation = LinearLayout.VERTICAL
@@ -74,77 +82,78 @@ internal class GuideBubble(
         root.setPadding(dp(6), 0, dp(6), 0)
         root.background = GradientDrawable().apply {
             setColor(paper)
-            setStroke(dp(1), Color.argb(64, 97, 118, 174))
-            cornerRadius = dp(22).toFloat()
+            setStroke(dp(1), Color.argb(55, 97, 118, 174))
+            cornerRadius = dp(23).toFloat()
         }
-        root.elevation = dp(6).toFloat()
-        val limit = (context.resources.displayMetrics.widthPixels - dp(44)).coerceAtLeast(dp(110))
-        name.apply {
-            setTextColor(tint)
-            textSize = 13f
-            maxWidth = minOf(dp(112), (limit - dp(146)).coerceAtLeast(dp(36)))
-            text = bot
-            setSingleLine()
-            ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER
-            setPadding(dp(12),0,dp(6),0)
-            minimumHeight = dp(46)
-            setOnClickListener { expand(compact) }
-        }
+        root.elevation = dp(5).toFloat()
+        message.gravity = Gravity.CENTER_VERTICAL
+        message.setPadding(dp(7),0,dp(5),0)
+        message.addView(corner, dp(20), dp(28))
         status.apply {
             setTextColor(ink)
             textSize = 15f
-            maxWidth = minOf(limit, dp(292))
-            minimumHeight = dp(46)
-            setPadding(dp(10),dp(8),dp(10),dp(8))
-            gravity = Gravity.CENTER
-            setOnClickListener { expand(compact) }
+            breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
+            maxWidth = minOf((context.resources.displayMetrics.widthPixels - dp(80)).coerceAtLeast(dp(104)), dp(268))
+            minHeight = dp(48)
+            setPadding(dp(4),dp(9),dp(9),dp(9))
+            gravity = Gravity.CENTER_VERTICAL
+            ellipsize = TextUtils.TruncateAt.END
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
+        message.addView(status)
+        message.setOnClickListener { expand(!expanded) }
+        window.handle(message, hold = { root.removeCallbacks(fold); touch() }, onStillHold = pin) { scheduleFold() }
         actions.gravity = Gravity.CENTER
-        actions.addView(name)
-        fun action(icon: ImageButton, label: String, image: Int, handler: () -> Unit) {
-            icon.contentDescription = label
-            icon.setImageResource(image)
-            icon.setColorFilter(tint)
-            icon.setBackgroundColor(Color.TRANSPARENT)
-            icon.setPadding(dp(12), dp(12), dp(12), dp(12))
-            icon.setOnClickListener { handler() }
-            actions.addView(icon, dp(48), dp(48))
+        fun button(icon: Int, label: String, press: () -> Unit) {
+            actions.addView(ImageButton(context).apply {
+                contentDescription = label
+                setImageResource(icon)
+                setColorFilter(tint)
+                setBackgroundColor(Color.TRANSPARENT)
+                setPadding(dp(13),dp(13),dp(13),dp(13))
+                filterTouchesWhenObscured = true
+                setOnClickListener { press() }
+            }, dp(48), dp(48))
         }
-        action(microphone, "补充指令", R.drawable.ic_mic, voice)
-        action(play, "继续", R.drawable.ic_play, resume)
-        stopControl.setOnClickListener { if (paused || done) stop() else pause() }
-        actions.addView(stopControl, dp(48), dp(48))
-        root.addView(status)
-        review.apply {
-            setTextColor(ink)
-            textSize = 15f
-            maxWidth = minOf(limit, dp(292))
-            minimumHeight = dp(46)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            gravity = Gravity.CENTER
+        fun action(view: TextView, label: String, press: () -> Unit) {
+            view.apply {
+                gravity = Gravity.CENTER
+                textSize = 14f
+                setTextColor(tint)
+                text = label
+                minWidth = dp(48)
+                minHeight = dp(48)
+                filterTouchesWhenObscured = true
+                setOnClickListener { press() }
+            }
+            actions.addView(view)
         }
-        reviewPane.apply {
-            addView(review)
-            isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = false
-            visibility = View.GONE
-        }
-        root.addView(reviewPane)
+        button(R.drawable.ic_edit, "打字聊天") { write(false) }
+        button(R.drawable.ic_mic, "语音聊天") { write(true) }
+        action(clip, "夹住") { pin() }
+        action(select, "框选") { expand(false); region() }
+        action(toggle, "暂停") { if (paused) resume() else pause() }
+        action(TextView(context), "结束") { stop() }
+        root.addView(message)
         root.addView(actions)
-        root.addView(approval)
-        window.handle(status, { root.removeCallbacks(fold) }) { next ->
-            dock = next
-            if (compact) expand(false) else scheduleFold()
-        }
-        window.handle(name, { root.removeCallbacks(fold) }) { next -> dock = next; scheduleFold() }
+        expand(false)
     }
 
     private fun dp(v: Int) = window.dp(v)
     val visible get() = window.attached
+
     fun show(): Boolean {
-        update("正在看这一页")
+        expand(false)
         return window.attach()
+    }
+
+    fun whenVisible(block: () -> Unit) {
+        root.post { if (visible) block() }
+    }
+
+    fun selection(enabled: Boolean, watching: Boolean) {
+        select.visibility = if (enabled || watching) View.VISIBLE else View.GONE
+        select.text = if (watching) "不看了" else "框选"
     }
 
     fun covers(bounds: Rect): Boolean {
@@ -155,73 +164,45 @@ internal class GuideBubble(
     }
 
     private fun expand(open: Boolean) {
-        if (!open && (paused || done || approval.visibility == View.VISIBLE)) return
-        compact = !open
+        expanded = open
         actions.visibility = if (open) View.VISIBLE else View.GONE
-        status.maxLines = if (open) 5 else 2
-        status.ellipsize = TextUtils.TruncateAt.END
-        status.text = if (!open && dock != CapsuleDock.Free) name.text else status.tag as? String
+        status.maxLines = if (open) 6 else 3
         scheduleFold()
     }
 
     private fun scheduleFold() {
         root.removeCallbacks(fold)
-        if (!compact && !paused && !done && approval.visibility != View.VISIBLE) root.postDelayed(fold, 3600L)
+        if (expanded && !root.isAccessibilityFocused) root.postDelayed(fold, 6000L)
     }
 
-    fun update(text: String, paused: Boolean = false, done: Boolean = false, point: Rect? = null, approve: (() -> Unit)? = null) {
+    fun update(text: String, paused: Boolean, pinned: Boolean, watching: Boolean, canPin: Boolean, point: Rect? = null) {
+        val changed = pinned != this.pinned
         this.paused = paused
-        this.done = done
-        status.tag = text
-        status.text = text
-        microphone.visibility = if (done) View.GONE else View.VISIBLE
-        play.visibility = if (paused && !done) View.VISIBLE else View.GONE
-        stopControl.contentDescription = if (paused || done) "停止" else "暂停"
-        stopControl.invalidate()
-        approval.removeAllViews()
-        approval.visibility = if (approve != null) View.VISIBLE else View.GONE
-        status.visibility = if (approve == null) View.VISIBLE else View.GONE
-        reviewPane.visibility = approval.visibility
-        review.text = if (approve != null) text else ""
-        reviewPane.setOnScrollChangeListener(null)
-        if (approve != null) {
-            fun choice(label: String, go: () -> Unit) = Button(root.context, null, android.R.attr.borderlessButtonStyle).apply {
-                this.text = label
-                setTextColor(tint)
-                minimumHeight = dp(48)
-                filterTouchesWhenObscured = true
-                setOnClickListener { if (parent === approval && isEnabled) go() }
-                approval.addView(this)
-            }
-            choice("取消", pause)
-            val allow = choice("允许一次", approve)
-            allow.isEnabled = false
-            allow.alpha = 0.42f
-            reviewPane.scrollTo(0, 0)
-            fun checkEnd() {
-                if (allow.parent === approval && review.height > 0 && reviewPane.height > 0 &&
-                    !reviewPane.canScrollVertically(1) && review.bottom <= reviewPane.height + reviewPane.scrollY
-                ) {
-                    allow.isEnabled = true
-                    allow.alpha = 1f
-                }
-            }
-            reviewPane.setOnScrollChangeListener { _, _, _, _, _ -> checkEnd() }
-            reviewPane.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
-                override fun onPreDraw(): Boolean {
-                    reviewPane.viewTreeObserver.removeOnPreDrawListener(this)
-                    checkEnd()
-                    return true
-                }
-            })
+        this.pinned = pinned
+        waiting = watching
+        if (status.text.toString() != text) status.text = text
+        toggle.text = if (paused) "继续" else "暂停"
+        clip.text = if (pinned) "放下" else "夹住"
+        clip.isEnabled = pinned || canPin && !paused
+        clip.alpha = if (clip.isEnabled) 1f else 0.4f
+        clip.contentDescription = if (pinned) "放下夹住的页面" else "夹住当前页"
+        corner.contentDescription = when {
+            paused -> "已暂停"
+            pinned -> "已夹住一页"
+            watching -> "在看当前页"
+            else -> "未读取页面"
         }
-        // Keep the name as a drag handle while the full proposed text can be scrolled.
-        if (paused || done || approve != null || !compact || dock != CapsuleDock.Free) expand(true) else expand(false)
+        corner.invalidate()
+        if (changed && visible && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            corner.rotation = if (pinned) -65f else 65f
+            corner.animate().rotation(0f).setDuration(200).start()
+        }
         if (point != null) root.post { window.avoid(point) }
     }
 
     fun close() {
         root.removeCallbacks(fold)
+        corner.animate().cancel()
         window.close()
     }
 }

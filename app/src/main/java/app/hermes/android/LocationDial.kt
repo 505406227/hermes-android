@@ -84,7 +84,10 @@ internal fun LocationDial(
                 slider.value = it
                 drag = it
             },
-            onValueChangeFinished = { drag?.let { change(it.roundToInt()) }; drag = null },
+            onValueChangeFinished = {
+                drag?.roundToInt()?.takeIf { it != minutes }?.let(change)
+                drag = null
+            },
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "位置有效期"; stateDescription = scale },
             thumb = {
                 Canvas(Modifier.size(18.dp, 44.dp)) {

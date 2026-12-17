@@ -3,6 +3,8 @@ package app.hermes.android
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +27,6 @@ internal data class ResultSource(
     val title: String,
     val started: Long = 0L,
     val storedId: String = owner,
-    val cursor: Long = 0L,
 ) {
     fun visibleTo(profiles: Collection<String>?): Boolean =
         if (kind == ResultKind.Schedule) {
@@ -36,13 +37,6 @@ internal data class ResultSource(
         } else {
             profile == null || profiles == null || profile in profiles
         }
-
-    val canPoll: Boolean get() =
-        (kind == ResultKind.Native || kind == ResultKind.Group) &&
-            profile != null &&
-            nativeProfileName.matches(profile) &&
-            owner.isNotBlank() &&
-            task.isNotBlank()
 
     val key: String get() {
         val identity = JSONArray(listOf(kind.name, profile.orEmpty(), if (kind == ResultKind.Legacy) "" else owner, task))
@@ -58,11 +52,8 @@ internal data class ResultSource(
             .put("title", title)
             .put("started", started)
             .put("storedId", storedId)
-            .put("cursor", cursor)
 
     companion object {
-        const val NEXT_GROUP_RESULT = "next-member-result"
-
         fun decode(json: JSONObject) =
             ResultSource(
                 ResultKind.valueOf(json.getString("kind")),
@@ -72,30 +63,9 @@ internal data class ResultSource(
                 json.getString("title"),
                 json.optLong("started"),
                 json.text("storedId").ifBlank { json.getString("owner") },
-                json.optLong("cursor"),
             )
 
         fun job(job: ScheduledTask) = ResultSource(ResultKind.Schedule, job.profile, job.id, job.id, job.name)
-
-        fun groupTask(
-            room: HostedGroupRoom,
-            memberId: String,
-            taskId: String,
-            cursor: Long,
-        ) = ResultSource(
-            ResultKind.Group,
-            room.profile,
-            room.key,
-            groupReplyKey(memberId, taskId),
-            room.name,
-            storedId = room.id,
-            cursor = cursor,
-        )
-
-        fun nextGroupResult(
-            room: HostedGroupRoom,
-            cursor: Long,
-        ) = ResultSource(ResultKind.Group, room.profile, room.key, NEXT_GROUP_RESULT, room.name, storedId = room.id, cursor = cursor)
     }
 }
 
@@ -179,10 +149,10 @@ internal fun ResultSource.finish(
 
 internal data class ResultInboxState(
     val entries: List<TaskResult>,
-    val subscriptions: Map<String, ResultSource>,
+    val notificationsEnabled: Boolean = false,
 )
 
-/** One account file contains profile-qualified result keys, subscription cursors and read watermarks. */
+/** The notification opt-in and unread items belong to the signed-in account. */
 internal class ResultInboxStore private constructor(
     private val context: Context,
     private val storageKey: String,
@@ -198,12 +168,7 @@ internal class ResultInboxStore private constructor(
                     .mapNotNull { runCatching { TaskResult.decode(it) }.getOrNull() }
                     .filterNot { it.source.kind == ResultKind.Group && it.label == "成员任务已完成" && it.body == LEGACY_PASS_NOTICE }
                     .sortedByDescending { it.occurred },
-                prefs.all
-                    .filterKeys { it.startsWith("watch:") }
-                    .values
-                    .filterIsInstance<String>()
-                    .mapNotNull { runCatching { ResultSource.decode(JSONObject(it)) }.getOrNull() }
-                    .associateBy { it.key },
+                prefs.getBoolean(NOTIFICATIONS, false),
             ),
         )
     val state: StateFlow<ResultInboxState> get() = data
@@ -215,14 +180,53 @@ internal class ResultInboxStore private constructor(
     var generation = 0L
         private set
 
-    @Synchronized
-    fun activeFor(owner: ResultReminderOwner): Boolean = !detached && activeOwner == owner
+    private val notices = ResultNoticeQueue()
+    private val handler = Handler(Looper.getMainLooper())
+    private val sendNotices = Runnable { flushNotifications() }
 
     @Synchronized
     fun takeNotification(intent: Intent): String? {
-        val target = ResultReminders.take(intent, activeOwner) ?: return null
+        val owner = activeOwner
+        val target = ResultReminders.take(intent, owner) ?: return null
+        if (owner == null || detached || !data.value.notificationsEnabled) return null
         val item = data.value.entries.firstOrNull { it.key == target.key } ?: return null
-        return target.key.takeIf { item.source.profile == target.profile }
+        return item.key.takeIf { canKeep(item.source) && item.noticeFor(owner) == target }
+    }
+
+    @Synchronized
+    fun setNotificationsEnabled(owner: ResultReminderOwner, enabled: Boolean): Boolean {
+        if (detached || activeOwner != owner) return false
+        if (enabled && !notificationAvailable(context, ResultReminders.CHANNEL)) return false
+        if (data.value.notificationsEnabled == enabled) return true
+        if (!prefs.commitOrRestore(mapOf(NOTIFICATIONS to enabled))) return false
+        data.value = data.value.copy(notificationsEnabled = enabled)
+        if (!enabled) cancelNotifications()
+        return true
+    }
+
+    private fun cancelNotifications() {
+        handler.removeCallbacks(sendNotices)
+        ResultReminders.cancel(context, notices.clear())
+    }
+
+    private fun cancelNotifications(items: Collection<TaskResult>) {
+        if (items.isEmpty() || !data.value.notificationsEnabled) return
+        ResultReminders.cancel(context, notices.remove(items.mapTo(mutableSetOf()) { it.key }))
+        if (!notices.hasPending) handler.removeCallbacks(sendNotices)
+    }
+
+    @Synchronized
+    private fun flushNotifications() {
+        val pending = notices.drain()
+        val owner = activeOwner ?: return
+        if (detached || !data.value.notificationsEnabled || pending.isEmpty()) return
+        val account = DashboardSessions.get(context).account ?: return
+        if (account.reminderOwner != owner || !account.api.hasSession()) return
+        for (notice in pending) {
+            val item = data.value.entries.firstOrNull { it.key == notice.key } ?: continue
+            if (!canKeep(item.source) || item.noticeFor(owner) != notice) continue
+            if (ResultReminders.notify(context, notice)) notices.published(notice)
+        }
     }
 
     @Synchronized
@@ -248,28 +252,10 @@ internal class ResultInboxStore private constructor(
     }
 
     @Synchronized
-    fun subscribe(
-        source: ResultSource,
-        enabled: Boolean,
-    ): Boolean {
-        if (detached) return false
-        val old = data.value
-        if (enabled && (!source.canPoll || !canKeep(source) || old.entries.any { it.key == source.key })) return false
-        if (enabled) activeOwner?.let { if (!ResultReminders.schedule(context, it)) return false }
-        val next = if (enabled) old.subscriptions + (source.key to source) else old.subscriptions - source.key
-        prefs.edit {
-            if (enabled) putString("watch:${source.key}", source.json().toString()) else remove("watch:${source.key}")
-        }
-        data.value = old.copy(subscriptions = next)
-        if (!enabled) scheduleReminders()
-        return true
-    }
-
-    @Synchronized
     fun publish(
         result: TaskResult,
         expected: Long = generation,
-        groupWatch: ResultSource? = null,
+        completedTurn: Boolean = true,
     ) {
         if (detached || expected != generation || !canKeep(result.source) || prefs.contains("read:${result.key}")) return
         val previous = data.value.entries.firstOrNull { it.key == result.key }
@@ -284,21 +270,10 @@ internal class ResultInboxStore private constructor(
             return
         }
         replace(result)
-        val subscriptions = data.value.subscriptions
-        val watches =
-            when {
-                groupWatch != null ->
-                    listOfNotNull(subscriptions[groupWatch.key], subscriptions[groupWatch.copy(task = ResultSource.NEXT_GROUP_RESULT).key])
-                        .filter { it.cursor < groupWatch.cursor }
-                result.source.kind == ResultKind.Group -> emptyList()
-                else -> listOfNotNull(subscriptions[result.key])
-            }
-        activeOwner?.let { owner ->
-            if (watches.any { it.canPoll && it.profile == result.source.profile }) {
-                ResultReminders.notify(context, owner, requireNotNull(result.source.profile), result.key)
-            }
-        }
-        watches.forEach { subscribe(it, false) }
+        if (!completedTurn || !data.value.notificationsEnabled) return
+        val notice = result.noticeFor(activeOwner ?: return) ?: return
+        // Allow the visible message to be marked read, and collapse replies arriving in the same burst.
+        if (notices.offer(notice)) handler.postDelayed(sendNotices, 1200L)
     }
 
     private fun replace(result: TaskResult) {
@@ -323,7 +298,7 @@ internal class ResultInboxStore private constructor(
             expired.forEach { key -> remove("item:$key").putBoolean("read:$key", true) }
         }
         data.value = before.copy(entries = next.filterNot { it.key in expired })
-        changed.forEach { ResultReminders.cancel(context, storageKey, it) }
+        cancelNotifications(changed)
     }
 
     @Synchronized
@@ -343,57 +318,46 @@ internal class ResultInboxStore private constructor(
         if (detached) return
         val old = data.value
         val removed = old.entries.filter { matches(it.source) }
-        val watches = old.subscriptions.filterValues(matches)
-        if (removed.isEmpty() && watches.isEmpty()) return
-        prefs.edit {
-            removed.forEach { item ->
-                remove("item:${item.key}")
-                ResultReminders.cancel(context, storageKey, item)
-            }
-            watches.keys.forEach { key -> remove("watch:$key") }
-        }
-        data.value = ResultInboxState(old.entries - removed.toSet(), old.subscriptions - watches.keys)
-        if (watches.isNotEmpty()) scheduleReminders()
+        if (removed.isEmpty()) return
+        prefs.edit { removed.forEach { remove("item:${it.key}") } }
+        data.value = old.copy(entries = old.entries - removed.toSet())
+        cancelNotifications(removed)
     }
 
     @Synchronized
     fun clear() {
         if (detached) return
         generation++
-        data.value.entries.forEach { ResultReminders.cancel(context, storageKey, it) }
-        prefs.edit { clear() }
-        data.value = ResultInboxState(emptyList(), emptyMap())
-        scheduleReminders()
+        cancelNotifications()
+        val enabled = data.value.notificationsEnabled
+        prefs.edit {
+            clear()
+            if (enabled) putBoolean(NOTIFICATIONS, true)
+        }
+        data.value = ResultInboxState(emptyList(), enabled)
     }
 
     @Synchronized
     fun activate(owner: ResultReminderOwner) {
-        if (detached) return
+        if (detached || activeOwner == owner) return
         require(owner.storageKey == storageKey)
+        if (activeOwner != null) cancelNotifications()
         activeOwner = owner
-        scheduleReminders()
+        val visible = if (data.value.notificationsEnabled) data.value.entries else emptyList()
+        ResultReminders.restore(context, owner, visible, notices)
     }
 
     @Synchronized
     fun deactivate() {
         generation++
         detached = true
-        if (activeOwner != null) {
-            activeOwner = null
-            ResultReminders.schedule(context, null)
-            data.value.entries.forEach { ResultReminders.cancel(context, storageKey, it) }
-        }
+        activeOwner = null
+        cancelNotifications()
         synchronized(Companion) { if (stores[storageKey] === this) stores.remove(storageKey) }
     }
 
-    @Synchronized
-    fun scheduleReminders() {
-        val owner = activeOwner ?: return
-        val subscriptions = data.value.subscriptions
-        ResultReminders.schedule(context, owner.takeIf { subscriptions.values.any(ResultSource::canPoll) })
-    }
-
     companion object {
+        private const val NOTIFICATIONS = "completion_notifications"
         private val stores = mutableMapOf<String, ResultInboxStore>()
 
         @Synchronized

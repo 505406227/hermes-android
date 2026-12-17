@@ -25,8 +25,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,11 +52,19 @@ internal fun AppearanceSlider(
     onChange: (Int) -> Unit,
 ) {
     val state = remember(range, steps) { SliderState(value.toFloat(), steps, range.first.toFloat()..range.last.toFloat()) }
-    SideEffect { state.value = value.toFloat() }
+    var delivered by remember(range, steps, value) { mutableIntStateOf(value) }
+    SideEffect { if (state.value.roundToInt() != value) state.value = value.toFloat() }
     Slider(
         state = state,
-        onValueChange = { onChange(it.roundToInt()) },
-        onValueChangeFinished = {},
+        onValueChange = {
+            state.value = it
+            val next = it.roundToInt()
+            if (next != delivered) {
+                delivered = next
+                onChange(next)
+            }
+        },
+        onValueChangeFinished = { state.value = state.value.roundToInt().toFloat() },
         modifier = Modifier.semantics { contentDescription = label },
     )
 }
@@ -69,9 +80,10 @@ internal fun ProfileSettingsAppearance(
     val activeConfig = preferences?.config ?: fallbackConfig
     val effectiveSource = preferences?.effectiveColorSource ?: activeConfig.effectiveColorSource()
     val reading = activeConfig.reading
-    var undo by remember { mutableStateOf<HermesAppearanceConfig?>(null) }
+    var undo by retain { mutableStateOf<HermesAppearanceConfig?>(null) }
     var feedback by remember { mutableStateOf("") }
-    var editor by remember { mutableStateOf<HermesAppearanceConfig?>(null) }
+    val themeId = remember(activeConfig) { phoneTextDigest(activeConfig.manifest(local = true).toString()) }
+    var editor by rememberSaveable { mutableStateOf<String?>(null) }
     val app = LocalContext.current.applicationContext
     val favorite = preferences?.favorite
     val keep = setOfNotNull(reading.image, favorite?.reading?.image, undo?.reading?.image)
@@ -84,6 +96,7 @@ internal fun ProfileSettingsAppearance(
         next: HermesAppearanceConfig,
         allowUndo: Boolean = false,
     ): Boolean {
+        if (next == activeConfig) return true
         if (preferences == null) {
             fallbackConfig = next
         } else if (!preferences.useAppearance(next)) {
@@ -128,7 +141,7 @@ internal fun ProfileSettingsAppearance(
         SettingsControlSection("消息字号") {
             ReadingSizePicker(reading.size) { applyReading(reading.copy(size = it)) }
         }
-        ProfileSettingsRow("背景壁纸", reading.wall.label, onClick = { editor = activeConfig })
+        ProfileSettingsRow("背景壁纸", reading.wall.label, onClick = { editor = themeId })
         ProfileSettingSwitch(
             title = "减少动态效果",
             checked = activeConfig.reduceMotion,
@@ -145,7 +158,8 @@ internal fun ProfileSettingsAppearance(
             TextButton(onClick = { applyTheme(previous) }) { Text("撤销外观更改") }
         }
     }
-    editor?.let { original ->
+    if (editor == themeId) {
+        val original = activeConfig
         WallpaperEditor(
             original,
             onDismiss = { editor = null },

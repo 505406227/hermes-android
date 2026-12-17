@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -165,7 +168,7 @@ internal fun ProfileVoiceSettings(
             }
         }
         key(owner, profile, grant) {
-            VoicePreview(owner, profile, options, serverTtsSupported, ::valid) { panel = VoicePanel.Scope }
+            VoicePreview(owner, profile, options, serverTtsSupported, ::valid) { panel = it }
         }
         if (bot && overrides != VoiceOverrides()) {
             TextButton(onClick = { update { VoiceOverrides() } }, modifier = Modifier.fillMaxWidth()) {
@@ -244,7 +247,7 @@ private fun VoicePreview(
     options: VoiceOptions,
     serverSupported: Boolean,
     valid: () -> Boolean,
-    selectBot: () -> Unit,
+    select: (VoicePanel) -> Unit,
 ) {
     val queue = ListeningQueue
     val context = LocalContext.current
@@ -258,7 +261,10 @@ private fun VoicePreview(
     DisposableEffect(token, lifecycle) {
         val observer =
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_PAUSE) queue.endBriefPlayback(token)
+                if (event == Lifecycle.Event.ON_PAUSE) {
+                queue.endBriefPlayback(token)
+                failure = null
+            }
             }
         lifecycle.addObserver(observer)
         onDispose {
@@ -272,7 +278,7 @@ private fun VoicePreview(
         onClick = {
             when {
                 playing -> queue.endBriefPlayback(token)
-                needsBot -> selectBot()
+                needsBot -> select(VoicePanel.Scope)
                 valid() &&
                     lifecycle.currentState.isAtLeast(
                         Lifecycle.State.RESUMED,
@@ -282,7 +288,7 @@ private fun VoicePreview(
                         ListeningItem(
                             UUID.randomUUID().toString(),
                             "试听",
-                            listOf(options.sampleText()),
+                            listOf(options.sampleText(context.readingLocale())),
                             ListeningSource(profile),
                         )
                     failure = null
@@ -301,13 +307,28 @@ private fun VoicePreview(
             },
         )
     }
-    failure?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
+    failure?.let { reason ->
+        val actions = remember { BringIntoViewRequester() }
+        LaunchedEffect(reason) { actions.bringIntoView() }
+        Column(Modifier.fillMaxWidth().bringIntoViewRequester(actions)) {
+            SettingsNoticeCard(reason, tone = HermesBadgeTone.Warning)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (!server) {
+                    TextButton(onClick = { openSystemTtsSettings(context) }) { Text("系统语音设置") }
+                }
+                if (!server && options.localVoice != null) {
+                    TextButton(onClick = { select(VoicePanel.Voice) }) { Text("本机音色") }
+                }
+                TextButton(onClick = { select(VoicePanel.Engine) }) { Text("朗读来源") }
+            }
+        }
+    }
 }
 
-internal fun VoiceOptions.sampleText(): String {
+internal fun VoiceOptions.sampleText(primary: Locale): String {
     if (engine == ListeningTtsEngineMode.SERVER_TTS) return "你好，这是当前的朗读声音。"
-    val language = localVoice?.let { Locale.forLanguageTag(it.localeTag) } ?: Locale.getDefault()
-    return when (language.language) {
+    val language = localVoice?.let { Locale.forLanguageTag(it.localeTag) } ?: primary
+    return when (language.speechLanguage()) {
         "zh" -> "你好，这是当前的朗读声音。"
         "ja" -> "こんにちは。この声で読み上げます。"
         "fr" -> "Bonjour, voici un exemple de lecture."

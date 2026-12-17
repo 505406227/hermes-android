@@ -16,7 +16,7 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
 
-[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-42/Hermes-Android-1.0.4-42-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
+[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-43/Hermes-Android-1.0.4-43-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
 
 ## 内置浏览器
 
@@ -45,6 +45,7 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 |---|---|---|
 | [CommonMark Java 0.33.0](https://github.com/commonmark/commonmark-java/tree/commonmark-parent-0.33.0) 及表格、删除线、任务列表扩展 | Markdown 消息 | BSD-2-Clause，分别保留 [JAR 内 Atlassian 署名](./app/src/main/assets/licenses/commonmark.txt)和[源码 Robin Stocker 署名](./app/src/main/assets/licenses/commonmark-source.txt) |
 | [Reorderable 3.1.0](https://github.com/Calvin-LL/Reorderable/tree/v3.1.0) | Compose 拖放排序 | Calvin-LL 及贡献者，Apache 2.0 |
+| [ML Kit 中文文字识别 16.0.1](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) | 仅在用户框选后识别本机画面中的文字 | Google，[服务条款和隐私说明](https://developers.google.com/ml-kit/terms) |
 | [AndroidSVG 1.4](https://github.com/BigBadaboom/androidsvg/tree/Release_1.4) | SVG 渲染 | Paul LeBeau，Apache 2.0 |
 | [OkHttp 5.5.1](https://github.com/lysine-dev/okhttp/tree/parent-5.5.1) 和 [Okio 3.18.1](https://github.com/lysine-dev/okio/tree/parent-3.18.1) | HTTP、WebSocket 和数据流 | Square 及项目贡献者，Apache 2.0 |
 | [Public Suffix List](https://publicsuffix.org/list/) | OkHttp 的域名后缀表 | MPL 2.0，详见下文 |

@@ -26,10 +26,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -246,111 +251,146 @@ internal fun SessionBulkDeleteConfirmDialog(
     )
 }
 
-@Composable
-internal fun EmptySessionsCleanupDialog(
-    onCountEmpty: (suspend () -> Result<Int>)?,
-    onDeleteEmpty: (suspend () -> Result<Int>)?,
-    onDismiss: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
-    val reducedMotion = rememberReducedMotion()
-    var loadingCount by remember { mutableStateOf(true) }
-    var emptyCount by remember { mutableStateOf<Int?>(null) }
-    var deleting by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+@Immutable
+internal data class EmptySessionTarget(
+    val profile: String,
+    val owner: String,
+    val authGen: Int,
+    val grant: Long = 0L,
+    val epoch: Long = 0L,
+)
 
-    LaunchedEffect(onCountEmpty) {
-        loadingCount = true
-        errorText = null
-        if (onCountEmpty == null) {
-            loadingCount = false
-            errorText = "当前服务器暂不支持空会话统计"
-        } else {
-            val res = onCountEmpty()
-            loadingCount = false
-            res
-                .onSuccess { count -> emptyCount = count.coerceAtLeast(0) }
-                .onFailure { errorText = "暂时无法统计空会话" }
+internal sealed interface EmptyCleanupStep {
+    data object Waiting : EmptyCleanupStep
+    data object Counting : EmptyCleanupStep
+    data class Reviewed(val count: Int) : EmptyCleanupStep
+    data object Deleting : EmptyCleanupStep
+    data object Complete : EmptyCleanupStep
+    data class Failed(val message: String, val canCount: Boolean = true) : EmptyCleanupStep
+}
+
+/** A review is consumed on the first tap. A failed or interrupted delete never reinstates it. */
+internal class EmptySessionsCleanup(private val target: EmptySessionTarget) {
+    var step by mutableStateOf<EmptyCleanupStep>(EmptyCleanupStep.Waiting)
+        private set
+
+    private suspend fun request(run: suspend () -> Result<Int>): Result<Int> {
+        val result: Result<Int> = try {
+            run()
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(cancelled)
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+        currentCoroutineContext().ensureActive()
+        return result
+    }
+
+    private fun failure(result: Result<Int>, fallback: String): EmptyCleanupStep.Failed {
+        val error = result.exceptionOrNull() as? ApiException
+        return when (error?.httpCode) {
+            401 -> EmptyCleanupStep.Failed("请重新登录", canCount = false)
+            403 -> EmptyCleanupStep.Failed("没有清理权限", canCount = false)
+            404, 405, 501 -> EmptyCleanupStep.Failed("当前服务器不支持清理空会话", canCount = false)
+            else -> EmptyCleanupStep.Failed(fallback)
         }
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!deleting) onDismiss() },
-        containerColor = scheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(28.dp),
-        title = {
-            Text(
-                text = "清理空会话",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when {
-                    loadingCount -> {
-                        ResponseWaitingDots(LocalPalette.current, "统计空会话")
-                    }
-                    emptyCount != null && emptyCount == 0 -> {
-                        Text(
-                            text = "当前 Bot 下没有可清理的空会话。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    emptyCount != null -> {
-                        Text(
-                            text = "目前有 $emptyCount 条空会话。将永久删除执行时符合条件的全部空会话，跳过运行中与已归档的会话。",
-                            style = MaterialTheme.typography.bodyMedium.tabular(),
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (!errorText.isNullOrBlank()) {
-                    SettingsNoticeCard(text = errorText.orEmpty(), tone = HermesBadgeTone.Danger)
-                }
-            }
-        },
-        confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = if (emptyCount == 0) "知道了" else "取消",
-                    onClick = onDismiss,
-                    style = HermesButtonStyle.Tonal,
-                    enabled = !deleting,
-                    modifier = Modifier.weight(1f),
-                )
-                if ((emptyCount ?: 0) > 0 && onDeleteEmpty != null) {
-                    HermesButton(
-                        text = if (deleting) "清理中…" else "确认清理",
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            deleting = true
-                            errorText = null
-                            scope.launch {
-                                val res = onDeleteEmpty()
-                                deleting = false
-                                res
-                                    .onSuccess {
-                                        onDismiss()
-                                    }.onFailure { err ->
-                                        errorText = "未能清理空会话，请重试"
-                                    }
-                            }
-                        },
-                        style = HermesButtonStyle.Danger,
-                        enabled = !deleting && !loadingCount,
-                        modifier = Modifier.weight(1f),
+    suspend fun count(load: suspend (EmptySessionTarget) -> Result<Int>) {
+        if (step != EmptyCleanupStep.Waiting && (step as? EmptyCleanupStep.Failed)?.canCount != true) return
+        step = EmptyCleanupStep.Counting
+        val result = request { load(target) }
+        val count = result.getOrNull()
+        step = if (count != null && count >= 0) EmptyCleanupStep.Reviewed(count)
+        else failure(result, "暂时无法统计空会话")
+    }
+
+    suspend fun confirm(remove: suspend (EmptySessionTarget, Int) -> Result<Int>): Boolean {
+        val reviewed = (step as? EmptyCleanupStep.Reviewed)?.count?.takeIf { it > 0 } ?: return false
+        step = EmptyCleanupStep.Deleting
+        val result = request { remove(target, reviewed) }
+        if (result.getOrNull() == reviewed) {
+            step = EmptyCleanupStep.Complete
+            return true
+        }
+        val rejected = (result.exceptionOrNull() as? ApiException)?.maybeAccepted == false
+        step = failure(result, if (rejected) "未能清理，请重新统计" else "清理结果未确认")
+        return false
+    }
+}
+
+@Composable
+internal fun EmptySessionsCleanupDialog(
+    target: EmptySessionTarget,
+    onCountEmpty: suspend (EmptySessionTarget) -> Result<Int>,
+    onDeleteEmpty: suspend (EmptySessionTarget, Int) -> Result<Int>,
+    onDismiss: () -> Unit,
+) {
+    key(target) {
+        val scope = rememberCoroutineScope()
+        val haptics = LocalHapticFeedback.current
+        val cleanup = remember { EmptySessionsCleanup(target) }
+        val count by rememberUpdatedState(onCountEmpty)
+        val remove by rememberUpdatedState(onDeleteEmpty)
+        val dismiss by rememberUpdatedState(onDismiss)
+        LaunchedEffect(cleanup) { cleanup.count(count) }
+
+        val step = cleanup.step
+        val deleting = step == EmptyCleanupStep.Deleting
+        val reviewed = (step as? EmptyCleanupStep.Reviewed)?.count
+        AlertDialog(
+            onDismissRequest = { if (!deleting) dismiss() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text("清理空会话 · ${target.profile}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                when (step) {
+                    EmptyCleanupStep.Waiting, EmptyCleanupStep.Counting -> ResponseWaitingDots(LocalPalette.current, "统计空会话")
+                    EmptyCleanupStep.Deleting, EmptyCleanupStep.Complete -> ResponseWaitingDots(LocalPalette.current, "清理空会话")
+                    is EmptyCleanupStep.Failed -> Text(step.message)
+                    is EmptyCleanupStep.Reviewed -> Text(
+                        if (step.count == 0) "没有可清理的空会话"
+                        else "将永久删除 ${step.count} 条空会话。运行中和已归档的会话会保留。",
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
                     )
                 }
-            }
-        },
-    )
+            },
+            confirmButton = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = if (reviewed == 0 || step is EmptyCleanupStep.Failed && !step.canCount) "知道了" else "取消",
+                        onClick = { dismiss() },
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !deleting,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if ((reviewed ?: 0) > 0) {
+                        HermesButton(
+                            text = "确认清理",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                scope.launch { if (cleanup.confirm(remove)) dismiss() }
+                            },
+                            style = HermesButtonStyle.Danger,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else if (step is EmptyCleanupStep.Failed && step.canCount) {
+                        HermesButton(
+                            text = "重新统计",
+                            onClick = { scope.launch { cleanup.count(count) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)

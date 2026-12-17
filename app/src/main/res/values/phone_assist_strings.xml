@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="phone_assist_label">Hermes Android · 手机协助</string>
-    <string name="phone_assist_description">用快捷按钮预览当前应用的文字，或把选定的回复填入目标应用的输入框。由你确认分享和发送。</string>
+    <string name="phone_assist_description">开启陪伴后，Hermes 可读取你允许的应用里看得见的文字。提问、请求操作或打开主动说话时，文字会发给所选 Bot。框选后可在手机上识字或留意文字变化。只有勾选附图并发出提问，才会把选区图片发给模型。只有你发出指令后，才会在允许的应用内点击、翻页或填字。可在气泡中暂停或结束。也可以单独摘录文字或填入回复。</string>
 </resources>

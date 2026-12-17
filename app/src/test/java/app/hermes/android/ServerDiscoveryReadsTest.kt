@@ -1,0 +1,195 @@
+package app.hermes.android
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ServerDiscoveryReadsTest {
+    private val server = DashboardServer("https://one.invalid/".toHttpUrl())
+    private val other = DashboardServer("https://two.invalid/".toHttpUrl())
+    private val password = DashboardAuthProviderOption("password", "Password", true)
+    private val machine = CloudMachineItem("vm", "测试", "active", false, null, false)
+    private var now = 100L
+    private var auth = 1
+    private var generation = 10L
+
+    private fun CoroutineScope.fixture(
+        health: suspend (DashboardServer) -> ServerHealthSnapshot = { throw AssertionError("unexpected health request") },
+        cloud: suspend (Boolean, () -> Unit) -> CloudMachinesSnapshot = { _, _ -> throw AssertionError("unexpected cloud request") },
+    ) = ServerDiscoveryReads(this, server.originKey, { auth == it }, { generation }, health, cloud, { now })
+
+    @Test fun healthReadsCoalescePerOriginAndLeaveUsableResultsVisibleOnFailure() = runTest {
+        val reads = mutableListOf<String>()
+        val first = CompletableDeferred<Unit>()
+        var status = 200
+        val cache = fixture(health = {
+            reads += it.originKey
+            if (it == server) first.await()
+            if (status != 200) throw ApiException("server", status)
+            ServerHealthSnapshot(it.originKey, ServerHealthState.HEALTHY, latencyMs = 7)
+        })
+        cache.health(listOf(server, other, server), auth, false)
+        cache.health(listOf(server), auth, true)
+        runCurrent()
+        assertEquals(listOf(server.originKey, other.originKey), reads)
+        assertEquals(ServerHealthState.HEALTHY, cache.health[other.originKey]?.state)
+        first.complete(Unit)
+        runCurrent()
+        val stable = requireNotNull(cache.health[server.originKey])
+        now += 59_999
+        cache.health(listOf(server), auth, false)
+        runCurrent()
+        assertEquals(2, reads.size)
+        now++
+        status = 503
+        cache.health(listOf(server), auth, false)
+        assertSame(stable, cache.health[server.originKey])
+        runCurrent()
+        assertEquals(3, reads.size)
+        assertSame(stable, cache.health[server.originKey])
+        status = 404
+        cache.health(listOf(server), auth, true)
+        runCurrent()
+        assertNull(cache.health[server.originKey])
+        assertNotNull(cache.health[other.originKey])
+    }
+
+    @Test fun loginMethodsStayVisibleThroughTransientErrorsAndDisappearOnDenial() = runTest {
+        val cache = fixture()
+        var reads = 0
+        var status = 200
+        fun check(force: Boolean = false) = cache.login(other, auth, force, { true }) {
+            reads++
+            if (status != 200) throw NativeSignInException("private response", status)
+            listOf(password)
+        }
+        check()
+        check(true)
+        runCurrent()
+        check()
+        runCurrent()
+        assertEquals(1, reads)
+        status = 500
+        check(true)
+        assertEquals(listOf(password), cache.providers[other.originKey])
+        runCurrent()
+        assertEquals(listOf(password), cache.providers[other.originKey])
+        assertTrue(cache.loginErrors.isEmpty())
+        status = 403
+        check(true)
+        runCurrent()
+        assertEquals(emptyList<DashboardAuthProviderOption>(), cache.providers[other.originKey])
+        assertFalse(requireNotNull(cache.loginErrors[other.originKey]).contains("private"))
+        cache.forget(other.originKey)
+        assertNull(cache.providers[other.originKey])
+        assertTrue(cache.loginErrors.isEmpty())
+    }
+
+    @Test fun removingThenReaddingAnOriginRejectsTheOldReplyEvenIfItIgnoresCancellation() = runTest {
+        val cache = fixture()
+        val release = CompletableDeferred<Unit>()
+        cache.login(other, auth, false, { true }) {
+            withContext(NonCancellable) { release.await() }
+            listOf(password)
+        }
+        runCurrent()
+        cache.forget(other.originKey)
+        val newer = listOf(password.copy(name = "next"))
+        cache.login(other, auth, false, { true }) { newer }
+        runCurrent()
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(newer, cache.providers[other.originKey])
+        cache.clear()
+        assertTrue(cache.providers.isEmpty())
+    }
+
+    @Test fun cloudCoalescesReadsAndOnlyAnExplicitRefreshRequestsAPost() = runTest {
+        val methods = mutableListOf<Boolean>()
+        val blocked = CompletableDeferred<Unit>()
+        val rejected = mutableListOf<Int>()
+        var status = 200
+        val cache = fixture(cloud = { post, guard ->
+            guard()
+            methods += post
+            blocked.await()
+            if (status != 200) throw ApiException("ignored", status)
+            CloudMachinesSnapshot(supported = true, machines = listOf(machine))
+        })
+        assertFalse(cache.cloudChecked)
+        fun read(post: Boolean = false, force: Boolean = false) = cache.cloud(post, auth, force) { rejected += it }
+        read()
+        read(force = true)
+        runCurrent()
+        assertEquals(listOf(false), methods)
+        blocked.complete(Unit)
+        runCurrent()
+        assertTrue(cache.cloudChecked)
+        read()
+        runCurrent()
+        assertEquals(listOf(false), methods)
+        status = 503
+        read(post = true)
+        read(post = true)
+        assertEquals(listOf(machine), cache.cloud.machines)
+        runCurrent()
+        assertEquals(listOf(false, true), methods)
+        assertFalse(cache.cloud.loading)
+        assertEquals(listOf(machine), cache.cloud.machines)
+        for (code in listOf(403, 404, 401)) {
+            status = code
+            read(force = true)
+            runCurrent()
+            assertTrue(cache.cloud.machines.isEmpty())
+            status = 200
+            read(force = true)
+            runCurrent()
+            assertEquals(listOf(machine), cache.cloud.machines)
+        }
+        assertEquals(listOf(auth), rejected)
+        cache.clear()
+        assertFalse(cache.cloudChecked)
+        assertTrue(cache.cloud.machines.isEmpty())
+    }
+
+    @Test fun credentialsOrAuthorizationChangingInFlightInvalidateCloudAndLoginResults() = runTest {
+        val old = CompletableDeferred<Unit>()
+        val cache = fixture(cloud = { _, _ ->
+            old.await()
+            CloudMachinesSnapshot(supported = true, machines = listOf(machine))
+        })
+        cache.login(other, auth, false, { true }) { listOf(password) }
+        cache.cloud(false, auth, false) { throw AssertionError("retired account") }
+        runCurrent()
+        assertTrue(cache.cloud.loading)
+        generation++
+        old.complete(Unit)
+        runCurrent()
+        assertTrue(cache.cloud.machines.isEmpty())
+        assertFalse(cache.cloud.loading)
+        assertTrue(cache.providers.isEmpty())
+        var active = true
+        val response = CompletableDeferred<Unit>()
+        cache.login(other, auth, false, { active }) {
+            response.await()
+            listOf(password)
+        }
+        runCurrent()
+        active = false
+        response.complete(Unit)
+        runCurrent()
+        assertTrue(cache.providers.isEmpty())
+        val previous = auth++
+        cache.login(other, previous, true, { true }) { throw AssertionError("stale authorization") }
+        runCurrent()
+        assertTrue(cache.providers.isEmpty())
+    }
+}

@@ -79,7 +79,7 @@ internal fun rememberAttachmentDock(
         mode = DockMode.Closed
     }
     LaunchedEffect(enabled) { if (!enabled) close() }
-    BackHandler(enabled = enabled && mode == DockMode.Photos) { close() }
+    BackHandler(enabled = LocalPaneBackEnabled.current && enabled && mode == DockMode.Photos) { close() }
     LaunchedEffect(mode) {
         if (mode == DockMode.ReturningToKeyboard) {
             // Hardware keyboards may never report a bottom inset.

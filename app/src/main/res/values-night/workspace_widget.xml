@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="workspace_widget_surface">#211D19</color>
+    <color name="workspace_widget_ink">#EFEBE4</color>
+    <color name="workspace_widget_accent">#F59670</color>
+    <color name="workspace_widget_on_accent">#4A1806</color>
+    <color name="workspace_widget_card">#352E29</color>
+    <color name="workspace_widget_line">#56473F</color>
+    <color name="workspace_widget_touch">#35F59670</color>
+</resources>

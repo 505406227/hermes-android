@@ -69,7 +69,7 @@ internal fun InlineRewriteComposer(
     var confirming by remember(draft) { mutableStateOf(false) }
     var failed by remember(draft) { mutableStateOf(false) }
     LaunchedEffect(draft) { focus.requestFocus() }
-    BackHandler { onCancel() }
+    BackHandler(enabled = LocalPaneBackEnabled.current) { onCancel() }
 
     fun send() {
         confirming = false

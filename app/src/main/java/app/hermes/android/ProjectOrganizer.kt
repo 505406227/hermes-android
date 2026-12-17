@@ -50,7 +50,7 @@ internal fun ProjectOrganizer(
             if (sessionId != null) sessionId = null else onBack()
         }
     }
-    BackHandler { back() }
+    BackHandler(enabled = LocalPaneBackEnabled.current) { back() }
     Column(Modifier.fillMaxSize()) {
         HermesPageTopBar(if (sessionId == null) "整理会话" else "选择归类", ::back, backEnabled = !busy)
         val selected = sessionId

@@ -21,12 +21,12 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     Files(
         "图片和文件",
         """<input images="10" files="yes" office="docx,xlsx,pptx:if-phone_office" group-attachments="8" group-bytes="25000000"/>
-<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="only-if-available"/>
+<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="if-present"/>
 <read url="https" formats="html,rss,atom,jsonfeed" tool="if-phone_feed"/>""",
     ),
     Device(
         "手机操作",
-        """<device ask="calendar,location,folder" cross-app="user-initiated" page="read,scroll,review,point,confirm" fill="draft-only" permissions="tool-result-only"/>""",
+        """<device ask="calendar,location,folder" cross-app="user-initiated" page="read,scroll,point,review" companion="scoped,ask-to-act,crop-opt-in" fill="draft-only" permissions="tool-result-only"/>""",
     ),
 }
 

@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,13 +28,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private fun ContentResolver.readPrompts(uri: Uri): List<SavedPrompt> = decodePromptLibrary(readSettingsDocument(uri))
 
+internal fun promptExportText(library: List<SavedPrompt>, selection: String): String? {
+    val items = when (selection) {
+        "all" -> library.takeIf { it.isNotEmpty() } ?: return null
+        "daily" -> listOf(dailyPrompt)
+        else -> listOf(library.getOrNull(selection.toIntOrNull() ?: return null) ?: return null)
+    }
+    return encodePromptLibrary(items)
+}
+
 @Composable
 internal fun PromptLibraryScreen(
+    owner: String,
     current: PhonePrompts,
     profile: String?,
     library: List<SavedPrompt>,
@@ -47,15 +60,19 @@ internal fun PromptLibraryScreen(
     var snippet by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<SavedPrompt?>(null) }
     var remove by remember { mutableStateOf<SavedPrompt?>(null) }
-    var incoming by remember { mutableStateOf<List<SavedPrompt>?>(null) }
-    var exporting by remember { mutableStateOf<List<SavedPrompt>?>(null) }
+    var incoming by retain(owner, profile) { mutableStateOf<List<SavedPrompt>?>(null) }
+    val reader = remember(owner, profile) { phoneTextDigest("$owner\u0000${profile.orEmpty()}") }
+    var importing by rememberSaveable(reader) { mutableStateOf<String?>(null) }
+    var exporting by rememberSaveable(reader) { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val openFile =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
+            val expected = importing
+            importing = null
+            if (uri == null || expected != reader || busy) return@rememberLauncherForActivityResult
+            busy = true
             scope.launch {
-                busy = true
                 try {
                     incoming = withContext(Dispatchers.IO) { resolver.readPrompts(uri) }
                     result = null
@@ -69,16 +86,20 @@ internal fun PromptLibraryScreen(
         }
     val createFile =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-            val items = exporting
+            val ticket = exporting
             exporting = null
-            if (uri == null || items == null) return@rememberLauncherForActivityResult
+            if (uri == null || ticket == null || busy) return@rememberLauncherForActivityResult
+            busy = true
             scope.launch {
-                busy = true
                 try {
-                    withContext(Dispatchers.IO) {
-                        resolver.writeSettingsDocument(uri, encodePromptLibrary(items))
+                    val written = withContext(Dispatchers.IO) {
+                        val text = promptExportText(library, ticket.substringBefore(':'))
+                        if (text == null || exportProof(reader, text) != ticket.substringAfter(':')) return@withContext false
+                        currentCoroutineContext().ensureActive()
+                        resolver.writeSettingsDocument(uri, text)
+                        true
                     }
-                    result = null
+                    result = if (written) null else "模板已变化，请重新选择"
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     result = "未能导出，请换个位置重试。"
@@ -88,12 +109,28 @@ internal fun PromptLibraryScreen(
             }
         }
 
-    fun saveFile(items: List<SavedPrompt>) {
-        exporting = items
-        createFile.launch("prompt-library.json")
+    fun saveFile(selection: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val proof = withContext(Dispatchers.IO) {
+                    exportProof(reader, requireNotNull(promptExportText(library, selection)))
+                }
+                exporting = "$selection:$proof"
+                createFile.launch("prompt-library.json")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                exporting = null
+                result = "无法准备导出，请重试"
+            } finally {
+                busy = false
+            }
+        }
     }
 
-    ProfileSettingsLayout("模板与常用片段", onBack) {
+    ProfileSettingsLayout("模板与常用片段", onBack, backEnabled = !busy) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HermesFilterChip(label = "模板", selected = !snippet, onClick = { snippet = false })
             HermesFilterChip(label = "常用片段", selected = snippet, onClick = { snippet = true })
@@ -113,7 +150,7 @@ internal fun PromptLibraryScreen(
                     PromptPicker("更多", choices, { it }) {
                         when (it) {
                             "复制" -> onUpdate(mergePromptLibrary(library, listOf(item)))
-                            "导出" -> saveFile(listOf(item))
+                            "导出" -> saveFile(if (builtIn) "daily" else library.indexOf(item).toString())
                             "删除" -> remove = item
                         }
                     }
@@ -122,10 +159,16 @@ internal fun PromptLibraryScreen(
             )
         }
         Row {
-            TextButton(enabled = !busy, onClick = { openFile.launch(arrayOf("application/json", "text/plain")) }) {
+            TextButton(enabled = !busy, onClick = {
+                importing = reader
+                runCatching { openFile.launch(arrayOf("application/json", "text/plain")) }.onFailure {
+                    importing = null
+                    result = "无法打开文件选择器"
+                }
+            }) {
                 Text("导入提示词")
             }
-            TextButton(enabled = library.isNotEmpty() && !busy, onClick = { saveFile(library) }) {
+            TextButton(enabled = library.isNotEmpty() && !busy, onClick = { saveFile("all") }) {
                 Text("导出个人库")
             }
         }

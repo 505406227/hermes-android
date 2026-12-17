@@ -53,7 +53,7 @@ internal fun ProfileSettingsLayout(
     onRefresh: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler { if (backEnabled) onBack() }
+    BackHandler(enabled = LocalPaneBackEnabled.current) { if (backEnabled) onBack() }
     Column(
         Modifier
             .fillMaxSize()

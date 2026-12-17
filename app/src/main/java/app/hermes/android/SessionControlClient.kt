@@ -876,6 +876,26 @@ private fun JSONObject.bulkDeleteReceipt(
     return SessionMutationOutcome.Applied(BulkDeleteSessionsResult(count.toInt(), deleted, pinned, running + skipped))
 }
 
+/** Only an unambiguous, non-negative count from the selected Bot can authorize or confirm cleanup. */
+internal fun JSONObject.emptySessionReceipt(profile: String, deleting: Boolean): Int? {
+    if (has("profile") && opt("profile") != profile) return null
+    if (has("ok") && opt("ok") != true || has("success") && opt("success") != true) return null
+    if (has("error") && !isNull("error")) return null
+    val fields = if (deleting) listOf("deleted", "deleted_count") else listOf("count", "empty_count")
+    val count = fields.filter(::has).map { nativeInteger(it) ?: return null }.distinct().singleOrNull() ?: return null
+    if (count !in 0L..Int.MAX_VALUE.toLong()) return null
+    if (deleting && has("deleted_ids")) {
+        val ids = optJSONArray("deleted_ids") ?: return null
+        if (ids.length().toLong() != count) return null
+        val seen = mutableSetOf<String>()
+        for (i in 0 until ids.length()) {
+            val id = ids.opt(i) as? String ?: return null
+            if (id.isBlank() || !seen.add(id)) return null
+        }
+    }
+    return count.toInt()
+}
+
 internal data class ForeignSessionListPage(
     val items: List<ForeignSessionItem>,
     val total: Int,
@@ -1189,6 +1209,7 @@ internal class SessionControlClient(
 ) {
     private val sessionsEndpoint = requireNotNull(origin.resolve("/api/sessions"))
     private val modelOptionsEndpoint = requireNotNull(origin.resolve("/api/model/options"))
+    private val emptyCleanupInFlight = mutableSetOf<String>()
     private val foreignAllowlistLock = Any()
     private val listedForeignSessionIds = HashMap<Pair<Long, String>, MutableSet<String>>()
     private val http =
@@ -1862,8 +1883,8 @@ internal class SessionControlClient(
         profile: String,
         beforeSend: () -> Unit = {},
     ): CachedProbeResult<Int> {
-        if (profile == "all") {
-            return CachedProbeResult.Denied("不支持按 all 查询空会话数量")
+        if (profile == "all" || profile == "current") {
+            return CachedProbeResult.Denied("请选择具体的 Bot")
         }
         try {
             checkProfile(profile)
@@ -1879,146 +1900,52 @@ internal class SessionControlClient(
                     .addPathSegment("count")
                     .addQueryParameter("profile", profile)
                     .build()
-            val reply = executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend)
-            if (reply.has("profile") && !reply.isNull("profile") && reply.opt("profile") != profile) {
-                throw ApiException("空会话数量与所选 Bot 不一致", 502)
-            }
-            val count =
-                reply.nativeInteger("count")?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
-                    ?: reply.nativeInteger("empty_count")?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
-                    ?: throw ApiException("空会话数量格式无效", 502)
-            count
+            val reply = executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend, guardRead = true)
+            reply.emptySessionReceipt(profile, deleting = false)
+                ?: throw ApiException("未能核实空会话数量", 502)
         }
     }
 
     /**
-     * Dedicated `DELETE /api/sessions/empty?profile=P`.
-     * Isolated from single-session `deleteSession`, which keeps hard-blocking the `"empty"` reserved segment.
+     * The server removes all currently eligible sessions, with no compare-and-delete endpoint.
+     * Check the reviewed count again before a single write. Never infer success from a missing receipt.
      */
     suspend fun deleteEmptySessions(
         profile: String,
-        knownCount: Int? = null,
+        knownCount: Int,
         beforeSend: () -> Unit = {},
     ): SessionMutationOutcome<Int> {
-        if (profile == "all") {
-            return SessionMutationOutcome.Rejected("不允许对全部 Bot 清理空会话")
+        if (profile == "all" || profile == "current" || !nativeProfileName.matches(profile)) {
+            return SessionMutationOutcome.Rejected("请选择具体的 Bot")
+        }
+        if (knownCount <= 0) return SessionMutationOutcome.Rejected("没有可清理的空会话")
+        if (!synchronized(emptyCleanupInFlight) { emptyCleanupInFlight.add(profile) }) {
+            return SessionMutationOutcome.Rejected("空会话正在清理")
         }
         try {
-            checkProfile(profile)
-        } catch (error: ApiException) {
-            return SessionMutationOutcome.Rejected(error.message.orEmpty().ifBlank { "无效的 Bot 名称" })
-        }
-        if (knownCount != null && knownCount <= 0) {
-            return SessionMutationOutcome.Rejected("当前暂无可清理的空会话")
-        }
-        val url =
-            sessionsEndpoint
-                .newBuilder()
-                .addPathSegment("empty")
-                .addQueryParameter("profile", profile)
-                .build()
-        return try {
-            val deleted = executeDeleteEmptySessions(url, profile, beforeSend)
-            SessionMutationOutcome.Applied(deleted)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiException) {
-            when {
-                error.httpCode == 401 || error.httpCode == 403 -> throw error
-                error.httpCode in setOf(404, 405, 501) && !error.maybeAccepted -> SessionMutationOutcome.Unavailable
-                error.maybeAccepted -> SessionMutationOutcome.UnknownOutcome(error.message.orEmpty().ifBlank { "清空空会话结果未确认，请刷新核对" })
-                else -> SessionMutationOutcome.Rejected(error.message.orEmpty().ifBlank { "清空空会话失败" })
+            val current = emptySessionCount(profile, beforeSend)
+            if (current == CachedProbeResult.Unsupported) return SessionMutationOutcome.Unavailable
+            if (current !is CachedProbeResult.Available || current.value != knownCount) {
+                return SessionMutationOutcome.Rejected("请重新统计空会话")
             }
-        }
-    }
-
-    private suspend fun executeDeleteEmptySessions(
-        url: HttpUrl,
-        profile: String,
-        beforeSend: () -> Unit,
-    ): Int {
-        val request =
-            Request
-                .Builder()
-                .url(url)
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-store")
-                .delete()
-                .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
-                .build()
-        beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(ApiException("清空空会话结果未确认，请刷新核对", retryable = true, maybeAccepted = true)),
-                        )
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    when {
-                                        it.code == 204 -> 0
-                                        !it.isSuccessful ->
-                                            throw ApiException(
-                                                httpMessage(it.code),
-                                                httpCode = it.code,
-                                                retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                                maybeAccepted = it.code == 408 || (it.code in 500..599 && it.code != 501),
-                                            )
-                                        else -> {
-                                            val json = readBoundedStrictJsonObject(it)
-                                            if (json.has("profile") && !json.isNull("profile") && json.opt("profile") != profile) {
-                                                throw ApiException("清空空会话回执属于其他 Bot，请刷新核对", 502, maybeAccepted = true)
-                                            }
-                                            if (json.has("ok") && json.opt("ok") != true) {
-                                                throw ApiException("清空空会话回执未确认成功，请刷新核对", 502, maybeAccepted = true)
-                                            }
-                                            val count =
-                                                json.nativeInteger("deleted")?.takeIf { n -> n in 0L..Int.MAX_VALUE.toLong() }?.toInt()
-                                                    ?: json
-                                                        .nativeInteger("deleted_count")
-                                                        ?.takeIf { n -> n in 0L..Int.MAX_VALUE.toLong() }
-                                                        ?.toInt()
-                                                    ?: if (json.opt("ok") == true) {
-                                                        0
-                                                    } else {
-                                                        throw ApiException("清空空会话回执缺少删除数确认，请刷新核对", 502, maybeAccepted = true)
-                                                    }
-                                            count
-                                        }
-                                    }
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    is IOException,
-                                    -> throw ApiException("清空空会话回执格式异常，请刷新核对", 502, maybeAccepted = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+            currentCoroutineContext().ensureActive()
+            val url = sessionsEndpoint.newBuilder().addPathSegment("empty").addQueryParameter("profile", profile).build()
+            return try {
+                val receipt = executeStrictHttpJson(url, method = "DELETE", beforeSend = beforeSend)
+                val deleted = receipt.emptySessionReceipt(profile, deleting = true)
+                if (deleted != knownCount) SessionMutationOutcome.UnknownOutcome("请重新统计空会话")
+                else SessionMutationOutcome.Applied(knownCount)
+            } catch (error: ApiException) {
+                when {
+                    error.httpCode == 401 || error.httpCode == 403 -> throw error
+                    error.httpCode in setOf(404, 405, 501) && !error.maybeAccepted -> SessionMutationOutcome.Unavailable
+                    error.maybeAccepted || error.httpCode in setOf(502, 503) ->
+                        SessionMutationOutcome.UnknownOutcome("请重新统计空会话")
+                    else -> SessionMutationOutcome.Rejected("未能清理空会话")
+                }
+            }
+        } finally {
+            synchronized(emptyCleanupInFlight) { emptyCleanupInFlight.remove(profile) }
         }
     }
 
@@ -2056,7 +1983,9 @@ internal class SessionControlClient(
         suspend fun resolve(result: CachedProbeResult<JSONObject>): ModelCatalogSnapshot {
             checkAuth()
             return when (result) {
-                is CachedProbeResult.Available -> projectDesensitizedModelCatalog(result.value, expectedProfile = profile)
+                is CachedProbeResult.Available -> projectDesensitizedModelCatalog(result.value, expectedProfile = profile).also {
+                    gateway.captureGuideOptions(profile, result.value)
+                }
                 is CachedProbeResult.Denied -> throw ApiException("当前账号无权读取该 Bot 的模型目录", 403)
                 CachedProbeResult.Unsupported,
                 is CachedProbeResult.ResourceUnavailable,

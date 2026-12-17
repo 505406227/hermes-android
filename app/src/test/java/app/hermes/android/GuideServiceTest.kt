@@ -1,0 +1,105 @@
+package app.hermes.android
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class GuideServiceTest {
+    @Test
+    fun onlyAnExpectedVirtualTapCanBeIgnoredAndOnlyOnce() {
+        val echo = GuideTapEcho()
+        assertFalse(echo.consume(501L))
+        echo.expect(700L)
+        assertTrue(echo.consume(730L))
+        assertFalse(echo.consume(731L))
+        echo.expect(800L)
+        assertFalse(echo.consume(null))
+        assertFalse(echo.consume(802L))
+        echo.expect(900L)
+        assertFalse(echo.consume(899L))
+        echo.expect(1000L)
+        assertFalse(echo.consume(1701L))
+        echo.expect(1702L)
+        echo.reset()
+        assertFalse(echo.consume(1702L))
+    }
+
+    private val all = GuideGrant(readAll = true, controls = setOf("notes"))
+    private val allowed = setOf("notes", "weather")
+    private val first = GuideWindow("notes", 7)
+
+    @Test fun onlyAnExplicitGuideCanRunWithoutADeadline() {
+        val policy = PhoneAssistPolicy(enabled = true, fill = false)
+        assertEquals(PhoneTaskState.DURATION_MS, policy.taskDuration(null))
+        assertNull(policy.taskDuration(all))
+        assertTrue(policy.permitsTask(null, controlled = true))
+        assertFalse(policy.permitsTask("editor", controlled = false))
+        assertFalse(policy.copy(read = false).permitsTask(null, controlled = true))
+    }
+
+    @Test fun generalReadingDoesNotGrantGeneralActionsOrTyping() {
+        assertTrue(all.canRead("weather"))
+        for (step in PhoneStep.entries) assertFalse(all.allowsStep("weather", step))
+        assertTrue(all.allowsStep("notes", PhoneStep.Open))
+        assertTrue(all.allowsStep("notes", PhoneStep.Forward))
+        assertTrue(all.allowsStep("notes", PhoneStep.Backward))
+        assertFalse(all.allowsStep("notes", PhoneStep.Observe))
+        for (step in listOf(PhoneStep.Focus, PhoneStep.Insert)) {
+            assertFalse(all.allowsStep("notes", step))
+            assertTrue(all.copy(fill = true).allowsStep("notes", step))
+            assertFalse(all.copy(fill = true).allowsStep("weather", step))
+            assertFalse(all.copy(readAll = false, apps = setOf("weather"), fill = true).allowsStep("notes", step))
+        }
+    }
+
+    @Test fun onlyEligibleForegroundContentCanInvalidateAPage() {
+        assertTrue(all.acceptsPageEvent(allowed, first, "notes", 7))
+        assertFalse(all.acceptsPageEvent(allowed, first, "notes", 8))
+        assertFalse(all.acceptsPageEvent(allowed, first, "weather", 7))
+        assertFalse(all.acceptsPageEvent(allowed, first, null, 7))
+        for (pkg in setOf("home", "assistant", "keyboard", "permission.dialog")) {
+            assertFalse(all.acceptsPageEvent(allowed, null, pkg, 7))
+        }
+        val notesOnly = all.copy(readAll = false, apps = setOf("notes"))
+        assertFalse(notesOnly.acceptsPageEvent(allowed, null, "weather", 7))
+        assertTrue(notesOnly.acceptsPageEvent(allowed, null, "notes", 11))
+    }
+
+    @Test fun invalidationIsImmediateButCoalescesRepeatedChanges() {
+        val pages = GuidePageEvents()
+        assertTrue(pages.settle(first))
+        assertFalse(pages.settle(first))
+        assertTrue(pages.invalidate())
+        repeat(50) { assertFalse(pages.invalidate()) }
+        assertTrue(pages.invalidated)
+        assertTrue(pages.settle(first))
+        assertFalse(pages.invalidated)
+        assertTrue(pages.settle(first.copy(id = 8)))
+        assertTrue(pages.settle(GuideWindow("weather", 8)))
+    }
+
+    @Test fun noStalePageSurvivesSensitiveContentOrAQuickReturnToTheSameWindow() {
+        val pages = GuidePageEvents()
+        pages.settle(first)
+        pages.invalidate()
+        assertTrue(pages.clear())
+        assertNull(pages.window)
+        assertFalse(pages.clear())
+        assertFalse(pages.invalidate())
+        assertTrue(pages.settle(first))
+        assertFalse(pages.invalidated)
+        assertTrue(pages.invalidate())
+    }
+
+    @Test fun returningFromVoiceReattachesEvenWhenNoAppIsReadable() {
+        val pages = GuidePageEvents()
+        pages.settle(first)
+        pages.clear()
+        pages.reset()
+        assertTrue(pages.clear())
+        assertFalse(pages.clear())
+        assertTrue(pages.settle(first))
+        pages.reset()
+        assertNull(pages.window)
+        assertTrue(pages.settle(first))
+    }
+}

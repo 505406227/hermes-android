@@ -101,6 +101,37 @@ internal class BotProfileCache(
         prefs.edit().putString("profile.${summary.name}", json.toString()).apply()
     }
 
+    private fun draftKey(name: String, field: BotProfileField) = "draft.$name.${field.name}"
+
+    fun draft(name: String, field: BotProfileField): BotFieldDraft? {
+        if (!current) return null
+        val raw = prefs.getString(draftKey(name, field), null) ?: return null
+        return runCatching {
+            val value = JSONObject(raw)
+            BotFieldDraft(
+                value = value.getString("value"),
+                provider = value.getString("provider"),
+                baseline = value.opt("baseline") as? String,
+                pending = value.getBoolean("pending"),
+                reviewed = value.optBoolean("reviewed"),
+            )
+        }.getOrNull()
+    }
+
+    fun saveDraft(name: String, field: BotProfileField, draft: BotFieldDraft?) {
+        if (!current) return
+        val encoded = draft?.let {
+            JSONObject()
+                .put("value", it.value)
+                .put("provider", it.provider)
+                .put("baseline", it.baseline)
+                .put("pending", it.pending)
+                .put("reviewed", it.reviewed)
+                .toString()
+        }
+        prefs.edit().putString(draftKey(name, field), encoded).apply()
+    }
+
     private fun file(name: String): File {
         require(nativeProfileName.matches(name))
         return File(assets, "$name.png")
@@ -143,7 +174,9 @@ internal class BotProfileCache(
     fun forget(name: String) {
         synchronized(prefs) {
             if (!current) return
-            prefs.edit().remove("profile.$name").apply()
+            val editor = prefs.edit().remove("profile.$name")
+            BotProfileField.entries.forEach { editor.remove(draftKey(name, it)) }
+            editor.apply()
             file(name).delete()
         }
     }

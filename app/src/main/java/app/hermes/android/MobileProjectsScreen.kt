@@ -251,7 +251,7 @@ internal fun MobileProjectsScreen(
         )
         return
     }
-    BackHandler { back() }
+    BackHandler(enabled = LocalPaneBackEnabled.current) { back() }
     Column(Modifier.fillMaxSize()) {
         HermesPageTopBar(project?.name ?: if (archived) "已归档项目" else "项目", ::back) {
             if (editable && browser?.showing != true) {

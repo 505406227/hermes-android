@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -36,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +63,8 @@ internal enum class ConsolidatedSettingsSection(
 ) {
     SERVER_ACCOUNT("服务器与账号"),
     BOT_AND_CAPABILITIES("Bot 与能力"),
+    PROFILE("Bot 资料"),
+    MANAGED_PROFILE("Bot 管理"),
     APPEARANCE("外观与主题"),
     VOICE_AND_LISTENING("语音与朗读"),
     PHONE_EXPERIENCE("手机体验"),
@@ -78,7 +85,33 @@ internal data class SettingsServerEntry(
     val discoveryPending: Boolean = false,
     val discoveryError: String? = null,
     val lastProvider: String? = null,
+    val checkingLogin: Boolean = false,
 )
+
+// Never decrypt a saved credential while drawing a row. Store only presence, scoped
+// to the current account, saved origins and credential revision.
+@Composable
+internal fun rememberServerLogins(
+    dashboard: DashboardSessions,
+    active: String,
+    auth: Int,
+    visible: Boolean,
+): Set<String>? {
+    val servers = dashboard.servers
+    val revision = dashboard.credentialRevision
+    var present by remember(dashboard, active, auth, revision, servers) { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(dashboard, active, auth, revision, servers, visible) {
+        if (!visible || present != null) return@LaunchedEffect
+        val other = servers.filter { it.originKey != active }
+        val saved = withContext(Dispatchers.IO) {
+            other.filter { dashboard.savedServerCredentialUserId(it) != null }.mapTo(mutableSetOf()) { it.originKey }
+        }
+        if (revision == dashboard.credentialRevision && servers == dashboard.servers) {
+            present = saved + active
+        }
+    }
+    return present
+}
 
 internal enum class InlineLoginButtonPhase {
     IDLE,
@@ -168,11 +201,13 @@ internal fun ProfileSettingsScreen(
     snapshotProfile: String? = null,
     capabilitySnapshot: ProfileCapabilitySnapshot? = null,
     onRefreshCapabilities: ((profile: String, manual: Boolean) -> Unit)? = null,
+    onSkillsChanged: ((String) -> Unit)? = null,
     onSelectedProfileChange: ((String?) -> Unit)? = null,
     serverAddress: String? = null,
     connectionStatus: ServerHealthState? = null,
     onSwitchServer: (() -> Unit)? = null,
     onClaimLegacy: (() -> Unit)? = null,
+    guideOptions: GuideOptions? = null,
     modelCatalog: ModelCatalogSnapshot? = null,
     modelCatalogLoading: Boolean = false,
     modelCatalogError: String? = null,
@@ -183,6 +218,8 @@ internal fun ProfileSettingsScreen(
     onRenameServer: ((String, String) -> Boolean)? = null,
     onSignOutSaved: ((String) -> Unit)? = null,
     onCheckServer: ((String) -> Unit)? = null,
+    onOpenServers: (() -> Unit)? = null,
+    onDiscoverLogin: ((String) -> Unit)? = null,
     savedServers: List<SettingsServerEntry> = emptyList(),
     onSelectSavedServer: ((String) -> Unit)? = null,
     serverNotice: String? = null,
@@ -193,6 +230,8 @@ internal fun ProfileSettingsScreen(
     onStartNousLogin: (suspend (String) -> Result<Unit>)? = null,
     onPasswordLogin: (suspend (originKey: String, provider: String, username: String, password: CharArray) -> Result<Unit>)? = null,
     cloudMachines: CloudMachinesSnapshot = CloudMachinesSnapshot(),
+    cloudDiscoveryChecked: Boolean = true,
+    onOpenCloudMachines: (() -> Unit)? = null,
     onRefreshCloudMachines: (() -> Unit)? = null,
     onAddCloudMachineServer: ((DashboardServer) -> Unit)? = null,
     voiceOwner: String? = null,
@@ -200,16 +239,20 @@ internal fun ProfileSettingsScreen(
     onOpenListeningQueue: (() -> Unit)? = null,
     listeningQueueCount: Int = 0,
     onStartMultiSelectDelete: (() -> Unit)? = null,
-    onCountEmptySessions: (suspend () -> Result<Int>)? = null,
-    onDeleteEmptySessions: (suspend () -> Result<Int>)? = null,
+    cleanupTarget: EmptySessionTarget? = null,
+    onCountEmptySessions: (suspend (EmptySessionTarget) -> Result<Int>)? = null,
+    onDeleteEmptySessions: (suspend (EmptySessionTarget, Int) -> Result<Int>)? = null,
     openBot: Boolean = false,
     usageMode: UsageMode = UsageMode.Standard,
     onUsageMode: ((UsageMode) -> Unit)? = null,
     bottom: (@Composable () -> Unit)? = null,
-    onOpenAnalytics: (() -> Unit)? = null,
+    analyticsOwner: AnalyticsOwner? = null,
+    usage: AnalyticsReads? = null,
+    onUnauthorized: (Int) -> Unit = {},
     onOpenArchive: (() -> Unit)? = null,
+    homeScroll: ScrollState = rememberScrollState(),
     storage: StorageAccess? = null,
-    onMessageBot: ((String) -> Unit)? = null,
+    onMessageBot: ((String, Boolean) -> Unit)? = null,
     creationModels: ((String) -> BotCreationCatalog)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -220,8 +263,10 @@ internal fun ProfileSettingsScreen(
     var page by rememberSaveable(preferences, openBot, initialExpandedSection, serverToLogin) {
         mutableStateOf(
             when {
-                openBot -> "bot"
+                openBot || initialExpandedSection == ConsolidatedSettingsSection.PROFILE ||
+                    initialExpandedSection == ConsolidatedSettingsSection.MANAGED_PROFILE -> "bot"
                 openServers -> "servers"
+                initialExpandedSection == ConsolidatedSettingsSection.SESSION_MAINTENANCE -> "conversations"
                 initialExpandedSection == ConsolidatedSettingsSection.BOT_AND_CAPABILITIES -> "capabilities"
                 initialExpandedSection == ConsolidatedSettingsSection.VOICE_AND_LISTENING -> "voice"
                 else -> ""
@@ -229,7 +274,9 @@ internal fun ProfileSettingsScreen(
         )
     }
     var selectedProfile by rememberSaveable(preferences) { mutableStateOf(profile) }
-    var fromManagement by rememberSaveable(preferences) { mutableStateOf(false) }
+    var fromManagement by rememberSaveable(preferences) {
+        mutableStateOf(initialExpandedSection == ConsolidatedSettingsSection.MANAGED_PROFILE)
+    }
     var initialDefault by rememberSaveable(preferences) { mutableStateOf(store.directory?.defaultProfile) }
 
     val serverEntries =
@@ -243,14 +290,15 @@ internal fun ProfileSettingsScreen(
     var editingServer by remember { mutableStateOf<SettingsServerEntry?>(null) }
     var signingOut by remember { mutableStateOf<SettingsServerEntry?>(null) }
     var cloudExpanded by rememberSaveable(preferences) { mutableStateOf(false) }
-    val homeScroll = rememberScrollState()
+    val childStates = rememberSaveableStateHolder()
     var showAddServerDialog by remember { mutableStateOf(false) }
     var pendingRemoveServer by remember { mutableStateOf<SettingsServerEntry?>(null) }
-    var showEmptyCleanupDialog by remember { mutableStateOf(false) }
 
     val primary = store.directory?.defaultProfile
     LaunchedEffect(primary) { if (initialDefault == null) initialDefault = primary }
     val activeProfile = selectedProfile ?: initialDefault
+    val cleanup = cleanupTarget?.takeIf { it.profile == activeProfile && store.directoryVerified && !store.directoryDenied }
+    var showEmptyCleanupDialog by remember(cleanup) { mutableStateOf(false) }
     LaunchedEffect(activeProfile) { onSelectedProfileChange?.invoke(activeProfile) }
     val activeProfileLabel = activeProfile?.let { store.summaries[it]?.label ?: it } ?: "当前 Bot"
     val sameProfile =
@@ -260,7 +308,21 @@ internal fun ProfileSettingsScreen(
     val currentSnapshot = capabilitySnapshot.takeIf { sameProfile && !store.loginExpired }
     val showCapabilities = onRefreshCapabilities != null || currentSnapshot != null
 
-    val showDetails = page == "bot" || page == "capabilities"
+    val usageOwner = analyticsOwner?.takeIf {
+        activeProfile == it.profile && !store.loginExpired && !store.directoryDenied && usage?.available(it) == true
+    }
+    // Only the settings home and its usage page need these reports. Populating the
+    // three windows here means the day selector is a local operation, even mid-read.
+    val prepareUsage = usageOwner != null && (page.isEmpty() || page == "usage")
+    val usageRevision = if (prepareUsage && usageOwner != null && usage != null) {
+        remember(usage, usageOwner) { usage.accessRevision(usageOwner) }.collectAsState().value
+    } else null
+    LaunchedEffect(prepareUsage, usageOwner, usage, store.directoryVerified, usageRevision) {
+        if (prepareUsage && usageOwner != null) {
+            usage?.prepare(usageOwner, online = store.directoryVerified, onUnauthorized = onUnauthorized)
+        }
+    }
+    val showDetails = page == "capabilities"
     val readAgain: (() -> Unit)? =
         if (activeProfile != null && store.directoryVerified && !store.loginExpired && !store.directoryDenied &&
             activeProfile in store.directory?.profiles.orEmpty() && onRefreshCapabilities != null
@@ -269,31 +331,49 @@ internal fun ProfileSettingsScreen(
         } else {
             null
         }
+    val refreshSkills: (() -> Unit)? = if (activeProfile != null && readAgain != null && onSkillsChanged != null) {
+        { onSkillsChanged(activeProfile) }
+    } else readAgain
     LaunchedEffect(showDetails, activeProfile, store.directoryVerified) {
         if (showDetails &&
             activeProfile != null &&
             store.directoryVerified &&
             !store.loginExpired &&
             !store.directoryDenied &&
-            activeProfile in store.directory?.profiles.orEmpty() &&
-            currentSnapshot?.skillsLoading != true &&
-            currentSnapshot?.mcpLoading != true &&
-            currentSnapshot?.memoryLoading != true
+            activeProfile in store.directory?.profiles.orEmpty()
         ) {
             onRefreshCapabilities?.invoke(activeProfile, false)
         }
     }
 
     when (page) {
-        "voice" -> ProfileVoiceSettings(voiceOwner, store, serverTtsSupported) { page = "" }
-        "storage" -> {
-            if (storage != null) {
-                key(storage.owner) { DataAndStorage(storage) { page = "" } }
-            } else {
+        "usage" -> {
+            if (usageOwner == null || usage == null) {
                 LaunchedEffect(Unit) { page = "" }
+            } else {
+                val days = usage.selectedDays(usageOwner)
+                childStates.SaveableStateProvider("usage:${usageOwner.profile}:${usageOwner.grant}:${usageOwner.auth}") {
+                    AnalyticsScreen(
+                        snapshot = usage.forOwner(usageOwner),
+                        onSelectPeriodDays = { usage.select(usageOwner, it) },
+                        onRefresh = {
+                            usage.prepare(usageOwner, online = store.directoryVerified, forceDays = days, onUnauthorized = onUnauthorized)
+                        },
+                        onBack = { page = "" },
+                    )
+                }
             }
         }
-        "about" -> {
+        "voice" -> ProfileVoiceSettings(voiceOwner, store, serverTtsSupported) { page = "" }
+        "storage", "about-storage" -> {
+            val parent = if (page == "about-storage") "about" else ""
+            if (storage != null) {
+                key(storage.owner) { DataAndStorage(storage) { page = parent } }
+            } else {
+                LaunchedEffect(Unit) { page = parent }
+            }
+        }
+        "about" -> childStates.SaveableStateProvider("about") {
             val current = savedServers.firstOrNull { it.isCurrent }
             AboutHermes(
                 onBack = { page = "" },
@@ -306,7 +386,7 @@ internal fun ProfileSettingsScreen(
                     },
                 onStorage =
                     if (storage != null) {
-                        { page = "storage" }
+                        { page = "about-storage" }
                     } else {
                         null
                     },
@@ -337,7 +417,7 @@ internal fun ProfileSettingsScreen(
                 onBack = { page = "" },
                 preferences = themePreferences,
             )
-        "bots" ->
+        "bots" -> childStates.SaveableStateProvider("bots") {
             BotManagementScreen(
                 store = store,
                 preferences = preferences,
@@ -351,6 +431,7 @@ internal fun ProfileSettingsScreen(
                     page = "bot"
                 },
             )
+        }
         "bot" ->
             key(selectedProfile) {
                 ProfileSettingsBot(
@@ -370,7 +451,9 @@ internal fun ProfileSettingsScreen(
                     onReloadModelCatalog = onReloadModelCatalog,
                     capabilities = if (showCapabilities) currentSnapshot ?: ProfileCapabilitySnapshot() else null,
                     onRefreshCapabilities = readAgain,
-                    onMessage = onMessageBot,
+                    onSkillsChanged = refreshSkills,
+                    onShowCapabilities = { activeProfile?.let { onRefreshCapabilities?.invoke(it, false) } },
+                    onMessage = onMessageBot?.let { open -> { name -> open(name, fromManagement) } },
                 )
             }
         "capabilities" -> {
@@ -381,23 +464,28 @@ internal fun ProfileSettingsScreen(
                     Text("当前 Bot 暂不可用", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                BotProfileCapabilities(
-                    profile = activeProfile,
-                    label = activeProfileLabel,
-                    snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
-                    onRefresh = readAgain,
-                    onBack = { page = "" },
-                )
+                childStates.SaveableStateProvider("capabilities:$activeProfile:${store.avatarGrant(activeProfile)}") {
+                    BotProfileCapabilities(
+                        store = store,
+                        onSkillsChanged = refreshSkills,
+                        profile = activeProfile,
+                        label = activeProfileLabel,
+                        snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
+                        onRefresh = readAgain,
+                        onBack = { page = "" },
+                    )
+                }
             }
         }
         "conversations" -> {
             ProfileSettingsLayout("消息与会话", { page = "" }) {
                 SettingsSectionHeader("回复时发送新消息")
                 SettingsChoiceLine(RunningInput.entries, preferences.runningInput(), { it.label }, select = preferences::setRunningInput)
+                ResultReminderSettings()
                 val actions = listOfNotNull(
                     onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { Triple("收听队列", R.drawable.ic_listening, it) },
                     onStartMultiSelectDelete?.let { Triple("多选批量删除", R.drawable.ic_delete, it) },
-                    onCountEmptySessions?.let { Triple("清理空会话", R.drawable.ic_comment, { showEmptyCleanupDialog = true }) },
+                    cleanup?.takeIf { onCountEmptySessions != null && onDeleteEmptySessions != null }?.let { Triple("清理空会话", R.drawable.ic_comment, { showEmptyCleanupDialog = true }) },
                 )
                 if (actions.isNotEmpty()) SettingsSegmentedGroup {
                     actions.forEachIndexed { index, (label, icon, select) ->
@@ -408,8 +496,9 @@ internal fun ProfileSettingsScreen(
                     }
                 }
             }
-            if (showEmptyCleanupDialog) {
+            if (showEmptyCleanupDialog && cleanup != null && onCountEmptySessions != null && onDeleteEmptySessions != null) {
                 EmptySessionsCleanupDialog(
+                    target = cleanup,
                     onCountEmpty = onCountEmptySessions,
                     onDeleteEmpty = onDeleteEmptySessions,
                     onDismiss = { showEmptyCleanupDialog = false },
@@ -421,9 +510,12 @@ internal fun ProfileSettingsScreen(
                 preferences = preferences,
                 chatContract = chatContract.takeIf { sameProfile },
                 profile = activeProfile,
+                owner = voiceOwner,
                 onBack = { page = "" },
             )
-        "assist" -> ProfileSettingsAssistance(activeProfile) { page = "" }
+        "assist" -> androidx.compose.runtime.CompositionLocalProvider(LocalGuideOptions provides guideOptions) {
+            ProfileSettingsAssistance(activeProfile) { page = "" }
+        }
         "servers" -> {
             val scheme = MaterialTheme.colorScheme
             val back = {
@@ -434,7 +526,20 @@ internal fun ProfileSettingsScreen(
                 }
                 Unit
             }
-            val showCloudRow = shouldShowCloudDiscoveryRow(cloudMachines)
+            val showCloudRow = shouldShowCloudDiscoveryRow(cloudMachines) ||
+                (!cloudDiscoveryChecked && onOpenCloudMachines != null)
+            LaunchedEffect(Unit) { onOpenServers?.invoke() }
+            LaunchedEffect(cloudExpanded, showCloudRow) {
+                if (cloudExpanded && showCloudRow) onOpenCloudMachines?.invoke()
+            }
+            val expandedEntry = serverEntries.singleOrNull { it.originKey == expandedServerKey }
+            LaunchedEffect(expandedServerKey, expandedEntry?.signedIn, expandedEntry?.checkingLogin) {
+                if (expandedEntry != null && !expandedEntry.checkingLogin && !expandedEntry.signedIn &&
+                    expandedEntry.originKey != phoneOrigin.toString()
+                ) {
+                    onDiscoverLogin?.invoke(expandedEntry.originKey)
+                }
+            }
             ProfileSettingsLayout(
                 "服务器与账号",
                 back,
@@ -524,7 +629,6 @@ internal fun ProfileSettingsScreen(
                                 },
                                 onClick = {
                                     cloudExpanded = !cloudExpanded
-                                    if (cloudExpanded && !cloudMachines.loading) onRefreshCloudMachines?.invoke()
                                 },
                             )
                             AnimatedVisibility(
@@ -692,7 +796,7 @@ internal fun ProfileSettingsScreen(
                 val sessionRows =
                     listOfNotNull(
                         onOpenArchive?.let { Triple("已归档", R.drawable.ic_archive, it) },
-                        onOpenAnalytics?.let { Triple("用量统计", R.drawable.ic_analytics, it) },
+                        usageOwner?.let { Triple("用量统计", R.drawable.ic_analytics, { page = "usage" }) },
                     )
                 if (sessionRows.isNotEmpty()) {
                     SettingsSectionHeader("会话")
@@ -798,6 +902,7 @@ private fun SettingsServerExpandableCard(
             modifier = Modifier.serverOptions(entry, onToggleExpand),
             subtitle =
                 when {
+                    entry.checkingLogin -> serverConnectionText(entry.health)
                     !entry.signedIn -> "需登录"
                     expanded && entry.nickname != null -> entry.address
                     else -> serverConnectionText(entry.health)
@@ -853,7 +958,7 @@ private fun SettingsServerExpandableCard(
                     )
                 }
 
-                if (!entry.signedIn && onStartNousLogin == null && (passwordProvider == null || onPasswordLogin == null)) {
+                if (!entry.checkingLogin && !entry.signedIn && onStartNousLogin == null && (passwordProvider == null || onPasswordLogin == null)) {
                     if (entry.discoveryPending && entry.discoveryError == null) {
                         SettingsProgress()
                     } else {
@@ -867,7 +972,7 @@ private fun SettingsServerExpandableCard(
                     }
                 }
 
-                if (!entry.signedIn && (onStartNousLogin != null || (passwordProvider != null && onPasswordLogin != null))) {
+                if (!entry.checkingLogin && !entry.signedIn && (onStartNousLogin != null || (passwordProvider != null && onPasswordLogin != null))) {
                     if (passwordProvider != null && onStartNousLogin != null && onPasswordLogin != null) {
                         HermesSegmentedControl(
                             options = listOf("Nous 登录", "密码登录"),

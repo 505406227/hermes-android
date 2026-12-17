@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -40,8 +41,9 @@ internal fun WallpaperEditor(
     onDismiss: () -> Unit,
     onApply: (ReadingStyle) -> Boolean,
 ) {
-    var draft by remember(original) { mutableStateOf(original.reading) }
-    var pending by remember(original) { mutableStateOf<PendingWallpaper?>(null) }
+    // Keep an uncommitted picture through rotation, never put image bytes in saved state.
+    var draft by retain(original) { mutableStateOf(original.reading) }
+    var pending by retain(original) { mutableStateOf<PendingWallpaper?>(null) }
     var saving by remember { mutableStateOf(false) }
     val applyLatest by rememberUpdatedState(onApply)
     var reading by remember { mutableStateOf(false) }

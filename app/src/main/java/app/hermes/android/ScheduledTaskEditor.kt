@@ -67,7 +67,7 @@ internal fun resolveCronEditorInitialAdvancedOptions(
     initialAdvancedOptions: CronAdvancedOptionsInput?,
 ): CronAdvancedOptionsInput? = initialAdvancedOptions ?: original?.toAdvancedOptions()
 
-// New tasks restore only the owner-bound draft, including its submitted state.
+// Explicit draft slots isolate editable values from other Bots and from stale Bundle state.
 @Composable
 private fun <T : Any> rememberEditorValue(
     slot: ScheduledDraftStore.Slot?,
@@ -142,15 +142,15 @@ internal fun ScheduledTaskEditor(
         }
     val forTarget =
         remember(draftSlot, selectedTargetBot) {
-            draftSlot?.draft?.takeIf { it.target == selectedTargetBot }
+            draftSlot?.draft?.takeIf { it.target == (selectedTargetBot ?: original?.profile) }
         }
     var name by rememberEditorValue(draftSlot, original?.id, initialPrompt) {
         mutableStateOf(
-            original?.name ?: restored?.title ?: initialPrompt?.let(::taskNameFromPrompt).orEmpty(),
+            restored?.title ?: original?.name ?: initialPrompt?.let(::taskNameFromPrompt).orEmpty(),
         )
     }
     var prompt by rememberEditorValue(draftSlot, original?.id, initialPrompt) {
-        mutableStateOf(original?.prompt ?: restored?.prompt ?: initialPrompt.orEmpty())
+        mutableStateOf(restored?.prompt ?: original?.prompt ?: initialPrompt.orEmpty())
     }
     var kindName by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
         mutableStateOf(
@@ -184,10 +184,10 @@ internal fun ScheduledTaskEditor(
     val effectiveEditable = editable && (original == null || allowEdit)
     val effectiveSaveEnabled = enabled && (original == null || allowEdit)
     var selectedTimezone by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
-        mutableStateOf(original?.timezone?.trim()?.takeIf(::isValidIanaTimezone) ?: restored?.timezone ?: restoredZone)
+        mutableStateOf(if (restored != null) restored.timezone ?: restoredZone else original?.timezone?.trim()?.takeIf(::isValidIanaTimezone))
     }
     var selectedDeliver by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
-        mutableStateOf(normalizeCronDeliverSelection(original?.deliver ?: forTarget?.deliver))
+        mutableStateOf(normalizeCronDeliverSelection(if (forTarget != null) forTarget.deliver else original?.deliver))
     }
     val resolvedInitialAdvanced =
         remember(original, initialAdvancedOptions) {
@@ -195,16 +195,16 @@ internal fun ScheduledTaskEditor(
         }
     var selectedModel by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
         mutableStateOf(
-            forTarget?.model ?: resolvedInitialAdvanced?.model,
+            if (forTarget != null) forTarget.model else resolvedInitialAdvanced?.model,
         )
     }
     var selectedProvider by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
         mutableStateOf(
-            forTarget?.provider ?: resolvedInitialAdvanced?.provider,
+            if (forTarget != null) forTarget.provider else resolvedInitialAdvanced?.provider,
         )
     }
     var selectedReasoningEffort by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
-        mutableStateOf(resolvedInitialAdvanced?.reasoningEffort)
+        mutableStateOf(if (forTarget != null) forTarget.reasoningEffort else resolvedInitialAdvanced?.reasoningEffort)
     }
     var repeatLimitText by rememberEditorValue(draftSlot, original?.id) {
         mutableStateOf(restored?.repeat ?: resolvedInitialAdvanced?.repeat?.toString().orEmpty())
@@ -241,7 +241,7 @@ internal fun ScheduledTaskEditor(
 
     val form =
         ScheduledDraft(
-            target = selectedTargetBot,
+            target = selectedTargetBot ?: original?.profile,
             title = name,
             prompt = prompt,
             kind = kind,
@@ -259,6 +259,7 @@ internal fun ScheduledTaskEditor(
             deliver = selectedDeliver,
             model = selectedModel,
             provider = selectedProvider,
+            reasoningEffort = selectedReasoningEffort.takeIf { showReasoningEffort },
         )
     var stale by remember(draftSlot) { mutableStateOf(false) }
     if (draftSlot != null) {

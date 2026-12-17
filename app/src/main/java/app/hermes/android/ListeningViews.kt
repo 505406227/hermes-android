@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -21,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,7 +47,6 @@ import androidx.core.util.Consumer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 @Composable
 internal fun ListeningSession(
@@ -179,7 +178,7 @@ internal fun openSystemTtsSettings(context: Context) {
     val ttsIntent = Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     try {
         context.startActivity(ttsIntent)
-    } catch (_: ActivityNotFoundException) {
+    } catch (_: RuntimeException) {
         try {
             context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: RuntimeException) {
@@ -232,11 +231,7 @@ internal fun ListeningQueueDialog(
         LaunchedEffect(sourceId) { sourceId = null }
     }
     val currentMode = voice?.engine
-    val missingLocale = ListeningVoiceSettings.missingOfflineLocale
-    val missingOfflineDetected =
-        missingLocale != null ||
-            ListeningQueue.message.startsWith("缺少可用的") ||
-            ListeningQueue.message.contains("离线语音")
+    val systemVoiceFailure = ListeningQueue.systemVoiceProblem && currentMode != ListeningTtsEngineMode.SERVER_TTS
     val serverFailedDetected =
         currentMode == ListeningTtsEngineMode.SERVER_TTS &&
             profile != null &&
@@ -291,19 +286,9 @@ internal fun ListeningQueueDialog(
                                     },
                             )
                         }
-                        if (missingOfflineDetected && currentMode != ListeningTtsEngineMode.SERVER_TTS) {
-                            val langName =
-                                missingLocale?.getDisplayLanguage(Locale.SIMPLIFIED_CHINESE)?.ifBlank { null } ?: "对应语种"
-                            SettingsNoticeCard(
-                                text = "手机尚未安装${langName}离线语音包，可前往系统设置下载。",
-                                tone = HermesBadgeTone.Warning,
-                            )
-                            HermesButton(
-                                text = "系统语音",
-                                style = HermesButtonStyle.Tonal,
-                                onClick = { openSystemTtsSettings(context) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        if (systemVoiceFailure) {
+                            SettingsNoticeCard(ListeningQueue.message, tone = HermesBadgeTone.Warning)
+                            TextButton(onClick = { openSystemTtsSettings(context) }) { Text("系统语音设置") }
                         }
                         if (serverFailedDetected) {
                             HermesButton(
@@ -324,12 +309,10 @@ internal fun ListeningQueueDialog(
                                 tone = HermesBadgeTone.Neutral,
                             )
                         }
-                        if (ListeningQueue.message.isNotEmpty() &&
-                            (!missingOfflineDetected || currentMode == ListeningTtsEngineMode.SERVER_TTS)
-                        ) {
+                        if (ListeningQueue.message.isNotEmpty() && !systemVoiceFailure) {
                             SettingsNoticeCard(
                                 text = ListeningQueue.message,
-                                tone = if (missingOfflineDetected || serverFailedDetected) HermesBadgeTone.Warning else HermesBadgeTone.Secondary,
+                                tone = if (serverFailedDetected) HermesBadgeTone.Warning else HermesBadgeTone.Secondary,
                             )
                         }
                     }

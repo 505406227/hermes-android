@@ -172,8 +172,15 @@ internal object ListeningQueue {
     val hasHeldItems: Boolean get() = saved.any { !allowed(it.source) }
     var playing by mutableStateOf(false)
         private set
-    var message by mutableStateOf("")
+    private var feedbackText by mutableStateOf("")
+    var systemVoiceProblem by mutableStateOf(false)
         private set
+    var message: String
+        get() = feedbackText
+        private set(value) {
+            feedbackText = value
+            systemVoiceProblem = false
+        }
     var openPanel by mutableStateOf(false)
     private var accountKey by mutableStateOf<String?>(null)
     private var storage: SharedPreferences? = null
@@ -706,12 +713,15 @@ internal object ListeningQueue {
         }
     }
 
-    internal fun fail(reason: String) {
+    internal fun fail(reason: String, systemVoice: Boolean = false) {
         playbackRevision++
         playing = false
         val onFailure = brief?.onFailure
         brief = null
-        message = reason
+        if (onFailure == null) {
+            message = reason
+            systemVoiceProblem = systemVoice
+        }
         service?.finishPlayback()
         onFailure?.invoke(reason)
     }

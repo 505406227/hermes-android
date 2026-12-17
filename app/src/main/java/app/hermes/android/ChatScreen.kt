@@ -668,6 +668,11 @@ internal fun ChatScreen(
     }
 
     val canSend = allowHistory && session.canSubmitInDirectory()
+    val reviewWorkgroup = onWorkgroupProposal?.takeIf {
+        canSend && allowChat && !minimal && editing == null && transcriptRequest == null &&
+            locationSharingRoom == null && session.hostedRoomKey == null && !session.directoryLegacy &&
+            !session.showingPreview && !session.previewUnavailable
+    }
     val editorFocus = remember(session) { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var focusAfterQuote by remember(session) { mutableIntStateOf(0) }
@@ -1082,7 +1087,9 @@ internal fun ChatScreen(
                                                 } else {
                                                     null
                                                 },
-                                            onWorkgroupProposal = onWorkgroupProposal?.let { open -> { plan -> open(m, plan) } },
+                                            onWorkgroupProposal = reviewWorkgroup
+                                                ?.takeIf { row.historyIndex != null && m !== visibleCachedMatch }
+                                                ?.let { open -> { plan -> open(m, plan) } },
                                             listeningSession = session.historySessionId?.let { profileSessionKey(session.botProfile, it) },
                                             listeningProfile = assistantProfile,
                                             onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
@@ -1657,7 +1664,7 @@ private fun MinimalMessageContainer(
             }
         }
     val displayedMessage = workgroup?.displayed ?: m
-    val speakableBody = workgroup?.displayed?.plainText ?: replyBody ?: m.plainText
+    val speakableBody = workgroup?.readableBody ?: replyBody ?: m.plainText
 
     val previewHead = remember(speakableBody) { speakableBody.trim().take(36) }
     val listeningMessageKey =
@@ -1733,6 +1740,11 @@ private fun MinimalMessageContainer(
         MissingOfficeAttachments(displayedMessage.parts)
         if (replyBody != null) {
             DisableSelection {
+                if (workgroup != null && onWorkgroupProposal != null) {
+                    WorkgroupReplyAction(p, workgroup.proposal, fromGroup = false) {
+                        onWorkgroupProposal(workgroup.proposal)
+                    }
+                }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth().replyActionLine(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1834,6 +1846,7 @@ private fun HistoryPart(
                 AssistantMessageBody(
                     p = p,
                     source = part.text,
+                    calendarActions = true,
                     documentPart = partIndex,
                     externalPreviews = externalPreviews,
                     onRequestExternalPreview = onRequestExternalPreview,
@@ -1903,6 +1916,7 @@ private fun LiveItem(
                         AssistantMessageBody(
                             p = p,
                             source = part.text,
+                            calendarActions = true,
                             visibleCharacters = visible,
                             animateReveal = !live.finished || visible < part.text.length,
                             generating = true,

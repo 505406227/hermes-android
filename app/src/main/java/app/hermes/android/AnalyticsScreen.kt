@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -28,7 +29,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -146,7 +149,7 @@ internal fun computeDailyBarPoints(daily: List<DailyUsagePoint>): List<DailyBarP
 }
 
 internal fun AnalyticsDashboardSnapshot.hasUsage(): Boolean =
-    totalTokens > 0L || totalSessions > 0 || totalCostUsd > 0.0 ||
+    totalTokens > 0L || totalApiCalls > 0L || totalSessions > 0 || totalCostUsd > 0.0 ||
         daily.isNotEmpty() || models.isNotEmpty() || topSkills.isNotEmpty() || topTools.isNotEmpty()
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -159,10 +162,11 @@ internal fun AnalyticsScreen(
     onBack: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
+    BackHandler(enabled = !isSplitPane, onBack = onBack)
     val periodIdx = resolveAnalyticsPeriodIndex(snapshot.periodDays)
     val bars = remember(snapshot.daily) { computeDailyBarPoints(snapshot.daily) }
     val modelShares = remember(snapshot.models) { computeModelUsageShares(snapshot.models) }
-    val totalApiCalls = remember(snapshot.models) { snapshot.models.sumOf { it.apiCalls.coerceAtLeast(0) } }
+    val totalApiCalls = snapshot.totalApiCalls
     val rootModifier =
         if (isSplitPane) {
             Modifier.fillMaxSize().background(scheme.surface)
@@ -195,107 +199,107 @@ internal fun AnalyticsScreen(
                 selectedIndex = periodIdx,
                 onSelect = { idx ->
                     val days = ANALYTICS_PERIOD_DAYS.getOrElse(idx) { 30 }
-                    onSelectPeriodDays(days)
+                    if (days != snapshot.periodDays) onSelectPeriodDays(days)
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        RefreshableContent(snapshot.loading, onRefresh, Modifier.weight(1f).fillMaxWidth()) {
-            if (!snapshot.hasUsage()) {
-                Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                ) {
-                    when {
-                        snapshot.loading -> SettingsProgress()
-                        !snapshot.error.isNullOrBlank() -> {
-                            Text("暂时无法查看统计", color = scheme.onSurfaceVariant)
-                            HermesButton("重试", onClick = onRefresh, style = HermesButtonStyle.Tonal)
-                        }
-                        else -> {
+        val periods = rememberSaveableStateHolder()
+        val content = Modifier.weight(1f).fillMaxWidth()
+        periods.SaveableStateProvider(snapshot.periodDays) {
+            RefreshableContent(snapshot.loading, onRefresh, content) {
+                val empty = if (snapshot.confirmed) !snapshot.hasUsage() else snapshot.error != null
+                if (empty) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    ) {
+                        if (snapshot.confirmed) {
                             EmptyStateArt(size = 128.dp)
                             Text("这段时间还没有用量记录", color = scheme.onSurfaceVariant)
+                        } else {
+                            Text("暂时无法查看统计", color = scheme.onSurfaceVariant)
                         }
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    // 2x2 KPI cards (all tabular numerals)
-                    item(key = "kpi") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AnalyticsKpiCard(
-                                    label = "总 Token",
-                                    value = formatCompactTokens(snapshot.totalTokens),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                AnalyticsKpiCard(
-                                    label = "估算费用",
-                                    value = formatUsdCost(snapshot.totalCostUsd),
-                                    modifier = Modifier.weight(1f),
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // 2x2 KPI cards (all tabular numerals)
+                        item(key = "kpi") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AnalyticsKpiCard(
+                                        label = "总 Token",
+                                        value = if (snapshot.confirmed) formatCompactTokens(snapshot.totalTokens) else "—",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    AnalyticsKpiCard(
+                                        label = "估算费用",
+                                        value = if (snapshot.confirmed) formatUsdCost(snapshot.totalCostUsd) else "—",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AnalyticsKpiCard(
+                                        label = "会话数",
+                                        value = if (snapshot.confirmed) snapshot.totalSessions.coerceAtLeast(0).toString() else "—",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    AnalyticsKpiCard(
+                                        label = "模型调用",
+                                        value = if (snapshot.confirmed) totalApiCalls.toString() else "—",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Pure Compose Canvas clickable daily trend bar chart
+                        if (bars.isNotEmpty()) {
+                            item(key = "daily_chart") {
+                                AnalyticsDailyBarChartCard(bars = bars)
+                            }
+                        }
+
+                        // Model share distribution
+                        if (modelShares.isNotEmpty()) {
+                            item(key = "models_section") {
+                                AnalyticsModelsCard(rows = modelShares)
+                            }
+                        }
+
+                        // Read-only Top Skills & Tools counts
+                        if (snapshot.topSkills.isNotEmpty()) {
+                            item(key = "top_skills") {
+                                AnalyticsTopCountsCard(
+                                    title = "高频技能",
+                                    items = snapshot.topSkills.take(8),
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AnalyticsKpiCard(
-                                    label = "会话数",
-                                    value = snapshot.totalSessions.coerceAtLeast(0).toString(),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                AnalyticsKpiCard(
-                                    label = "模型调用",
-                                    value = totalApiCalls.toString(),
-                                    modifier = Modifier.weight(1f),
+                        }
+                        if (snapshot.topTools.isNotEmpty()) {
+                            item(key = "top_tools") {
+                                AnalyticsTopCountsCard(
+                                    title = "高频工具",
+                                    items = snapshot.topTools.take(8),
                                 )
                             }
                         }
-                    }
 
-                    // Pure Compose Canvas clickable daily trend bar chart
-                    if (bars.isNotEmpty()) {
-                        item(key = "daily_chart") {
-                            AnalyticsDailyBarChartCard(bars = bars)
+                        item(key = "bottom_spacer") {
+                            Spacer(Modifier.height(12.dp))
                         }
-                    }
-
-                    // Model share distribution
-                    if (modelShares.isNotEmpty()) {
-                        item(key = "models_section") {
-                            AnalyticsModelsCard(rows = modelShares)
-                        }
-                    }
-
-                    // Read-only Top Skills & Tools counts
-                    if (snapshot.topSkills.isNotEmpty()) {
-                        item(key = "top_skills") {
-                            AnalyticsTopCountsCard(
-                                title = "高频技能",
-                                items = snapshot.topSkills.take(8),
-                            )
-                        }
-                    }
-                    if (snapshot.topTools.isNotEmpty()) {
-                        item(key = "top_tools") {
-                            AnalyticsTopCountsCard(
-                                title = "高频工具",
-                                items = snapshot.topTools.take(8),
-                            )
-                        }
-                    }
-
-                    item(key = "bottom_spacer") {
-                        Spacer(Modifier.height(12.dp))
                     }
                 }
             }
@@ -346,7 +350,8 @@ private fun AnalyticsDailyBarChartCard(bars: List<DailyBarPoint>) {
             val lastNonZero = bars.indexOfLast { it.totalTokens > 0L }
             if (lastNonZero >= 0) lastNonZero else (bars.lastIndex).coerceAtLeast(0)
         }
-    var selectedIdx by remember(bars) { mutableIntStateOf(defaultIndex) }
+    var selectedDay by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedIdx = bars.indexOfFirst { it.dayLabel == selectedDay }.takeIf { it >= 0 } ?: defaultIndex
     val active = bars.getOrNull(selectedIdx)
 
     Column(
@@ -407,7 +412,7 @@ private fun AnalyticsDailyBarChartCard(bars: List<DailyBarPoint>) {
                             if (bars.isEmpty() || size.width <= 0) return@detectTapGestures
                             val slotW = size.width.toFloat() / bars.size.toFloat()
                             val tapped = (offset.x / slotW).toInt().coerceIn(0, bars.lastIndex)
-                            selectedIdx = tapped
+                            selectedDay = bars.getOrNull(tapped)?.dayLabel
                         }
                     },
         ) {

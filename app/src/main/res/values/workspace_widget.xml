@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_widget_name">Hermes 消息</string>
+    <string name="workspace_widget_description">常用 Bot、未读消息和待处理事项</string>
+    <string name="workspace_widget_brand" translatable="false">Hermes</string>
+    <string name="workspace_widget_messages">消息</string>
+    <string name="workspace_widget_new">新对话</string>
+    <color name="workspace_widget_surface">#FBF8F3</color>
+    <color name="workspace_widget_ink">#1F1B16</color>
+    <color name="workspace_widget_accent">#B64420</color>
+    <color name="workspace_widget_on_accent">#FFFFFF</color>
+    <color name="workspace_widget_card">#F0EAE0</color>
+    <color name="workspace_widget_line">#DDD5C9</color>
+    <color name="workspace_widget_touch">#28C04D26</color>
+</resources>

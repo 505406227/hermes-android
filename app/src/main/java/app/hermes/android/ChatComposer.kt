@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -181,9 +182,9 @@ internal fun ChatComposer(
     var pages by remember(session) { mutableStateOf<ComposerPhotoPages?>(null) }
     var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
     var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
-    var dismissedSlashInput by remember(session.key) { mutableStateOf<String?>(null) }
+    val mentionCursorIndex = session.composerEditor.selection.end
+    var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key) { mutableStateOf<String?>(null) }
-    if (dismissedSlashInput != null && dismissedSlashInput != input) dismissedSlashInput = null
     if (blockedNotice != null && blockedCommandNotice(input) == null) blockedNotice = null
 
     val slashOverlayVisible =
@@ -195,16 +196,16 @@ internal fun ChatComposer(
             voiceState !is VoiceDictationState.Transcribing &&
             slashCapabilities != null &&
             onSlashCommand != null &&
-            dismissedSlashInput != input &&
+            !dismissedSuggestions &&
             remember(input, slashCapabilities) {
                 filterSlashCommands(input, slashCapabilities).isNotEmpty()
             }
 
-    val mentionCursorIndex = session.composerEditor.selection.end
     val isGroupChat = locationSharingRoom != null
     val mentionOverlayVisible =
         writable &&
             !slashOverlayVisible &&
+            !dismissedSuggestions &&
             !btwModeActive &&
             voiceState !is VoiceDictationState.Recording &&
             voiceState !is VoiceDictationState.Transcribing &&
@@ -243,6 +244,13 @@ internal fun ChatComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     val separateStop = running && native != null && action.needsSeparateStop
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // The keyboard and suggestion list are independent layers. Dismissing either never
+    // mutates the draft, and the next edit or cursor move can request suggestions again.
+    BackHandler(
+        enabled = LocalPaneBackEnabled.current && !dock.open && (slashOverlayVisible || mentionOverlayVisible),
+    ) {
+        if (imeOpen && keyboard != null) keyboard.hide() else dismissedSuggestions = true
+    }
     val imeCoversFeed = availableHeight < 220.dp && imeOpen
     val showReview = imeCoversFeed && needsAnswer
     val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueueHeld
@@ -386,11 +394,7 @@ internal fun ChatComposer(
         SlashCommandOverlay(
             input = input,
             capabilities = slashCapabilities,
-            onSelect = { spec ->
-                dismissedSlashInput = null
-                onSlashCommand(spec)
-            },
-            onDismiss = { dismissedSlashInput = input },
+            onSelect = { spec -> onSlashCommand(spec) },
             modifier = Modifier.zIndex(2f),
         )
     } else if (mentionOverlayVisible) {

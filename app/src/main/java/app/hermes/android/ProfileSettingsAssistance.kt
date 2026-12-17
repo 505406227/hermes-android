@@ -1,8 +1,9 @@
 package app.hermes.android
 
-import androidx.activity.compose.LocalActivity
+import android.content.SharedPreferences
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,19 +22,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 internal fun rememberProfileResumeRevision(): Int {
-    val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle
-    var revision by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var revision by remember(lifecycle) { mutableIntStateOf(0) }
     DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) revision++ }
-        lifecycle?.addObserver(observer)
-        onDispose { lifecycle?.removeObserver(observer) }
+        // Registering an observer replays ON_RESUME even when this page has only just opened.
+        var paused = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) paused = true
+            if (event == Lifecycle.Event.ON_RESUME && paused) {
+                paused = false
+                revision++
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
     return revision
 }
+
+private enum class AssistancePage { Home, Extract, Sharing }
 
 @Composable
 internal fun ProfileSettingsAssistance(
@@ -45,8 +56,18 @@ internal fun ProfileSettingsAssistance(
     val resume = rememberProfileResumeRevision()
     val service = remember(context, resume) { PhoneAssist.isEnabled(context) }
     var policy by remember(account, resume) { mutableStateOf(PhoneAssist.policy(context)) }
-    var calendar by rememberSaveable(account, profile) { mutableStateOf(false) }
+    var page by rememberSaveable(account, profile) { mutableStateOf(AssistancePage.Home) }
     val signedIn = account?.api?.hasSession() == true
+    DisposableEffect(account, resume, signedIn) {
+        val prefs = account?.storage?.chatPreferences(context)
+        val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (PhoneAssistPolicy.affectsPolicy(key) && DashboardSessions.get(context).account === account) {
+                policy = PhoneAssist.policy(context)
+            }
+        }
+        prefs?.registerOnSharedPreferenceChangeListener(observer)
+        onDispose { prefs?.unregisterOnSharedPreferenceChangeListener(observer) }
+    }
 
     fun change(update: (PhoneAssistPolicy) -> PhoneAssistPolicy) {
         if (account == null) return
@@ -54,16 +75,45 @@ internal fun ProfileSettingsAssistance(
         policy = PhoneAssist.policy(context)
     }
 
-    if (calendar) {
-        ProfileSettingsLayout("日历与位置", { calendar = false }) { MobileSharingPanel(profile) }
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    if (page == AssistancePage.Sharing) {
+        ProfileSettingsLayout("日历与位置", { page = AssistancePage.Home }) { MobileSharingPanel(profile) }
         return
     }
-    ProfileSettingsLayout("自动化", onBack) {
+    val guiding = PhoneAssistService.active?.guiding == true
+    if (page == AssistancePage.Extract) {
         var requested by remember(account) { mutableStateOf<PageTask?>(null) }
-        val guide = rememberGuideStart(account, profile ?: account?.api?.nativeGateway?.currentProfile)
-        if (guide != null) ProfileSettingsRow("屏幕协助", "", iconRes = R.drawable.ic_sparkle, onClick = guide)
-        PageActions(enabled = signedIn) { action ->
-            if (policy.canRead) PhoneAssist.read(context, action) else requested = action
+        ProfileSettingsLayout("提取页面文字", { page = AssistancePage.Home }) {
+            SettingsControlSection("带到聊天里") {
+                Text(
+                    if (guiding) "结束陪伴后可用。" else "选好用途，再选应用。预览后放入聊天草稿。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                PageActions(enabled = signedIn && !guiding) { action ->
+                    if (policy.canRead) PhoneAssist.read(context, action) else requested = action
+                }
+            }
+            SettingsControlSection("读取范围") {
+                SettingsChoiceLine(
+                    PhoneAssistPolicy.pageChoices, policy.pages,
+                    { if (it == 1) "当前屏" else "$it 屏" }, enabled = signedIn,
+                ) { count -> change { it.copy(pages = count) } }
+                Text(
+                    "选择多屏会自动向下翻页，读到末尾就停。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ProfileSettingSwitch(
+                "用无障碍快捷按钮取字", policy.canUseShortcut,
+                { shortcut -> change { it.copy(shortcut = shortcut && it.canRead) } },
+                enabled = signedIn && policy.canRead,
+                supporting = if (policy.canRead) "在其他应用按一下，预览当前页文字。" else "先在「自动化」开启「读取页面」。",
+            )
+            if (policy.canRead && !service) {
+                ProfileSettingsRow("开启无障碍服务", iconRes = R.drawable.ic_settings) { PhoneAssist.openSettings(context) }
+            }
         }
         requested?.let { action ->
             androidx.compose.material3.AlertDialog(
@@ -73,7 +123,7 @@ internal fun ProfileSettingsAssistance(
                 confirmButton = {
                     androidx.compose.material3.TextButton(onClick = {
                         requested = null
-                        change { it.copy(enabled = true, read = true, fill = it.canFill, shortcut = it.canUseShortcut) }
+                        change { it.withPageRead(true) }
                         if (policy.canRead) PhoneAssist.read(context, action)
                     }) { Text("允许并继续") }
                 },
@@ -82,41 +132,60 @@ internal fun ProfileSettingsAssistance(
                 },
             )
         }
-        SettingsControlSection("跨应用协助") {
+        return
+    }
+    ProfileSettingsLayout("自动化", onBack, scrollState = scroll) {
+        val bot = profile ?: account?.api?.nativeGateway?.currentProfile
+        val guide = rememberGuideStart(account, bot)
+        if (guide != null || guiding) {
+            SettingsControlSection("一起用手机") {
+                if (account != null && bot != null && signedIn) {
+                    key(account, bot) { GuidePreferences(account, bot) }
+                }
+                if (guiding) {
+                    GuideRunningRow()
+                } else if (guide != null) {
+                    Button(onClick = guide, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        AppIcon(AppIconName.Sparkle)
+                        Spacer(Modifier.width(8.dp))
+                        Text("选择陪伴范围")
+                    }
+                }
+            }
+        }
+        SettingsControlSection("页面权限") {
             ProfileSettingSwitch(
-                "允许协助", policy.enabled, { allow -> change { it.copy(enabled = allow) } },
-                enabled = signedIn, supporting = if (signedIn) "" else "请先登录",
+                "读取页面", policy.canRead, { read -> change { it.withPageRead(read) } },
+                enabled = signedIn,
+            )
+            ProfileSettingSwitch(
+                "手动填入回复", policy.canFill, { fill -> change { it.withManualFill(fill) } },
+                enabled = signedIn, supporting = "将聊天里的回复填入其他应用，由你发送。",
             )
             if (policy.enabled && !service) {
-                ProfileSettingsRow("开启无障碍服务", "", iconRes = R.drawable.ic_settings) { PhoneAssist.openSettings(context) }
-            }
-            ProfileSettingSwitch("读取页面", policy.canRead, { read -> change { it.copy(read = read) } }, enabled = policy.enabled)
-            ProfileSettingSwitch("填入其他应用", policy.canFill, { fill -> change { it.copy(fill = fill) } }, enabled = policy.enabled)
-        }
-        if (policy.canRead) {
-            SettingsControlSection("连续翻页") {
-                SettingsChoiceLine(PhoneAssistPolicy.pageChoices, policy.pages, { if (it == 1) "单屏" else "$it 屏" }) { count ->
-                    change { it.copy(pages = count) }
-                }
-                ProfileSettingSwitch("系统快捷键读屏", policy.canUseShortcut, { shortcut -> change { it.copy(shortcut = shortcut) } })
+                ProfileSettingsRow("开启无障碍服务", iconRes = R.drawable.ic_settings) { PhoneAssist.openSettings(context) }
             }
         }
-        if (policy.enabled) {
-            SettingsControlSection("单次协助时限") {
-                SettingsChoiceLine(listOf(1, 2, 3), policy.minutes, { "$it 分钟" }) { limit ->
-                    change { it.copy(minutes = limit) }
-                }
-            }
+        if (account != null && signedIn && bot != null) {
+            key(account, bot) { PhoneFolderPanel(account, bot) }
         }
-        if (account != null && signedIn) {
-            (profile ?: account.api.nativeGateway.currentProfile)?.let { bot ->
-                key(account, bot) { PhoneFolderPanel(account, bot) }
-            }
-        }
-        SettingsSectionHeader("个人数据")
-        ProfileSettingsRow("日历与位置", profile.orEmpty(), iconRes = R.drawable.ic_reply_calendar) { calendar = true }
+        SettingsSectionHeader("手动分享")
+        ProfileSettingsRow(
+            "提取页面文字", "加入聊天草稿", iconRes = R.drawable.ic_phone_assist_page, enabled = signedIn,
+            index = 0, count = 2,
+        ) { page = AssistancePage.Extract }
+        ProfileSettingsRow(
+            "日历与位置", profile.orEmpty(), iconRes = R.drawable.ic_reply_calendar, index = 1, count = 2,
+        ) { page = AssistancePage.Sharing }
     }
 }
+
+// An old disabled account can retain true defaults. Enabling one capability must not reactivate the others.
+internal fun PhoneAssistPolicy.withPageRead(allow: Boolean) =
+    copy(enabled = allow || canFill, read = allow, fill = canFill, shortcut = allow && canUseShortcut)
+
+internal fun PhoneAssistPolicy.withManualFill(allow: Boolean) =
+    copy(enabled = allow || canRead, read = canRead, fill = allow, shortcut = canUseShortcut)
 
 @Composable
 internal fun PageActions(enabled: Boolean = true, select: (PageTask) -> Unit) {

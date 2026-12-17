@@ -92,7 +92,7 @@ internal fun ChatOverflowMenu(
                 }
             }
             if (onGuide != null) {
-                ContextActionItem("屏幕协助", R.drawable.ic_sparkle) {
+                ContextActionItem("一起用手机", R.drawable.ic_sparkle) {
                     expanded = false
                     onGuide()
                 }

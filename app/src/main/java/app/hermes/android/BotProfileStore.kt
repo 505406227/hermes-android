@@ -12,12 +12,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +27,24 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+
+internal data class BotFieldDraft(
+    val value: String,
+    val provider: String,
+    val baseline: String?,
+    val pending: Boolean = false,
+    val reviewed: Boolean = false,
+) {
+    override fun toString() = "BotFieldDraft(redacted)"
+}
+
+internal fun BotProfileDetails.fieldSignature(field: BotProfileField): String {
+    val text = fieldText(field)
+    val vendor = if (field == BotProfileField.Model) provider else ""
+    return phoneTextDigest("${field.name}:${vendor.length}:$vendor$text")
+}
+
+private const val PROFILE_FRESH_MS = 30_000L
 
 /** One observable owner for a signed-in Dashboard account. A disk snapshot can populate the UI while the native directory loads. */
 internal class BotProfileStore(
@@ -48,6 +68,16 @@ internal class BotProfileStore(
     }
 
     private var accountPreferences: BotProfilePreferences? = null
+    private var phoneCache: PhoneCapabilityCache? = null
+
+    fun phoneCapabilities(context: Context, api: Api): PhoneCapabilityCache? {
+        if (api.phone?.identity == null || avatarGrant("default") == null) return null
+        phoneCache?.let {
+            if (it.api === api && it.permitted()) return it
+            it.clear()
+        }
+        return PhoneCapabilityCache(context.applicationContext, api, elapsedMillis).also { phoneCache = it }
+    }
 
     var directory by mutableStateOf(cache?.directory())
         private set
@@ -81,11 +111,19 @@ internal class BotProfileStore(
     private val directoryReads = mutableMapOf<String, Read<NativeProfileDirectory>>()
     private val refreshes = mutableMapOf<String, Read<Unit>>()
     private val profileReads = mutableMapOf<String, Read<Unit>>()
+    private val approvalReads = mutableMapOf<String, Read<BotApprovalMode>>()
+    private data class Approval(val mode: BotApprovalMode, val at: Long?)
+    private val approvals = mutableStateMapOf<String, Approval>()
+    private val approvalReaders = Semaphore(4)
     private val locks = mutableMapOf<String, Mutex>()
     private val grants = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val avatarVersions = mutableMapOf<String, Long>()
     private val readers = Semaphore(4)
     private var lastRefresh: Long? = null
+    private var directoryReadAt: Long? = null
+    private val profileReadAt = mutableMapOf<String, Long>()
+    private val drafts = mutableMapOf<Pair<String, BotProfileField>, BotFieldDraft>()
+    private val draftWrites = mutableMapOf<Pair<String, BotProfileField>, Job>()
 
     @Volatile private var closed = false
 
@@ -143,7 +181,19 @@ internal class BotProfileStore(
     }
 
     private fun forget(name: String) {
+        if (name == "default") {
+            phoneCache?.clear()
+            phoneCache = null
+        }
         accountPreferences?.setApprovalFollow(name, false)
+        profileReads.remove(name)
+        profileReadAt.remove(name)
+        approvals.remove(name)
+        approvalReads.remove(name)
+        BotProfileField.entries.forEach { field ->
+            draftWrites.remove(name to field)?.cancel()
+            drafts.remove(name to field)
+        }
         grants[name] = (grants[name] ?: 0) + 1
         avatarVersions[name] = (avatarVersions[name] ?: 0) + 1
         summariesByName.remove(name)
@@ -168,7 +218,9 @@ internal class BotProfileStore(
                 val next = loadDirectory()
                 checkOpen()
                 (directory?.profiles.orEmpty() - next.profiles.toSet()).forEach(::forget)
+                if (directory?.profiles != next.profiles) lastRefresh = null
                 directory = next
+                directoryReadAt = elapsedMillis()
                 next.summaries.forEach { (name, summary) -> if (name !in summariesByName) publish(summary) }
                 directoryVerified = true
                 directoryDenied = false
@@ -203,7 +255,7 @@ internal class BotProfileStore(
         if (closed || loginExpired || directoryDenied || profile !in directory?.profiles.orEmpty()) null else grants[profile] ?: 0L
 
     fun profileGrant(profile: String): Long {
-        if (closed || !directoryVerified || profile !in directory?.profiles.orEmpty()) {
+        if (closed || loginExpired || directoryDenied || !directoryVerified || profile !in directory?.profiles.orEmpty()) {
             throw BotProfileProblem("目标 Bot 当前不可用。")
         }
         return grants[profile] ?: 0L
@@ -262,23 +314,88 @@ internal class BotProfileStore(
         unavailableRoutes.remove(profile)
     }
 
-    suspend fun refresh(preferred: String? = null) {
+    suspend fun refresh(preferred: String? = null) = refreshList(preferred, force = true)
+
+    private fun freshRoster() = directory?.takeIf { directoryVerified && isFresh(directoryReadAt) }
+
+    private fun currentProfile(name: String) =
+        isFresh(profileReadAt[name]) && detailsByName[name] != null && errorsByName[name] == null
+
+    private suspend fun refreshList(preferred: String?, force: Boolean) {
         shared(refreshes, "profiles") {
-            val roster = refreshDirectory()
+            val started = elapsedMillis()
+            val roster = if (force) refreshDirectory() else freshRoster() ?: refreshDirectory()
             val names = (listOfNotNull(preferred, roster.defaultProfile) + roster.profiles).distinct().filter { it in roster.profiles }
-            coroutineScope { names.map { name -> async { readers.withPermit { readProfile(name) } } }.awaitAll() }
+            coroutineScope {
+                names.map { name ->
+                    async {
+                        readers.withPermit {
+                            // The user may have opened this Bot while the queue was waiting for a slot.
+                            val alreadyUpdated = (profileReadAt[name] ?: Long.MIN_VALUE) > started
+                            if (!currentProfile(name) || force && !alreadyUpdated) readProfile(name)
+                        }
+                    }
+                }.awaitAll()
+            }
             checkOpen()
-            lastRefresh = elapsedMillis()
+            if (directory?.profiles == roster.profiles) lastRefresh = elapsedMillis()
         }
     }
 
     suspend fun refreshIfStale(preferred: String? = null) =
         withContext(dispatcher) {
             checkOpen()
-            val recent = lastRefresh?.let { elapsedMillis() - it < 30_000L } == true
+            val recent = isFresh(lastRefresh)
             if (recent && directoryVerified && refreshes["profiles"]?.result?.isActive != true) return@withContext
-            refresh(preferred)
+            refreshList(preferred, force = false)
         }
+
+    private fun isFresh(at: Long?) = at != null && elapsedMillis() - at in 0L until PROFILE_FRESH_MS
+
+    /** Details never need to wait for every other Bot, or force a second directory lookup. */
+    suspend fun refreshProfileIfStale(requested: String?) =
+        withContext(dispatcher) {
+            checkOpen()
+            val roster = freshRoster() ?: refreshDirectory()
+            val name = requested ?: roster.defaultProfile
+            if (name !in roster.profiles) return@withContext
+            if (currentProfile(name)) return@withContext
+            readProfile(name)
+        }
+
+    fun draft(name: String, field: BotProfileField, grant: Long): BotFieldDraft? {
+        if (avatarGrant(name) != grant) return null
+        return drafts[name to field] ?: cache?.draft(name, field)?.also { drafts[name to field] = it }
+    }
+
+    /** Keep typing in memory. Flush when the editor closes and before an uncertain write. */
+    fun stageDraft(name: String, field: BotProfileField, grant: Long, draft: BotFieldDraft?) {
+        if (avatarGrant(name) != grant) return
+        val key = name to field
+        draftWrites.remove(key)?.cancel()
+        if (draft == null) drafts.remove(key) else drafts[key] = draft
+        if (cache == null) return
+        if (draft == null || draft.pending) {
+            cache.saveDraft(name, field, draft)
+        } else {
+            draftWrites[key] = scope.launch {
+                delay(350)
+                if (avatarGrant(name) == grant) {
+                    draftWrites.remove(key)
+                    cache.saveDraft(name, field, drafts[key])
+                }
+            }
+        }
+    }
+
+    fun flushDraft(name: String, field: BotProfileField, grant: Long) {
+        if (avatarGrant(name) != grant) return
+        val key = name to field
+        draftWrites.remove(key)?.let {
+            it.cancel()
+            cache?.saveDraft(name, field, drafts[key])
+        }
+    }
 
     private fun publish(
         summary: BotProfileSummary,
@@ -339,9 +456,9 @@ internal class BotProfileStore(
     }
 
     private suspend fun readProfile(name: String) {
+        val grant = grants[name]
         shared(profileReads, name) {
             locks.getOrPut(name) { Mutex() }.withLock {
-                val grant = grants[name]
                 try {
                     checkAccess(name, grant)
                     val summary =
@@ -368,6 +485,7 @@ internal class BotProfileStore(
                             val detail = client.describe(summary)
                             checkAccess(name, grant)
                             publish(summary, detail)
+                            profileReadAt[name] = elapsedMillis()
                         } catch (e: Exception) {
                             failure(name, e, grant)
                         }
@@ -396,18 +514,41 @@ internal class BotProfileStore(
 
     private suspend fun <T> editProfile(
         requested: String?,
+        expectedGrant: Long?,
         operation: suspend (String, Long?) -> T,
     ): T =
         withContext(dispatcher) {
             val name = target(requested)
+            val grant = grants[name]
+            if (expectedGrant != null && profileGrant(name) != expectedGrant) throw BotProfileProblem("请重新选择 Bot")
             locks.getOrPut(name) { Mutex() }.withLock {
-                val grant = grants[name]
                 checkAccess(name, grant)
                 try {
                     operation(name, grant)
                 } catch (e: Exception) {
                     if (e.isBotPermissionDenied()) failure(name, e, grant)
                     throw e
+                }
+            }
+        }
+
+    fun cachedApproval(profile: String): BotApprovalMode? =
+        if (avatarGrant(profile) == null) null else approvals[profile]?.mode
+
+    fun refreshApprovalOnNextRead(profile: String) {
+        approvals[profile]?.let { approvals[profile] = it.copy(at = null) }
+    }
+
+    /** Only UI reads use the short cache. Batch preflight and write confirmation always query the server. */
+    suspend fun readApprovalIfStale(profile: String, force: Boolean = false): BotApprovalMode =
+        withContext(dispatcher) {
+            checkOpen()
+            val grant = profileGrant(profile)
+            val cached = approvals[profile]
+            if (!force && cached != null && isFresh(cached.at)) return@withContext cached.mode
+            shared(approvalReads, profile) {
+                approvalReaders.withPermit {
+                    approvalMode(profile, expectedGrant = grant)
                 }
             }
         }
@@ -424,9 +565,19 @@ internal class BotProfileStore(
             val grant = grants[profile]
             locks.getOrPut(profile) { Mutex() }.withLock {
                 checkAccess(profile, grant)
-                client.approvalMode(profile, desired).also {
+                try {
+                    if (desired != null) approvalReads.remove(profile)
+                    val mode = client.approvalMode(profile, desired)
                     checkAccess(profile, grant)
-                    if (desired != null) accountPreferences?.setApprovalFollow(profile, follow, it)
+                    approvals[profile] = Approval(mode, elapsedMillis())
+                    if (desired != null) accountPreferences?.setApprovalFollow(profile, follow, mode)
+                    mode
+                } catch (error: Exception) {
+                    if (grants[profile] == grant && !closed) {
+                        if (desired != null || error.isBotPermissionDenied()) approvals.remove(profile)
+                        if (error is ApiException && error.httpCode == 401) loginExpired = true
+                    }
+                    throw error
                 }
             }
         }
@@ -438,12 +589,15 @@ internal class BotProfileStore(
         value: String,
         provider: String,
         confirmed: Boolean,
+        expectedGrant: Long? = null,
+        beforeWrite: () -> Unit = {},
     ): String? =
-        editProfile(requested) { name, grant ->
+        editProfile(requested, expectedGrant) { name, grant ->
             if (baseline != null && baseline.summary.name != name) throw BotProfileProblem("Bot 已变更，请重新核对资料")
             val current = client.details(name)
             checkAccess(name, grant)
             publish(current.summary, current)
+            profileReadAt[name] = elapsedMillis()
             val expected = if (field == BotProfileField.Model || field == BotProfileField.Title) value.trim() else value
 
             fun matches(row: BotProfileDetails) =
@@ -454,18 +608,29 @@ internal class BotProfileStore(
             ) {
                 throw BotProfileProblem("服务器资料已有变化，请刷新核对后保存")
             }
+            beforeWrite()
+            profileReadAt.remove(name)
             val prompt = client.save(current, field, value, provider, confirmed)
             checkAccess(name, grant)
             if (prompt != null) return@editProfile prompt
             val actual = client.details(name)
             checkAccess(name, grant)
             publish(actual.summary, actual)
+            profileReadAt[name] = elapsedMillis()
             if (!matches(actual)) throw BotProfileProblem("已保存的内容和草稿不同，请刷新核对")
             errorsByName.remove(name)
             null
         }
 
     fun close() {
+        phoneCache?.clear()
+        phoneCache = null
+        for ((name, field) in draftWrites.keys.toList()) {
+            avatarGrant(name)?.let { flushDraft(name, field, it) }
+        }
+        draftWrites.clear()
+        drafts.clear()
+        approvals.clear()
         closed = true
         scope.cancel()
     }

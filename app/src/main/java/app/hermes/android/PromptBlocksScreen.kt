@@ -12,17 +12,30 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+internal fun promptBlockTicket(index: Int, row: PromptBlock): String =
+    "$index:" + phoneTextDigest(encodePromptBlocks(listOf(row)).toString())
+
+/** Never apply a restored edit to another row, even when it happens to share the same title. */
+internal fun List<PromptBlock>.editingIndex(ticket: String): Int? {
+    val index = ticket.substringBefore(':').toIntOrNull() ?: return null
+    val row = getOrNull(index) ?: return null
+    return index.takeIf { promptBlockTicket(index, row) == ticket }
+}
+
 @Composable
 internal fun PromptBlocksScreen(
+    owner: String,
     profile: String?,
     preferences: BotProfilePreferences,
     chatContract: NativeChatContract?,
@@ -31,17 +44,19 @@ internal fun PromptBlocksScreen(
     onBack: () -> Unit,
 ) {
     val rows = remember(model) { model.blocks.sortedBy { it.phase } }
-    var edit by rememberSaveable(profile) { mutableStateOf<Int?>(null) }
-    var remove by remember { mutableStateOf<Int?>(null) }
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    var edit by rememberSaveable(owner, profile) { mutableStateOf<String?>(null) }
+    var remove by remember(rows) { mutableStateOf<Int?>(null) }
     var preview by remember { mutableStateOf(false) }
     var showLibrary by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf<SavedPrompt?>(null) }
-    var library by remember(preferences) { mutableStateOf(preferences.promptLibrary()) }
+    var savedLibrary by remember(preferences) { mutableStateOf<List<SavedPrompt>?>(null) }
+    val library by remember(preferences) { derivedStateOf { savedLibrary ?: preferences.promptLibrary() } }
     var failure by remember { mutableStateOf<String?>(null) }
 
     fun saveLibrary(next: List<SavedPrompt>) {
         if (preferences.saveLibrary(next)) {
-            library = next
+            savedLibrary = next
             adding = null
             failure = null
         } else {
@@ -51,23 +66,40 @@ internal fun PromptBlocksScreen(
 
     fun update(next: List<PromptBlock>) = onSave(model.copy(blocks = next.sortedBy { it.phase }))
 
+    // Keep the last unfinished editor on Back, without serializing a copy of the whole library.
+    val drafts = rememberSaveableStateHolder()
+    var draftKey by rememberSaveable { mutableStateOf<String?>(null) }
+    fun openEditor(ticket: String) {
+        draftKey?.takeIf { it != ticket }?.let(drafts::removeState)
+        draftKey = ticket
+        edit = ticket
+    }
+
     val edited = edit
     if (edited != null) {
-        PromptBlockEditor(
-            original = rows.getOrNull(edited) ?: PromptBlock(),
-            snippets = library.filter { it.snippet }.map { it.blocks.single().copy(title = it.name) },
-            onBack = { edit = null },
-            onSave = { block ->
-                val next = rows.toMutableList()
-                if (edited == next.size) next.add(block) else next[edited] = block
-                update(next)
-                edit = null
-            },
-        )
+        val index = remember(rows, edited) { rows.editingIndex(edited) }
+        val original = remember(edited) { index?.let(rows::get) ?: PromptBlock() }
+        drafts.SaveableStateProvider(edited) {
+            PromptBlockEditor(
+                original = original,
+                saveAsCopy = index == null && edited != "new",
+                snippets = library.filter { it.snippet }.map { it.blocks.single().copy(title = it.name) },
+                onBack = { edit = null },
+                onSave = { block ->
+                    val next = rows.toMutableList()
+                    if (index == null) next.add(block) else next[index] = block
+                    update(next)
+                    drafts.removeState(edited)
+                    draftKey = null
+                    edit = null
+                },
+            )
+        }
         return
     }
     if (showLibrary) {
         PromptLibraryScreen(
+            owner = owner,
             current = model,
             profile = profile,
             library = library,
@@ -84,11 +116,12 @@ internal fun PromptBlocksScreen(
     ProfileSettingsLayout(
         title = "提示词区块",
         onBack = onBack,
+        scrollState = scroll,
         action = { TextButton(onClick = { preview = true }) { Text("预览") } },
     ) {
         if (adding == null) failure?.let { SettingsNoticeCard(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HermesButton("添加区块", onClick = { edit = rows.size })
+            HermesButton("添加区块", onClick = { openEditor("new") })
             HermesButton("模板与常用片段", onClick = { showLibrary = true }, style = HermesButtonStyle.Tonal)
         }
         for (phase in PromptPhase.entries) {
@@ -127,7 +160,7 @@ internal fun PromptBlocksScreen(
                     HermesListRow(
                         title = row.label,
                         subtitle = summary.ifBlank { row.body.take(80) },
-                        onClick = { edit = index },
+                        onClick = { openEditor(promptBlockTicket(index, row)) },
                         trailingContent = {
                             Switch(
                                 checked = row.enabled,

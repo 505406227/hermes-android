@@ -8,15 +8,13 @@ internal data class PhoneAssistPolicy(
     val read: Boolean = true,
     val fill: Boolean = true,
     val shortcut: Boolean = false,
-    val minutes: Int = 3,
     val pages: Int = 3,
 ) {
     val canRead get() = enabled && read
     val canFill get() = enabled && fill
     val canUseShortcut get() = canRead && shortcut
-    val durationMs get() = (minutes.takeIf { it in 1..3 } ?: 1) * 60_000L
 
-    fun effectiveDuration(original: Long) = minOf(durationMs, original, PhoneTaskState.DURATION_MS)
+    fun effectiveDuration(original: Long) = minOf(original, PhoneTaskState.DURATION_MS)
 
     fun permitsTask(
         reply: String?,
@@ -30,7 +28,7 @@ internal data class PhoneAssistPolicy(
 
     fun permits(page: PhoneAssistPage): Boolean =
         when (page) {
-            is PhoneAssistPage.Pick -> permitsTask(page.reply, controlled = false)
+            is PhoneAssistPage.Pick -> if (page.guide != null) page.reply == null else permitsTask(page.reply, controlled = false)
             is PhoneAssistPage.Preview, is PhoneAssistPage.Return -> canRead
         }
 
@@ -41,7 +39,6 @@ internal data class PhoneAssistPolicy(
                 READ to read,
                 FILL to fill,
                 SHORTCUT to shortcut,
-                MINUTES to minutes,
                 PAGES to pages,
             ),
         )
@@ -53,15 +50,10 @@ internal data class PhoneAssistPolicy(
         private const val SHORTCUT = "phone_assist_shortcut"
         val pageChoices = listOf(1, 3, 5, 10)
         private const val PAGES = "phone_assist_pages"
-        private const val MINUTES = "phone_assist_minutes"
 
-        fun stageMinutes(
-            changes: PreferenceChanges,
-            prefs: SharedPreferences,
-            minutes: Int,
-        ) {
-            require(minutes in 1..3)
-            changes.stage(prefs, mapOf(MINUTES to minutes))
+        fun affectsPolicy(key: String?) = when (key) {
+            null, ENABLED, READ, FILL, SHORTCUT, PAGES -> true
+            else -> false
         }
 
         fun affectsFill(key: String?) = key == null || key == ENABLED || key == FILL
@@ -76,7 +68,6 @@ internal data class PhoneAssistPolicy(
                     // Existing opt-ins could already read from the Android accessibility button.
                     shortcut = prefs.getBoolean(SHORTCUT, enabled),
                     pages = prefs.getInt(PAGES, 3).takeIf { it in pageChoices } ?: 1,
-                    minutes = prefs.getInt(MINUTES, 3).takeIf { it in 1..3 } ?: 1,
                 )
             } catch (_: ClassCastException) {
                 PhoneAssistPolicy(read = false, fill = false)

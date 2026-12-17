@@ -152,7 +152,7 @@ internal fun ProjectEditor(
     }
 
     val formValid = fields.normalized().valid() && (initialPath.isEmpty() || projectDirectoryPath(initialPath))
-    BackHandler { leave() }
+    BackHandler(enabled = LocalPaneBackEnabled.current) { leave() }
     Column(Modifier.fillMaxSize()) {
         HermesPageTopBar(if (creating) "新建项目" else "项目资料", ::leave, backEnabled = !inFlight) {
             if (inFlight) {

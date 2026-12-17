@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,22 +81,44 @@ internal fun ProfileSettingsPromptPreview(
 ) {
     val context = LocalContext.current
     val showCompositeTabs = item in compositePreviews
-    var activeItem by remember(item) { mutableStateOf(item) }
-    var text by remember(activeItem, value, chatContract) { mutableStateOf<String?>(null) }
-    var preview by remember(activeItem, value, chatContract) { mutableStateOf<PhonePromptPreview?>(null) }
+    var activeItem by rememberSaveable(item) { mutableStateOf(item) }
     var refresh by remember(activeItem, value, chatContract) { mutableStateOf(0) }
-    var loading by remember(activeItem, value, chatContract) { mutableStateOf(true) }
-    LaunchedEffect(activeItem, value, chatContract, refresh) {
+    var consumed by remember(activeItem, value, chatContract) { mutableStateOf(0) }
+    val includesLocation = chatContract != NativeChatContract.PlainDesktop && value.everyEnabled && value.location &&
+        activeItem in listOf(PhonePreview.LOCATION, PhonePreview.FULL_FIRST, PhonePreview.EVERY)
+    // Never keep a precise location on screen after the user downgrades or revokes access in Android.
+    val locationAccess = if (includesLocation) {
+        val resume = rememberProfileResumeRevision()
+        remember(context, value.precision, resume, refresh) {
+            when {
+                context.allowsPhoneLocation(value, value.precision) -> value.precision
+                context.allowsPhoneLocation(value, PhoneLocationPrecision.APPROXIMATE) -> PhoneLocationPrecision.APPROXIMATE
+                else -> null
+            }
+        }
+    } else null
+    var text by remember(activeItem, value, chatContract, locationAccess) { mutableStateOf<String?>(null) }
+    var preview by remember(activeItem, value, chatContract, locationAccess) { mutableStateOf<PhonePromptPreview?>(null) }
+    var loading by remember(activeItem, value, chatContract, locationAccess) { mutableStateOf(true) }
+    LaunchedEffect(activeItem, value, chatContract, locationAccess, refresh) {
+        loading = true
+        val manual = refresh != consumed
+        consumed = refresh
         try {
             if (chatContract == NativeChatContract.PlainDesktop) {
                 text = DESKTOP_PHONE_PROMPT_NOTICE
             } else if (activeItem.field == null && !activeItem.enabledIn(value)) {
                 text = "已关闭"
             } else if (activeItem.field != null) {
-                text = previewPhoneField(context, value, requireNotNull(activeItem.field), refresh > 0)
+                text = if (includesLocation && locationAccess == null) "暂时没有定位"
+                else previewPhoneField(context, value, requireNotNull(activeItem.field), manual)
             } else {
-                val scope = if (activeItem == PhonePreview.FIRST) value.copy(everyEnabled = false) else value
-                preview = preparePhonePrompt(context, scope, first = activeItem != PhonePreview.EVERY, freshLocation = refresh > 0)
+                val scope = when {
+                    activeItem == PhonePreview.FIRST -> value.copy(everyEnabled = false)
+                    includesLocation && locationAccess == null -> value.copy(location = false)
+                    else -> value
+                }
+                preview = preparePhonePrompt(context, scope, first = activeItem != PhonePreview.EVERY, freshLocation = manual)
             }
         } catch (e: CancellationException) {
             throw e
@@ -106,8 +129,6 @@ internal fun ProfileSettingsPromptPreview(
             loading = false
         }
     }
-    val includesLocation = value.everyEnabled && value.location &&
-        activeItem in listOf(PhonePreview.LOCATION, PhonePreview.FULL_FIRST, PhonePreview.EVERY)
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onClose,
@@ -130,7 +151,7 @@ internal fun ProfileSettingsPromptPreview(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (chatContract != NativeChatContract.PlainDesktop && includesLocation) {
+                if (locationAccess != null) {
                     Text("位置可能保存在聊天记录中", style = MaterialTheme.typography.bodySmall)
                 }
                 Box(

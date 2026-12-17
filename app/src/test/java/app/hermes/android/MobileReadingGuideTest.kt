@@ -16,7 +16,7 @@ class MobileReadingGuideTest {
         assertTrue(preview.text.startsWith("<mobile "))
         assertTrue(preview.text.endsWith("</mobile>"))
         assertTrue(preview.text.length < 1024)
-        listOf(CARD_CHOICES, CARD_CALLOUT, "html", "svg", "mermaid", "ics", "tool-result-only", "if-phone_feed", "point,confirm", "user-initiated").forEach {
+        listOf(CARD_CHOICES, CARD_CALLOUT, "html", "svg", "mermaid", "ics", "tool-result-only", "if-phone_feed", "read,scroll,point", "scoped,ask-to-act,crop-opt-in", "user-initiated").forEach {
             assertTrue(it in preview.text)
         }
         assertEquals(preview.text, prompts.forTurn(first = true, now = now))

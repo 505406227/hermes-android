@@ -37,6 +37,8 @@ import kotlinx.coroutines.launch
 @Composable
 private fun <T : Any> ApprovalSetting(
     loadOrSave: suspend (T?) -> T?,
+    cache: (() -> T?)? = null,
+    accessible: Boolean = true,
     content: @Composable (value: T, enabled: Boolean, choose: (T) -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -44,8 +46,9 @@ private fun <T : Any> ApprovalSetting(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(revision) {
+    LaunchedEffect(revision, accessible) {
         error = ""
+        if (!accessible) return@LaunchedEffect
         busy = true
         try {
             value = loadOrSave(null)
@@ -57,10 +60,10 @@ private fun <T : Any> ApprovalSetting(
             busy = false
         }
     }
-    val current = value
+    val current = if (cache == null) value else cache()
     if (current != null) {
-        content(current, !busy && error.isEmpty()) { selected ->
-            if (!busy && selected != current) {
+        content(current, accessible && !busy && error.isEmpty()) { selected ->
+            if (accessible && !busy && selected != current) {
                 busy = true
                 scope.launch {
                     try {
@@ -75,7 +78,7 @@ private fun <T : Any> ApprovalSetting(
                 }
             }
         }
-    } else if (error.isEmpty()) {
+    } else if (accessible && error.isEmpty()) {
         SettingsProgress()
     }
     if (error.isNotEmpty()) {
@@ -97,7 +100,8 @@ internal fun BotDefaultApproval(
     profile: String,
 ) {
     val scheme = MaterialTheme.colorScheme
-    key(store, profile) {
+    val grant = store.avatarGrant(profile) ?: return
+    key(store, profile, grant) {
         SettingsSectionHeader("Bot 默认审批")
         Text(
             text = "影响此 Bot 的私聊和群聊",
@@ -105,7 +109,14 @@ internal fun BotDefaultApproval(
             color = scheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
-        ApprovalSetting<BotApprovalMode>({ store.approvalMode(profile, it) }) { current, enabled, choose ->
+        ApprovalSetting<BotApprovalMode>(
+            loadOrSave = { requested ->
+                if (requested == null) store.readApprovalIfStale(profile)
+                else store.approvalMode(profile, requested, expectedGrant = grant)
+            },
+            cache = { store.cachedApproval(profile) },
+            accessible = store.directoryVerified,
+        ) { current, enabled, choose ->
             val modes = BotApprovalMode.entries
             SettingsSegmentedGroup(Modifier.selectableGroup()) {
                 modes.forEachIndexed { index, mode ->

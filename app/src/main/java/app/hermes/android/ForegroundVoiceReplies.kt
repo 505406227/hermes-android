@@ -113,7 +113,7 @@ internal class ForegroundVoiceReplies(
                 val item =
                     withContext(Dispatchers.Default) {
                         val plain = answer.replyBodyForActions() ?: return@withContext null
-                        val text = if ("mo-workroom" in plain) answer.workgroupMessageAction()?.displayed?.plainText ?: plain else plain
+                        val text = if ("mo-workroom" in plain) answer.workgroupMessageAction()?.readableBody ?: plain else plain
                         val spoken = spokenPassages(text, request.options.skipCode)
                         if (spoken.paragraphs.isEmpty()) return@withContext null
                         ListeningItem(

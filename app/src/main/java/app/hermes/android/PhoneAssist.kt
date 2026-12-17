@@ -119,16 +119,6 @@ internal object PhoneAssist {
         }
     }
 
-    fun applyTimeLimit(
-        context: Context,
-        owner: String,
-    ) {
-        val account = DashboardSessions.get(context).account ?: return
-        if (account.storage.key != owner || !account.api.hasSession()) return
-        // restrict() can shorten an existing task, never extend it or start a new task.
-        PhoneAssistService.active?.restrict(PhoneAssistPolicy.load(account.storage.chatPreferences(context)))
-    }
-
     @Composable
     fun rememberReplyFiller(account: DashboardAccount?): ((String) -> Unit)? {
         val context = LocalContext.current
@@ -166,7 +156,7 @@ internal object PhoneAssist {
     }
 
     fun guide(context: Context, source: GuideSource) {
-        if (DashboardSessions.get(context).account !== source.account || !policy(context).canRead) return
+        if (DashboardSessions.get(context).account !== source.account || !source.account.api.hasSession()) return
         open(context, PhoneAssistPage.Pick(null, guide = source))
     }
 
@@ -234,7 +224,15 @@ internal object PhoneAssist {
             notice(context, "请先在「自动化」允许本次操作")
             return
         }
-        PhoneAssistService.active?.finishSession()
+        val service = PhoneAssistService.active
+        if (service?.guiding == true) {
+            if (page !is PhoneAssistPage.Pick || page.guide == null) {
+                notice(context, "请先在气泡里结束陪伴")
+                return
+            }
+        } else {
+            service?.finishSession()
+        }
         val token = tickets.issue(page)
         val intent =
             Intent(context, PhoneAssistActivity::class.java)

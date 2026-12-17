@@ -77,7 +77,7 @@ internal class DashboardSessions(
             resumeHome = phonePrefs.getString("active", null)
             phoneSheet = resumeHome != null || servers.isEmpty()
         }
-        if (account == null) ResultReminders.schedule(context, null)
+        ResultReminders.cancelLegacyJob(context)
     }
 
     fun showPhone() {

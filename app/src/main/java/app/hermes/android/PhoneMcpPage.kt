@@ -31,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -42,71 +41,79 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PhoneMcpPage(
-    api: Api,
+    manager: PhoneMcp,
+    directory: PhoneMcpDirectory,
     adding: Boolean,
     close: () -> Unit,
-    refresh: Boolean,
 ) {
-    val context = LocalContext.current
-    val manager = remember(api) { PhoneMcp(context, api) }
     val scope = rememberCoroutineScope()
-    var rows by remember(manager) { mutableStateOf<List<PhoneServer>?>(null) }
-    var busy by remember(manager) { mutableStateOf(false) }
-    var failed by remember(manager) { mutableStateOf(false) }
+    val rows = directory.rows
+    val busy = directory.changing
     var selected by remember(manager) { mutableStateOf<PhoneServer?>(null) }
+    var failed by remember(manager, selected, adding) { mutableStateOf(false) }
     var confirm by remember(manager) { mutableStateOf(false) }
     var tools by remember(manager) { mutableStateOf<List<String>?>(null) }
 
-    suspend fun reload() {
-        try {
-            rows = manager.list()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (rows == null) rows = emptyList()
-        }
-    }
+    var toolsFailed by remember(manager) { mutableStateOf(false) }
+    var toolRevision by remember(manager) { mutableStateOf(0) }
 
-    fun change(work: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        failed = false
+    fun refresh() {
         scope.launch {
-            try {
-                work()
-                selected = null
-                close()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                failed = true
-            } finally {
-                try {
-                    reload()
-                } finally {
-                    busy = false
-                }
+            directory.refresh(force = true)
+            if (!directory.failed) {
+                failed = false
+                if (selected?.let { it !in directory.rows.orEmpty() } == true) selected = null
             }
         }
     }
 
-    LaunchedEffect(manager, refresh) { if (!busy) reload() }
-    LaunchedEffect(selected) {
+    fun change(project: (List<PhoneServer>) -> List<PhoneServer>, work: suspend () -> Unit) {
+        if (directory.changing || directory.needsCheck) return
+        failed = false
+        scope.launch {
+            if (directory.change(project, work)) {
+                selected = null
+                close()
+            } else {
+                failed = true
+            }
+        }
+    }
+
+    LaunchedEffect(rows, busy) {
+        if (!busy && selected?.let { it !in rows.orEmpty() } == true) selected = null
+    }
+    LaunchedEffect(selected, toolRevision) {
         tools = null
+        toolsFailed = false
         confirm = false
         val server = selected ?: return@LaunchedEffect
         if (server.enabled) {
             tools = try {
-                manager.tools(server)
+                directory.serverTools(server) { manager.tools(server) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                emptyList()
+                null
             }
+            toolsFailed = tools == null
         }
     }
     val entries = rows.orEmpty()
+    val writable = rows != null && !busy && !directory.needsCheck
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
+        if (rows == null) item {
+            if (directory.loading || !directory.failed) SettingsProgress()
+            else {
+                Text("无法读取 MCP 服务", color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = ::refresh) { Text("重试") }
+            }
+        }
+        if (!adding && selected == null && directory.needsCheck) item {
+            TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对上次更改") }
+        } else if (!adding && selected == null && failed && rows != null) item {
+            Text("未能更改服务状态", color = MaterialTheme.colorScheme.error)
+        }
         if (entries.isEmpty() && rows != null) item {
             Text("暂无 MCP 服务", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
         }
@@ -116,11 +123,15 @@ internal fun PhoneMcpPage(
                 subtitle = server.host,
                 modifier = Modifier.hermesSegmentedCard(index, entries.size),
                 icon = AppIconName.Cloud,
-                onClick = { selected = server },
+                onClick = { if (!busy) { failed = false; selected = server } },
                 trailingContent = {
                     Switch(
-                        checked = server.enabled, enabled = !busy,
-                        onCheckedChange = { change { manager.toggle(server, it) } },
+                        checked = server.enabled, enabled = writable,
+                        onCheckedChange = { enabled ->
+                            change({ list -> list.map { if (it == server) it.copy(enabled = enabled) else it } }) {
+                                manager.toggle(server, enabled)
+                            }
+                        },
                         colors = hermesSwitchColors(LocalPalette.current),
                     )
                 },
@@ -171,7 +182,11 @@ internal fun PhoneMcpPage(
                         enabled = !busy, shape = scheme, label = { Text("访问密钥（可选）") },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (failed) Text("未能添加，请核对服务地址", color = MaterialTheme.colorScheme.error)
+                    if (directory.needsCheck || rows == null && directory.failed) {
+                        TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对服务列表") }
+                    } else if (failed) {
+                        Text("未能添加，请核对服务地址", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             dismissButton = {
@@ -179,23 +194,41 @@ internal fun PhoneMcpPage(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy && endpoint != null && nativeProfileName.matches(label) && entries.none { it.name == label },
-                    onClick = { change { manager.add(label, url, secret.text.toString().trim()) } },
+                    enabled = writable && endpoint != null && nativeProfileName.matches(label) && entries.none { it.name == label },
+                    onClick = {
+                        val host = endpoint?.host ?: return@TextButton
+                        change({ list -> list + PhoneServer(label, host, true) }) {
+                            manager.add(label, url, secret.text.toString().trim())
+                        }
+                    },
                 ) { Text("添加") }
             },
         )
     }
     selected?.let { server ->
+        fun back() {
+            if (busy) return
+            failed = false
+            if (confirm) confirm = false else selected = null
+        }
         AlertDialog(
-            onDismissRequest = { if (!busy) selected = null },
+            onDismissRequest = ::back,
             title = { Text(if (confirm) "移除 ${server.name}？" else server.name) },
             text = {
-                if (!confirm) {
+                if (directory.needsCheck) {
+                    TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对服务列表") }
+                } else if (failed) {
+                    Text("未能移除服务", color = MaterialTheme.colorScheme.error)
+                } else if (!confirm) {
                     Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                         Text(server.host, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val current = tools
                         when {
                             !server.enabled -> Unit
+                            toolsFailed -> {
+                                Text("无法读取工具", color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = { toolRevision++ }) { Text("重试") }
+                            }
                             current == null -> SettingsProgress()
                             current.isEmpty() -> Text("暂无可用工具")
                             else -> current.forEach { Text(it, Modifier.padding(top = 8.dp)) }
@@ -204,12 +237,12 @@ internal fun PhoneMcpPage(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = {
-                    if (confirm) change { manager.remove(server) } else confirm = true
+                TextButton(enabled = writable && server in entries, onClick = {
+                    if (confirm) change({ list -> list - server }) { manager.remove(server) } else confirm = true
                 }) { Text("移除", color = MaterialTheme.colorScheme.error) }
             },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = { selected = null }) { Text(if (confirm) "取消" else "完成") }
+                TextButton(enabled = !busy, onClick = ::back) { Text(if (confirm) "取消" else "完成") }
             },
         )
     }

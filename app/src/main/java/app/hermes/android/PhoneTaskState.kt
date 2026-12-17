@@ -29,6 +29,7 @@ internal class PhoneTaskState(
     allowed: Set<PhoneStep>,
     private val clock: () -> Long,
     private val limit: Int = 12,
+    val companionSession: Boolean = false,
 ) {
     companion object {
         const val DURATION_MS = 180_000L
@@ -39,7 +40,7 @@ internal class PhoneTaskState(
     )
 
     private val actions = allowed.toSet()
-    private val opened = clock()
+    private val opened = if (companionSession) 0L else clock()
     private var mode = PhoneTaskPhase.AwaitTarget
     private var pending: Ticket? = null
     private var dispatched = false
@@ -56,11 +57,12 @@ internal class PhoneTaskState(
         private set
 
     val remainingSteps: Int get() = limit - stepsUsed
-    val remainingTime: Long get() = (DURATION_MS - (clock() - opened)).coerceIn(0, DURATION_MS)
+    val remainingTime: Long
+        get() = if (companionSession) Long.MAX_VALUE else (DURATION_MS - (clock() - opened)).coerceIn(0, DURATION_MS)
 
     val phase: PhoneTaskPhase
         get() {
-            if (!terminal && clock() - opened !in 0L until DURATION_MS) end(PhoneTaskPhase.Expired)
+            if (!companionSession && !terminal && clock() - opened !in 0L until DURATION_MS) end(PhoneTaskPhase.Expired)
             return mode
         }
 
@@ -87,7 +89,10 @@ internal class PhoneTaskState(
 
     fun request(step: PhoneStep): Ticket? {
         if (phase != PhoneTaskPhase.Active || pending != null || step !in actions) return null
-        if (step != PhoneStep.Observe) mode = PhoneTaskPhase.WaitingForUser
+        if (step != PhoneStep.Observe) {
+            if (remainingSteps == 0) return null
+            mode = PhoneTaskPhase.WaitingForUser
+        }
         return Ticket(step).also { pending = it }
     }
 
@@ -109,7 +114,7 @@ internal class PhoneTaskState(
     ): Boolean {
         if (phase != PhoneTaskPhase.Active || pending !== ticket || dispatched || !bound(current)) return false
         dispatched = true
-        stepsUsed++
+        if (!companionSession || ticket.step != PhoneStep.Observe) stepsUsed++
         return true
     }
 
@@ -122,7 +127,27 @@ internal class PhoneTaskState(
     fun complete(ticket: Ticket): Boolean {
         if (!checking(ticket)) return false
         invalidate()
-        if (stepsUsed == limit) mode = PhoneTaskPhase.Finished
+        if (!companionSession && stepsUsed == limit) mode = PhoneTaskPhase.Finished
+        return true
+    }
+
+    /** Revoke observations and unsubmitted proposals without interrupting a readback. */
+    fun invalidatePage() {
+        if (phase != PhoneTaskPhase.Active && phase != PhoneTaskPhase.WaitingForUser) return
+        if (hasUnconfirmedEffect()) return
+        invalidate()
+        mode = if (!companionSession && remainingSteps == 0) PhoneTaskPhase.Finished else PhoneTaskPhase.Active
+    }
+
+    /** Only a new explicit instruction renews the action budget. Pausing and changing pages never do. */
+    fun beginCompanionTask(): Boolean {
+        if (!companionSession || hasUnconfirmedEffect()) return false
+        when (phase) {
+            PhoneTaskPhase.Active, PhoneTaskPhase.WaitingForUser -> invalidatePage()
+            PhoneTaskPhase.Paused -> invalidate()
+            else -> return false
+        }
+        stepsUsed = 0
         return true
     }
 
@@ -139,7 +164,7 @@ internal class PhoneTaskState(
 
     fun resume(current: PhoneTaskBinding): Boolean {
         if (phase != PhoneTaskPhase.Paused || !bound(current)) return false
-        mode = if (stepsUsed < limit) PhoneTaskPhase.Active else PhoneTaskPhase.Finished
+        mode = if (companionSession || stepsUsed < limit) PhoneTaskPhase.Active else PhoneTaskPhase.Finished
         return mode == PhoneTaskPhase.Active
     }
 

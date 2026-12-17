@@ -18,7 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,7 +40,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ProfileSettingsEditor(
     store: BotProfileStore,
-    owner: String?,
+    owner: String,
+    grant: Long,
     initial: BotProfileDetails?,
     field: BotProfileField,
     onBack: () -> Unit,
@@ -54,48 +55,62 @@ internal fun ProfileSettingsEditor(
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    var baseline by remember(field) { mutableStateOf(initial) }
-    var value by rememberSaveable(field) { mutableStateOf(initial?.fieldText(field).orEmpty()) }
-    var provider by rememberSaveable(field) { mutableStateOf(initial?.provider.orEmpty()) }
-    var edited by rememberSaveable(field) { mutableStateOf(false) }
+    val model = field == BotProfileField.Model
+    val restored = remember(store, owner, grant, field) { store.draft(owner, field, grant) }
+    var draft by remember(store, owner, grant, field) { mutableStateOf(restored) }
+    val signature = remember(initial, field) { initial?.fieldSignature(field) }
+    val value = draft?.value ?: initial?.fieldText(field).orEmpty()
+    val provider = draft?.provider ?: initial?.provider.orEmpty()
+    val pending = draft?.pending == true
+    val conflict = draft != null && draft?.baseline != signature
     var busy by remember { mutableStateOf(false) }
-    var uncertain by rememberSaveable(field) { mutableStateOf(false) }
-    var showServerValue by remember { mutableStateOf(false) }
     var warning by remember { mutableStateOf<String?>(null) }
     var feedback by remember { mutableStateOf("") }
-
-    val model = field == BotProfileField.Model
+    var discard by remember { mutableStateOf(false) }
     val catalogFeatureAvailable =
         model && (modelCatalog != null || modelCatalogLoading || modelCatalogError != null || onReloadModelCatalog != null)
     val hasCatalogEntries = modelCatalog?.providers?.any { it.models.isNotEmpty() } == true
-    var useCatalogMode by rememberSaveable(field) { mutableStateOf(true) }
+    var useCatalogMode by rememberSaveable(field) { mutableStateOf(restored == null || hasCatalogEntries) }
     var providerPickerOpen by remember { mutableStateOf(false) }
     var modelPickerOpen by remember { mutableStateOf(false) }
-
-    val changed = value != baseline?.fieldText(field).orEmpty() || (model && provider != baseline?.provider.orEmpty())
     val editable = !busy && warning == null
-    LaunchedEffect(initial) {
-        if (!edited && !busy && initial != null) {
-            baseline = initial
-            value = initial.fieldText(field)
-            provider = initial.provider
-        }
+
+    DisposableEffect(store, owner, grant, field) {
+        onDispose { store.flushDraft(owner, field, grant) }
+    }
+
+    fun stage(next: BotFieldDraft?) {
+        draft = next
+        store.stageDraft(owner, field, grant, next)
+    }
+
+    fun edit(text: String = value, vendor: String = provider) {
+        feedback = ""
+        val original = draft ?: BotFieldDraft(value, if (model) provider else "", signature)
+        val same = text == initial?.fieldText(field).orEmpty() && (!model || vendor == initial?.provider.orEmpty())
+        stage(if (same && !original.pending) null else original.copy(value = text, provider = if (model) vendor else ""))
     }
 
     fun save(confirmed: Boolean) {
-        if (busy || uncertain || !changed) return
+        val current = draft ?: return
+        if (busy || current.pending || current.baseline != signature) return
         busy = true
-        uncertain = true
         warning = null
         feedback = ""
         scope.launch {
             try {
-                val confirmation = store.save(owner, baseline, field, value, provider, confirmed)
-                uncertain = false
-                if (confirmation == null) onSaved() else warning = confirmation
+                val confirmation = store.save(owner, initial, field, value, provider, confirmed, grant) {
+                    stage(current.copy(pending = true))
+                }
+                if (confirmation == null) {
+                    stage(null)
+                    onSaved()
+                } else {
+                    stage(current)
+                    warning = confirmation
+                }
             } catch (e: Exception) {
-                feedback = botProfileFeedback(e, writing = true)
-                uncertain = true
+                feedback = botProfileFeedback(e, writing = draft?.pending == true)
             } finally {
                 busy = false
             }
@@ -103,16 +118,20 @@ internal fun ProfileSettingsEditor(
     }
 
     fun reload() {
+        val current = draft ?: return
         if (busy) return
         busy = true
         scope.launch {
             try {
                 val refreshed = store.reload(owner)
-                baseline = refreshed
-                uncertain = false
-                showServerValue = value != refreshed.fieldText(field) || (model && provider != refreshed.provider)
+                if (store.avatarGrant(owner) != grant) return@launch
                 feedback = ""
-                if (!showServerValue) onSaved()
+                if (value == refreshed.fieldText(field) && (!model || provider == refreshed.provider)) {
+                    stage(null)
+                    onSaved()
+                } else {
+                    stage(current.copy(baseline = refreshed.fieldSignature(field), pending = false, reviewed = true))
+                }
             } catch (e: Exception) {
                 feedback = botProfileFeedback(e)
             } finally {
@@ -128,13 +147,18 @@ internal fun ProfileSettingsEditor(
         action = {
             if (busy) {
                 SettingsProgress(Modifier.size(42.dp))
-            } else if (uncertain) {
-                TextButton(::reload, enabled = !busy) { Text("刷新") }
             } else {
-                TextButton(
-                    onClick = { save(false) },
-                    enabled = changed && editable && (!model || (value.isNotBlank() && provider.isNotBlank())),
-                ) { Text("保存") }
+                if (draft != null && !pending && (restored != null || conflict || draft?.reviewed == true)) {
+                    TextButton(onClick = { discard = true }) { Text("放弃草稿") }
+                }
+                if (pending || conflict) {
+                    TextButton(::reload) { Text("核对") }
+                } else {
+                    TextButton(
+                        onClick = { save(false) },
+                        enabled = draft != null && editable && (!model || (value.isNotBlank() && provider.isNotBlank())),
+                    ) { Text("保存") }
+                }
             }
         },
     ) {
@@ -157,7 +181,7 @@ internal fun ProfileSettingsEditor(
                     tint = scheme.primary,
                 )
                 Text(
-                    text = baseline?.summary?.label ?: owner ?: "默认 Bot",
+                    text = initial?.summary?.label ?: owner,
                     color = scheme.onSurfaceVariant,
                     style = typography.labelLarge,
                 )
@@ -216,10 +240,7 @@ internal fun ProfileSettingsEditor(
                 if (model) {
                     OutlinedTextField(
                         value = provider,
-                        onValueChange = {
-                            edited = true
-                            provider = it
-                        },
+                        onValueChange = { edit(vendor = it) },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("服务商") },
                         enabled = editable,
@@ -230,10 +251,7 @@ internal fun ProfileSettingsEditor(
                 val singleLine = model || field == BotProfileField.Title
                 OutlinedTextField(
                     value = value,
-                    onValueChange = {
-                        edited = true
-                        value = it
-                    },
+                    onValueChange = { edit(text = it) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(if (model) "模型名称" else field.label) },
                     enabled = editable,
@@ -245,28 +263,26 @@ internal fun ProfileSettingsEditor(
             }
         }
         if (feedback.isNotEmpty()) {
+            SettingsNoticeCard(text = feedback, tone = HermesBadgeTone.Warning)
+        } else if (!busy && (pending || conflict)) {
             SettingsNoticeCard(
-                text = feedback,
-                tone = if (uncertain) HermesBadgeTone.Warning else HermesBadgeTone.Secondary,
-            )
-        } else if (uncertain && !busy) {
-            SettingsNoticeCard(
-                text = "请刷新核对上次保存结果",
+                text = if (pending) "请核对上次保存结果" else "资料已在别处更新，请先核对",
                 tone = HermesBadgeTone.Warning,
             )
         }
-        if (showServerValue) {
-            val serverValue =
-                if (model) {
-                    (baseline?.provider.orEmpty() + " / " + baseline?.model.orEmpty())
-                } else {
-                    baseline?.fieldText(field).orEmpty()
-                }
-            SettingsNoticeCard(
-                text = "当前内容　" + serverValue.ifEmpty { "（空）" },
-                tone = HermesBadgeTone.Neutral,
-            )
+        if (draft?.reviewed == true && initial != null && !conflict) {
+            val serverValue = if (model) "${initial.provider} / ${initial.model}" else initial.fieldText(field)
+            SettingsNoticeCard(text = "当前内容　" + serverValue.ifEmpty { "（空）" }, tone = HermesBadgeTone.Neutral)
         }
+    }
+
+    if (discard) {
+        AlertDialog(
+            onDismissRequest = { discard = false },
+            title = { Text("放弃未保存的更改？") },
+            confirmButton = { TextButton(onClick = { stage(null); discard = false }) { Text("放弃") } },
+            dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } },
+        )
     }
 
     if ((providerPickerOpen || modelPickerOpen) && modelCatalog != null) {
@@ -277,9 +293,7 @@ internal fun ProfileSettingsEditor(
             catalog = modelCatalog,
             selectedProviderSlug = provider,
             onSelect = { chosen ->
-                edited = true
-                provider = chosen.slug
-                if (value.isNotBlank() && chosen.models.none { it == value }) value = ""
+                edit(value.takeIf { it in chosen.models }.orEmpty(), chosen.slug)
             },
             onSwitchToManual = { useCatalogMode = false },
             onDismiss = { providerPickerOpen = false },
@@ -294,9 +308,7 @@ internal fun ProfileSettingsEditor(
             selectedModel = value,
             providerSlugFilter = provider.takeIf { pSlug -> modelCatalog.providers.any { it.slug.equals(pSlug, ignoreCase = true) } },
             onSelect = { chosenProvider, chosenModel ->
-                edited = true
-                provider = chosenProvider
-                value = chosenModel
+                edit(chosenModel, chosenProvider)
             },
             onSwitchToManual = { useCatalogMode = false },
             onDismiss = { modelPickerOpen = false },

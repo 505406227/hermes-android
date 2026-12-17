@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,9 +71,10 @@ internal fun ProfileSettingsBot(
     onReloadModelCatalog: ((String) -> Unit)? = null,
     capabilities: ProfileCapabilitySnapshot? = null,
     onRefreshCapabilities: (() -> Unit)? = null,
+    onShowCapabilities: (() -> Unit)? = null,
+    onSkillsChanged: (() -> Unit)? = null,
     onMessage: ((String) -> Unit)? = null,
 ) {
-    var field by rememberSaveable { mutableStateOf<BotProfileField?>(null) }
     var reading by remember { mutableStateOf(false) }
     var notice by remember(profile) { mutableStateOf("") }
     var choosingProfile by rememberSaveable { mutableStateOf(false) }
@@ -82,24 +84,28 @@ internal fun ProfileSettingsBot(
     val book = LocalAvatarBook.current
     var avatarPage by rememberSaveable(name) { mutableStateOf(false) }
     val avatarGrant = name?.let(store::avatarGrant)
+    var field by rememberSaveable(name, avatarGrant) { mutableStateOf<BotProfileField?>(null) }
     val row = name?.let(store.details::get)
     val summary = name?.let(store.summaries::get)
     val available = !store.directoryDenied && !store.loginExpired && (name == null || store.directory?.let { name in it.profiles } != false)
     val position = rememberScrollState()
+    val capabilityState = rememberSaveableStateHolder()
     var overview by rememberSaveable(name) { mutableStateOf(false) }
     LaunchedEffect(available, avatarGrant) {
-        if (!available) overview = false
+        if (!available) {
+            overview = false
+            field = null
+        }
         if (avatarGrant == null) avatarPage = false
     }
-    LaunchedEffect(store) {
+    LaunchedEffect(store, profile) {
         try {
-            store.refreshIfStale(profile)
+            store.refreshProfileIfStale(profile)
         } catch (e: Exception) {
             botProfileFeedback(e)
         }
     }
-    val modelReadable = row != null && store.directoryVerified
-    LaunchedEffect(available, modelReadable) { if (!available || !modelReadable && field == BotProfileField.Model) field = null }
+    val modelReadable = row != null || (name != null && avatarGrant != null && store.draft(name, BotProfileField.Model, avatarGrant) != null)
 
     fun saved() {
         field = null
@@ -111,18 +117,30 @@ internal fun ProfileSettingsBot(
         ProfileSettingsAvatar(store, book, name, avatarGrant) { avatarPage = false }
         return
     }
-    if (overview && available && name != null && capabilities != null) {
-        BotProfileCapabilities(name, summary?.label ?: name, capabilities, onRefreshCapabilities) { overview = false }
+    if (overview && name != null && avatarGrant != null && capabilities != null) {
+        if (store.directoryVerified) LaunchedEffect(name) { onShowCapabilities?.invoke() }
+        capabilityState.SaveableStateProvider("$name:$avatarGrant") {
+            BotProfileCapabilities(
+                profile = name,
+                label = summary?.label ?: name,
+                snapshot = capabilities,
+                store = store,
+                onRefresh = onRefreshCapabilities,
+                onSkillsChanged = onSkillsChanged,
+                onBack = { overview = false },
+            )
+        }
         return
     }
     val edit = field
-    if (edit != null && available && (modelReadable || edit != BotProfileField.Model)) {
-        if (edit == BotProfileField.Model && name != null && modelCatalog == null && !modelCatalogLoading && modelCatalogError == null) {
+    if (edit != null && name != null && avatarGrant != null && (modelReadable || edit != BotProfileField.Model)) {
+        if (edit == BotProfileField.Model && store.directoryVerified && modelCatalog == null && !modelCatalogLoading && modelCatalogError == null) {
             LaunchedEffect(name, edit) { onReloadModelCatalog?.invoke(name) }
         }
         ProfileSettingsEditor(
             store = store,
             owner = name,
+            grant = avatarGrant,
             initial = row,
             field = edit,
             onBack = { field = null },
@@ -132,7 +150,7 @@ internal fun ProfileSettingsBot(
             modelCatalogError = modelCatalogError,
             modelCatalogWatch = modelCatalogWatch,
             onReloadModelCatalog =
-                if (name != null && onReloadModelCatalog != null) {
+                if (onReloadModelCatalog != null && store.directoryVerified) {
                     { onReloadModelCatalog(name) }
                 } else {
                     null
@@ -167,9 +185,9 @@ internal fun ProfileSettingsBot(
         refreshing = reading,
         onRefresh = {
             reading = true
+            name?.let(store::refreshApprovalOnNextRead)
             approvalRefresh++
             notice = ""
-            onRefreshCapabilities?.invoke()
             scope.launch {
                 try {
                     store.reload(name)
@@ -217,7 +235,7 @@ internal fun ProfileSettingsBot(
             val fields = BotProfileField.entries
             fields.forEachIndexed { index, item ->
                 val value = if (item == BotProfileField.Title) summary?.label else row?.fieldText(item)
-                val locked = !modelReadable && item == BotProfileField.Model
+                val locked = avatarGrant == null || (!modelReadable && item == BotProfileField.Model)
                 val detail = value.orEmpty()
                 val iconRes =
                     when (item) {

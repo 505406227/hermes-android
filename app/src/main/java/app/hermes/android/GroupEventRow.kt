@@ -130,7 +130,10 @@ internal fun GroupEventRow(
             )
             CompositionLocalProvider(LocalPreviewMessage provides preview) {
                 ReadableMessage(body) {
-                    AssistantMessageBody(p, body, visibleCharacters = visible, animateReveal = !complete)
+                    AssistantMessageBody(
+                        p, body, visibleCharacters = visible, animateReveal = !complete,
+                        calendarActions = event.memberReply && !event.excerptOnly && !event.notice,
+                    )
                 }
             }
             GroupEventFiles(p, event, download, retain, share)

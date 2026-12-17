@@ -80,6 +80,8 @@ internal data class AnalyticsDashboardSnapshot(
     val daily: List<DailyUsagePoint> = emptyList(),
     val models: List<ModelUsageBreakdown> = emptyList(),
     val topTools: List<Pair<String, Int>> = emptyList(),
+    val totalApiCalls: Long = models.sumOf { it.apiCalls.toLong() },
+    val confirmed: Boolean = true,
     val topSkills: List<Pair<String, Int>> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,

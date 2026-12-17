@@ -1,6 +1,9 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 internal interface PhoneScreenPort {
     fun binding(): PhoneTaskBinding?
@@ -59,11 +62,31 @@ internal class PhoneActionExecutor(
     private var last: Observation? = null
     private var pending: Proposal? = null
 
+    /** A window change also revokes a proposal that has not reached the Android action yet. */
+    fun invalidatePage() {
+        last = null
+        pending = null
+        task.invalidatePage()
+    }
+
+    fun beginCompanionTask(): Boolean {
+        if (!task.companionSession || binding() == null || !task.beginCompanionTask()) return false
+        last = null
+        pending = null
+        return true
+    }
+
     fun observe(): PhoneScreenSnapshot? {
         last = null
         val ticket = task.request(PhoneStep.Observe) ?: return null
         if (!task.start(ticket, binding() ?: return null)) return null
-        val frame = screen.read()
+        val frame =
+            try {
+                readFrame()
+            } catch (cancelled: CancellationException) {
+                task.complete(ticket)
+                throw cancelled
+            }
         if (binding() == null || !task.complete(ticket) || frame == null) return null
         val snapshot = frame.snapshot()
         if (task.phase == PhoneTaskPhase.Active) last = Observation(frame, snapshot, task.generation)
@@ -73,10 +96,15 @@ internal class PhoneActionExecutor(
     /** A model answer is usable only against the exact, still visible page it was asked about. */
     fun current(snapshot: PhoneScreenSnapshot): PhoneFrame? {
         val seen = last ?: return null
-        if (snapshot !== seen.snapshot || seen.generation != task.generation ||
-            task.phase != PhoneTaskPhase.Active || binding() == null
-        ) return null
-        return seen.frame.takeIf { screen.read() == it }
+        // An older answer must never consume the evidence belonging to a newer question.
+        if (snapshot !== seen.snapshot) return null
+        if (seen.generation != task.generation || task.phase != PhoneTaskPhase.Active || binding() == null ||
+            readFrame() != seen.frame || binding() == null || last !== seen || seen.generation != task.generation
+        ) {
+            if (last === seen) last = null
+            return null
+        }
+        return seen.frame
     }
 
     fun propose(
@@ -85,12 +113,12 @@ internal class PhoneActionExecutor(
         step: PhoneStep,
         text: String? = null,
     ): Proposal? {
-        val observation = last ?: return null
+        val frame = current(snapshot) ?: return null
         last = null
-        if (snapshot !== observation.snapshot || observation.generation != task.generation) return null
+        if (task.companionSession && frame.packageName.isBlank()) return null
         val index = snapshot.nodes.indexOfFirst { it.ref == ref }
         val node = snapshot.nodes.getOrNull(index) ?: return null
-        val element = observation.frame.elements.getOrNull(index) ?: return null
+        val element = frame.elements.getOrNull(index) ?: return null
         if (step == PhoneStep.Observe || step !in node.steps || step !in element.steps) return null
         if (step == PhoneStep.Insert) {
             if (text.isNullOrBlank() || text.length > 256 || text.any(Char::isISOControl)) return null
@@ -99,7 +127,7 @@ internal class PhoneActionExecutor(
             return null
         }
         val ticket = task.request(step) ?: return null
-        return Proposal(ticket, observation.frame, element, text).also { pending = it }
+        return Proposal(ticket, frame, element, text).also { pending = it }
     }
 
     fun deny(proposal: Proposal) {
@@ -112,11 +140,15 @@ internal class PhoneActionExecutor(
         val ticket = proposal.ticket
         if (pending !== proposal || !task.approve(ticket)) return PhoneOutcome.Stale
         pending = null
-        if (binding() == null || screen.read() != proposal.frame || binding() == null) {
+        try {
+            if (binding() == null || readFrame() != proposal.frame) return PhoneOutcome.Stale
+            val owner = binding() ?: return PhoneOutcome.Stale
+            currentCoroutineContext().ensureActive()
+            if (!task.start(ticket, owner)) return PhoneOutcome.Stale
+        } finally {
+            // Only an unsubmitted ticket can be withdrawn, including cancellation during the last read.
             task.withdraw(ticket)
-            return PhoneOutcome.Stale
         }
-        if (!task.start(ticket, binding() ?: return PhoneOutcome.Stale)) return PhoneOutcome.Stale
         try {
             val result = screen.apply(proposal.frame, proposal.element, proposal.step, proposal.text)
             if (result == PhoneSubmission.Stale) {
@@ -137,10 +169,16 @@ internal class PhoneActionExecutor(
                     lastPosition = null
                     return@repeat
                 }
+                // Once we see another app, a later return to the old app cannot prove this operation.
+                if (current.packageName != proposal.frame.packageName) return PhoneOutcome.Unknown
                 val stable = (result != PhoneSubmission.Moved && result != PhoneSubmission.Opened) || current == lastPosition
                 if (stable && verified(proposal, result, current) && task.complete(ticket)) return PhoneOutcome.Verified
                 lastPosition = current
             }
+            return PhoneOutcome.Unknown
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
             return PhoneOutcome.Unknown
         } finally {
             // A submitted operation with no matching readback must never be retried on a timeout or cancellation.
@@ -169,13 +207,22 @@ internal class PhoneActionExecutor(
         return null
     }
 
+    private fun readFrame(): PhoneFrame? =
+        try {
+            screen.read()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            null
+        }
+
     private fun verified(
         proposal: Proposal,
         result: PhoneSubmission,
         current: PhoneFrame,
     ): Boolean {
         val before = proposal.frame
-        if (current.truncated ||
+        if (current.truncated || current.packageName != before.packageName ||
             (result != PhoneSubmission.Opened && before.window != current.window) ||
             before.display != current.display ||
             before.rotation != current.rotation

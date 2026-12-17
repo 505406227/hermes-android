@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -274,6 +275,8 @@ internal fun SplitWorkspaceLayout(
     onResetRatio: () -> Unit = { onRatioChange(SPLIT_DEFAULT_RATIO) },
     onCloseSplit: () -> Unit,
     onSecondaryBack: () -> Boolean = { false },
+    scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
+    backEnabled: Boolean = true,
     secondarySummaryText: (SplitSecondaryPane) -> String = { it.label },
     modifier: Modifier = Modifier,
     secondaryContent: @Composable (SplitSecondaryPane) -> Unit,
@@ -327,7 +330,7 @@ internal fun SplitWorkspaceLayout(
         val compactHeight = isShortLandscapeWindow(heightDp)
         val effectivePane = if (splitAllowed) resolvedPane else null
         val effectiveSplitOpen = effectivePane != null
-        val collapsedToSummary =
+        val collapsedToSummary = !blockDismissWhileWriting && scheduleNavigation.canLeavePane() &&
             shouldCollapseSecondaryPaneToSummary(
                 tier = tier,
                 splitOpen = effectiveSplitOpen,
@@ -336,8 +339,8 @@ internal fun SplitWorkspaceLayout(
                 manualExpandedOverride = manualExpandedOverride,
             )
 
-        BackHandler(enabled = effectiveSplitOpen) {
-            if (!onSecondaryBack() && !blockDismissWhileWriting) {
+        BackHandler(enabled = effectiveSplitOpen && backEnabled) {
+            if (!blockDismissWhileWriting && !scheduleNavigation.backInPane() && !onSecondaryBack()) {
                 onCloseSplit()
             }
         }
@@ -364,7 +367,16 @@ internal fun SplitWorkspaceLayout(
 
         val currentPane by rememberUpdatedState(effectivePane)
         val currentOrdered by rememberUpdatedState(orderedPanes)
-        val currentOnSelect by rememberUpdatedState(onSelectPane)
+        val currentOnSelect by rememberUpdatedState<(SplitSecondaryPane) -> Unit> { next ->
+            if (backEnabled && !blockDismissWhileWriting && scheduleNavigation.canLeavePane()) {
+                onSelectPane(next)
+            }
+        }
+        val guardedContent: @Composable (SplitSecondaryPane) -> Unit = { pane ->
+            CompositionLocalProvider(LocalPaneBackEnabled provides (backEnabled && pane == currentPane)) {
+                secondaryContent(pane)
+            }
+        }
 
         if (tier == WindowWidthTier.COMPACT) {
             val dividerHeightDp = 20f
@@ -395,7 +407,7 @@ internal fun SplitWorkspaceLayout(
                             currentOnSelect(target)
                         },
                         modifier = Modifier.fillMaxWidth().height(secondaryHeight),
-                        content = secondaryContent,
+                        content = guardedContent,
                     )
                     SplitDividerHandle(
                         horizontal = true,
@@ -475,7 +487,7 @@ internal fun SplitWorkspaceLayout(
                             currentOnSelect(target)
                         },
                         modifier = Modifier.width(secondaryWidth).fillMaxHeight(),
-                        content = secondaryContent,
+                        content = guardedContent,
                     )
                 }
             }

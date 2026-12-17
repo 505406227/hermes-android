@@ -141,7 +141,7 @@ internal fun MessageSearchScreen(
     fun back() {
         if (category != null) category = null else onBack()
     }
-    BackHandler { back() }
+    BackHandler(enabled = LocalPaneBackEnabled.current) { back() }
     val jobs =
         roster.flatMap { profile ->
             key(profile) {

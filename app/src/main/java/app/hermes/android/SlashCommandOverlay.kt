@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -369,7 +368,6 @@ internal fun SlashCommandOverlay(
     input: String,
     capabilities: SlashCommandCapabilities,
     onSelect: (SlashCommandSpec) -> Unit,
-    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val query = extractSlashOverlayQuery(input) ?: return
@@ -387,8 +385,6 @@ internal fun SlashCommandOverlay(
                 allMatched.filter { it.category == selectedCategory }
             }
         }
-
-    BackHandler(enabled = true, onBack = onDismiss)
 
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography

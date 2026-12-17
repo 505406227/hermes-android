@@ -18,7 +18,7 @@ internal class AssistOverlayWindow(
     private val context: Context,
     initialTop: Boolean,
     private val unavailable: () -> Unit,
-    private val onOutside: ((Boolean) -> Unit)? = null,
+    private val onOutside: ((Long?) -> Unit)? = null,
 ) {
     private val manager = context.getSystemService(WindowManager::class.java)
     private val params =
@@ -56,13 +56,13 @@ internal class AssistOverlayWindow(
         object : LinearLayout(context) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    // Android also posts a virtual OUTSIDE when performAction(CLICK)
-                    // succeeds. Pass only its signature, never the touch location.
-                    val virtualClick = event.deviceId == 0 && event.pointerCount == 1 &&
+                    // Android can send the overlay an OUTSIDE for both a node click (0)
+                    // and a dispatched gesture (-1). Never pass touch coordinates.
+                    val virtual = (event.deviceId == 0 || event.deviceId == -1) && event.pointerCount == 1 &&
                         event.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN &&
                         event.source == android.view.InputDevice.SOURCE_TOUCHSCREEN &&
                         event.downTime == event.eventTime
-                    onOutside?.invoke(virtualClick)
+                    onOutside?.invoke(if (virtual) event.eventTime else null)
                     return false
                 }
                 return super.dispatchTouchEvent(event)
@@ -160,8 +160,11 @@ internal class AssistOverlayWindow(
     fun handle(
         view: View,
         hold: () -> Unit = {},
+        onStillHold: (() -> Unit)? = null,
         placed: (CapsuleDock) -> Unit = {},
     ) {
+        var moved = false
+        if (onStillHold != null) view.setOnLongClickListener { onStillHold(); true }
         view.setOnTouchListener { target, event ->
             if (!attached) return@setOnTouchListener false
             when (event.actionMasked) {
@@ -173,6 +176,7 @@ internal class AssistOverlayWindow(
                     startX = at.x + root.width / 2
                     startY = at.y + root.height / 2
                     dragging = false
+                    moved = false
                     hold()
                     root.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 }
@@ -180,7 +184,11 @@ internal class AssistOverlayWindow(
                     if (activeHandle !== target) return@setOnTouchListener true
                     val dx = event.rawX - originX
                     val dy = event.rawY - originY
-                    if (dragging) {
+                    if (dragging || (onStillHold != null && (abs(dx) > touchSlop || abs(dy) > touchSlop))) {
+                        if (!moved && abs(dx) <= touchSlop && abs(dy) <= touchSlop) return@setOnTouchListener true
+                        moved = true
+                        dragging = true
+                        root.removeCallbacks(longPress)
                         anchor = area().anchor(startX + dx.roundToInt(), startY + dy.roundToInt())
                         position()
                     } else if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
@@ -194,7 +202,9 @@ internal class AssistOverlayWindow(
                     root.removeCallbacks(longPress)
                     activeHandle = null
                     val click = !dragging && event.actionMasked == MotionEvent.ACTION_UP
+                    val held = dragging && !moved && event.actionMasked == MotionEvent.ACTION_UP
                     dragging = false
+                    if (held && target.isShown && onStillHold != null) target.performLongClick()
                     if (click && target.isShown) target.performClick()
                     placed(anchor.dock)
                 }
@@ -204,7 +214,7 @@ internal class AssistOverlayWindow(
     }
 
     fun avoid(rect: android.graphics.Rect) {
-        if (!attached) return
+        if (!attached || activeHandle != null) return
         val bounds = android.graphics.Rect()
         if (root.getGlobalVisibleRect(bounds)) {
             val at = IntArray(2)

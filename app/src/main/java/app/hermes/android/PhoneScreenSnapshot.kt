@@ -45,6 +45,7 @@ internal data class PhoneFrame(
     val rotation: Int,
     val elements: List<PhoneElement>,
     val truncated: Boolean = false,
+    val packageName: String = "",
 ) {
     override fun toString() = "PhoneFrame(size=${elements.size}, truncated=$truncated)"
 
@@ -61,7 +62,7 @@ internal data class PhoneFrame(
                     if (unique && !truncated && item.label.length <= 160) item.steps.toSet() else emptySet(),
                 )
             }
-        return PhoneScreenSnapshot(UUID.randomUUID().toString(), visible, truncated)
+        return PhoneScreenSnapshot(UUID.randomUUID().toString(), visible, truncated, packageName)
     }
 }
 
@@ -69,6 +70,8 @@ internal class PhoneScreenSnapshot(
     val id: String,
     val nodes: List<Node>,
     val truncated: Boolean,
+    // Local evidence only. Package names are not part of the serialized model input.
+    val packageName: String = "",
 ) {
     class Node(
         val ref: String,

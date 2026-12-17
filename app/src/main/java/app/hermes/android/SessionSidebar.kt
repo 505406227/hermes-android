@@ -120,6 +120,24 @@ internal const val SIDEBAR_SWIPE_EDGE_EXCLUSION_DP_VALUE: Float = 20f
 private val SIDEBAR_SWIPE_ARCHIVE_WIDTH = 72.dp
 private val SIDEBAR_SWIPE_DELETE_WIDTH = 72.dp
 
+internal enum class SidebarBackLayer { Server, Row, Search, Selection, Archive }
+
+internal fun sidebarBackLayer(
+    server: Boolean,
+    row: Boolean,
+    search: Boolean,
+    selecting: Boolean,
+    archived: Boolean,
+): SidebarBackLayer? =
+    when {
+        server -> SidebarBackLayer.Server
+        selecting -> SidebarBackLayer.Selection
+        search -> SidebarBackLayer.Search
+        row -> SidebarBackLayer.Row
+        archived -> SidebarBackLayer.Archive
+        else -> null
+    }
+
 internal data class SessionSidebarItem(
     val key: String,
     val title: String,
@@ -849,10 +867,14 @@ internal fun SessionDrawer(
     onBulkDeleteSessions: (suspend (List<SessionSidebarItem>) -> Result<Int>)? = null,
     pendingApprovalSessionKeys: Set<String> = emptySet(),
     minimalHistory: (() -> Unit)? = null,
+    scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
     content: @Composable (() -> Unit) -> Unit,
 ) {
     if (minimalHistory != null) {
-        content(minimalHistory)
+        CompositionLocalProvider(
+            LocalAvatarPageVisible provides !coveredByWorkspace,
+            LocalPaneBackEnabled provides (LocalPaneBackEnabled.current && !coveredByWorkspace),
+        ) { content(minimalHistory) }
         return
     }
     // Keep signature compatibility for frozen MainActivity while intentionally removing sidebar "待我处理" approval entry.
@@ -903,11 +925,17 @@ internal fun SessionDrawer(
     }
     val reportOpen by rememberUpdatedState(onOpenChanged)
     val drawerVisible = drawer.isOpen && !coveredByWorkspace
-    LaunchedEffect(drawerVisible) {
-        reportOpen(drawerVisible)
-    }
-    DisposableEffect(Unit) {
-        onDispose { reportOpen(false) }
+    // Selection is a destination as soon as it is requested. The sheet's own Back
+    // handler is not enabled until its opening animation has actually settled.
+    BackHandler(
+        enabled = !coveredByWorkspace && !drawerVisible && multiSelectDeleteMode && onExitMultiSelectDelete != null,
+    ) { onExitMultiSelectDelete?.invoke() }
+    // A newly mounted closed drawer is not a dismissal of a pending multi-select request.
+    if (drawerVisible) {
+        DisposableEffect(drawer) {
+            reportOpen(true)
+            onDispose { reportOpen(false) }
+        }
     }
 
     fun close() {
@@ -932,7 +960,7 @@ internal fun SessionDrawer(
     ModalNavigationDrawer(
         modifier = drawerAccess,
         drawerState = drawer,
-        gesturesEnabled = !coveredByWorkspace,
+        gesturesEnabled = !coveredByWorkspace && (drawer.isOpen || scheduleNavigation.canOpenDrawer()),
         drawerContent = {
             val recent =
                 sessionSidebarItems(
@@ -1099,10 +1127,18 @@ internal fun SessionDrawer(
         val contentSemantics = if (drawer.isOpen) Modifier.clearAndSetSemantics {} else Modifier
         val backdrop = if (coveredByWorkspace) Modifier.drawWithContent { drawRect(palette.bg) } else Modifier
         Box(Modifier.fillMaxSize().then(contentSemantics).then(backdrop)) {
-            CompositionLocalProvider(LocalAvatarPageVisible provides (!coveredByWorkspace && !drawer.isOpen)) {
+            CompositionLocalProvider(
+                LocalAvatarPageVisible provides (!coveredByWorkspace && !drawer.isOpen),
+                LocalPaneBackEnabled provides (
+                    LocalPaneBackEnabled.current && !coveredByWorkspace && !multiSelectDeleteMode &&
+                        drawer.isClosed && drawer.targetValue == DrawerValue.Closed
+                ),
+            ) {
                 content {
-                    prepareToOpen()
-                    scope.launch { drawer.open() }
+                    if (!coveredByWorkspace && scheduleNavigation.canOpenDrawer()) {
+                        prepareToOpen()
+                        scope.launch { drawer.open() }
+                    }
                 }
             }
         }
@@ -1239,8 +1275,11 @@ private fun SessionSidebar(
     val headerHealth = currentServer?.health ?: serverHealth
     val canExpandServers = effectiveServers.isNotEmpty() || onOpenServerSettings != null
 
+    // The stateful sheet installs its own predictive Back callback. When covered, keep
+    // its real position intact, but do not let that callback consume the workspace's Back.
+    val inactiveDrawer = remember { DrawerState(DrawerValue.Closed) }
     ModalDrawerSheet(
-        drawerState = drawer,
+        drawerState = if (drawer.isOpen && !drawerVisible) inactiveDrawer else drawer,
         modifier =
             Modifier
                 .widthIn(max = 336.dp)
@@ -1351,19 +1390,24 @@ private fun SessionSidebar(
             )
         }
 
-        BackHandler(enabled = drawerVisible && serverSwitcherOpen) {
-            serverSwitcherOpen = false
-        }
-        BackHandler(enabled = drawerVisible && multiSelectDeleteMode && !bulkDeleteBusy) {
-            selectedDeleteKeys = emptySet()
-            onExitMultiSelectDelete?.invoke()
-        }
-        BackHandler(enabled = drawerVisible && (editingSearch || query.isNotEmpty())) {
-            onFinishEditing()
-            onQuery("")
-        }
-        BackHandler(enabled = drawerVisible && showArchived && query.isEmpty()) {
-            showArchived = false
+        val layer = sidebarBackLayer(
+            serverSwitcherOpen, revealedRowKey != null, editingSearch || query.isNotEmpty(), multiSelectDeleteMode, showArchived,
+        )
+        BackHandler(enabled = drawerVisible && layer != null) {
+            when (layer) {
+                SidebarBackLayer.Server -> serverSwitcherOpen = false
+                SidebarBackLayer.Row -> revealedRowKey = null
+                SidebarBackLayer.Search -> {
+                    onFinishEditing()
+                    onQuery("")
+                }
+                SidebarBackLayer.Selection -> if (!bulkDeleteBusy) {
+                    selectedDeleteKeys = emptySet()
+                    onExitMultiSelectDelete?.invoke()
+                }
+                SidebarBackLayer.Archive -> showArchived = false
+                null -> Unit
+            }
         }
 
         val listArea =

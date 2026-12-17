@@ -462,6 +462,9 @@ internal fun chatCallAllowed(
                     "service_tier" -> params.opt("value") in allowedServiceTiers
                     else -> false
                 }
+        "llm.oneshot" -> authority && session("task", "instructions", "input", "max_tokens") &&
+            params.opt("task") == "side_question" && params.opt("instructions") == GUIDE_INSTRUCTIONS &&
+            params.opt("max_tokens") == 1024 && params.strictNonBlankString("input", 4000)
         "prompt.btw" -> authority && session("text") && params.strictNonBlankString("text", 4000)
         "prompt.background" -> authority && session("text") && params.strictNonBlankString("text", 4000)
         "command.dispatch" ->

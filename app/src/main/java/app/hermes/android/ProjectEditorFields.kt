@@ -239,10 +239,10 @@ internal fun ConfirmProjectChange(
     val project = requireNotNull(change.before)
     val (verb, effect) =
         when (change.method) {
-            "projects.set_primary" -> "切换" to "把下方路径设为主目录。已有会话继续使用原来的工作目录。"
+            "projects.set_primary" -> "切换" to "把所选路径设为主目录。已有会话继续使用原来的工作目录。"
             "projects.remove_folder" -> {
                 val next = if (project.primary?.path == change.path && project.folders.size > 1) "服务器会在其余目录中指定新的主目录。" else ""
-                "解除" to "只解除下方目录与项目的关联，文件和会话保留。$next"
+                "解除" to "只解除所选目录与项目的关联，文件和会话保留。$next"
             }
             "projects.archive" ->
                 if (project.archived) {

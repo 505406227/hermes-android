@@ -1,0 +1,79 @@
+package app.hermes.android
+
+import android.app.Notification
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class ResultNoticeDeviceTest {
+    @get:Rule val ui = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val owner = ResultReminderOwner("private-account", "https://example.invalid", "private-user")
+    private val source = ResultSource(ResultKind.Group, "alpha", "private-room", "event-id", "private-title")
+    private val item = requireNotNull(TaskResult(source, 30L, "成员任务已完成", "private-body").noticeFor(owner))
+
+    @Test fun permissionIsRequestedOnlyByTheSwitchAndCanBeRevokedEvenIfAndroidBlocksIt() {
+        val enabled = mutableStateOf(false)
+        val allowed = mutableStateOf(false)
+        var requests = 0
+        ui.setContent {
+            HermesTheme {
+                Column {
+                    ResultReminderSwitch(enabled.value, allowed.value, false, {
+                        requests++
+                        if (allowed.value) enabled.value = true
+                    }) { enabled.value = false }
+                }
+            }
+        }
+        val toggle = ui.onNode(isToggleable() and hasText("任务完成时提醒"))
+        toggle.assertIsOff()
+        ui.runOnIdle { assertEquals(0, requests) }
+        toggle.performClick().assertIsOff()
+        ui.runOnIdle { allowed.value = true }
+        toggle.assertIsOff().performClick().assertIsOn()
+        ui.runOnIdle { allowed.value = false }
+        ui.onNodeWithText("去开启").assertExists()
+        toggle.performClick().assertIsOff()
+        ui.runOnIdle { assertEquals(2, requests) }
+    }
+
+    @Test fun onlyTheRightAccountCanConsumeTheLinkAndOnlyOnce() {
+        val wrong = ResultReminders.intent(context, item)
+        assertNull(ResultReminders.take(wrong, owner.copy(userId = "someone-else")))
+        assertNull(ResultReminders.take(wrong, owner))
+        val intent = ResultReminders.intent(context, item)
+        assertEquals(MainActivity::class.java.name, intent.component?.className)
+        assertEquals(item, ResultReminders.take(intent, owner))
+        assertNull(ResultReminders.take(intent, owner))
+    }
+
+    @Test fun privateTextAndIdentifiersAreNotInTheIntentOrNotification() {
+        val notification = ResultReminders.notification(context, item)
+        val intent = ResultReminders.intent(context, item)
+        assertNull(intent.extras)
+        assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
+        assertTrue((notification.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+        assertTrue((notification.flags and Notification.FLAG_AUTO_CANCEL) != 0)
+        assertNotNull(notification.contentIntent)
+        val text = notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        for (secret in listOf(owner.origin, owner.storageKey, owner.userId, "alpha", source.owner, source.title, "private-body")) {
+            assertFalse((intent.dataString + title + text).contains(secret))
+        }
+    }
+}

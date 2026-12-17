@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -30,11 +31,16 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+
+/** Resume an approved export after the system picker recreates the activity without saving private text. */
+internal fun exportProof(owner: String, contents: String) = phoneTextDigest("${owner.length}:$owner$contents")
 
 internal class StorageAccess(
     val owner: String,
@@ -86,9 +92,14 @@ private class OfflineSummary(
         }
 }
 
+internal fun TemporaryReview.selectedAreas(choices: List<String>?): Set<TemporaryArea> =
+    groups.map { it.area }.filter { choices == null || it.name in choices }.toSet()
+
 @Composable
 private fun TemporaryFileRows(
     review: TemporaryReview,
+    choices: List<String>?,
+    choose: (List<String>) -> Unit,
     enabled: Boolean,
     reload: () -> Unit,
     remove: (Set<TemporaryArea>) -> Unit,
@@ -102,7 +113,7 @@ private fun TemporaryFileRows(
         if (!review.incomplete) Text("暂无可清理文件", color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
-    var selected by remember(review) { mutableStateOf(review.groups.map { it.area }.toSet()) }
+    val selected = review.selectedAreas(choices)
     val bytes = review.groups.filter { it.area in selected }.sumOf { it.bytes }
     SettingsSegmentedGroup {
         review.groups.forEachIndexed { index, group ->
@@ -115,7 +126,10 @@ private fun TemporaryFileRows(
                 count = review.groups.size,
                 showChevron = false,
                 trailing = { Checkbox(checked, onCheckedChange = null, enabled = enabled) },
-            ) { selected = if (checked) selected - group.area else selected + group.area }
+            ) {
+                val changed = if (checked) selected - group.area else selected + group.area
+                choose(changed.map { it.name })
+            }
         }
     }
     Text(
@@ -141,10 +155,16 @@ internal fun DataAndStorage(
     var deleting by remember(access) { mutableStateOf<OfflinePart?>(null) }
     var summary by remember(access) { mutableStateOf<OfflineSummary?>(null) }
     var revision by remember(access) { mutableIntStateOf(0) }
+    var choices by rememberSaveable(access.owner) { mutableStateOf<List<String>?>(null) }
+    // Keep only the user-selected document in memory on rotation. Rebuild its review against the new store.
+    var importSource by retain(access.owner) { mutableStateOf<String?>(null) }
     var review by remember(access) { mutableStateOf<ImportReview?>(null) }
     var inspecting by remember(access) { mutableStateOf<PersonalSettings?>(null) }
-    var fileOwner by rememberSaveable { mutableStateOf<String?>(null) }
-    var exporting by remember(access) { mutableStateOf<PersonalSettings?>(null) }
+    val ownerProof = remember(access.owner) { phoneTextDigest(access.owner) }
+    var fileOwner by rememberSaveable(ownerProof) { mutableStateOf<String?>(null) }
+    var inspectedProof by rememberSaveable(access.owner) { mutableStateOf<String?>(null) }
+    var checking by remember(access) { mutableStateOf(false) }
+    val scroll = androidx.compose.foundation.rememberScrollState()
 
     fun execute(
         error: String,
@@ -167,50 +187,88 @@ internal fun DataAndStorage(
     }
 
     LaunchedEffect(access, revision) {
-        val chat = access.search.offlineContent()
-        val count =
-            withContext(Dispatchers.IO) {
-                runCatching { access.workbench.savedPreviews().sumOf { it.offlineCount() } }.getOrNull()
+        if (!access.current()) return@LaunchedEffect
+        checking = true
+        try {
+            val next = coroutineScope {
+                val chat = async { access.search.offlineContent() }
+                val count = async(Dispatchers.IO) {
+                    runCatching { access.workbench.savedPreviews().sumOf { it.offlineCount() } }.getOrNull()
+                }
+                val local = async(Dispatchers.IO) {
+                    runCatching { access.temporary.inspect() }.getOrElse { TemporaryReview(emptyList(), incomplete = true) }
+                }
+                val photos = async(Dispatchers.IO) { runCatching { access.photos?.review() }.getOrNull() }
+                OfflineSummary(chat.await(), count.await(), local.await(), photos.await())
             }
-        val local =
-            withContext(Dispatchers.IO) {
-                runCatching { access.temporary.inspect() }.getOrElse { TemporaryReview(emptyList(), incomplete = true) }
+            if (access.current()) summary = next
+        } finally {
+            checking = false
+        }
+    }
+
+    // Only re-open the review if its local inputs still match the exact version the reader saw.
+    LaunchedEffect(access) {
+        val source = importSource
+        if (source != null && review == null && access.current()) {
+            execute("请重新选择要导入的配置") {
+                val restored = withContext(Dispatchers.IO) { access.personal.preview(source) }
+                if (access.current() && source == importSource) review = restored
             }
-        val photos = withContext(Dispatchers.IO) { runCatching { access.photos?.review() }.getOrNull() }
-        if (access.current()) summary = OfflineSummary(chat, count, local, photos)
+            return@LaunchedEffect
+        }
+        val proof = inspectedProof ?: return@LaunchedEffect
+        if (inspecting != null || !access.current()) return@LaunchedEffect
+        val restored = withContext(Dispatchers.IO) {
+            runCatching { access.personal.snapshot().takeIf { exportProof(access.owner, it.export()) == proof } }.getOrNull()
+        }
+        if (access.current() && inspectedProof == proof) {
+            inspecting = restored
+            if (restored == null) {
+                inspectedProof = null
+                report = "个人配置已变化，请重新确认"
+            }
+        }
     }
 
     val read =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            val authorized = fileOwner == access.owner
+            val authorized = fileOwner == ownerProof
             fileOwner = null
             if (authorized && uri != null) {
                 execute("无法读取个人配置，请检查文件类型、版本和内容。") {
-                    val parsed =
-                        withContext(Dispatchers.IO) {
-                            access.personal.preview(resolver.readSettingsDocument(uri))
-                        }
-                    if (access.current()) review = parsed
+                    val (source, parsed) = withContext(Dispatchers.IO) {
+                        val raw = resolver.readSettingsDocument(uri)
+                        raw to access.personal.preview(raw)
+                    }
+                    if (access.current()) {
+                        importSource = source
+                        review = parsed
+                    }
                 }
             }
         }
 
     val write =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-            val selected = exporting.takeIf { fileOwner == access.owner }
+            val authorized = fileOwner == ownerProof
+            val proof = inspectedProof
+            val selected = inspecting
             fileOwner = null
-            exporting = null
-            if (uri != null) {
+            if (authorized && uri != null && proof != null) {
                 execute("未确认保存，请重新检查所选文件。") {
-                    requireNotNull(selected)
-                    withContext(Dispatchers.IO) {
-                        val text = selected.export()
+                    val saved = withContext(Dispatchers.IO) {
+                        val text = (selected ?: access.personal.snapshot()).export()
                         currentCoroutineContext().ensureActive()
-                        check(access.current())
-                        resolver.writeSettingsDocument(uri, text)
+                        if (access.current() && exportProof(access.owner, text) == proof) {
+                            resolver.writeSettingsDocument(uri, text)
+                            true
+                        } else false
                     }
                     if (access.current()) {
                         inspecting = null
+                        inspectedProof = null
+                        if (!saved) report = "个人配置已变化，请重新确认"
                     }
                 }
             }
@@ -226,7 +284,9 @@ internal fun DataAndStorage(
             report = report,
             onBack = {
                 review = null
+                importSource = null
                 inspecting = null
+                inspectedProof = null
                 report = null
             },
             onConfirm = {
@@ -241,9 +301,6 @@ internal fun DataAndStorage(
                                             if (preview.before.speech != preview.after.speech) {
                                                 ListeningVoiceSettings.reloadPortable(context, access.owner)
                                             }
-                                            if (preview.before.assistMinutes != preview.after.assistMinutes) {
-                                                PhoneAssist.applyTimeLimit(context, access.owner)
-                                            }
                                         }
                                     }
                                 }
@@ -251,17 +308,16 @@ internal fun DataAndStorage(
                             }
                         if (access.current()) {
                             review = null
+                            importSource = null
                             report = if (done) null else "设置已变化或未保存，请重新检查。"
                         }
                     }
                 } else {
                     if (!access.current()) return@PersonalSettingsReview
-                    fileOwner = access.owner
-                    exporting = sent
+                    fileOwner = ownerProof
                     runCatching { write.launch("hermes-mobile-preferences.json") }
                         .onFailure {
                             fileOwner = null
-                            exporting = null
                             report = "无法打开系统文件选择器"
                         }
                 }
@@ -269,12 +325,16 @@ internal fun DataAndStorage(
         )
         return
     }
-    ProfileSettingsLayout("数据与存储", onBack, backEnabled = !busy) {
+    ProfileSettingsLayout(
+        "数据与存储", onBack, backEnabled = !busy, scrollState = scroll,
+        refreshing = checking && summary != null,
+        onRefresh = { if (!busy && !checking && deleting == null) revision++ },
+    ) {
         report?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
         val snapshot = summary
         if (busy || snapshot == null) SettingsProgress()
         if (snapshot != null) {
-            TemporaryFileRows(snapshot.temporary, !busy, { revision++ }) { selected ->
+            TemporaryFileRows(snapshot.temporary, choices, { choices = it }, !busy && !checking, { revision++ }) { selected ->
                 val reviewed = snapshot.temporary
                 execute("无法确认清理结果，请重新计算。") {
                     val result =
@@ -297,7 +357,7 @@ internal fun DataAndStorage(
                             value = "${snapshot.count(area)} 条",
                             index = index,
                             count = rows.size,
-                            enabled = !busy,
+                            enabled = !busy && !checking,
                         ) { deleting = area }
                     }
                 }
@@ -305,22 +365,27 @@ internal fun DataAndStorage(
                 Text("暂无可清理的离线记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (snapshot.chat == null || snapshot.workspaceRows == null || (access.photos != null && snapshot.photos == null)) {
-                Text("部分缓存暂时无法统计", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { revision++ }, enabled = !busy) { Text("重新计算") }
+                TextButton(onClick = { revision++ }, enabled = !busy && !checking) { Text("重新统计离线内容") }
             }
         }
         SettingsSectionHeader("个人配置")
         SettingsSegmentedGroup {
             ProfileSettingsRow("导出个人配置", enabled = !busy, index = 0, count = 2) {
                 execute("无法读取当前模板，请先检查提示词库。") {
-                    val content = withContext(Dispatchers.IO) { access.personal.snapshot().also { it.export() } }
-                    if (access.current()) inspecting = content
+                    val (content, proof) = withContext(Dispatchers.IO) {
+                        val snapshot = access.personal.snapshot()
+                        snapshot to exportProof(access.owner, snapshot.export())
+                    }
+                    if (access.current()) {
+                        inspectedProof = proof
+                        inspecting = content
+                    }
                 }
             }
             ProfileSettingsRow("导入个人配置", enabled = !busy, index = 1, count = 2) {
                 report = null
                 if (!access.current()) return@ProfileSettingsRow
-                fileOwner = access.owner
+                fileOwner = ownerProof
                 runCatching { read.launch(arrayOf("application/json", "text/plain")) }.onFailure {
                     fileOwner = null
                     report = "无法打开系统文件选择器"
@@ -425,11 +490,6 @@ internal fun PersonalSettingsReview(
             if (incoming && !contents.speech.skipCode && before?.speech?.skipCode == true) {
                 SettingsNoticeCard("以后朗读时将包含代码块。使用联网语音时，代码也会发给语音服务。", tone = HermesBadgeTone.Warning)
             }
-        }
-        if (contents.assistMinutes != null && before?.assistMinutes != contents.assistMinutes) {
-            SettingsSectionHeader("手机协助")
-            val old = before?.assistMinutes?.let { "$it 分钟 → " }.orEmpty()
-            Text("单次时长　$old${contents.assistMinutes} 分钟")
         }
         if (templates.isNotEmpty()) {
             SettingsSectionHeader("模板与片段 · ${templates.size} 项")

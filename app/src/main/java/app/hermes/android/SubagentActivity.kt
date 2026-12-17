@@ -183,7 +183,7 @@ internal fun SubagentHistoryPane(
     val list = rememberLazyListState()
     if (focus != null && selection == null) LaunchedEffect(focus) { focus = null }
     if (selection != null) {
-        BackHandler { focus = null }
+        BackHandler(enabled = LocalPaneBackEnabled.current) { focus = null }
         key(selection.id, selection.child) {
             val task = selection.task
             val child = selection.child

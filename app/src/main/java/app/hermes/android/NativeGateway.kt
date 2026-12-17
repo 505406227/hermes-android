@@ -156,6 +156,11 @@ internal class NativeGateway private constructor(
     )
 
     val authenticationGeneration: Long get() = synchronized(poolLock) { family.generation }
+    internal fun captureGuideOptions(profile: String, raw: JSONObject) {
+        family.phone?.captureGuideOptions(profile, raw)
+    }
+
+    internal val knownDirectory: NativeProfileDirectory? get() = synchronized(poolLock) { family.directory }
     internal val currentProfile: String?
         get() = synchronized(poolLock) { family.directory?.let { it.defaultProfile.takeIf(it.profiles::contains) } }
 

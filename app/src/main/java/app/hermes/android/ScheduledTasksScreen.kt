@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -260,6 +261,7 @@ internal fun ScheduledTasksScreen(
     isSplitSecondary: Boolean = false,
     initialTaskId: String? = null,
     inWorkbench: Boolean = false,
+    scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
 ) {
     val scope = rememberCoroutineScope()
     val owner = LocalActivity.current as? LifecycleOwner
@@ -318,12 +320,13 @@ internal fun ScheduledTasksScreen(
     var verified by remember(client, selected, selectedOwnerProfile, authorizedBots) { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
-    var pendingOperation by rememberSaveable { mutableStateOf<ScheduledOperation?>(null) }
+    var confirmingWrite by rememberSaveable(client.profile) { mutableStateOf(false) }
+    var pendingOperation by rememberSaveable(client.profile, selectedOwnerProfile, selected) { mutableStateOf<ScheduledOperation?>(null) }
     val uncertain = pendingOperation != null
     var missing by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
-    var recheckList by remember { mutableStateOf(false) }
-    var writeCheck by remember(client, cache) { mutableStateOf<ScheduledWriteCheck?>(null) }
+    var recheckList by rememberSaveable(client.profile) { mutableStateOf(false) }
+    var writeCheck by remember(client.profile) { mutableStateOf<ScheduledWriteCheck?>(null) }
     var notice by remember(client, cache) { mutableStateOf("") }
     var readError by remember(client, cache, selected) { mutableStateOf("") }
     val waitingForRun = remember { mutableStateMapOf<String, String>() }
@@ -338,6 +341,7 @@ internal fun ScheduledTasksScreen(
     val activeCache = if (activeClient.profile == client.profile) cache else cacheForProfile?.invoke(activeClient.profile)
     // #153 double-lock: BOTH UI gate AND owner-bound client gate must be true.
     val itemWritesAllowed = ownerAvailable && allowItemWrites && activeClient.allowItemWrites
+    LaunchedEffect(scheduleNavigation, owners) { scheduleNavigation.retainOwners(owners) }
     val effectiveBotCount =
         maxOf(
             authorizedBots.size,
@@ -414,8 +418,15 @@ internal fun ScheduledTasksScreen(
         if (waitingForRun[merged.id] != merged.last) waitingForRun.remove(merged.id)
     }
 
+    // The drawer and split layout observe this callback. Keep its identity stable while reading
+    // the write flags synchronously, including the frame before the next recomposition.
+    val currentOwnerAvailable by rememberUpdatedState(ownerAvailable)
+    val canLeave: () -> Boolean = remember(client.profile) {
+        { !writing && (!confirmingWrite || !currentOwnerAvailable) }
+    }
+
     fun back() {
-        if (writing) return
+        if (!canLeave()) return
         notice = ""
         when {
             initialPrompt != null && (!editing || selected == null) -> onBack()
@@ -424,12 +435,24 @@ internal fun ScheduledTasksScreen(
             selected != null -> {
                 selected = null
                 selectedOwnerProfile = null
+                recheckList = false
+                writeCheck = null
             }
             managing -> managing = false
             else -> onBack()
         }
     }
-    BackHandler(enabled = !isSplitSecondary || selected != null || editing || managing, onBack = ::back)
+    val foreground = !isSplitSecondary || LocalPaneBackEnabled.current
+    fun nested() = selected != null || editing || managing
+    if (foreground) {
+        scheduleNavigation.Bind(isSplitSecondary, canLeave) {
+            if (!nested()) false else {
+                back()
+                true
+            }
+        }
+    }
+    BackHandler(enabled = foreground && (!isSplitSecondary || nested() || !canLeave()), onBack = ::back)
 
     LaunchedEffect(deletedTaskIds) {
         if (deletedTaskIds.isEmpty()) return@LaunchedEffect
@@ -480,9 +503,9 @@ internal fun ScheduledTasksScreen(
     }
     LaunchedEffect(
         activeClient, activeCache, selected, ownerAvailable, authorizedBots, revision, owner,
-        slot.takeIf { it.submitted },
+        slot.takeIf { it.submitted }, writing,
     ) {
-        if (!ownerAvailable) return@LaunchedEffect
+        if (!ownerAvailable || writing) return@LaunchedEffect
         missing = false
         val id = selected
 
@@ -524,6 +547,7 @@ internal fun ScheduledTasksScreen(
                 } else {
                     if (recheckList) {
                         val refreshed = activeClient.jobs(activeCache, true)
+                        currentCoroutineContext().ensureActive()
                         if (activeClient.profile == client.profile) jobs = refreshed
                         loaded = true
                         recheckList = false
@@ -539,11 +563,19 @@ internal fun ScheduledTasksScreen(
                             return
                         }
                     }
-                    merge(activeClient.jobDetail(id, activeCache, force))
+                    val fresh = activeClient.jobDetail(id, activeCache, force)
+                    currentCoroutineContext().ensureActive()
+                    if (fresh.id != id || fresh.profile != activeClient.profile) throw ApiException("目标任务已变化", 403)
+                    merge(fresh)
                 }
                 currentCoroutineContext().ensureActive()
                 verified = true
-                if (id == null && slot.submitted) {
+                if (id != null) {
+                    scheduleNavigation.verified(activeClient.profile, id)
+                    if (slot.savedId == id && slot.draft?.target == activeClient.profile && slot.closeReview(activeClient.profile)) {
+                        draftRevision++
+                    }
+                } else if (slot.submitted) {
                     val target = slot.draft?.target
                     val saved = slot.savedId
                     if (target != null && saved != null && target in owners && target !in failedProfiles) {
@@ -554,8 +586,9 @@ internal fun ScheduledTasksScreen(
                             } else {
                                 target == client.profile && jobs.any { it.id == saved && it.profile == target }
                             }
+                        val partial = slot.partialSave
                         if (found && slot.closeReview(target)) {
-                            partialReceipt = target to saved
+                            if (partial) partialReceipt = target to saved
                             draftRevision++
                         }
                     }
@@ -612,7 +645,19 @@ internal fun ScheduledTasksScreen(
         suspend fun visibleReads() {
             reading = true
             try {
-                check(revision > 0 || slot.submitted || editing || pendingOperation != null)
+                check(
+                    revision > 0 || slot.submitted || editing || pendingOperation != null || confirmingWrite ||
+                        scheduleNavigation.needsVerification(activeClient.profile, id),
+                )
+                // If offline, the owner-bound receipt still blocks resubmission on the next visit.
+                currentCoroutineContext().ensureActive()
+                confirmingWrite = false
+            } catch (cancelled: CancellationException) {
+                // A cache invalidation can cancel just the in-flight read while the screen stays visible.
+                // A lifecycle cancellation, in contrast, must preserve the lock for the resumed read.
+                currentCoroutineContext().ensureActive()
+                verified = false
+                confirmingWrite = false
             } finally {
                 reading = false
             }
@@ -631,7 +676,7 @@ internal fun ScheduledTasksScreen(
         targetOwnerProfile: String? = null,
         action: suspend () -> ScheduledTask,
     ) {
-        if (!verified || writing || reading || pendingOperation != null || missing || (selected != null && !itemWritesAllowed)) return
+        if (!verified || !canLeave() || reading || pendingOperation != null || missing || (selected != null && !itemWritesAllowed)) return
         if (run && active != null && waitingForRun.containsKey(active.id)) return
         val effectiveOwner = targetOwnerProfile?.trim()?.takeIf(String::isNotEmpty) ?: selectedOwnerProfile ?: activeClient.profile
         val effectiveCache = if (effectiveOwner == client.profile) cache else cacheForProfile?.invoke(effectiveOwner)
@@ -645,16 +690,19 @@ internal fun ScheduledTasksScreen(
                 else -> ScheduledOperation.EDIT
             }
         if (creation != null && !creation.reserve(effectiveOwner)) {
-            notice = "草稿未保存，请返回后重新打开。"
+            notice = if (creation.matchingReceipt()) "请先核对上次的创建结果" else "草稿未保存，请返回后重新打开。"
             return
         }
         writing = true
         notice = ""
+        selected?.let { scheduleNavigation.markPending(effectiveOwner, it) }
         scope.launch {
             try {
                 val row = action()
                 currentCoroutineContext().ensureActive()
-                if (creation?.closeReview(effectiveOwner) == true) draftRevision++
+                creation?.recordId(row.id, partial = false)
+                if (operation == ScheduledOperation.EDIT) scheduleNavigation.clearEdit(effectiveOwner, row.id)
+                confirmingWrite = true
                 effectiveCache?.expireJob(row.id)
                 recheckList = true
                 verified = false
@@ -669,9 +717,10 @@ internal fun ScheduledTasksScreen(
                 revision++
             } catch (error: ScheduledCreateRetryForbidden) {
                 currentCoroutineContext().ensureActive()
-                error.savedId?.let { creation?.partial(it) }
+                error.savedId?.let { creation?.recordId(it, partial = true) }
                 editing = false
                 verified = false
+                confirmingWrite = true
                 notice = if (creation?.submitted == true && !isSplitSecondary) "" else scheduledFailure(error, operation)
                 effectiveCache?.expireJob(null)
                 revision++
@@ -695,7 +744,10 @@ internal fun ScheduledTasksScreen(
                 if (unresolved || creation?.submitted == true) {
                     effectiveCache?.expireJob(selected)
                     recheckList = selected != null
+                    confirmingWrite = true
                     revision++
+                } else {
+                    selected?.let { scheduleNavigation.verified(effectiveOwner, it) }
                 }
                 if (unresolved && run && active != null) waitingForRun[active.id] = active.last
                 missing = !error.maybeAccepted && error.httpCode == 404 && selected != null
@@ -712,8 +764,9 @@ internal fun ScheduledTasksScreen(
     }
 
     fun cancelActiveRun(job: ScheduledTask) {
-        if (!itemWritesAllowed || !supportsCancelRun || cancelUnsupported || !verified || writing || reading || pendingOperation != null || missing) return
+        if (!itemWritesAllowed || !supportsCancelRun || cancelUnsupported || !verified || !canLeave() || reading || pendingOperation != null || missing) return
         writing = true
+        scheduleNavigation.markPending(activeClient.profile, job.id)
         notice = ""
         scope.launch {
             try {
@@ -732,7 +785,10 @@ internal fun ScheduledTasksScreen(
                     activeCache?.expireJob(job.id)
                     recheckList = true
                     verified = false
+                    confirmingWrite = true
                     revision++
+                } else {
+                    scheduleNavigation.verified(activeClient.profile, job.id)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -743,7 +799,10 @@ internal fun ScheduledTasksScreen(
                     activeCache?.expireJob(job.id)
                     recheckList = true
                     verified = false
+                    confirmingWrite = true
                     revision++
+                } else {
+                    scheduleNavigation.verified(activeClient.profile, job.id)
                 }
                 notice = scheduledFailure(error, ScheduledOperation.CANCEL)
             } finally {
@@ -753,12 +812,15 @@ internal fun ScheduledTasksScreen(
     }
 
     fun deleteActiveJob(job: ScheduledTask) {
-        if (!itemWritesAllowed || !verified || writing || reading || pendingOperation != null || missing) return
+        if (!itemWritesAllowed || !verified || !canLeave() || reading || pendingOperation != null || missing) return
         writing = true
+        scheduleNavigation.markPending(activeClient.profile, job.id)
         notice = ""
         scope.launch {
             try {
                 activeClient.deleteJob(job.id)
+                scheduleNavigation.verified(activeClient.profile, job.id)
+                scheduleNavigation.clearEdit(activeClient.profile, job.id)
                 activeCache?.removeCachedJob(job.id)
                 activeCache?.expireJob(null)
                 jobs = jobs.filterNot { it.id == job.id }
@@ -786,8 +848,10 @@ internal fun ScheduledTasksScreen(
                 if (error.maybeAccepted || error.httpCode == 404) {
                     activeCache?.expireJob(job.id)
                     recheckList = error.maybeAccepted
+                    confirmingWrite = error.maybeAccepted
                     revision++
                 }
+                if (!error.maybeAccepted) scheduleNavigation.verified(activeClient.profile, job.id)
                 missing = !error.maybeAccepted && error.httpCode == 404
                 notice = scheduledFailure(error, ScheduledOperation.DELETE)
             } finally {
@@ -796,7 +860,7 @@ internal fun ScheduledTasksScreen(
         }
     }
 
-    val enabled = ownerAvailable && verified && !reading && !writing && !uncertain && !missing
+    val enabled = ownerAvailable && verified && !reading && canLeave() && !uncertain && !missing
     val title =
         when {
             editing && selected == null -> "新建定时任务"
@@ -806,13 +870,13 @@ internal fun ScheduledTasksScreen(
         }
     RefreshableContent(
         refreshing = reading,
-        onRefresh = if (!editing && !writing && ownerAvailable) ({ revision++ }) else null,
+        onRefresh = if (!editing && canLeave() && ownerAvailable) ({ revision++ }) else null,
         modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
             .readingWallpaper(WallArea.Workbench).imePadding(),
     ) {
         Column(Modifier.fillMaxSize()) {
             if (!isSplitSecondary && (!inWorkbench || selected != null || editing)) {
-                HermesPageTopBar(title, ::back, backEnabled = !writing) {
+                HermesPageTopBar(title, ::back, backEnabled = canLeave()) {
                     if (editing && selected == null && !slot.submitted) {
                         DiscardScheduledDraft(enabled = !writing) {
                             if (slot.discard()) {
@@ -831,7 +895,7 @@ internal fun ScheduledTasksScreen(
                 }
             }
             Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.Center) {
-                if ((reading && !loaded && active == null) || writing) {
+                if ((reading && !loaded && active == null) || !canLeave()) {
                     if (reducedMotion) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     } else {
@@ -934,10 +998,15 @@ internal fun ScheduledTasksScreen(
                 }
                 editing && selected != null && active != null && itemWritesAllowed -> {
                     val options = rememberScheduledEditorOptions(activeClient, false, onLoadCatalog, onUnauthorized)
+                    val editSlot = remember(scheduleNavigation, activeClient.profile, active.id) {
+                        scheduleNavigation.editSlot(activeClient.profile, active)
+                    }
                     ScheduledTaskEditor(
                         original = active,
                         enabled = enabled,
                         executionBot = selectedOwnerProfile ?: executionBot ?: activeClient.profile,
+                        selectedTargetBot = activeClient.profile,
+                        draftSlot = editSlot,
                         allowEdit = true,
                         avatars = avatars,
                         deliveryTargets = options.targets,
@@ -967,7 +1036,8 @@ internal fun ScheduledTasksScreen(
                         editing = true
                         notice = ""
                     }
-                    val open: (ScheduledTask, String?) -> Unit = { opened, ownerProfile ->
+                    val open: (ScheduledTask, String?) -> Unit = open@{ opened, ownerProfile ->
+                        if (!canLeave()) return@open
                         selected = opened.id
                         selectedOwnerProfile = ownerProfile ?: client.profile
                         notice = ""
@@ -978,7 +1048,7 @@ internal fun ScheduledTasksScreen(
                             if (showMultiBotToggle) {
                                 val other = if (allBotsOverview) botLabels[client.profile] ?: client.profile else "全部 Bot"
                                 TextButton(
-                                    onClick = { allBotsOverview = !allBotsOverview },
+                                    onClick = { if (canLeave()) allBotsOverview = !allBotsOverview },
                                     modifier = Modifier.testTag("schedule-scope").semantics { stateDescription = "切换到$other" },
                                 ) {
                                     AppIcon(AppIconName.Robot, size = 18.dp)
@@ -992,7 +1062,7 @@ internal fun ScheduledTasksScreen(
                                 }
                             }
                         }
-                        TextButton(onClick = { managing = !managing }) {
+                        TextButton(onClick = { if (canLeave()) managing = !managing }) {
                             AppIcon(if (managing) AppIconName.Cron else AppIconName.Kanban, size = 18.dp)
                             Text(if (managing) "回到时间线" else "全部计划", Modifier.padding(start = 4.dp))
                         }
@@ -1022,7 +1092,7 @@ internal fun ScheduledTasksScreen(
                                 revision = revision,
                                 loaded = loaded,
                                 onOpen = open,
-                                onInquiry = onInquiry,
+                                onInquiry = { canLeave() && onInquiry(it) },
                                 onUnauthorized = onUnauthorized,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             )

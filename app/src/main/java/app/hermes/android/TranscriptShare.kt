@@ -217,7 +217,7 @@ internal fun ShareSelectionBar(
     val valid = pick.allowed()
     val shown = flow.preview
     val scheme = MaterialTheme.colorScheme
-    BackHandler { if (shown != null) flow.back() else onCancel() }
+    BackHandler(enabled = LocalPaneBackEnabled.current) { if (shown != null) flow.back() else onCancel() }
     LaunchedEffect(valid, chosen, shown) {
         if (!valid) {
             flow.selected = emptyMap()

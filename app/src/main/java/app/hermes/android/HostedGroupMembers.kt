@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,6 +98,7 @@ internal fun HostedGroupInvite(
 ) {
     val scope = rememberCoroutineScope()
     var working by rememberSaveable(draftKey) { mutableStateOf(workgroup != null) }
+    var roleIndex by rememberSaveable(draftKey) { mutableIntStateOf(-1) }
     val draft = groups.roomForDraft(draftKey)
     val directory = profiles.directory
     val host = draft?.profile ?: profile ?: directory?.defaultProfile
@@ -166,9 +168,20 @@ internal fun HostedGroupInvite(
             error = failure.groupActionNotice("无法读取成员")
         }
     }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    fun back() {
+        when {
+            !working || workgroup == null -> return onDismiss()
+            roleIndex in workgroup.roles.indices -> roleIndex = -1
+            draftKey.startsWith("meeting-source:") || draft?.workroom == true -> return onDismiss()
+            else -> working = false
+        }
+        // A swipe can finish the sheet's hide animation before dispatching the dismissal.
+        if (!sheet.isVisible) scope.launch { sheet.show() }
+    }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        onDismissRequest = ::back,
+        sheetState = sheet,
         containerColor = p.bg,
     ) {
         if (working && workgroup != null) {
@@ -190,7 +203,9 @@ internal fun HostedGroupInvite(
                     onWorkgroupDone(room, proposal)
                     onDismiss()
                 },
-                onBack = { if (draftKey.startsWith("meeting-source:") || draft?.workroom == true) onDismiss() else working = false },
+                index = roleIndex,
+                onEditRole = { roleIndex = it },
+                onBack = ::back,
                 materials = materials,
             )
             return@ModalBottomSheet

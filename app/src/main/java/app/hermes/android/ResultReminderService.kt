@@ -1,36 +1,24 @@
 package app.hermes.android
 
-import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.job.JobInfo
-import android.app.job.JobParameters
 import android.app.job.JobScheduler
-import android.app.job.JobService
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import android.os.PersistableBundle
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import android.os.Bundle
+import org.json.JSONArray
 import java.util.UUID
 
 internal data class ResultReminderOwner(
     val storageKey: String,
     val origin: String,
     val userId: String,
-)
+) {
+    override fun toString() = "ResultReminderOwner(redacted)"
+}
 
 internal fun Api.reminderOwner(storageKey: String): ResultReminderOwner? {
     val current = identity ?: return null
@@ -38,206 +26,141 @@ internal fun Api.reminderOwner(storageKey: String): ResultReminderOwner? {
     return ResultReminderOwner(storageKey, origin.toString(), current.userId)
 }
 
-internal data class ResultNotification(
-    val profile: String,
-    val key: String,
-)
+/** Both identifiers are opaque. The system never receives a title, Bot, server, account name or message. */
+internal data class ResultNotice(val tag: String, val key: String)
 
-internal object ResultReminders {
-    const val OWNER = "dashboard_account"
-    private const val ORIGIN = "dashboard_origin"
-    private const val USER = "dashboard_user"
-    private const val JOB = 710281
-    const val CHANNEL = "mo_task_results"
-    private const val ACTION = "app.hermes.android.OPEN_TASK_RESULT"
+private fun ResultReminderOwner.noticePrefix(): String {
+    val identity = JSONArray(listOf(storageKey, origin, userId)).toString()
+    return "results/" + UUID.nameUUIDFromBytes(identity.toByteArray()) + "/"
+}
 
-    fun matches(
-        extras: PersistableBundle,
-        owner: ResultReminderOwner,
-    ): Boolean =
-        extras.getString(OWNER) == owner.storageKey &&
-            extras.getString(ORIGIN) == owner.origin &&
-            extras.getString(USER) == owner.userId
+internal fun TaskResult.noticeFor(owner: ResultReminderOwner): ResultNotice? {
+    if (!unread || (source.kind != ResultKind.Native && source.kind != ResultKind.Group)) return null
+    val bot = source.profile?.takeIf(nativeProfileName::matches) ?: return null
+    if (source.owner.isBlank() || source.task.isBlank()) return null
+    val conversation = JSONArray(listOf(source.kind.name, bot, source.storedId)).toString()
+    return ResultNotice(owner.noticePrefix() + UUID.nameUUIDFromBytes(conversation.toByteArray()), key)
+}
 
-    fun schedule(
-        context: Context,
-        owner: ResultReminderOwner?,
-    ): Boolean {
-        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
-        if (owner == null) {
-            scheduler.cancel(JOB)
-            return true
-        }
-        if (scheduler.getPendingJob(JOB)?.extras?.let { matches(it, owner) } == true) return true
-        val info =
-            JobInfo
-                .Builder(JOB, ComponentName(context, ResultReminderService::class.java))
-                .setExtras(
-                    PersistableBundle().apply {
-                        putString(OWNER, owner.storageKey)
-                        putString(ORIGIN, owner.origin)
-                        putString(USER, owner.userId)
-                    },
-                ).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(15 * 60_000L)
-                .setPersisted(true)
-                .build()
-        return runCatching { scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS }.getOrDefault(false)
+/** Keep a single slot per conversation. Reading an older reply cannot dismiss its replacement. */
+internal class ResultNoticeQueue {
+    private val pending = linkedMapOf<String, ResultNotice>()
+    private val posted = mutableMapOf<String, ResultNotice>()
+    val hasPending get() = pending.isNotEmpty()
+
+    fun offer(item: ResultNotice): Boolean {
+        val first = pending.isEmpty()
+        pending[item.tag] = item
+        return first
     }
 
-    fun enabled(context: Context): Boolean {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-        val channel =
-            NotificationChannel(CHANNEL, "订阅的任务结果", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
-        manager.createNotificationChannel(channel)
-        return manager.areNotificationsEnabled() &&
-            manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    fun drain(): List<ResultNotice> = pending.values.toList().also { pending.clear() }
+
+    fun published(item: ResultNotice) {
+        posted[item.tag] = item
     }
 
-    fun intent(
-        context: Context,
-        owner: ResultReminderOwner,
-        profile: String,
-        key: String,
-    ): Intent =
-        Intent(context, MainActivity::class.java)
-            .setAction(ACTION)
-            .setData(
-                Uri
-                    .Builder()
-                    .scheme("mo-task-result")
-                    .authority("inbox")
-                    .appendPath(owner.storageKey)
-                    .appendPath(profile)
-                    .appendPath(key)
-                    .build(),
-            ).putExtra(ORIGIN, owner.origin)
-            .putExtra(USER, owner.userId)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-
-    fun notify(
-        context: Context,
-        owner: ResultReminderOwner,
-        profile: String,
-        key: String,
-    ) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        if (!enabled(context)) return
-        val intent = intent(context, owner, profile, key)
-        val open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification =
-            Notification
-                .Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.hermes_foreground)
-                .setContentTitle("${context.getString(R.string.app_name)} 有新的任务结果")
-                .setContentText("点开查看已订阅任务的结果")
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .build()
-        try {
-            context.getSystemService(NotificationManager::class.java)?.notify("${owner.storageKey}/$profile/$key", JOB, notification)
-        } catch (_: SecurityException) {
-            // Android can revoke the notification permission between the check and publication.
-        }
+    fun remove(keys: Set<String>): List<String> {
+        pending.values.removeAll { it.key in keys }
+        val tags = posted.values.filter { it.key in keys }.map { it.tag }
+        tags.forEach(posted::remove)
+        return tags
     }
 
-    fun cancel(
-        context: Context,
-        storageKey: String,
-        result: TaskResult,
-    ) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.cancel("$storageKey/${result.source.profile}/${result.key}", JOB)
-        // The previous app version used only the account key and result id.
-        manager.cancel("$storageKey/${result.key}", JOB)
-    }
-
-    fun take(
-        intent: Intent?,
-        owner: ResultReminderOwner?,
-    ): ResultNotification? {
-        if (intent?.action != ACTION) return null
-        val uri = intent.data
-        val origin = intent.getStringExtra(ORIGIN)
-        val userId = intent.getStringExtra(USER)
-        intent.action = null
-        intent.data = null
-        intent.removeExtra(ORIGIN)
-        intent.removeExtra(USER)
-        if (owner == null || origin != owner.origin || userId != owner.userId) return null
-        if (uri?.scheme != "mo-task-result" || uri.host != "inbox") return null
-        val path = uri.pathSegments
-        if (path.size != 3 || path[0] != owner.storageKey || !nativeProfileName.matches(path[1])) return null
-        val key = path[2]
-        if (runCatching { UUID.fromString(key).toString() }.getOrNull() != key) return null
-        return ResultNotification(path[1], key)
+    fun clear(): List<String> {
+        pending.clear()
+        return posted.keys.toList().also { posted.clear() }
     }
 }
 
-class ResultReminderService : JobService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var check: Job? = null
-    private var checkingOwner: ResultReminderOwner? = null
+internal object ResultReminders {
+    private const val ID = 710281
+    const val CHANNEL = "mo_task_results"
+    private const val ACTION = "app.hermes.android.OPEN_TASK_RESULT"
+    private const val RESULT_KEY = "hermes_result_key"
 
-    override fun onStartJob(params: JobParameters): Boolean {
-        val sessions = DashboardSessions.get(this)
-        val account = sessions.account ?: return false
-        val owner = account.reminderOwner
-        if (!ResultReminders.matches(params.extras, owner)) return false
-        val api = account.api
-        if (!api.hasSession()) {
-            sessions.signOut(api, LOGIN_EXPIRED_MESSAGE)
-            return false
+    /** Older releases scheduled per-turn polling. No new job is created. */
+    fun cancelLegacyJob(context: Context) {
+        runCatching {
+            val jobs = context.getSystemService(JobScheduler::class.java)
+            if (jobs?.getPendingJob(ID) != null) jobs.cancel(ID)
         }
-        val inbox = ResultInboxStore.get(this, owner.storageKey)
-        if (!inbox.activeFor(owner) ||
-            inbox.state.value.subscriptions.values
-                .none(ResultSource::canPoll)
-        ) {
-            return false
-        }
-        val generation = inbox.generation
-        check?.cancel()
-        checkingOwner = owner
-        check =
-            scope.launch {
-                try {
-                    refreshSubscribedResults(account, inbox)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    if (failure is ApiException &&
-                        failure.httpCode == 401 &&
-                        sessions.account === account &&
-                        generation == inbox.generation
-                    ) {
-                        sessions.signOut(api, LOGIN_EXPIRED_MESSAGE)
-                    }
-                }
-                checkingOwner = null
-                jobFinished(params, false)
+    }
+
+    /** On process recreation, adopt only the active account's still-unread notifications. */
+    fun restore(
+        context: Context,
+        owner: ResultReminderOwner,
+        unread: List<TaskResult>,
+        queue: ResultNoticeQueue,
+    ) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val active = runCatching { manager.activeNotifications }.getOrNull() ?: return
+        for (notice in active) {
+            if (notice.id != ID) continue
+            val key = notice.notification.extras?.getString(RESULT_KEY)
+            val candidate = unread.firstOrNull { it.key == key }?.noticeFor(owner)
+            if (candidate == null || candidate.tag != notice.tag) {
+                runCatching { manager.cancel(notice.tag, ID) }
+            } else {
+                queue.published(candidate)
             }
-        return true
-    }
-
-    override fun onStopJob(params: JobParameters): Boolean {
-        checkingOwner?.takeIf { ResultReminders.matches(params.extras, it) }?.let {
-            check?.cancel()
-            checkingOwner = null
         }
-        val active = DashboardSessions.get(this).account ?: return false
-        return ResultReminders.matches(params.extras, active.reminderOwner)
     }
 
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
+    fun intent(context: Context, item: ResultNotice): Intent =
+        Intent(context, MainActivity::class.java)
+            .setAction(ACTION)
+            .setData(Uri.Builder().scheme("hermes-result").authority("inbox").appendPath(item.tag).appendPath(item.key).build())
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+    fun notification(context: Context, item: ResultNotice): Notification {
+        val open = PendingIntent.getActivity(
+            context, 0, intent(context, item), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_comment)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText("有新的任务结果")
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setExtras(Bundle().apply { putString(RESULT_KEY, item.key) })
+            .build()
+    }
+
+    fun notify(context: Context, item: ResultNotice): Boolean {
+        if (!notificationAvailable(context, CHANNEL)) return false
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        return runCatching {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "任务完成通知", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
+                },
+            )
+            manager.notify(item.tag, ID, notification(context, item))
+        }.isSuccess
+    }
+
+    fun cancel(context: Context, tags: Collection<String>) {
+        if (tags.isEmpty()) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        tags.forEach { tag -> runCatching { manager.cancel(tag, ID) } }
+    }
+
+    fun take(intent: Intent?, owner: ResultReminderOwner?): ResultNotice? {
+        if (intent?.action != ACTION) return null
+        val uri = intent.data
+        intent.action = null
+        intent.data = null
+        intent.removeExtra("dashboard_origin")
+        intent.removeExtra("dashboard_user")
+        if (owner == null || uri?.scheme != "hermes-result" || uri.host != "inbox") return null
+        val path = uri.pathSegments
+        if (path.size != 2 || !path[0].startsWith(owner.noticePrefix())) return null
+        val key = path[1]
+        if (runCatching { UUID.fromString(key).toString() }.getOrNull() != key) return null
+        return ResultNotice(path[0], key)
     }
 }

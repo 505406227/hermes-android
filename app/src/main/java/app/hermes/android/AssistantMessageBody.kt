@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import java.time.ZoneId
 
 private class MessagePart(
     val start: Int,
@@ -73,9 +74,18 @@ internal fun AssistantMessageBody(
     allowTableExport: Boolean = !animateReveal,
     documentPart: Int = 0,
     generating: Boolean = animateReveal,
+    calendarActions: Boolean = false,
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
+    val localZone = ZoneId.systemDefault()
+    val bareCalendar = remember(source, localZone) {
+        if (source.startsWithCalendar()) parseReplyCalendar(source, localZone) else null
+    }
+    if (bareCalendar != null && visibleCharacters >= source.length) {
+        ReplyCalendarCard(p, bareCalendar, source, localZone, calendarActions)
+        return
+    }
     // Parse incoming text, not the substring shown on each frame of the typing animation.
     val parts = remember(source) { messageParts(source) }
     // Enforce single-message cap of 6 unique external preview refs across all prose blocks.
@@ -99,7 +109,7 @@ internal fun AssistantMessageBody(
                 if (doc == null) {
                     AssistantMarkdownBody(
                         p, part, visibleCharacters - part.start, animateReveal, allowTableExport,
-                        externalPreviews, onRequestExternalPreview, allowedExternalRefKeys,
+                        externalPreviews, onRequestExternalPreview, allowedExternalRefKeys, calendarActions, localZone,
                     )
                 } else {
                     if (generating || doc.end > visibleCharacters) {
@@ -126,6 +136,8 @@ private fun AssistantMarkdownBody(
     externalPreviews: Map<String, ExternalIssuePreviewData>,
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)?,
     allowedExternalRefKeys: Set<String>,
+    calendarActions: Boolean,
+    localZone: ZoneId,
 ) {
     val source = part.text
     val blocks = part.blocks
@@ -145,10 +157,10 @@ private fun AssistantMarkdownBody(
                 key(fence.start) {
                     if (animateReveal && fence.start >= initialEnd) {
                         Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) {
-                            FenceOrCard(p, fence, source, visibleEnd)
+                            FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone)
                         }
                     } else {
-                        FenceOrCard(p, fence, source, visibleEnd)
+                        FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone)
                     }
                 }
                 fenceIndex++
@@ -194,26 +206,38 @@ private fun FenceOrCard(
     fence: AssistantCodeFence,
     source: String,
     visibleEnd: Int,
+    calendarActions: Boolean,
+    localZone: ZoneId,
 ) {
     val complete = fence.closed && fence.endExclusive <= visibleEnd
-    val card = if (complete) parseAssistantCard(fence.language, fence.visibleCode(source, source.length)) else null
+    val raw = remember(source, fence, minOf(visibleEnd, fence.endExclusive)) {
+        fence.visibleCode(source, visibleEnd)
+    }
+    val calendar = remember(complete, fence.language, raw, localZone) {
+        if (complete) calendarFence(fence.language, raw, localZone) else null
+    }
+    if (calendar != null) {
+        ReplyCalendarCard(p, calendar, raw, localZone, calendarActions)
+        return
+    }
+    val card = remember(complete, fence.language, raw) {
+        if (complete) parseAssistantCard(fence.language, raw) else null
+    }
     val mermaid =
         if (complete && card == null && fence.isMermaid) {
-            val code = fence.visibleCode(source, source.length)
-            val parsed = remember(code) { parseMermaidDiagram(code) }
-            (parsed as? MermaidParseResult.Parsed)?.let { code to it.diagram }
+            val parsed = remember(raw) { parseMermaidDiagram(raw) }
+            (parsed as? MermaidParseResult.Parsed)?.let { raw to it.diagram }
         } else {
             null
         }
     when {
         fence.language == "hermes-file" && LocalPhoneApi.current != null -> {
-            if (complete) OfficeAttachment(fence.visibleCode(source, source.length).trim())
+            if (complete) OfficeAttachment(raw.trim())
         }
         card != null -> AssistantCardView(p, card)
         mermaid != null -> MermaidDiagramCard(p = p, diagram = mermaid.second, rawCode = mermaid.first)
         else -> {
-            val code = fence.visibleCode(source, visibleEnd)
-            AssistantFencedCode(p, fence.language, code, streaming = !complete)
+            AssistantFencedCode(p, fence.language, raw, streaming = !complete)
         }
     }
 }
@@ -302,7 +326,7 @@ internal fun AssistantFencedCode(
     }
 }
 
-private fun copyCode(
+internal fun copyCode(
     context: Context,
     code: String,
 ): Boolean =

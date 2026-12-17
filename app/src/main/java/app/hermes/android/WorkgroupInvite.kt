@@ -10,10 +10,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
@@ -32,10 +30,11 @@ internal fun WorkgroupInvite(
     refresh: () -> Unit,
     onChange: (WorkgroupProposal) -> Unit,
     onDone: (WorkgroupProposal) -> Unit,
+    index: Int,
+    onEditRole: (Int) -> Unit,
     onBack: () -> Unit,
     materials: @Composable () -> Unit,
 ) {
-    var index by rememberSaveable { mutableIntStateOf(-1) }
     var feedback by remember(index) { mutableStateOf<String?>(null) }
     val scroll = rememberLazyListState()
     val role = proposal.roles.getOrNull(index)
@@ -49,9 +48,9 @@ internal fun WorkgroupInvite(
         feedback = null
     }
 
-    BackHandler(enabled = role != null) { index = -1 }
+    BackHandler(onBack = onBack)
     Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)) {
-        HermesPageTopBar(if (role == null) "工作组" else "职责说明", { if (role == null) onBack() else index = -1 }) {
+        HermesPageTopBar(if (role == null) "工作组" else "职责说明", onBack) {
             TextButton(onClick = refresh, enabled = !refreshing) { Text(if (refreshing) "刷新中…" else "刷新名单") }
             if (role == null) {
                 Button(
@@ -77,12 +76,12 @@ internal fun WorkgroupInvite(
                 onSelect = {
                     if (match != null && match.id in roster) {
                         onChange(proposal.copy(members = chooseWorkgroupMember(selected, match.id, true)))
-                        index = -1
+                        onEditRole(-1)
                     }
                 },
                 onRemove = {
                     onChange(proposal.copy(roles = proposal.roles.filterIndexed { i, _ -> i != index }))
-                    index = -1
+                    onEditRole(-1)
                 },
             )
         } else {
@@ -98,7 +97,7 @@ internal fun WorkgroupInvite(
                 scroll,
                 onChange,
                 materials,
-                onEditRole = { index = it },
+                onEditRole = onEditRole,
             )
         }
     }

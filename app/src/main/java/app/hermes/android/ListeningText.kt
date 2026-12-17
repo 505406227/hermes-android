@@ -53,6 +53,17 @@ internal fun spokenPassages(
                 }
             }
 
+            fun speakCalendar(calendar: ReplyCalendar) {
+                val zone = java.time.ZoneId.systemDefault()
+                calendar.events.forEach { event -> paragraph(event.labelIn(zone).spoken(event)) }
+            }
+            if (body.startsWithCalendar()) {
+                parseReplyCalendar(body)?.let {
+                    speakCalendar(it)
+                    return@buildList
+                }
+            }
+
             fun code(raw: String) {
                 if (skipCode) return
                 val start = size
@@ -78,6 +89,10 @@ internal fun spokenPassages(
 
                     override fun visit(node: FencedCodeBlock) {
                         if (node.closingFenceLength == null) return
+                        calendarFence(node.info.orEmpty(), node.literal, java.time.ZoneId.systemDefault())?.let {
+                            speakCalendar(it)
+                            return
+                        }
                         when (val card = parseAssistantCard(node.info.orEmpty(), node.literal)) {
                             is AssistantCard.Callout -> {
                                 card.title?.let(::paragraph)

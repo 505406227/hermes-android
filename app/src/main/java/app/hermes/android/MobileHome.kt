@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
@@ -45,7 +46,10 @@ private fun HomeViewport(
     content: @Composable BoxWithConstraintsScope.() -> Unit,
 ) {
     val exposure = if (covered) Modifier.clearAndSetSemantics {} else Modifier
-    CompositionLocalProvider(LocalAvatarPageVisible provides !covered) {
+    CompositionLocalProvider(
+        LocalAvatarPageVisible provides !covered,
+        LocalPaneBackEnabled provides (LocalPaneBackEnabled.current && !covered),
+    ) {
         BoxWithConstraints(
             exposure
                 .fillMaxSize()
@@ -82,15 +86,19 @@ internal fun MobileHome(
     search: @Composable () -> Unit,
     projects: @Composable () -> Unit,
     creationModels: ((String) -> BotCreationCatalog)? = null,
+    onBackFromArchive: (() -> Unit)? = null,
 ) {
     val page = navigation.page
     val colors = MaterialTheme.colorScheme
     val minimal = mode == UsageMode.Minimal
+    val historyActions = remember(page) { ConversationSwipes() }
 
     fun back() {
+        if (historyActions.dismissAll()) return
+        if (page == HomePage.Archived && onBackFromArchive != null) return onBackFromArchive()
         navigation.page = if (minimal) HomePage.Chat else HomePage.Messages
     }
-    BackHandler(!covered && page != HomePage.Messages) { back() }
+    BackHandler(LocalPaneBackEnabled.current && !covered && page != HomePage.Messages) { back() }
     HomeViewport(covered) {
         val screenWidth = maxWidth
         val screenHeight = maxHeight
@@ -130,17 +138,18 @@ internal fun MobileHome(
                         onRefresh = home.refresh,
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                    MessageList(
-                        rows = rows.filter { it.archived == archived && (!minimal || it.room == null) },
-                        profiles = profiles,
-                        organization = organization,
-                        markers = markers,
-                        callbacks = mutations,
-                        actions = actions,
-                        minimal = minimal,
-                        emptyText = error ?: if (archived) "暂无归档记录" else "暂无历史私聊",
-
-                    )
+                        MessageList(
+                            rows = rows.filter { it.archived == archived && (!minimal || it.room == null) },
+                            profiles = profiles,
+                            organization = organization,
+                            markers = markers,
+                            callbacks = mutations,
+                            actions = actions,
+                            minimal = minimal,
+                            emptyText = error ?: if (archived) "暂无归档记录" else "暂无历史私聊",
+                            active = !covered,
+                            swiped = historyActions,
+                        )
                     }
                 }
             }

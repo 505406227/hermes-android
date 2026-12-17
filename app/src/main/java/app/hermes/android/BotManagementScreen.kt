@@ -3,6 +3,7 @@ package app.hermes.android
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -17,12 +18,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -34,12 +37,14 @@ internal fun BotManagementScreen(
     onSelect: (String) -> Unit,
     creationModels: ((String) -> BotCreationCatalog)? = null,
 ) {
+    val listScroll = rememberScrollState()
+    val childStates = rememberSaveableStateHolder()
     var query by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var refreshing by remember(store) { mutableStateOf(false) }
     LaunchedEffect(store, revision) {
-        refreshing = true
+        refreshing = revision != 0 || store.directory == null
         try {
             if (revision == 0) store.refreshIfStale() else store.refresh()
         } catch (failure: Exception) {
@@ -49,12 +54,34 @@ internal fun BotManagementScreen(
             refreshing = false
         }
     }
-    if (page == "approvals") {
-        GlobalBotApprovalScreen(store, preferences) { page = "" }
+    val revoked = store.directoryDenied || store.loginExpired
+    LaunchedEffect(revoked) {
+        if (revoked) {
+            query = ""
+            page = ""
+            childStates.removeState("create")
+            childStates.removeState("approvals")
+        }
+    }
+    if (!revoked && page == "approvals") {
+        childStates.SaveableStateProvider("approvals") {
+            GlobalBotApprovalScreen(store, preferences) { page = "" }
+        }
         return
     }
-    if (page == "create" && creator != null) {
-        BotCreateScreen(store, preferences, creator, onBack = { page = "" }, onCreated = onSelect, creationModels = creationModels)
+    if (!revoked && page == "create" && creator != null) {
+        childStates.SaveableStateProvider("create") {
+            BotCreateScreen(
+                store, preferences, creator,
+                onBack = { page = "" },
+                onCreated = {
+                    page = ""
+                    onSelect(it)
+                },
+                creationModels = creationModels,
+                onConfirmed = { childStates.removeState("create") },
+            )
+        }
         return
     }
     val visible =
@@ -68,6 +95,7 @@ internal fun BotManagementScreen(
     ProfileSettingsLayout(
         title = "Bot 管理",
         onBack = onBack,
+        scrollState = listScroll,
         refreshing = refreshing,
         onRefresh = { revision++ },
         action = {
@@ -137,24 +165,51 @@ private fun GlobalBotApprovalScreen(
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var last by remember { mutableStateOf<ApprovalBatchResult?>(null) }
-    var independent by remember { mutableStateOf<String?>(null) }
+    var independent by remember { mutableStateOf<Pair<String, Long>?>(null) }
     val profiles = store.directory?.profiles.orEmpty()
-    val actual = remember(store) { androidx.compose.runtime.mutableStateMapOf<String, BotApprovalMode>() }
-    LaunchedEffect(profiles, store.directoryVerified, busy) {
-        if (busy || !store.directoryVerified) return@LaunchedEffect
-        for (id in profiles) {
+    var refreshing by remember { mutableStateOf(false) }
+
+    suspend fun readModes(force: Boolean = false) = coroutineScope {
+        for (id in store.directory?.profiles.orEmpty()) {
+            launch {
+                try {
+                    store.readApprovalIfStale(id, force)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The store retains permitted values only for temporary read failures.
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(profiles, store.directoryVerified, busy, refreshing) {
+        if (!busy && !refreshing && store.directoryVerified) readModes()
+    }
+
+    fun refresh() {
+        if (busy || refreshing) return
+        refreshing = true
+        failure = null
+        scope.launch {
             try {
-                actual[id] = store.approvalMode(id)
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                actual.remove(id)
-                if (failure is ApiException && failure.httpCode == 401) break
+                store.refreshDirectory()
+                readModes(force = true)
+            } catch (error: Exception) {
+                failure = botProfileFeedback(error)
+            } finally {
+                refreshing = false
             }
         }
     }
 
     fun apply(change: ApprovalChange) {
-        if (busy) return
+        if (busy || refreshing) return
+        if (!store.directoryVerified || change.targets.any { (id, grant) -> store.avatarGrant(id) != grant }) {
+            review = null
+            failure = "Bot 名单已变化，请重新选择"
+            return
+        }
         busy = true
         last = null
         failure = null
@@ -174,7 +229,7 @@ private fun GlobalBotApprovalScreen(
         }
     }
 
-    ProfileSettingsLayout("全局审批设置", onBack, backEnabled = !busy) {
+    ProfileSettingsLayout("全局审批设置", onBack, backEnabled = !busy, refreshing = refreshing, onRefresh = ::refresh) {
         SettingsSectionHeader("默认审批模式")
         SettingsSegmentedGroup {
             BotApprovalMode.entries.forEachIndexed { index, mode ->
@@ -182,7 +237,7 @@ private fun GlobalBotApprovalScreen(
                     title = mode.label,
                     modifier = Modifier.hermesSegmentedCard(index, BotApprovalMode.entries.size),
                     selected = mode == defaults.mode,
-                    enabled = !busy && store.directoryVerified,
+                    enabled = !busy && !refreshing && store.directoryVerified,
                     trailingContent = { if (mode == defaults.mode) AppIcon(AppIconName.Check, size = 18.dp) },
                     onClick = {
                         if (defaults.mode != mode) review = ApprovalChange(mode, batch.targets(false), true)
@@ -203,7 +258,7 @@ private fun GlobalBotApprovalScreen(
         HermesButton(
             "应用到所有现有 Bot",
             onClick = { review = ApprovalChange(defaults.mode, batch.targets(true)) },
-            enabled = !busy && store.directoryVerified && profiles.isNotEmpty(),
+            enabled = !busy && !refreshing && store.directoryVerified && profiles.isNotEmpty(),
             style = HermesButtonStyle.Tonal,
         )
         failure?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
@@ -212,15 +267,20 @@ private fun GlobalBotApprovalScreen(
         if (result != null) {
             if (result.failed.isNotEmpty()) {
                 SettingsNoticeCard("未完成  " + result.failed.keys.joinToString("、"))
-                HermesButton("仅重试未完成项", onClick = { apply(ApprovalChange(defaults.mode, result.failed)) })
+                HermesButton(
+                    "仅重试未完成项", onClick = { apply(ApprovalChange(defaults.mode, result.failed)) },
+                    enabled = !busy && !refreshing && store.directoryVerified,
+                )
             }
         }
         SettingsSectionHeader("单独设置")
-        if (!store.directoryVerified && store.directoryError.isNotBlank()) Text("请返回 Bot 管理，下拉刷新后重试。")
+        if (!store.directoryVerified && profiles.isEmpty() && store.directoryError.isNotBlank()) {
+            Text("无法读取 Bot 名单，请下拉刷新")
+        }
         SettingsSegmentedGroup {
             profiles.forEachIndexed { index, id ->
                 val following = prefs.followsApproval(id)
-                val mode = actual[id]
+                val mode = store.cachedApproval(id)
                 val reading = mode?.label
                 HermesListRow(
                     title = store.summaries[id]?.label ?: id,
@@ -233,10 +293,10 @@ private fun GlobalBotApprovalScreen(
                             else -> null
                         },
                     modifier = Modifier.hermesSegmentedCard(index, profiles.size),
-                    enabled = store.directoryVerified && !busy,
+                    enabled = store.directoryVerified && !busy && !refreshing,
                     onClick = {
                         if (following) {
-                            independent = id
+                            independent = id to store.profileGrant(id)
                         } else {
                             review = ApprovalChange(defaults.mode, mapOf(id to store.profileGrant(id)))
                         }
@@ -261,15 +321,19 @@ private fun GlobalBotApprovalScreen(
             dismissButton = { TextButton(onClick = { review = null }) { Text("取消") } },
         )
     }
-    independent?.let { id ->
+    independent?.let { (id, grant) ->
         AlertDialog(
             onDismissRequest = { independent = null },
             title = { Text("将 @$id 改为独立设置？") },
             text = { Text("保留它目前的服务器设置。以后可在 Bot 资料中单独更改。") },
             confirmButton = {
                 TextButton(onClick = {
-                    prefs.setApprovalFollow(id, false)
-                    last = null
+                    if (store.directoryVerified && store.avatarGrant(id) == grant) {
+                        prefs.setApprovalFollow(id, false)
+                        last = null
+                    } else {
+                        failure = "Bot 名单已变化，请重新选择"
+                    }
                     independent = null
                 }) { Text("独立设置") }
             },
@@ -286,6 +350,7 @@ internal fun BotCreateScreen(
     onBack: () -> Unit,
     onCreated: (String) -> Unit,
     creationModels: ((String) -> BotCreationCatalog)? = null,
+    onConfirmed: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -340,7 +405,7 @@ internal fun BotCreateScreen(
         review = null
         scope.launch {
             try {
-                result = operation()
+                result = operation().also { if (it.confirmed) onConfirmed() }
             } catch (failure: Exception) {
                 error = botProfileFeedback(failure, writing = true)
             } finally {

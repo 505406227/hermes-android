@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +35,7 @@ import java.time.ZonedDateTime
 
 private val blockSaver =
     Saver<PromptBlock, String>(
-        save = { encodePromptBlocks(listOf(it)).toString() },
+        save = { encodePromptBlocks(listOf(it.copy(body = ""))).toString() },
         restore = { decodePromptBlocks(JSONArray(it)).single() },
     )
 
@@ -46,6 +47,8 @@ internal fun <T> PromptPicker(
     onPick: (T) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    // This menu leaves focus in the editor. Consume Back before the enclosing settings page.
+    BackHandler(enabled = open) { open = false }
     Box {
         TextButton(onClick = { open = true }) { Text(label) }
         DropdownMenu(
@@ -74,6 +77,7 @@ internal fun TextFieldValue.insertPromptValue(value: String): TextFieldValue {
 @Composable
 internal fun PromptBlockEditor(
     original: PromptBlock,
+    saveAsCopy: Boolean = false,
     snippets: List<PromptBlock>,
     onBack: () -> Unit,
     onSave: (PromptBlock) -> Unit,
@@ -82,6 +86,7 @@ internal fun PromptBlockEditor(
     var body by rememberSaveable(original, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(original.body, TextRange(original.body.length)))
     }
+    val scroll = androidx.compose.foundation.rememberScrollState()
     var condition by rememberSaveable { mutableStateOf<Int?>(null) }
 
     fun insert(value: String) {
@@ -96,8 +101,8 @@ internal fun PromptBlockEditor(
             onSave = { next ->
                 val list = block.conditions.toMutableList()
                 if (next == null) {
-                    list.removeAt(edit)
-                } else if (edit == list.size) {
+                    if (edit in list.indices) list.removeAt(edit)
+                } else if (edit !in list.indices) {
                     list.add(next)
                 } else {
                     list[edit] = next
@@ -111,12 +116,13 @@ internal fun PromptBlockEditor(
     ProfileSettingsLayout(
         title = "编辑区块",
         onBack = onBack,
+        scrollState = scroll,
         action = {
             TextButton(
                 onClick = { onSave(block.copy(title = block.title.trim(), group = block.group.trim(), body = body.text)) },
                 modifier = Modifier.testTag("save-prompt-block"),
                 enabled = body.text.isNotBlank(),
-            ) { Text("保存") }
+            ) { Text(if (saveAsCopy) "另存为新区块" else "保存") }
         },
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

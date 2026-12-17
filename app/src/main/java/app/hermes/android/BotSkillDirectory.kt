@@ -204,6 +204,17 @@ private fun SkillRow(
     }
 }
 
+/** A newly installed skill should not push the first visible row out of place. */
+internal fun skillRowKeys(items: List<SkillCapabilityItem>): List<String> {
+    val occurrences = mutableMapOf<String, Int>()
+    return items.map { item ->
+        val key = "${item.category.length}:${item.category}${item.name}"
+        val occurrence = occurrences[key] ?: 0
+        occurrences[key] = occurrence + 1
+        "$occurrence:$key"
+    }
+}
+
 @Composable
 internal fun SkillDirectory(
     profile: String,
@@ -244,7 +255,7 @@ internal fun SkillDirectory(
             skill: SkillCapabilityItem,
         ) {
             val label = if (current == null) byKey[skill.category.trim()]?.label else null
-            val owned = local?.entries?.firstOrNull { it.name == skill.name }
+            val owned = local?.ownerOf(skill)
             val remove: (() -> Unit)? = if (owned != null && local != null) ({ local.remove(owned) }) else null
             SkillRow(skill, index, filtered.size, label, remove)
         }
@@ -262,12 +273,13 @@ internal fun SkillDirectory(
         } else {
             key(current?.key, query) {
                 val scroll = rememberLazyListState()
+                val keys = remember(filtered) { skillRowKeys(filtered) }
                 LazyColumn(
                     state = scroll,
                     modifier = Modifier.fillMaxSize().testTag("skill-results"),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    itemsIndexed(filtered) { index, skill -> item(index, skill) }
+                    itemsIndexed(filtered, key = { index, _ -> keys[index] }) { index, skill -> item(index, skill) }
                 }
             }
         }

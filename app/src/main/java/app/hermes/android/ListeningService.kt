@@ -21,13 +21,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.speech.tts.Voice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.ByteString
@@ -144,243 +143,6 @@ internal fun cleanupServerTtsCache(cacheDir: File) {
     }
 }
 
-internal data class ListeningVoiceCandidate(
-    val name: String,
-    val locale: Locale,
-    val isNetworkRequired: Boolean,
-    val installed: Boolean,
-    val quality: Int = Voice.QUALITY_NORMAL,
-)
-
-internal sealed interface ListeningVoiceDecision {
-    data class UseOffline(
-        val candidate: ListeningVoiceCandidate,
-    ) : ListeningVoiceDecision
-
-    data class UseOnline(
-        val candidate: ListeningVoiceCandidate,
-    ) : ListeningVoiceDecision
-
-    data class MissingOfflineBlocked(
-        val locale: Locale,
-        val userMessage: String,
-    ) : ListeningVoiceDecision
-
-    data class MissingOfflineAndNoNetwork(
-        val locale: Locale,
-        val userMessage: String,
-    ) : ListeningVoiceDecision
-
-    data class NoVoiceAvailable(
-        val locale: Locale,
-        val userMessage: String,
-    ) : ListeningVoiceDecision
-}
-
-/**
- * Pure offline-first TTS voice selection policy.
- *
- * Red line: when [allowOnlineFallback] is `false` (default), NEVER returns an online voice.
- * Only after the user explicitly enables system online fallback and the device is online may
- * a matching network voice be selected when no local offline voice pack is installed.
- */
-internal fun selectListeningVoice(
-    candidates: List<ListeningVoiceCandidate>,
-    currentVoice: ListeningVoiceCandidate?,
-    locale: Locale,
-    allowOnlineFallback: Boolean,
-    isNetworkAvailable: Boolean,
-): ListeningVoiceDecision {
-    fun matchesLanguage(v: ListeningVoiceCandidate): Boolean = v.locale.language.equals(locale.language, ignoreCase = true)
-
-    fun scoreVoice(voice: ListeningVoiceCandidate): Long {
-        val exactLocale = if (voice.locale == locale) 1_000_000L else 0L
-        val exactCountry =
-            if (locale.country.isNotBlank() && voice.locale.country.equals(locale.country, ignoreCase = true)) {
-                100_000L
-            } else {
-                0L
-            }
-        val installedBonus = if (voice.installed) 10_000L else 0L
-        return exactLocale + exactCountry + installedBonus + voice.quality.coerceIn(0, 9_999)
-    }
-
-    val offlineMatches =
-        candidates.filter { !it.isNetworkRequired && it.installed && matchesLanguage(it) }
-    val currentOffline =
-        currentVoice?.takeIf { !it.isNetworkRequired && it.installed && matchesLanguage(it) }
-    val bestOffline =
-        if (currentOffline != null && currentOffline.locale == locale) {
-            currentOffline
-        } else {
-            offlineMatches.maxByOrNull(::scoreVoice) ?: currentOffline
-        }
-    if (bestOffline != null) {
-        return ListeningVoiceDecision.UseOffline(bestOffline)
-    }
-
-    val displayLang = locale.getDisplayLanguage(Locale.SIMPLIFIED_CHINESE).ifBlank { locale.language }
-    if (!allowOnlineFallback) {
-        return ListeningVoiceDecision.MissingOfflineBlocked(
-            locale = locale,
-            userMessage = "缺少可用的${displayLang}离线语音，请在系统文字转语音设置中安装后重试，或在下方切换朗读引擎",
-        )
-    }
-
-    if (!isNetworkAvailable) {
-        return ListeningVoiceDecision.MissingOfflineAndNoNetwork(
-            locale = locale,
-            userMessage = "当前离线且缺少${displayLang}离线语音包，联网后可重试",
-        )
-    }
-
-    val onlineMatches =
-        candidates.filter { it.isNetworkRequired && matchesLanguage(it) }
-    val currentOnline =
-        currentVoice?.takeIf { it.isNetworkRequired && matchesLanguage(it) }
-    val bestOnline =
-        if (currentOnline != null && currentOnline.locale == locale) {
-            currentOnline
-        } else {
-            onlineMatches.maxByOrNull(::scoreVoice) ?: currentOnline
-        }
-    if (bestOnline != null) {
-        return ListeningVoiceDecision.UseOnline(bestOnline)
-    }
-
-    return ListeningVoiceDecision.NoVoiceAvailable(
-        locale = locale,
-        userMessage = "缺少可用的${displayLang}语音，请在系统文字转语音设置中检查后重试",
-    )
-}
-
-internal fun isAppliedVoiceAllowed(
-    appliedVoiceIsNetwork: Boolean?,
-    allowOnlineFallback: Boolean,
-    appliedVoiceInstalled: Boolean = true,
-): Boolean = allowOnlineFallback || (appliedVoiceIsNetwork == false && appliedVoiceInstalled)
-
-internal sealed interface AppliedVoiceCheckResult {
-    data object Allowed : AppliedVoiceCheckResult
-
-    data class Blocked(
-        val userMessage: String,
-    ) : AppliedVoiceCheckResult
-}
-
-internal fun verifyAppliedListeningVoice(
-    appliedVoice: ListeningVoiceCandidate?,
-    locale: Locale,
-    allowOnlineFallback: Boolean,
-): AppliedVoiceCheckResult {
-    if (allowOnlineFallback) return AppliedVoiceCheckResult.Allowed
-    val displayLang = locale.getDisplayLanguage(Locale.SIMPLIFIED_CHINESE).ifBlank { locale.language }
-    if (appliedVoice == null) {
-        return AppliedVoiceCheckResult.Blocked(
-            "缺少可用的${displayLang}离线语音，离线语音尚未就绪，已暂停并保留当前朗读位置",
-        )
-    }
-    if (!appliedVoice.installed) {
-        return AppliedVoiceCheckResult.Blocked(
-            "缺少可用的${displayLang}离线语音，当前音色尚未安装完成，已暂停并保留当前朗读位置",
-        )
-    }
-    if (appliedVoice.isNetworkRequired) {
-        return AppliedVoiceCheckResult.Blocked(
-            "缺少可用的${displayLang}离线语音，已阻止静默切换在线语音",
-        )
-    }
-    return AppliedVoiceCheckResult.Allowed
-}
-
-internal fun dispatchListeningParagraph(
-    paragraph: String,
-    locale: Locale,
-    candidates: List<ListeningVoiceCandidate>,
-    currentVoice: ListeningVoiceCandidate?,
-    allowOnlineFallback: Boolean,
-    isNetworkAvailable: Boolean,
-    applyVoice: (candidateName: String) -> Boolean,
-    readAppliedVoice: () -> ListeningVoiceCandidate?,
-    onClearMissingOffline: () -> Unit,
-    onRecordMissingOffline: (Locale) -> Unit,
-    onFail: (String) -> Unit,
-    preferredVoice: VoiceChoice.Installed? = null,
-    systemEngine: String? = null,
-    onSpeak: (String) -> Boolean,
-): Boolean {
-    // A pinned voice is a choice for its own language. Other languages still use the
-    // configured offline-first policy. Never substitute another engine for this pin.
-    val pinned = preferredVoice?.takeIf { Locale.forLanguageTag(it.localeTag).language == locale.language }
-    val decision =
-        if (pinned != null) {
-            val installed = candidates.singleOrNull { pinned.matches(systemEngine, it) }
-            if (installed == null) {
-                onFail("所选音色不可用，请在语音偏好中重新选择或改为自动匹配")
-                return false
-            }
-            ListeningVoiceDecision.UseOffline(installed)
-        } else {
-            selectListeningVoice(
-                candidates = candidates,
-                currentVoice = currentVoice,
-                locale = locale,
-                allowOnlineFallback = allowOnlineFallback,
-                isNetworkAvailable = isNetworkAvailable,
-            )
-        }
-    val selectedName =
-        when (decision) {
-            is ListeningVoiceDecision.UseOffline -> {
-                onClearMissingOffline()
-                decision.candidate.name
-            }
-            is ListeningVoiceDecision.UseOnline -> {
-                onClearMissingOffline()
-                decision.candidate.name
-            }
-            is ListeningVoiceDecision.MissingOfflineBlocked -> {
-                onRecordMissingOffline(decision.locale)
-                onFail(decision.userMessage)
-                return false
-            }
-            is ListeningVoiceDecision.MissingOfflineAndNoNetwork -> {
-                onRecordMissingOffline(decision.locale)
-                onFail(decision.userMessage)
-                return false
-            }
-            is ListeningVoiceDecision.NoVoiceAvailable -> {
-                onRecordMissingOffline(decision.locale)
-                onFail(decision.userMessage)
-                return false
-            }
-        }
-    val displayLang = locale.getDisplayLanguage(Locale.SIMPLIFIED_CHINESE).ifBlank { locale.language }
-    if (!applyVoice(selectedName)) {
-        onRecordMissingOffline(locale)
-        onFail("缺少可用的${displayLang}离线语音，请在系统文字转语音设置中安装后重试")
-        return false
-    }
-    val appliedVoice = readAppliedVoice()
-    if (pinned != null && !pinned.matches(systemEngine, appliedVoice)) {
-        onFail("本机没有应用所选音色，已保留当前朗读位置")
-        return false
-    }
-    when (val check = verifyAppliedListeningVoice(appliedVoice, locale, allowOnlineFallback)) {
-        AppliedVoiceCheckResult.Allowed -> Unit
-        is AppliedVoiceCheckResult.Blocked -> {
-            onRecordMissingOffline(locale)
-            onFail(check.userMessage)
-            return false
-        }
-    }
-    if (!onSpeak(paragraph)) {
-        onFail("本段朗读失败，请检查系统文字转语音设置")
-        return false
-    }
-    return true
-}
-
 internal class ListeningGenerationGate(
     private val currentGeneration: () -> Long,
     private val acceptsGeneration: (Long) -> Boolean,
@@ -388,6 +150,29 @@ internal class ListeningGenerationGate(
     fun shouldDispatch(callbackGeneration: Long): Boolean =
         callbackGeneration == currentGeneration() && acceptsGeneration(callbackGeneration)
 }
+
+/** One outstanding engine callback, owned and cancelled on the service's main thread. */
+internal class SpeechCallbackTimeout(private val scope: CoroutineScope) {
+    private var pending: Job? = null
+
+    fun watch(milliseconds: Long, current: () -> Boolean, expire: () -> Unit) {
+        cancel()
+        pending = scope.launch {
+            delay(milliseconds)
+            pending = null
+            if (current()) expire()
+        }
+    }
+
+    fun cancel() {
+        pending?.cancel()
+        pending = null
+    }
+}
+
+// Leave room for pauses in long passages, including speech at the slowest supported rate.
+internal fun speechPlaybackTimeoutMs(characters: Int, rateTenths: Int): Long =
+    20_000L + 5_000L * characters.coerceAtLeast(0) / rateTenths.coerceIn(5, 20)
 
 /** Playback starts from a user action. Process death leaves a paused queue at its last confirmed paragraph. */
 class ListeningService : Service() {
@@ -409,7 +194,8 @@ class ListeningService : Service() {
     private var engineAttempt = 0L
     private var spokenRevision = 0L
     private var removeRouteMonitor: (() -> Unit)? = null
-    private val expireSynthesis = Runnable { if (ownsQueue(owner) && ListeningQueue.requiresHeadphones) ListeningQueue.pause() }
+    private val engineTimeout = SpeechCallbackTimeout(serviceScope)
+    private val speechTimeout = SpeechCallbackTimeout(serviceScope)
     private var filePlayer: MediaPlayer? = null
     private var playbackFile: File? = null
     private var serverSynthJob: Job? = null
@@ -424,7 +210,6 @@ class ListeningService : Service() {
     private var utterance: String? = null
     private var activeItem: ListeningItem? = null
     private val expirePause = Runnable { if (ownsQueue(owner)) finishPlayback() }
-    private val expireInit = Runnable { if (ownsQueue(owner) && !ready && ListeningQueue.playing) ListeningQueue.fail("手机朗读引擎未响应，请重试") }
     private val headphones =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -453,7 +238,7 @@ class ListeningService : Service() {
         alive && owner == generation && ListeningQueue.service === this && ListeningQueue.acceptsGeneration(generation)
 
     private fun clearSpeechPlayback() {
-        handler.removeCallbacks(expireSynthesis)
+        speechTimeout.cancel()
         runCatching { removeRouteMonitor?.invoke() }
         removeRouteMonitor = null
         livePlayer?.close()
@@ -480,7 +265,6 @@ class ListeningService : Service() {
             handler.removeCallbacksAndMessages(null)
             utterance = null
             activeItem = null
-            ListeningVoiceSettings.clearMissingOffline()
             clearSpeechPlayback()
             cleanupServerTtsCache(cacheDir)
             releaseEngine()
@@ -588,75 +372,99 @@ class ListeningService : Service() {
     }
 
     private fun releaseEngine() {
-        handler.removeCallbacks(expireInit)
+        engineTimeout.cancel()
+        speechTimeout.cancel()
         engineAttempt++
         ready = false
         enginePackage = null
-        engine?.stop()
-        engine?.shutdown()
+        val previous = engine
         engine = null
+        runCatching { previous?.stop() }
+        runCatching { previous?.shutdown() }
     }
 
     private fun startEngine() {
         val attempt = ++engineAttempt
         val generation = owner
-        handler.postDelayed(expireInit, 15_000)
+        engineTimeout.watch(15_000L, { engineAttempt == attempt && ownsQueue(generation) && !ready }) {
+            releaseEngine()
+            if (ListeningQueue.playing) ListeningQueue.fail("手机朗读引擎未响应，请重试", systemVoice = true)
+        }
         try {
             engine =
                 TextToSpeech(this) { status ->
                     handler.post {
                         if (engineAttempt != attempt || !ownsQueue(generation)) return@post
-                        handler.removeCallbacks(expireInit)
-                        if (status != TextToSpeech.SUCCESS) {
-                            ListeningQueue.fail("手机朗读引擎不可用，请检查系统的文字转语音设置")
+                        engineTimeout.cancel()
+                        val speech = engine
+                        val configured = status == TextToSpeech.SUCCESS && speech != null && runCatching {
+                            enginePackage = speech.defaultEngine
+                            speech.setAudioAttributes(attributes)
+                            speech.setOnUtteranceProgressListener(localListener(generation, attempt)) == TextToSpeech.SUCCESS
+                        }.getOrDefault(false)
+                        if (!configured) {
+                            releaseEngine()
+                            ListeningQueue.fail("无法启动系统语音", systemVoice = true)
                             return@post
                         }
                         ready = true
-                        enginePackage = engine?.defaultEngine
-                        engine?.setAudioAttributes(attributes)
-                        engine?.setOnUtteranceProgressListener(
-                            object : UtteranceProgressListener() {
-                                override fun onStart(utteranceId: String?) = Unit
-
-                                override fun onDone(utteranceId: String?) {
-                                    handler.post {
-                                        val item = activeItem ?: return@post
-                                        val id = utteranceId ?: return@post
-                                        if (!currentLocalSpeech(generation, id, item)) return@post
-                                        if (ListeningQueue.requiresHeadphones) {
-                                            if (filePlayer != null) return@post
-                                            handler.removeCallbacks(expireSynthesis)
-                                            val clip = playbackFile
-                                            if (clip == null || clip.length() !in 1..SERVER_TTS_MAX_AUDIO_BYTES) {
-                                                ListeningQueue.pause()
-                                                return@post
-                                            }
-                                            playAudioFile(clip, item, id, 1f) { currentLocalSpeech(generation, id, item) }
-                                        } else if (ListeningQueue.completeParagraph(item.id, item.position)) {
-                                            speak()
-                                        }
-                                    }
-                                }
-
-                                @Deprecated("Required by UtteranceProgressListener")
-                                override fun onError(utteranceId: String?) {
-                                    handler.post {
-                                        if (ownsQueue(generation) &&
-                                            spokenRevision == ListeningQueue.playbackRevision &&
-                                            utterance != null &&
-                                            utteranceId == utterance
-                                        ) {
-                                            ListeningQueue.fail("本段朗读失败，可以重试")
-                                        }
-                                    }
-                                }
-                            },
-                        )
                         if (ListeningQueue.playing) speak()
                     }
                 }
         } catch (_: RuntimeException) {
-            ListeningQueue.fail("手机朗读引擎不可用，请检查系统的文字转语音设置")
+            releaseEngine()
+            ListeningQueue.fail("无法启动系统语音", systemVoice = true)
+        }
+    }
+
+    private fun localListener(generation: Long, attempt: Long) =
+        object : UtteranceProgressListener() {
+            private fun dispatch(id: String?, action: (String, ListeningItem) -> Unit) {
+                if (id == null) return
+                handler.post {
+                    val item = activeItem ?: return@post
+                    if (attempt == engineAttempt && filePlayer == null && currentLocalSpeech(generation, id, item)) {
+                        action(id, item)
+                    }
+                }
+            }
+
+            override fun onStart(utteranceId: String?) = dispatch(utteranceId) { id, item ->
+                if (!ListeningQueue.requiresHeadphones) {
+                    val duration = speechPlaybackTimeoutMs(item.paragraphs[item.position].length, ListeningQueue.voiceFor(item).rate)
+                    watchLocalSpeech(generation, id, item, duration)
+                }
+            }
+
+            override fun onDone(utteranceId: String?) = dispatch(utteranceId) { id, item ->
+                speechTimeout.cancel()
+                if (ListeningQueue.requiresHeadphones) {
+                    val clip = playbackFile
+                    if (clip == null || clip.length() !in 1..SERVER_TTS_MAX_AUDIO_BYTES) {
+                        ListeningQueue.pause()
+                    } else {
+                        playAudioFile(clip, item, id, 1f) { currentLocalSpeech(generation, id, item) }
+                    }
+                } else if (ListeningQueue.completeParagraph(item.id, item.position)) {
+                    speak()
+                }
+            }
+
+            @Deprecated("Required by UtteranceProgressListener")
+            override fun onError(utteranceId: String?) = dispatch(utteranceId) { _, _ ->
+                ListeningQueue.fail("本段朗读失败，可以重试", systemVoice = true)
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = dispatch(utteranceId) { _, _ ->
+                // Explicit pause, replacement and account changes already invalidated this utterance.
+                ListeningQueue.fail("朗读中断，请重试", systemVoice = true)
+            }
+        }
+
+    private fun watchLocalSpeech(generation: Long, id: String, item: ListeningItem, duration: Long) {
+        speechTimeout.watch(duration, { currentLocalSpeech(generation, id, item) }) {
+            if (ListeningQueue.requiresHeadphones) ListeningQueue.pause()
+            else ListeningQueue.fail("手机朗读引擎未响应，请重试", systemVoice = true)
         }
     }
 
@@ -701,54 +509,45 @@ class ListeningService : Service() {
                 if (ListeningQueue.inBriefPlayback && item.source.session == null && voice.localVoice != null) {
                     Locale.forLanguageTag(requireNotNull(voice.localVoice).localeTag)
                 } else {
-                    speechLocale(paragraph)
+                    speechLocale(paragraph, readingLocale())
                 }
             val allowOnline = voice.engine == ListeningTtsEngineMode.LOCAL_ONLINE_FALLBACK
-            val voiceList = speech.voices.orEmpty().toList()
-            val byName = voiceList.associateBy { it.name }
-            val candidates = voiceList.map(::toCandidate)
-            val currentCandidate = speech.voice?.let(::toCandidate)
-            val spoken =
-                dispatchListeningParagraph(
-                    paragraph = paragraph,
-                    locale = language,
-                    candidates = candidates,
-                    currentVoice = currentCandidate,
-                    allowOnlineFallback = allowOnline,
-                    isNetworkAvailable = isDeviceNetworkOnline(),
-                    preferredVoice = voice.localVoice,
-                    systemEngine = enginePackage?.takeIf { it == speech.defaultEngine },
-                    applyVoice = { candidateName ->
-                        val targetVoice = byName[candidateName] ?: speech.voice?.takeIf { it.name == candidateName }
-                        targetVoice != null &&
-                            (targetVoice == speech.voice || speech.setVoice(targetVoice) == TextToSpeech.SUCCESS)
-                    },
-                    readAppliedVoice = { speech.voice?.let(::toCandidate) },
-                    onClearMissingOffline = { ListeningVoiceSettings.clearMissingOffline() },
-                    onRecordMissingOffline = { ListeningVoiceSettings.recordMissingOffline(it) },
-                    onFail = { ListeningQueue.fail(it) },
-                    onSpeak = { text ->
-                        spokenRevision = ListeningQueue.playbackRevision
-                        utterance = (++sequence).toString()
-                        when {
-                            speech.setSpeechRate(voice.speed) != TextToSpeech.SUCCESS -> false
-                            ListeningQueue.requiresHeadphones -> {
-                                // Direct TTS has no actual output route. Keep this clip private until the player verifies it.
-                                val file = reserveSpeechFile(cacheDir, "wav") { check(it.createNewFile()) }
-                                playbackFile = file
-                                handler.postDelayed(expireSynthesis, 60_000L)
-                                file != null &&
-                                    speech.synthesizeToFile(text, Bundle(), file, requireNotNull(utterance)) != TextToSpeech.ERROR
-                            }
-                            else -> speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, utterance) != TextToSpeech.ERROR
-                        }
-                    },
-                )
-            if (spoken && (!sameItem || item.position == 0)) {
+            val client = AndroidVoiceClient(speech)
+            if (enginePackage != client.engine) {
+                releaseEngine()
+                startEngine()
+                return
+            }
+            val match = matchSystemSpeech(client, language, voice.localVoice, allowOnline, isDeviceNetworkOnline())
+            if (match is SpeechMatch.Unavailable) {
+                ListeningQueue.fail(match.reason, systemVoice = true)
+                return
+            }
+            val parameters = (match as SpeechMatch.Ready).parameters()
+            spokenRevision = ListeningQueue.playbackRevision
+            val id = (++sequence).toString()
+            utterance = id
+            val spoken = when {
+                speech.setSpeechRate(voice.speed) != TextToSpeech.SUCCESS -> false
+                ListeningQueue.requiresHeadphones -> {
+                    // Render privately until the player can verify the headphone route.
+                    val file = reserveSpeechFile(cacheDir, "wav") { check(it.createNewFile()) }
+                    playbackFile = file
+                    file != null &&
+                        speech.synthesizeToFile(paragraph, parameters, file, id) != TextToSpeech.ERROR
+                }
+                else -> speech.speak(paragraph, TextToSpeech.QUEUE_FLUSH, parameters, id) != TextToSpeech.ERROR
+            }
+            if (!spoken) {
+                ListeningQueue.fail("暂时无法朗读，请检查系统语音设置", systemVoice = true)
+                return
+            }
+            watchLocalSpeech(owner, id, item, if (ListeningQueue.requiresHeadphones) 60_000L else 30_000L)
+            if (!sameItem || item.position == 0) {
                 startForeground(NOTIFICATION, notification(true))
             }
         } catch (_: RuntimeException) {
-            ListeningQueue.fail("手机朗读引擎无法继续，请检查系统文字转语音设置")
+            ListeningQueue.fail("系统语音暂不可用", systemVoice = true)
         }
     }
 
@@ -949,7 +748,8 @@ class ListeningService : Service() {
         utterance = null
         activeItem = null
         clearSpeechPlayback()
-        engine?.stop()
+        // A half-initialized engine can lose its callback while paused. Resume must start fresh.
+        if (!ready) releaseEngine() else runCatching { engine?.stop() }.onFailure { releaseEngine() }
         abandonFocus()
         if (foreground) {
             startForeground(NOTIFICATION, notification(false))
@@ -962,12 +762,11 @@ class ListeningService : Service() {
 
     internal fun finishPlayback() {
         handler.removeCallbacks(expirePause)
-        handler.removeCallbacks(expireInit)
         utterance = null
         activeItem = null
         clearSpeechPlayback()
         cleanupServerTtsCache(cacheDir)
-        engine?.stop()
+        releaseEngine()
         abandonFocus()
         stopForeground(STOP_FOREGROUND_REMOVE)
         foreground = false
@@ -1069,21 +868,11 @@ internal const val LISTENING_GENERATION = "app.hermes.android.listening.GENERATI
 
 internal fun Intent.listeningGeneration(): Long? = if (hasExtra(LISTENING_GENERATION)) getLongExtra(LISTENING_GENERATION, 0L) else null
 
-internal fun speechLocale(text: String): Locale {
-    val language = Locale.getDefault()
+internal fun speechLocale(text: String, language: Locale): Locale {
     return when {
         text.any { it in '\u3040'..'\u30ff' } -> Locale.JAPANESE
-        text.any { it in '\u3400'..'\u9fff' } -> if (language.language == "zh") language else Locale.SIMPLIFIED_CHINESE
-        language.language == "zh" && text.any { it in 'a'..'z' || it in 'A'..'Z' } -> Locale.ENGLISH
+        text.any { it in '\u3400'..'\u9fff' } -> if (language.speechLanguage() == "zh") language else Locale.SIMPLIFIED_CHINESE
+        language.speechLanguage() == "zh" && text.any { it in 'a'..'z' || it in 'A'..'Z' } -> Locale.ENGLISH
         else -> language
     }
 }
-
-internal fun toCandidate(voice: Voice): ListeningVoiceCandidate =
-    ListeningVoiceCandidate(
-        name = voice.name,
-        locale = voice.locale,
-        isNetworkRequired = voice.isNetworkConnectionRequired,
-        installed = TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features.orEmpty(),
-        quality = voice.quality,
-    )

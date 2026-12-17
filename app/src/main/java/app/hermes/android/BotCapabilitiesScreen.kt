@@ -16,6 +16,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,9 +25,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /** Both settings routes show only the selected Bot's metadata. */
@@ -35,17 +39,33 @@ internal fun BotProfileCapabilities(
     label: String,
     snapshot: ProfileCapabilitySnapshot,
     onRefresh: (() -> Unit)?,
+    store: BotProfileStore? = null,
+    onSkillsChanged: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    key(profile) {
+    val api = LocalPhoneApi.current?.takeIf { profile == "default" && it.phone?.identity != null }
+    val context = LocalContext.current
+    val grant = store?.avatarGrant(profile)
+    val phone = remember(store, api, grant) {
+        if (api == null || grant == null) null else store?.phoneCapabilities(context, api)
+    }
+    key(profile, phone != null, grant) {
         val tabs = listOf("技能", "MCP", "记忆")
         val pager = rememberPagerState { tabs.size }
         val scope = rememberCoroutineScope()
         val reduced = rememberReducedMotion()
         val focus = LocalFocusManager.current
-        val local = rememberPhoneSkills(profile, snapshot, onRefresh)
-        val phone = LocalPhoneApi.current?.takeIf { profile == "default" }
+        val local = phone?.let { rememberPhoneSkills(it, snapshot, onSkillsChanged, visible = pager.currentPage == 0) }
+        val manager = phone?.manager
+        val directory = phone?.servers
+        LaunchedEffect(directory) {
+            if (directory != null) {
+                snapshotFlow { pager.currentPage }.collect { page ->
+                    if (page == 1) directory.refresh()
+                }
+            }
+        }
         var adding by remember(phone) { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).imePadding()) {
             HermesPageTopBar("Bot 能力", onBack) {
@@ -75,9 +95,19 @@ internal fun BotProfileCapabilities(
                 position = { pager.currentPage + pager.currentPageOffsetFraction },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             )
+            val refreshing = when (pager.currentPage) {
+                0 -> snapshot.skillsLoading || local?.loading == true
+                1 -> directory?.loading ?: snapshot.mcpLoading
+                else -> snapshot.memoryLoading
+            }
+            val refresh: (() -> Unit)? = when {
+                pager.currentPage == 1 && directory != null -> ({ scope.launch { directory.refresh(force = true) } })
+                pager.currentPage == 0 && local != null -> ({ local.refresh(); onRefresh?.invoke() })
+                else -> onRefresh
+            }
             RefreshableContent(
-                refreshing = snapshot.skillsLoading || snapshot.mcpLoading || snapshot.memoryLoading,
-                onRefresh = onRefresh,
+                refreshing = refreshing,
+                onRefresh = refresh,
                 modifier = Modifier.fillMaxWidth().weight(1f).readingWallpaper(WallArea.Settings),
             ) {
                 HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
@@ -86,10 +116,13 @@ internal fun BotProfileCapabilities(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         when (page) {
-                            0 -> SkillsSection(profile, snapshot, local)
-                            1 -> if (phone != null) PhoneMcpPage(phone, adding, { adding = false }, snapshot.mcpLoading)
-                            else McpServersSection(snapshot)
-                            2 -> MemorySummarySection(snapshot)
+                            0 -> SkillsSection(profile, snapshot, local, onRefresh != null)
+                            1 -> if (manager != null && directory != null) {
+                                PhoneMcpPage(manager, directory, adding) { adding = false }
+                            } else {
+                                McpServersSection(snapshot, onRefresh != null)
+                            }
+                            2 -> MemorySummarySection(snapshot, onRefresh != null)
                         }
                     }
                 }
@@ -99,23 +132,31 @@ internal fun BotProfileCapabilities(
 }
 
 @Composable
-private fun SkillsSection(profile: String, snapshot: ProfileCapabilitySnapshot, local: PhoneSkillActions?) {
-    val imported = local?.entries.orEmpty().map { it.directoryItem }
-    val skills =
-        if (local == null) snapshot.skills
-        else (imported + snapshot.skills.orEmpty().filter { it.category != "mobile-imports" }).distinctBy { it.name to it.category }
+private fun SkillsSection(profile: String, snapshot: ProfileCapabilitySnapshot, local: PhoneSkillActions?, canRead: Boolean) {
+    val skills = remember(local?.entries, local?.loading, local?.failed, snapshot.skills) {
+        if (local == null || local.entries.isEmpty() && (local.loading || local.failed)) snapshot.skills
+        else {
+            val imported = local.entries.map { it.directoryItem }
+            (imported + snapshot.skills.orEmpty().filter { it.category != "mobile-imports" }).distinctBy { it.name to it.category }
+        }
+    }
     when {
-        skills == null || (skills.isEmpty() && snapshot.skills == null) -> CapabilityStatus(snapshot.skillsLoading, failure = snapshot.skillsError)
-        skills.isEmpty() -> CapabilityStatus(false, "暂无技能")
-        else -> SkillDirectory(profile, skills, local)
+        !skills.isNullOrEmpty() -> SkillDirectory(profile, skills, local)
+        local?.loading == true -> CapabilityStatus(true)
+        local?.failed == true -> CapabilityStatus(false, failure = "无法读取技能")
+        snapshot.skills == null -> CapabilityStatus(
+            snapshot.skillsLoading || canRead && snapshot.skillsError == null,
+            failure = snapshot.skillsError,
+        )
+        else -> CapabilityStatus(false, "暂无技能")
     }
 }
 
 @Composable
-private fun McpServersSection(snapshot: ProfileCapabilitySnapshot) {
+private fun McpServersSection(snapshot: ProfileCapabilitySnapshot, canRead: Boolean) {
     val servers = snapshot.mcpServers
     when {
-        servers == null -> CapabilityStatus(snapshot.mcpLoading, failure = snapshot.mcpError)
+        servers == null -> CapabilityStatus(snapshot.mcpLoading || canRead && snapshot.mcpError == null, failure = snapshot.mcpError)
         servers.isEmpty() -> CapabilityStatus(false, "暂无 MCP 服务")
         else -> LazyColumn(
             Modifier.fillMaxSize(),
@@ -140,10 +181,10 @@ private fun McpServersSection(snapshot: ProfileCapabilitySnapshot) {
 }
 
 @Composable
-private fun MemorySummarySection(snapshot: ProfileCapabilitySnapshot) {
+private fun MemorySummarySection(snapshot: ProfileCapabilitySnapshot, canRead: Boolean) {
     val summary = snapshot.memorySummary
     if (summary == null) {
-        CapabilityStatus(snapshot.memoryLoading, failure = snapshot.memoryError)
+        CapabilityStatus(snapshot.memoryLoading || canRead && snapshot.memoryError == null, failure = snapshot.memoryError)
         return
     }
     val sizes = summary.builtinSizes.filterKeys { it == "MEMORY.md" || it == "USER.md" }.toSortedMap()

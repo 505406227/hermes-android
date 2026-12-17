@@ -76,6 +76,7 @@ private class EphemeralOriginCookieJar(
 
 internal class NativeSignInException(
     message: String,
+    val httpCode: Int = 0,
 ) : IOException(message)
 
 private class AuthHttpFailure(
@@ -123,7 +124,12 @@ internal class HermesLoginProtocol(
             val rows =
                 when (raw) {
                     is JSONArray -> raw
-                    is JSONObject -> raw.optJSONArray("providers") ?: throw NativeSignInException("无法获取登录方式，请检查服务器地址。")
+                    is JSONObject -> {
+                        if ((raw.has("ok") && raw.opt("ok") != true) || !raw.isNull("error")) {
+                            throw NativeSignInException("暂时无法获取登录方式", 502)
+                        }
+                        raw.optJSONArray("providers") ?: throw NativeSignInException("无法获取登录方式，请检查服务器地址。")
+                    }
                     else -> throw NativeSignInException("无法获取登录方式，请检查服务器地址。")
                 }
             buildList {
@@ -139,15 +145,15 @@ internal class HermesLoginProtocol(
                 }
             }.distinctBy { it.name }
         } catch (error: AuthHttpFailure) {
-            if (error.status !in listOf(404, 405)) throw NativeSignInException("无法连接，请检查服务器地址和网络。")
+            if (error.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", error.status)
             val announced =
                 try {
                     supportsNativeLogin()
                 } catch (statusError: AuthHttpFailure) {
-                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("无法连接，请检查服务器地址和网络。")
+                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", statusError.status)
                     false
                 }
-            if (!announced) throw NativeSignInException("此服务器不支持手机登录")
+            if (!announced) throw NativeSignInException("此服务器不支持手机登录", 404)
             listOf(DashboardAuthProviderOption("nous", "Nous", supportsPassword = false))
         }
     }
@@ -345,7 +351,8 @@ internal class HermesLoginProtocol(
     private suspend fun supportsNativeLogin(): Boolean {
         val status =
             try {
-                http.newCall(Request.Builder().url(origin.resolve("/api/status")!!).build()).awaitJson()
+                val request = Request.Builder().url(origin.resolve("/api/status")!!).header("Cache-Control", "no-store").build()
+                http.newCall(request).awaitJson()
             } catch (error: AuthHttpFailure) {
                 if (error.status in 300..399) return false
                 throw error

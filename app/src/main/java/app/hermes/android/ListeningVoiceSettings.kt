@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.util.Locale
 
 /**
  * One account feeds the Compose controls, foreground queue and the network write guard.
@@ -15,8 +14,6 @@ internal object ListeningVoiceSettings {
     private var loggedOut = false
     private var loaded = false
     var activeAccountKey by mutableStateOf<String?>(null)
-        private set
-    var missingOfflineLocale by mutableStateOf<Locale?>(null)
         private set
 
     val engineModeState: ListeningTtsEngineMode get() = effective(null).engine
@@ -64,7 +61,6 @@ internal object ListeningVoiceSettings {
         activeAccountKey = null
         voices = AccountVoices()
         loggedOut = target == null
-        missingOfflineLocale = null
         ListeningQueue.pause()
         ListeningQueue.service?.finishPlayback()
         ListeningServerTtsBridge.clearForAccountSwitch(context.applicationContext.cacheDir)
@@ -116,7 +112,7 @@ internal object ListeningVoiceSettings {
         voices = next
         if (!from.samePlayback(to) || ListeningQueue.inBriefPlayback && from.autoRead != to.autoRead) {
             if (ListeningQueue.playing) ListeningQueue.pause()
-            missingOfflineLocale = null
+            if (ListeningQueue.systemVoiceProblem) ListeningQueue.clearMessage()
             if (from.engine == ListeningTtsEngineMode.SERVER_TTS && to.engine != from.engine) {
                 cleanupServerTtsCache(context.applicationContext.cacheDir)
                 ListeningQueue.clearMessage(onlyIfContains = "服务端")
@@ -131,14 +127,6 @@ internal object ListeningVoiceSettings {
         accountKey: String? = activeAccountKey,
     ): Boolean = accountKey != null && update(context, accountKey, null) { it.copy(engine = mode) }
 
-    internal fun recordMissingOffline(locale: Locale) {
-        missingOfflineLocale = locale
-    }
-
-    internal fun clearMissingOffline() {
-        missingOfflineLocale = null
-    }
-
     internal fun resetForTest(
         allowOnline: Boolean = false,
         mode: ListeningTtsEngineMode =
@@ -149,7 +137,6 @@ internal object ListeningVoiceSettings {
         activeAccountKey = accountKey
         loggedOut = false
         voices = AccountVoices(VoiceOverrides(engine = mode))
-        missingOfflineLocale = null
         this.loaded = loaded
     }
 }

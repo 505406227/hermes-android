@@ -36,7 +36,10 @@ internal fun ChatMsg.replyBodyForActions(): String? = finalReplyPartIndex()?.let
 internal data class WorkgroupMessageAction(
     val proposal: WorkgroupProposal,
     val displayed: ChatMsg,
-)
+) {
+    // A proposal can be the entire reply. Copy and read-aloud still need meaningful text.
+    val readableBody: String get() = displayed.plainText.ifBlank { "${proposal.project}\n${proposal.brief}" }
+}
 
 internal fun ChatMsg.workgroupMessageAction(): WorkgroupMessageAction? {
     val index = finalReplyPartIndex() ?: return null

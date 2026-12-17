@@ -23,7 +23,6 @@ import java.nio.charset.CharacterCodingException
 import java.util.concurrent.TimeUnit
 
 private const val MAX_ANALYTICS_HTTP_BYTES: Long = 1024L * 1024L
-internal val ALLOWED_ANALYTICS_DAYS_PRESETS: Set<Int> = setOf(7, 30, 90)
 private const val MAX_PREVIEW_LINKS_PER_MESSAGE = 6
 private const val MAX_PREVIEW_CONCURRENCY = 2
 
@@ -200,14 +199,15 @@ internal class AnalyticsAndPreviewClient(
 
     suspend fun fetchAnalytics(
         profile: String,
-        days: Int = 30,
+        days: Int,
+        onUsage: (AnalyticsDashboardSnapshot) -> Unit,
     ): CachedProbeResult<AnalyticsDashboardSnapshot> {
         try {
             validateProfile(profile)
         } catch (error: ApiException) {
             return CachedProbeResult.Denied(error.message.orEmpty())
         }
-        if (days !in 1..365) {
+        if (days !in ANALYTICS_PERIOD_DAYS) {
             return CachedProbeResult.Denied("统计时间范围必须在 1 至 365 天之间")
         }
         val usageKey = capKey(profile, "GET /api/analytics/usage")
@@ -229,6 +229,14 @@ internal class AnalyticsAndPreviewClient(
                 is CachedProbeResult.ResourceUnavailable -> return usageProbe
                 is CachedProbeResult.TransientFailure -> return usageProbe
             }
+        if (usageJson.has("period_days") && usageJson.nativeInteger("period_days") != days.toLong()) {
+            return CachedProbeResult.TransientFailure(ApiException("统计时段不匹配", 502))
+        }
+        val usage = projectAnalyticsDashboard(days, usageJson)
+        // The standard endpoint already supplies a by-model summary. Never hold
+        // the totals and trend hostage to provider metadata on the detail endpoint.
+        if (!usage.hasUsage() || usageJson.has("models")) return CachedProbeResult.Available(usage)
+        onUsage(usage)
         val modelsKey = capKey(profile, "GET /api/analytics/models")
         val modelsProbe =
             capabilityCache.probeHttpOnce(modelsKey, resourceScoped = false) {
@@ -240,8 +248,9 @@ internal class AnalyticsAndPreviewClient(
                         .build()
                 executeStrictGetObject(url, profile)
             }
-        val modelsJson = (modelsProbe as? CachedProbeResult.Available)?.value
-        return CachedProbeResult.Available(projectAnalyticsDashboard(days, usageJson, modelsJson))
+        val detail = (modelsProbe as? CachedProbeResult.Available)?.value
+            ?.takeIf { !it.has("period_days") || it.nativeInteger("period_days") == days.toLong() }
+        return CachedProbeResult.Available(if (detail == null) usage else projectAnalyticsDashboard(days, usageJson, detail))
     }
 
     private sealed interface PreviewLookupResult<out T> {
@@ -540,7 +549,7 @@ internal fun projectAnalyticsDashboard(
                     if (dayLabel.isEmpty()) continue
                     val input = row.nonNegLong("input_tokens")
                     val output = row.nonNegLong("output_tokens")
-                    val cost = row.nonNegDouble("estimated_cost_usd", "cost_usd", "cost")
+                    val cost = row.nonNegDouble("estimated_cost", "estimated_cost_usd", "cost_usd", "cost")
                     add(DailyUsagePoint(dayLabel = dayLabel.take(32), inputTokens = input, outputTokens = output, estimatedCostUsd = cost))
                 }
             }
@@ -565,7 +574,7 @@ internal fun projectAnalyticsDashboard(
                     val costsObj = row.optJSONObject("costs")
                     val costUsd =
                         costsObj?.optNonNegDouble("total_usd", "estimated_usd", "usd")
-                            ?: row.nonNegDouble("estimated_cost_usd", "cost_usd", "cost")
+                            ?: row.nonNegDouble("estimated_cost", "estimated_cost_usd", "cost_usd", "cost")
                     add(
                         ModelUsageBreakdown(
                             model = model.take(160),
@@ -582,20 +591,21 @@ internal fun projectAnalyticsDashboard(
             }
         }
     val topTools = projectNameCountList(usageJson.opt("tools"))
-    val topSkills = projectNameCountList(usageJson.opt("skills"))
-    val totalTokens =
-        totals.nonNegLong("total_tokens").takeIf { it > 0L }
-            ?: (totals.nonNegLong("input_tokens") + totals.nonNegLong("output_tokens")).takeIf { it > 0L }
-            ?: daily.sumOf { it.inputTokens + it.outputTokens }
-    val totalCostUsd =
-        totals.nonNegDouble("estimated_cost_usd", "total_cost_usd", "cost_usd").takeIf { it > 0.0 }
-            ?: daily.sumOf { it.estimatedCostUsd }
+    val topSkills = projectNameCountList(usageJson.optJSONObject("skills")?.optJSONArray("top_skills") ?: usageJson.opt("skills"))
+    val input = totals.optNonNegLong("total_input", "input_tokens")
+    val output = totals.optNonNegLong("total_output", "output_tokens")
+    val totalTokens = totals.optNonNegLong("total_tokens")
+        ?: if (input != null || output != null) (input ?: 0L) + (output ?: 0L) else daily.sumOf { it.inputTokens + it.outputTokens }
+    val totalCostUsd = totals.optNonNegDouble("total_estimated_cost", "estimated_cost_usd", "total_cost_usd", "cost_usd")
+        ?: daily.sumOf { it.estimatedCostUsd }
     val totalSessions = totals.nonNegInt("total_sessions", "sessions")
+    val apiCalls = totals.optNonNegLong("total_api_calls", "api_calls") ?: models.sumOf { it.apiCalls.toLong() }
     return AnalyticsDashboardSnapshot(
         periodDays = periodDays,
         totalTokens = totalTokens,
         totalCostUsd = totalCostUsd,
         totalSessions = totalSessions,
+        totalApiCalls = apiCalls,
         daily = daily,
         models = models,
         topTools = topTools,
@@ -611,9 +621,10 @@ private fun projectNameCountList(raw: Any?): List<Pair<String, Int>> =
             buildList {
                 for (index in 0 until raw.length()) {
                     val row = raw.optJSONObject(index) ?: continue
-                    val name = (row.opt("name") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                    val count = row.nonNegInt("count", "calls", "uses")
-                    add(name.take(80) to count)
+                    val name = (row.opt("name") ?: row.opt("tool") ?: row.opt("skill")) as? String ?: continue
+                    if (name.isBlank()) continue
+                    val count = row.nonNegInt("total_count", "count", "calls", "uses")
+                    add(name.trim().take(80) to count)
                 }
             }
         is JSONObject ->

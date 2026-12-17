@@ -1377,6 +1377,7 @@ private fun isAllowedSessionControlCall(
     when (method) {
         "session.mutate" -> params.string("operation") in sessionControlMutateOperations
         "config.set" -> params.string("key") == "service_tier"
+        "llm.oneshot",
         "prompt.btw",
         "prompt.background",
         "prompt.resume_queue",

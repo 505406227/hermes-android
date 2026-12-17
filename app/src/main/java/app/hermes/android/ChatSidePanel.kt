@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -64,13 +65,14 @@ internal class ChatPanelMotion(
     private val scope: CoroutineScope,
     val widthPx: Float,
     private val reduceMotion: Boolean,
+    private val canClose: () -> Boolean = { true },
     private val onReveal: () -> Unit,
 ) {
     var revealed by mutableFloatStateOf(0f)
         private set
-    val covering by derivedStateOf { revealed > 0f }
     private var animation: Job? = null
-    private var committed = false
+    private var committed by mutableStateOf(false)
+    val covering by derivedStateOf { committed || revealed > 0f }
 
     fun reset() {
         animation?.cancel()
@@ -84,14 +86,16 @@ internal class ChatPanelMotion(
     }
 
     fun dragBy(dx: Float) {
+        if (dx > 0f && !canClose()) return
         revealed = (revealed - dx).coerceIn(0f, widthPx)
     }
 
     fun settle(open: Boolean) {
         animation?.cancel()
-        if (open && !covering) onReveal()
-        committed = open
-        val target = if (open) widthPx else 0f
+        val show = open || !canClose()
+        if (show && !covering) onReveal()
+        committed = show
+        val target = if (show) widthPx else 0f
         val distance = abs(target - revealed)
         if (reduceMotion || distance < 1f) {
             revealed = target
@@ -168,6 +172,7 @@ internal fun ChatSidePanel(
     enabled: Boolean,
     panes: Set<SplitSecondaryPane>,
     secondary: @Composable (SplitSecondaryPane, () -> Unit) -> Unit,
+    scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
     content: @Composable (motion: ChatPanelMotion?, covering: Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -181,8 +186,8 @@ internal fun ChatSidePanel(
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val panelWidth = minOf(420.dp, maxWidth - 32.dp).coerceAtLeast(1.dp)
         val widthPx = with(LocalDensity.current) { panelWidth.roundToPx().coerceAtLeast(1).toFloat() }
-        val motion = remember(owner, widthPx, reduced, available) {
-            ChatPanelMotion(scope, widthPx, reduced) {
+        val motion = remember(owner, widthPx, reduced, available, scheduleNavigation) {
+            ChatPanelMotion(scope, widthPx, reduced, scheduleNavigation::canLeavePane) {
                 keyboard?.hide()
                 focus.clearFocus(force = true)
             }
@@ -191,10 +196,16 @@ internal fun ChatSidePanel(
         val covering = available && motion.covering
         val close: () -> Unit = { motion.settle(false) }
         Box(if (covering) Modifier.clearAndSetSemantics {} else Modifier) {
-            content(motion.takeIf { available }, covering)
+            CompositionLocalProvider(LocalPaneBackEnabled provides (LocalPaneBackEnabled.current && !covering)) {
+                content(motion.takeIf { available }, covering)
+            }
         }
         if (covering) {
-            BackHandler { close() }
+            DisposableEffect(scheduleNavigation) {
+                scheduleNavigation.sidePanelOpen = true
+                onDispose { scheduleNavigation.sidePanelOpen = false }
+            }
+            BackHandler { if (!scheduleNavigation.backInPane()) close() }
             // Track the closing gesture in the fixed viewport, not on the moving sheet.
             Box(Modifier.matchParentSize().panelDrag(motion, opening = false)) {
                 Box(
@@ -216,20 +227,28 @@ internal fun ChatSidePanel(
                         .semantics {
                             paneTitle = "会话活动"
                             dismiss {
-                                close()
-                                true
+                                if (scheduleNavigation.canLeavePane()) {
+                                    close()
+                                    true
+                                } else {
+                                    false
+                                }
                             }
                         },
                     shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
                     color = MaterialTheme.colorScheme.surface,
                 ) {
                     Column {
-                        Box(Modifier.weight(1f)) { key(owner, active) { secondary(active, close) } }
+                        Box(Modifier.weight(1f)) {
+                            CompositionLocalProvider(LocalPaneBackEnabled provides true) {
+                                key(owner, active) { secondary(active, close) }
+                            }
+                        }
                         if (pageOrder.size > 1) {
                             HermesSegmentedControl(
                                 options = pageOrder.map { if (it == SplitSecondaryPane.SUBAGENT) "子代理" else it.label },
                                 selectedIndex = pageOrder.indexOf(active),
-                                onSelect = { chosen = pageOrder[it] },
+                                onSelect = { if (scheduleNavigation.canLeavePane()) chosen = pageOrder[it] },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                             )
                         }

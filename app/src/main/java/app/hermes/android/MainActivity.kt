@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -1743,6 +1744,7 @@ class MainActivity : ComponentActivity() {
                 val windowAppearance = remember(scheme, dark) { resolveWindowAppearance(scheme, dark) }
                 SideEffect { applyWindowAppearance(windowAppearance) }
                 if (current == null) {
+                    SideEffect { WorkspaceWidgets.clear(this@MainActivity) }
                     val entry = rememberSaveableStateHolder()
                     val draft = remember { PhoneEntryDraft() }
                     entry.SaveableStateProvider(if (dashboard.phoneSheet) "phone" else "remote") {
@@ -2000,6 +2002,7 @@ internal fun Root(
     val botPreferences = accountPreferences ?: remember(prefs, api, accountKey) { BotProfilePreferences(prefs, accountKey) }
     val usageMode = botPreferences.activeMode
     val minimal = usageMode == UsageMode.Minimal
+    val scheduleNavigation = remember(accountKey, state.authGeneration) { ScheduleNavigation() }
     val navigation =
         rememberMobileNavigation(
             accountKey,
@@ -2068,6 +2071,7 @@ internal fun Root(
                 currentAuthGeneration = { state.authGeneration },
                 isLogged = { state.logged },
                 isProfileAllowed = ::canDisplayProfile,
+                directoryGrant = profiles::avatarGrant,
                 recorder = recorder,
                 onToast = { shortMsg ->
                     Toast.makeText(ctx, shortMsg, Toast.LENGTH_SHORT).show()
@@ -2092,7 +2096,7 @@ internal fun Root(
         onDispose { groups.onForgetRoom = null }
     }
     LaunchedEffect(accountLibrary) { accountLibrary.collectGroupResults() }
-    var multiSelectDeleteMode by remember(state.authGeneration) { mutableStateOf(false) }
+    val multiSelectDeleteMode = navigation.settingsOrigin?.selecting == true
     val checkingBulkDeletes = remember(api, state.authGeneration) { mutableStateMapOf<String, Boolean>() }
     ListeningSession(accountKey, state.logged, profiles, groups, workspaces)
     var meetingOrigin by remember(profiles) { mutableStateOf<WorkgroupOrigin?>(null) }
@@ -2106,9 +2110,8 @@ internal fun Root(
     var includeExternalChannels by remember(state.authGeneration) { mutableStateOf(false) }
     var accountInfo by remember(api, state.logged, state.authGeneration) { mutableStateOf<AuthAccountInfo?>(null) }
     var connectionStatus by remember(api) { mutableStateOf(ServerHealthState.CHECKING) }
-    val capabilitySnapshots = remember(api, state.logged, state.authGeneration) { mutableStateMapOf<String, ProfileCapabilitySnapshot>() }
-    val runtimeCapabilityVersions = remember(api, state.logged, state.authGeneration) { mutableMapOf<String, Long>() }
-    val detailReadVersions = remember(api, state.logged, state.authGeneration) { mutableMapOf<String, Long>() }
+    val capabilityReads = remember(api, state.logged, state.authGeneration) { CapabilityReads(scope) }
+    val capabilitySnapshots = capabilityReads.values
     var scheduleCacheRevision by remember(workspaces) { mutableIntStateOf(0) }
     var branchCount by remember(state, state.authGeneration) { mutableIntStateOf(0) }
     val primaryBot = botDirectory?.defaultProfile
@@ -2235,14 +2238,28 @@ internal fun Root(
             }
         }
     }
-    var workspace by remember(state, state.authGeneration) { mutableStateOf<HermesWorkspace?>(null) }
+    var workspace by rememberWorkspace(accountKey, state.authGeneration)
+    val settingsHomeScroll = key(accountKey, state.authGeneration) { rememberScrollState() }
     val drawer = key(state, state.logged, state.authGeneration) { rememberDrawerState(DrawerValue.Closed) }
+
+    fun leaveSelection() {
+        if (navigation.settingsOrigin?.selecting != true) return
+        val returnTo = navigation.returnToSettings()
+        if (workspace == null) workspace = returnTo
+        scope.launch { drawer.snapTo(DrawerValue.Closed) }
+    }
+
+    LaunchedEffect(multiSelectDeleteMode, drawer) {
+        if (multiSelectDeleteMode && !drawer.isOpen) drawer.open()
+    }
 
     fun revealDestinationChat() {
         if (workspace is HermesWorkspace.SidebarPage) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
         }
+        val library = workspace as? HermesWorkspace.Library
         navigation.chat()
+        navigation.libraryReturn = library
         workspace = null
     }
 
@@ -2465,23 +2482,35 @@ internal fun Root(
     }
 
     var serverNotice by remember(api) { mutableStateOf<String?>(null) }
+    val savedLogins = rememberServerLogins(
+        activity.dashboard, api.origin.toString(), state.authGeneration,
+        visible = workspace is HermesWorkspace.Settings || showGroupManage,
+    )
+    var pendingSwitch by remember(api) { mutableStateOf<String?>(null) }
 
     fun switchDashboard(target: DashboardServer) {
         val dashboard = activity.dashboard
         if (!state.logged || dashboard.switching != null || dashboard.selected == target) return
-        if (dashboard.savedServerCredentialUserId(target) == null) {
-            serverNotice = "请先登录 ${target.display}。"
-            workspace =
-                HermesWorkspace.Settings(
+        val generation = state.authGeneration
+        val revision = dashboard.credentialRevision
+        pendingSwitch = target.originKey
+        scope.launch {
+            val signedIn = savedLogins?.contains(target.originKey) ?: withContext(Dispatchers.IO) {
+                dashboard.savedServerCredentialUserId(target) != null
+            }
+            if (!state.logged || generation != state.authGeneration || revision != dashboard.credentialRevision ||
+                pendingSwitch != target.originKey || target !in dashboard.servers || dashboard.switching != null
+            ) return@launch
+            pendingSwitch = null
+            serverNotice = null
+            if (!signedIn) {
+                workspace = HermesWorkspace.Settings(
                     nextProfile ?: primaryBot,
                     initialSection = ConsolidatedSettingsSection.SERVER_ACCOUNT,
                     serverToLogin = target.originKey,
                 )
-            return
-        }
-        serverNotice = null
-        val generation = state.authGeneration
-        scope.launch {
+                return@launch
+            }
             val failure = dashboard.switchTo(target)
             if (state.logged && generation == state.authGeneration && failure != null) {
                 serverNotice = failure
@@ -2524,198 +2553,110 @@ internal fun Root(
         }
     }
 
-    LaunchedEffect(wave2, state.logged, state.authGeneration, activity.dashboard.servers) {
+    LaunchedEffect(wave2, state.logged, state.authGeneration) {
         if (!state.logged) return@LaunchedEffect
         val gen = state.authGeneration
         ListeningVoiceSettings.switchAccount(ctx, accountKey)
         wave2.configureListeningServerTts(gen, ::handle401)
-        wave2.refreshServerHealth(activity.dashboard.servers, gen)
-    }
-
-    fun evictCapabilityProfiles(allowed: Set<String>) {
-        val allKeys = capabilitySnapshots.keys + runtimeCapabilityVersions.keys + detailReadVersions.keys
-        for (key in allKeys - allowed) {
-            runtimeCapabilityVersions[key] = (runtimeCapabilityVersions[key] ?: 0L) + 1L
-            detailReadVersions[key] = (detailReadVersions[key] ?: 0L) + 1L
-            capabilitySnapshots.remove(key)
-        }
     }
 
     fun refreshCapabilities(
         targetProfile: String?,
         includeDetails: Boolean,
-        silentRuntime: Boolean = false,
-        refreshMcp: Boolean = false,
+        manual: Boolean = false,
+        skillsChanged: Boolean = false,
     ) {
-        if (!state.logged) return
-        val resolved = targetProfile ?: primaryBot ?: return
-        val route = resolved
-        if (!profiles.directoryVerified || route !in profiles.directory?.profiles.orEmpty()) return
+        val profile = targetProfile ?: primaryBot ?: return
         val auth = state.authGeneration
         val gatewayAuth = api.nativeGateway.authenticationGeneration
-        val runtimeVersion = (runtimeCapabilityVersions[resolved] ?: 0L) + 1L
-        runtimeCapabilityVersions[resolved] = runtimeVersion
-        val detailsVersion =
-            if (includeDetails) {
-                ((detailReadVersions[resolved] ?: 0L) + 1L).also { detailReadVersions[resolved] = it }
-            } else {
-                null
+        val grant = profiles.avatarGrant(profile) ?: return
+        fun allowed() = state.logged && state.authGeneration == auth && !profiles.loginExpired &&
+            api.nativeGateway.authenticationGeneration == gatewayAuth && profiles.directoryVerified &&
+            canDisplayProfile(profile) && profiles.avatarGrant(profile) == grant
+        if (!allowed()) return
+
+        fun failure(
+            part: CapabilityPart,
+            previous: ProfileCapabilitySnapshot,
+            error: Exception,
+        ): ProfileCapabilitySnapshot {
+            if ((error as? ApiException)?.httpCode == 401 || profiles.loginExpired) handle401(auth)
+            val transient = retryableNativeFailure(error) || error is java.io.IOException ||
+                error is ApiException && (error.httpCode in 500..599 || error.httpCode in setOf(408, 429))
+            val keep = transient && !error.isBotPermissionDenied()
+            val message = when {
+                error.isBotPermissionDenied() -> "没有查看权限"
+                error is ApiException && error.httpCode in setOf(404, 405) -> "此服务器暂不支持"
+                error is NativeGatewayRpcException && error.code == -32601 -> "此服务器暂不支持"
+                else -> "暂时无法查看"
             }
-
-        fun runtimeStillValid(): Boolean =
-            state.logged &&
-                state.authGeneration == auth &&
-                canDisplayProfile(route) &&
-                runtimeCapabilityVersions[resolved] == runtimeVersion
-
-        fun detailsStillValid(): Boolean =
-            detailsVersion != null &&
-                state.logged &&
-                state.authGeneration == auth &&
-                canDisplayProfile(route) &&
-                detailReadVersions[resolved] == detailsVersion
-
-        fun updateRuntimeSnapshot(transform: (ProfileCapabilitySnapshot) -> ProfileCapabilitySnapshot) {
-            if (!runtimeStillValid()) return
-            val current = capabilitySnapshots[resolved] ?: ProfileCapabilitySnapshot()
-            capabilitySnapshots[resolved] = transform(current)
-        }
-
-        fun updateDetailSnapshot(transform: (ProfileCapabilitySnapshot) -> ProfileCapabilitySnapshot) {
-            if (!detailsStillValid()) return
-            val current = capabilitySnapshots[resolved] ?: ProfileCapabilitySnapshot()
-            capabilitySnapshots[resolved] = transform(current)
-        }
-
-        updateRuntimeSnapshot { prev ->
-            prev.copy(
-                runtimeLoading = true,
-                runtimeError = if (silentRuntime) prev.runtimeError else null,
-            )
-        }
-        if (includeDetails) {
-            updateDetailSnapshot { prev ->
-                prev.copy(
-                    skillsLoading = true,
-                    skillsError = null,
-                    mcpLoading = true,
-                    mcpError = null,
-                    memoryLoading = true,
-                    memoryError = null,
+            return when (part) {
+                CapabilityPart.Runtime -> previous.copy(
+                    runtimeSummary = previous.runtimeSummary.takeIf { keep }, runtimeLoading = false,
+                    runtimeError = message.takeUnless { keep && previous.runtimeSummary != null },
+                )
+                CapabilityPart.Skills -> previous.copy(
+                    skills = previous.skills.takeIf { keep }, skillsLoading = false,
+                    skillsError = message.takeUnless { keep && previous.skills != null },
+                )
+                CapabilityPart.Mcp -> previous.copy(
+                    mcpServers = previous.mcpServers.takeIf { keep }, mcpLoading = false,
+                    mcpError = message.takeUnless { keep && previous.mcpServers != null },
+                )
+                CapabilityPart.Memory -> previous.copy(
+                    memorySummary = previous.memorySummary.takeIf { keep }, memoryLoading = false,
+                    memoryError = message.takeUnless { keep && previous.memorySummary != null },
                 )
             }
         }
 
-        scope.launch {
-            try {
-                val summary =
-                    api.nativeGateway.forSession(route).describeRuntime(gatewayAuth) { contract ->
-                        if (state.logged && state.authGeneration == auth) {
-                            chatContracts[route] = contract
-                            if (contract != NativeChatContract.SessionAuthority) {
-                                sprint.clearPrivateAuthorityCachesForProfile(route)
-                            }
+        if (!skillsChanged) capabilityReads.read(
+            profile, CapabilityPart.Runtime, manual, allowed = ::allowed,
+            start = { it.copy(runtimeLoading = true, runtimeError = null) },
+            request = { current ->
+                api.nativeGateway.forSession(profile).describeRuntime(gatewayAuth) { contract ->
+                    if (current()) {
+                        chatContracts[profile] = contract
+                        if (contract != NativeChatContract.SessionAuthority) {
+                            sprint.clearPrivateAuthorityCachesForProfile(profile)
                         }
                     }
-                updateRuntimeSnapshot { prev ->
-                    prev.copy(
-                        runtimeSummary = summary.takeIf { it.hasContent },
-                        runtimeLoading = false,
-                        runtimeError = null,
-                    )
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (error is ApiException && error.httpCode == 401) {
-                    handle401(auth)
-                } else {
-                    val message =
-                        when (error) {
-                            is ApiException ->
-                                when (error.httpCode) {
-                                    403 -> "当前账号无权读取运行摘要"
-                                    404, 405 -> "服务器未提供运行摘要"
-                                    else -> "暂时无法读取运行摘要"
-                                }
-                            is NativeGatewayRpcException ->
-                                when {
-                                    error.code == -32601 || error.reason == "unknown_method" -> "服务器未提供运行摘要"
-                                    error.code == 4003 -> "当前账号无权读取运行摘要"
-                                    else -> "暂时无法读取运行摘要"
-                                }
-                            else -> "暂时无法读取运行摘要"
-                        }
-                    updateRuntimeSnapshot { it.copy(runtimeSummary = null, runtimeLoading = false, runtimeError = message) }
-                }
-            }
-        }
-
+            },
+            accept = { prev, summary -> prev.copy(
+                runtimeSummary = summary.takeIf { it.hasContent }, runtimeLoading = false, runtimeError = null,
+            ) },
+            fail = { prev, error -> failure(CapabilityPart.Runtime, prev, error) },
+        )
         if (!includeDetails) return
-
-        fun readDetail(
-            onError: (ProfileCapabilitySnapshot, String, Boolean) -> ProfileCapabilitySnapshot,
-            read: suspend () -> Unit,
-        ) {
-            scope.launch {
-                try {
-                    read()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    if ((error as? ApiException)?.httpCode == 401 || profiles.loginExpired) {
-                        handle401(auth)
-                    } else {
-                        val message =
-                            when (error) {
-                                is ApiException, is BotProfileProblem -> error.message
-                                is NativeGatewayRpcException -> botProfileFeedback(error)
-                                else -> null
-                            } ?: "服务暂不可用，请稍后重试"
-                        val transient = retryableNativeFailure(error) || error is java.io.IOException ||
-                            error is ApiException && error.httpCode in 500..599
-                        updateDetailSnapshot { onError(it, message, transient && !error.isBotPermissionDenied()) }
-                    }
-                }
-            }
-        }
-        readDetail({ prev, error, keep ->
-            prev.copy(
-                skills = prev.skills.takeIf { keep },
-                skillsLoading = false,
-                skillsError = error.takeUnless { keep && prev.skills != null },
-            )
-        }) {
-            val items = api.capabilities.skills(route)
-            updateDetailSnapshot { it.copy(skills = items, skillsLoading = false, skillsError = null) }
-        }
-        readDetail({ prev, error, keep ->
-            prev.copy(
-                mcpServers = prev.mcpServers.takeIf { keep },
-                mcpLoading = false,
-                mcpError = error.takeUnless { keep && prev.mcpServers != null },
-            )
-        }) {
-            val existing = if (refreshMcp || profiles.errors[route] != null) null else profiles.details[route]?.readMcpServers()
-            val items = existing ?: profiles.reload(route).readMcpServers()
-            updateDetailSnapshot {
-                it.copy(
-                    mcpServers = items,
-                    mcpLoading = false,
-                    mcpError = if (items == null) "服务器未提供此 Bot 的 MCP 配置摘要" else null,
-                )
-            }
-        }
-        readDetail({ prev, error, keep ->
-            prev.copy(
-                memorySummary = prev.memorySummary.takeIf { keep },
-                memoryLoading = false,
-                memoryError = error.takeUnless { keep && prev.memorySummary != null },
-            )
-        }) {
-            val summary = api.capabilities.memorySummary(route)
-            updateDetailSnapshot { it.copy(memorySummary = summary, memoryLoading = false, memoryError = null) }
-        }
+        capabilityReads.read(
+            profile, CapabilityPart.Skills, manual, replaced = skillsChanged, allowed = ::allowed,
+            start = { it.copy(skillsLoading = true, skillsError = null) },
+            request = { api.capabilities.skills(profile) },
+            accept = { prev, items -> prev.copy(skills = items, skillsLoading = false, skillsError = null) },
+            fail = { prev, error -> failure(CapabilityPart.Skills, prev, error) },
+        )
+        if (skillsChanged) return
+        if (api.phone == null || profile != "default") capabilityReads.read(
+            profile, CapabilityPart.Mcp, manual, allowed = ::allowed,
+            start = { it.copy(mcpLoading = true, mcpError = null) },
+            request = {
+                val existing = if (manual || profiles.errors[profile] != null) null else profiles.details[profile]?.readMcpServers()
+                existing ?: profiles.reload(profile).readMcpServers()
+            },
+            accept = { prev, items -> prev.copy(
+                mcpServers = items, mcpLoading = false,
+                mcpError = if (items == null) "此服务器暂不支持" else null,
+            ) },
+            fail = { prev, error -> failure(CapabilityPart.Mcp, prev, error) },
+        )
+        capabilityReads.read(
+            profile, CapabilityPart.Memory, manual, allowed = ::allowed,
+            start = { it.copy(memoryLoading = true, memoryError = null) },
+            request = { api.capabilities.memorySummary(profile) },
+            accept = { prev, summary -> prev.copy(memorySummary = summary, memoryLoading = false, memoryError = null) },
+            fail = { prev, error -> failure(CapabilityPart.Memory, prev, error) },
+        )
     }
 
     fun isSessionDenied(s: SessionState): Boolean =
@@ -4646,6 +4587,7 @@ internal fun Root(
     fun openBotDraft(
         target: String,
         expectedAuth: Int,
+        returnTo: HermesWorkspace.Settings? = null,
     ) {
         if (state.authGeneration != expectedAuth || !state.logged) return
         if (!profiles.canStartChat(target)) {
@@ -4658,6 +4600,7 @@ internal fun Root(
         nextProfile = target
         persist()
         revealDestinationChat()
+        navigation.botReturn = returnTo
     }
 
     fun draftForGroup(room: HostedGroupRoom): SessionState {
@@ -5303,7 +5246,6 @@ internal fun Root(
         }
         LaunchedEffect(resultInbox) {
             resultInbox.start()
-            resultInbox.scheduleReminders()
         }
         LaunchedEffect(profiles, inviteGroup) { restoreDefaultBot() }
         LaunchedEffect(profiles, profiles.loginExpired, profiles.directoryDenied) {
@@ -5312,7 +5254,7 @@ internal fun Root(
             } else if (profiles.directoryDenied) {
                 organization.retainProfiles(emptySet())
                 readingPositions.retainProfiles(emptySet())
-                evictCapabilityProfiles(emptySet())
+                capabilityReads.retain(emptySet())
                 resultInbox.retainProfiles(emptySet())
                 groups.retainProfiles(emptySet())
                 sprint.clearRemoteState()
@@ -5372,7 +5314,7 @@ internal fun Root(
             if (selectedBotFilter != null && selectedBotFilter !in allowed) selectedBotFilter = null
             organization.retainProfiles(allowed)
             readingPositions.retainProfiles(allowed, found.defaultProfile)
-            evictCapabilityProfiles(allowed)
+            capabilityReads.retain(allowed)
             workspaces.retain(verifiedRoutes.toSet() + null)
             localSearch.retainProfiles(allowed)
             if (!state.logged) return@LaunchedEffect
@@ -5402,10 +5344,13 @@ internal fun Root(
             }
         }
         val savedOrigins = activity.dashboard.servers
+        val lastObservedNetwork = remember(wave2, state.authGeneration) { mutableStateOf(networkRevision) }
         LaunchedEffect(activity, wave2, state.authGeneration, networkRevision, savedOrigins) {
             val auth = state.authGeneration
             activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                wave2.refreshServerHealth(savedOrigins, auth)
+                val changed = lastObservedNetwork.value != networkRevision
+                lastObservedNetwork.value = networkRevision
+                wave2.refreshServerHealth(savedOrigins, auth, force = changed)
             }
         }
         LaunchedEffect(activity, profiles, networkRevision) {
@@ -5744,7 +5689,7 @@ internal fun Root(
         if (!state.logged || !showSessionHistory || activeChatProfile == null) return@LaunchedEffect
         val existing = capabilitySnapshots[activeChatProfile]
         if (existing?.runtimeSummary == null && existing?.runtimeLoading != true) {
-            refreshCapabilities(activeChatProfile, includeDetails = false, silentRuntime = true)
+            refreshCapabilities(activeChatProfile, includeDetails = false)
         }
     }
     val canReadSessionControls =
@@ -5875,8 +5820,10 @@ internal fun Root(
                 profiles.directoryVerified &&
                 it.profile in verifiedRoutes
         }
-    LaunchedEffect(requestedResult, state.logged, visibleResults, profiles.directoryVerified, profiles.directoryDenied, minimal) {
+    val canOpenResult = requestedResult == null || scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
+    LaunchedEffect(requestedResult, state.logged, visibleResults, profiles.directoryVerified, profiles.directoryDenied, minimal, canOpenResult) {
         val key = requestedResult ?: return@LaunchedEffect
+        if (!canOpenResult) return@LaunchedEffect
         if (!state.logged || hiddenResult != null) return@LaunchedEffect
         if (!profiles.directoryVerified && !profiles.directoryDenied) return@LaunchedEffect
         val oldSchedule = requestedSource?.takeIf { it.kind == ResultKind.Schedule }
@@ -6076,6 +6023,7 @@ internal fun Root(
     val workbenchMotion = rememberTabPosition(if (workspace is HermesWorkspace.Schedule) 1 else 0)
 
     fun navigateTab(tab: HomeTab) {
+        if (!scheduleNavigation.canLeaveWorkspace()) return
         workspace =
             when (tab) {
                 HomeTab.Messages -> null
@@ -6138,6 +6086,7 @@ internal fun Root(
         keepDestination: Boolean = false,
     ) {
         if (usageMode == mode) return
+        navigation.viaHistory = false
         saveReadingPositionNow(state.current)
         if (mode == UsageMode.Minimal) {
             navigation.standardPage = navigation.page
@@ -6224,15 +6173,21 @@ internal fun Root(
         saveReadingPositionNow(state.current)
         forkAction.leave()
         val schedule = navigation.scheduleReturn
+        val library = navigation.libraryReturn
+        val bot = navigation.botReturn
         navigation.backFromChat()
         if (schedule != null && schedule in verifiedRoutes) {
             workspace = HermesWorkspace.Schedule(sourceProfile = schedule)
+        } else if (library != null && canDisplayProfile(library.profile)) {
+            workspace = library
+        } else if (bot != null && canDisplayProfile(bot.profile)) {
+            workspace = bot
         }
     }
     BackHandler(
         navigation.page == HomePage.Chat &&
-            navigation.backTo != null &&
-            !minimal &&
+            navigation.canReturnFromChat(minimal) &&
+            !multiSelectDeleteMode &&
             workspace == null &&
             !drawer.isOpen &&
             !showMembers &&
@@ -6493,8 +6448,10 @@ internal fun Root(
                     required = navigation.page == HomePage.Projects || navigation.projectFilter != null,
                     onUnauthorized = { handle401(uiAuth) },
                 )
-            if (navigation.page != HomePage.Chat) {
-                val feed =
+            val widget = rememberWorkspaceWidgetEnabled(activity, dashboardAccount)
+            val showFeed = navigation.page != HomePage.Chat
+            val feed =
+                if (widget || showFeed) {
                     rememberMessageFeed(
                         state,
                         groups,
@@ -6512,7 +6469,27 @@ internal fun Root(
                         pendingApprovalSessionKeys,
                         runningQualifiedIds,
                     )
-                val totals = inboxUnread(feed, markers, resultEntries)
+                } else emptyList()
+            val totals = if (widget || showFeed) inboxUnread(feed, markers, resultEntries) else UnreadSnapshot()
+            if (widget) {
+                WorkspaceWidgetBridge(
+                    activity = activity,
+                    account = dashboardAccount,
+                    ready = profiles.directoryVerified,
+                    denied = profiles.directoryDenied || profiles.loginExpired,
+                    preferred = nextRoute(),
+                    bots = botFilterOptions.filter { canChat(it.profile) },
+                    rows = feed,
+                    inbox = inboxItems,
+                    minimal = minimal,
+                    unread = if (minimal) null else totals.count,
+                    canOpen = { scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane() },
+                    onMessages = { backToMessages(); navigateTab(HomeTab.Messages) },
+                    onNewChat = { openBotDraft(it, uiAuth) },
+                    onOpen = ::openMessage,
+                )
+            }
+            if (showFeed) {
                 androidx.compose.runtime.SideEffect { reads.total = totals }
                 val conversations =
                     HomeConversationActions(
@@ -6535,7 +6512,7 @@ internal fun Root(
                         },
                         chooseBranch = { row ->
                             openMessage(row)
-                            if (navigation.page == HomePage.Chat) state.hint = "在要继续的回复下方点「创建分支」"
+                            if (navigation.page == HomePage.Chat) state.hint = "选择一条回复，再点「创建分支」"
                         },
                         onVisible = { visibleSessions = it },
                     )
@@ -6559,7 +6536,7 @@ internal fun Root(
                             showMeeting(WorkgroupOrigin("inbox:" + java.util.UUID.randomUUID(), host), proposal)
                         },
                         refresh = {
-                            wave2.refreshServerHealth(activity.dashboard.servers, uiAuth)
+                            wave2.refreshServerHealth(activity.dashboard.servers, uiAuth, force = true)
                             directoryPolling.pull()
                             if (!fetchingRooms && verifiedRoutes.isNotEmpty()) {
                                 fetchingRooms = true
@@ -6628,6 +6605,10 @@ internal fun Root(
                         home,
                         navigationPosition = homeMotion,
                         covered = workspace != null,
+                        onBackFromArchive = {
+                            val destination = navigation.returnToSettings()
+                            if (destination == null) navigation.page = HomePage.Messages else workspace = destination
+                        },
                         catalog = catalog,
                         gateway = api.nativeGateway,
                         onUnauthorized = { handle401(uiAuth) },
@@ -6733,6 +6714,7 @@ internal fun Root(
                 )
             } else {
                 SessionDrawer(
+                    scheduleNavigation = scheduleNavigation,
                     minimalHistory =
                         if (minimal) {
                             { navigation.page = HomePage.History }
@@ -6746,14 +6728,14 @@ internal fun Root(
                     onNewChat = ::newChat,
                     onRefresh = {
                         directoryPolling.pull()
-                        wave2.refreshServerHealth(activity.dashboard.servers, uiAuth)
+                        wave2.refreshServerHealth(activity.dashboard.servers, uiAuth, force = true)
                     },
                     onOpenChanged = { open ->
                         if (open) {
                             forkAction.leave()
                             wave2.refreshServerHealth(activity.dashboard.servers, uiAuth)
                         } else {
-                            multiSelectDeleteMode = false
+                            leaveSelection()
                         }
                         directoryPolling.drawer(open)
                     },
@@ -6786,7 +6768,7 @@ internal fun Root(
                         workspace = HermesWorkspace.Library(activeChatProfile ?: primaryBot)
                     },
                     multiSelectDeleteMode = multiSelectDeleteMode,
-                    onExitMultiSelectDelete = { multiSelectDeleteMode = false },
+                    onExitMultiSelectDelete = ::leaveSelection,
                     onBulkDeleteSessions = { selectedItems ->
                         if (selectedItems.any { checkingBulkDeletes[it.resolvedProfileName()] == true }) {
                             directoryPolling.pull()
@@ -6803,7 +6785,7 @@ internal fun Root(
                                         directoryPolling.changed(owner)
                                     },
                                     onUnauthorized = ::handle401,
-                                ).also { if (it.isSuccess) multiSelectDeleteMode = false }
+                                ).also { if (it.isSuccess) leaveSelection() }
                         }
                     },
                     pendingApprovalSessionKeys = pendingApprovalSessionKeys,
@@ -7311,6 +7293,7 @@ internal fun Root(
                                                 )
                                             }
                                         ScheduledTasksScreen(
+                                            scheduleNavigation = scheduleNavigation,
                                             client = splitCronClient,
                                             onBack = closePane,
                                             onUnauthorized = { handle401(uiAuth) },
@@ -7373,6 +7356,7 @@ internal fun Root(
                             }
                         }
                         ChatSidePanel(
+                            scheduleNavigation = scheduleNavigation,
                             owner = "$uiAuth:${session.key}:${currentRoom?.key.orEmpty()}",
                             enabled =
                                 !minimal &&
@@ -7386,6 +7370,8 @@ internal fun Root(
                             secondary = panelContent,
                         ) { sidePanel, panelVisible ->
                             SplitWorkspaceLayout(
+                                scheduleNavigation = scheduleNavigation,
+                                backEnabled = workspace == null && !drawer.isOpen && !panelVisible && transcriptRequest == null,
                                 activePane = wave2.splitState.activePane,
                                 availablePanes = availableSplitPanes,
                                 secondaryRatio = wave2.splitState.secondaryRatio,
@@ -7401,7 +7387,7 @@ internal fun Root(
                                         subagentRoster = splitSubagentRoster,
                                         routinesUnreadCount = 0,
                                         libraryCount = accountLibrary.visible.size,
-                                        analyticsPeriodDays = wave2.analyticsSnapshot.periodDays,
+                                        analyticsPeriodDays = wave2.usage.selectedDays(wave2.analyticsOwner(activeChatProfile, uiAuth)),
                                     )
                                 },
                                 secondaryContent = { pane -> panelContent(pane, wave2::closeSplit) },
@@ -7457,14 +7443,20 @@ internal fun Root(
                                                 },
                                             onOpenSidebar = openSidebar,
                                             onBackToMessages =
-                                                if (!minimal && navigation.backTo != null) ::backToMessages else null,
+                                                when {
+                                                wave2.splitState.activePane != null -> ({
+                                                    if (!scheduleNavigation.backInPane()) wave2.closeSplit()
+                                                })
+                                                navigation.canReturnFromChat(minimal) -> ::backToMessages
+                                                else -> null
+                                            },
                                             displaySettings = displaySettings,
                                             structuredActions = structuredActions,
                                             splitOpen = wave2.splitState.activePane != null,
                                             splitAllowed = splitWindowAllowed,
                                             onToggleSplit =
                                                 if (splitWindowAllowed && availableSplitPanes.isNotEmpty()) {
-                                                    { wave2.toggleSplit(availableSplitPanes) }
+                                                    { if (scheduleNavigation.canLeavePane()) wave2.toggleSplit(availableSplitPanes) }
                                                 } else {
                                                     null
                                                 },
@@ -7481,6 +7473,7 @@ internal fun Root(
                                                                             canChat(session.botProfile) && !session.directoryViewOnly
                                                                     },
                                                                     session.botProfile ?: activeChatProfile,
+                                                                    profiles = profiles,
                                                                 ),
                                                                 actions = structuredActions,
                                                                 target = {
@@ -8472,7 +8465,7 @@ internal fun Root(
                             PeerServerTargetOption(
                                 originKey = srv.originKey,
                                 displayName = srv.display.removePrefix("https://"),
-                                signedIn = activity.dashboard.savedServerCredentialUserId(srv) != null,
+                                signedIn = savedLogins?.contains(srv.originKey) == true,
                             )
                         },
                     currentServerOriginKey = api.origin.toString(),
@@ -8613,10 +8606,9 @@ internal fun Root(
         if (state.logged) {
             val pageAuth = state.authGeneration
             val rootTab = !minimal && navigation.page == HomePage.Messages
-            BackHandler(workspace is HermesWorkspace.Library) { workspace = null }
             WorkspaceLayer(
                 workspace,
-                onClose = { workspace = null },
+                onClose = { if (scheduleNavigation.canLeaveWorkspace()) workspace = null },
                 frame = { screen, body ->
                     if (rootTab && (screen is HermesWorkspace.Schedule || screen is HermesWorkspace.Library)) {
                         val library = screen is HermesWorkspace.Library
@@ -8637,7 +8629,7 @@ internal fun Root(
                                             is HermesWorkspace.Schedule -> screen.sourceProfile
                                             is HermesWorkspace.Library -> screen.profile ?: workbenchOwner()
                                         }
-                                        workspace = if (schedule) HermesWorkspace.Schedule(sourceProfile = owner) else HermesWorkspace.Library(owner)
+                                        if (scheduleNavigation.canLeaveWorkspace()) workspace = if (schedule) HermesWorkspace.Schedule(sourceProfile = owner) else HermesWorkspace.Library(owner)
                                     },
                                 )
                             },
@@ -8660,7 +8652,6 @@ internal fun Root(
                         is HermesWorkspace.Schedule -> page.sourceProfile
                         is HermesWorkspace.Plans -> page.profile
                         is HermesWorkspace.Library -> page.profile
-                        is HermesWorkspace.Analytics -> page.profile
                         is HermesWorkspace.Settings -> null
                     }
                 if (!canDisplayProfile(sourceProfile)) {
@@ -8673,27 +8664,18 @@ internal fun Root(
                         val settingsProfile = settingsSelectedProfile ?: primaryBot
                         val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
                         val activeOriginKey = api.origin.toString()
-                        LaunchedEffect(page, pageAuth, activity.dashboard.servers) {
-                            wave2.refreshStaleHealth(activity.dashboard.servers, pageAuth)
-                            wave2.refreshCloudMachines(refresh = false, authGen = pageAuth, onUnauthorized = ::handle401)
-                            activity.dashboard.servers.forEach { srv ->
-                                if (srv.originKey !in wave2.authProvidersByOrigin) {
-                                    wave2.probeAuthProviders(srv, activity.dashboard, pageAuth)
-                                }
-                            }
-                        }
                         val settingsServerEntries =
                             activity.dashboard.phoneSettingsEntry() +
                                 activity.dashboard.servers.map { srv ->
                                     val isCurrent = srv.originKey == activeOriginKey
-                                    val savedUid = activity.dashboard.savedServerCredentialUserId(srv)
                                     SettingsServerEntry(
                                         originKey = srv.originKey,
                                         name = activity.dashboard.label(srv) ?: srv.display.removePrefix("https://"),
                                         address = srv.display,
                                         health = wave2.serverHealthByOrigin[srv.originKey],
                                         isCurrent = isCurrent,
-                                        signedIn = isCurrent || savedUid != null,
+                                        signedIn = isCurrent || savedLogins?.contains(srv.originKey) == true,
+                                        checkingLogin = !isCurrent && savedLogins == null,
                                         authProviders = wave2.authProvidersByOrigin[srv.originKey].orEmpty(),
                                         discoveryPending = srv.originKey !in wave2.authProvidersByOrigin,
                                         discoveryError = wave2.authDiscoveryErrors[srv.originKey],
@@ -8704,7 +8686,10 @@ internal fun Root(
                             store = profiles,
                             botCreator = botCreator,
                             creationModels = ::creationModels,
-                            onMessageBot = { openBotDraft(it, pageAuth) },
+                            onMessageBot = { target, managed ->
+                                val section = if (managed) ConsolidatedSettingsSection.MANAGED_PROFILE else ConsolidatedSettingsSection.PROFILE
+                                openBotDraft(target, pageAuth, HermesWorkspace.Settings(target, section, page.openBot))
+                            },
                             chatContract = settingsProfile?.let(chatContracts::get),
                             profile = page.profile,
                             preferences = botPreferences,
@@ -8718,19 +8703,17 @@ internal fun Root(
                                 } else {
                                     null
                                 },
-                            onOpenAnalytics =
-                                if (settingsProfile != null && canDisplayProfile(settingsProfile) && wave2.analyticsAvailable && !minimal) {
-                                    { workspace = HermesWorkspace.Analytics(settingsProfile) }
-                                } else {
-                                    null
-                                },
+                            analyticsOwner = settingsProfile?.takeUnless { minimal }?.let { wave2.analyticsOwner(it, pageAuth) },
+                            usage = wave2.usage,
+                            onUnauthorized = ::handle401,
+                            homeScroll = settingsHomeScroll,
                             onOpenArchive =
                                 if (minimal) {
                                     null
                                 } else {
                                     {
+                                        navigation.fromSettings(settingsProfile, selecting = false)
                                         workspace = null
-                                        navigation.page = HomePage.Archived
                                     }
                                 },
                             onSignOut = { endSession(pageAuth, null) },
@@ -8748,8 +8731,7 @@ internal fun Root(
                                             displaySettings,
                                             activity.themePreferences,
                                             voices = ctx.voicePreferences(accountKey),
-                                            assist = dashboardAccount?.storage?.chatPreferences(ctx),
-                                        ),
+                                            ),
                                         localSearch,
                                         workspaces,
                                         TemporaryFiles(ctx.cacheDir, ctx.filesDir),
@@ -8763,10 +8745,24 @@ internal fun Root(
                                 refreshCapabilities(
                                     targetProfile = selected,
                                     includeDetails = true,
-                                    refreshMcp = manual,
+                                    manual = manual,
                                 )
                             },
+                            onSkillsChanged = { refreshCapabilities(it, includeDetails = true, skillsChanged = true) },
                             onSelectedProfileChange = { settingsSelectedProfile = it },
+                            guideOptions = GuideOptions(
+                                profiles = profiles,
+                                models = sprint.modelCatalogs,
+                                capabilities = capabilitySnapshots,
+                                prepare = { bot ->
+                                    if (canChat(bot) && state.authGeneration == pageAuth) {
+                                        if (capabilitySnapshots[bot]?.runtimeSummary == null) {
+                                            refreshCapabilities(bot, includeDetails = false)
+                                        }
+                                        sprint.loadModelCatalog(bot, pageAuth, readFirstTurnDefault = true, onUnauthorized = ::handle401)
+                                    }
+                                },
+                            ),
                             modelCatalog = settingsProfile?.let(sprint.modelCatalogs::get),
                             modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
                             modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),
@@ -8783,33 +8779,39 @@ internal fun Root(
                                 val server = activity.dashboard.servers.firstOrNull { it.originKey == key }
                                 server != null && activity.dashboard.rename(server, name)
                             },
-                            onCheckServer = { key ->
+                            onOpenServers = { wave2.refreshStaleHealth(activity.dashboard.servers, pageAuth) },
+                            onCheckServer = if (api.phone != null) null else { key ->
                                 activity.dashboard.servers.firstOrNull { it.originKey == key }?.let {
-                                    wave2.refreshServerHealth(listOf(it), pageAuth)
+                                    wave2.refreshServerHealth(listOf(it), pageAuth, force = true)
+                                }
+                            },
+                            onDiscoverLogin = { key ->
+                                activity.dashboard.servers.firstOrNull { it.originKey == key }?.let {
                                     wave2.probeAuthProviders(it, activity.dashboard, pageAuth)
                                 }
                             },
                             onSignOutSaved = { key ->
                                 activity.dashboard.servers.firstOrNull { it.originKey == key && it.originKey != activeOriginKey }?.let {
                                     activity.dashboard.signOutSaved(it)
+                                    wave2.forgetServer(it.originKey)
                                     serverNotice = activity.dashboard.error
                                 }
                             },
                             onRetryDiscovery = { originKey ->
                                 activity.dashboard.servers.firstOrNull { it.originKey == originKey }?.let {
-                                    wave2.probeAuthProviders(it, activity.dashboard, pageAuth)
+                                    wave2.probeAuthProviders(it, activity.dashboard, pageAuth, force = true)
                                 }
                             },
                             onAddServer = { newServer ->
                                 activity.dashboard.addServer(newServer)
-                                wave2.refreshServerHealth(activity.dashboard.servers, pageAuth)
-                                wave2.probeAuthProviders(newServer, activity.dashboard, pageAuth)
+                                wave2.refreshServerHealth(listOf(newServer), pageAuth, force = true)
                                 Result.success(Unit)
                             },
                             onRemoveServer = { originKey ->
                                 val target = activity.dashboard.servers.firstOrNull { it.originKey == originKey }
                                 if (target != null) {
                                     activity.dashboard.remove(target)
+                                    wave2.forgetServer(target.originKey)
                                     serverNotice = activity.dashboard.error
                                 }
                             },
@@ -8822,7 +8824,8 @@ internal fun Root(
                                         activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
                                     }
                                 if (err == null) {
-                                    wave2.refreshServerHealth(activity.dashboard.servers, pageAuth)
+                                    wave2.forgetServer(target.originKey)
+                                    wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
                                     Result.success(Unit)
                                 } else {
                                     Result.failure(ApiException(err))
@@ -8838,7 +8841,8 @@ internal fun Root(
                                     val err =
                                         activity.dashboard.signInSecondaryWithPassword(target, provider, username, password)
                                     if (err == null) {
-                                        wave2.refreshServerHealth(activity.dashboard.servers, pageAuth)
+                                        wave2.forgetServer(target.originKey)
+                                        wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
                                         Result.success(Unit)
                                     } else {
                                         Result.failure(ApiException(err))
@@ -8846,43 +8850,32 @@ internal fun Root(
                                 }
                             },
                             cloudMachines = wave2.cloudSnapshot,
+                            cloudDiscoveryChecked = wave2.cloudDiscoveryChecked,
+                            onOpenCloudMachines = if (api.phone != null) null else {
+                                { wave2.refreshCloudMachines(refresh = false, authGen = pageAuth, onUnauthorized = ::handle401) }
+                            },
                             onRefreshCloudMachines = {
                                 wave2.refreshCloudMachines(refresh = true, authGen = pageAuth, onUnauthorized = ::handle401)
                             },
                             onAddCloudMachineServer = { cloudServer ->
                                 activity.dashboard.addServer(cloudServer)
-                                wave2.refreshServerHealth(activity.dashboard.servers, pageAuth)
-                                wave2.probeAuthProviders(cloudServer, activity.dashboard, pageAuth)
+                                wave2.refreshServerHealth(listOf(cloudServer), pageAuth, force = true)
                             },
                             voiceOwner = accountKey,
                             serverTtsSupported = ListeningServerTtsBridge.serverTtsSupportedState,
-                            onOpenListeningQueue = {
-                                workspace = null
-                                ListeningQueue.openPanel = true
-                            },
+                            onOpenListeningQueue = { ListeningQueue.openPanel = true },
                             listeningQueueCount = ListeningQueue.items.size,
                             onStartMultiSelectDelete = {
+                                navigation.fromSettings(settingsProfile, selecting = true)
                                 workspace = null
-                                navigation.chat()
-                                multiSelectDeleteMode = true
-                                scope.launch { drawer.open() }
                             },
-                            onCountEmptySessions = {
-                                val targetProf = settingsProfile ?: primaryBot
-                                if (targetProf == null) {
-                                    Result.failure(ApiException("暂无可用 Bot"))
-                                } else {
-                                    wave2.countEmptySessions(targetProf, pageAuth, ::handle401)
-                                }
-                            },
-                            onDeleteEmptySessions = {
-                                val targetProf = settingsProfile ?: primaryBot
-                                if (targetProf == null) {
-                                    Result.failure(ApiException("暂无可用 Bot"))
-                                } else {
-                                    wave2
-                                        .deleteEmptySessions(targetProf, pageAuth, ::handle401)
-                                        .also { if (it.isSuccess) directoryPolling.changed() }
+                            cleanupTarget = wave2.cleanupTarget(settingsProfile ?: primaryBot, pageAuth),
+                            onCountEmptySessions = { wave2.countEmptySessions(it, ::handle401) },
+                            onDeleteEmptySessions = { target, confirmed ->
+                                wave2.deleteEmptySessions(target, confirmed, ::handle401).also {
+                                    if (it.isSuccess || (it.exceptionOrNull() as? ApiException)?.maybeAccepted == true) {
+                                        directoryPolling.changed()
+                                    }
                                 }
                             },
                         )
@@ -8897,37 +8890,16 @@ internal fun Root(
                             },
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            LibraryArtifactsScreen(
-                                artifacts = accountLibrary.visible,
-                                actions = libraryActions,
-                                initialArtifactId = page.artifactId,
-                                isSplitPane = rootTab,
-                                onBack = { workspace = null },
-                            )
-                        }
-                    }
-                    is HermesWorkspace.Analytics -> {
-                        val targetProf = page.profile ?: primaryBot
-                        LaunchedEffect(targetProf, pageAuth) {
-                            if (targetProf != null) {
-                                wave2.loadAnalytics(targetProf, wave2.analyticsSnapshot.periodDays, pageAuth, ::handle401)
+                            homeState.SaveableStateProvider("library:${page.profile}:${page.artifactId}") {
+                                LibraryArtifactsScreen(
+                                    artifacts = accountLibrary.visible,
+                                    actions = libraryActions,
+                                    initialArtifactId = page.artifactId,
+                                    isSplitPane = rootTab,
+                                    onBack = { workspace = null },
+                                )
                             }
                         }
-                        AnalyticsScreen(
-                            snapshot = wave2.analyticsFor(targetProf, pageAuth),
-                            isSplitPane = false,
-                            onSelectPeriodDays = { days ->
-                                if (targetProf != null) {
-                                    wave2.loadAnalytics(targetProf, days, pageAuth, ::handle401)
-                                }
-                            },
-                            onRefresh = {
-                                if (targetProf != null) {
-                                    wave2.loadAnalytics(targetProf, wave2.analyticsSnapshot.periodDays, pageAuth, ::handle401)
-                                }
-                            },
-                            onBack = { workspace = HermesWorkspace.Settings(targetProf) },
-                        )
                     }
                     is HermesWorkspace.Schedule ->
                         key(page.sourceProfile) {
@@ -8966,6 +8938,7 @@ internal fun Root(
                                     client,
                                     { workspace = null },
                                     { handle401(pageAuth) },
+                                    scheduleNavigation = scheduleNavigation,
                                     cache = scheduleCache,
                                     drafts =
                                         remember(
@@ -9123,7 +9096,7 @@ internal fun Root(
                     (activity.dashboard.account !== dashboardAccount || !PhoneAssist.policy(activity).canRead)
                 ) {
                     page.dismiss()
-                    state.hint = "跨应用协助已关闭"
+                    state.hint = "已关闭页面读取"
                     return false
                 }
                 if (target !== state.composer && state.sessions[target.key] !== target) return false

@@ -18,6 +18,27 @@ class ScreenGuidePlanTest {
     private fun ask(mode: GuideMode = GuideMode.Assist, screen: List<PhoneScreenSnapshot.Node> = nodes) =
         GuideQuestion(GuideGoal("备注填入两份", mode), PhoneScreenSnapshot("private-frame-id", screen, false), emptyList())
 
+    @Test fun explicitDraftTargetsJustOneVisibleEditorAndNeverSubmits() {
+        fun draft(request: String, screen: List<PhoneScreenSnapshot.Node> = nodes, done: List<String> = emptyList()) =
+            GuideQuestion(GuideGoal(request, GuideMode.Assist), PhoneScreenSnapshot("x", screen, false), done).explicitDraft()
+        val request = "在备注里填入「两份」，只填文字，不要提交。"
+        val input = draft(request) as GuideDecision.Action
+        assertEquals(PhoneStep.Insert, input.step)
+        assertEquals("两份", input.insertion)
+        assertEquals("冰 美式", (draft("请在备注输入“冰 美式”") as GuideDecision.Action).insertion)
+        val blank = PhoneScreenSnapshot.Node("e", PhoneRole.Editor, "备注", false, setOf(PhoneStep.Focus))
+        val focus = draft(request, listOf(blank)) as GuideDecision.Action
+        assertEquals(PhoneStep.Focus, focus.step)
+        assertNull(focus.insertion)
+        assertTrue(draft(request, nodes + blank) is GuideDecision.Wait)
+        assertTrue(draft(request, done = listOf("填入「备注」")) is GuideDecision.End)
+        assertTrue(draft(request, listOf(PhoneScreenSnapshot.Node("e", PhoneRole.Editor, "备注", true, emptySet()))) is GuideDecision.Point)
+        assertNull(draft("在备注里填入「两份」然后提交"))
+        assertNull(draft("在备注里填入「验证码 23456」"))
+        assertNull(draft("在备注里填入「两份」和「三份」"))
+        assertNull(GuideQuestion(GuideGoal(request, GuideMode.Point), PhoneScreenSnapshot("x", nodes, false), emptyList()).explicitDraft())
+    }
+
     @Test fun onlyOfferedReferencesCanBeSelected() {
         val q = ask()
         assertFalse(q.text.contains("private-frame-id"))
@@ -54,10 +75,10 @@ class ScreenGuidePlanTest {
     @Test fun pointingCannotClickAndCommitStaysWithTheUser() {
         val pick = """{"action":"click","ref":"n1"}"""
         assertTrue(ask(GuideMode.Point).decide(pick) is GuideDecision.Point)
-        assertTrue((ask().decide(pick) as GuideDecision.Action).ask)
+        assertEquals(PhoneStep.Open, (ask().decide(pick) as GuideDecision.Action).step)
         assertTrue(ask().decide("""{"action":"click","ref":"n2"}""") is GuideDecision.Point)
         assertTrue(ask().decide("""{"action":"click","ref":"n5"}""") is GuideDecision.Point)
-        assertFalse((ask().decide("""{"action":"scroll_forward","ref":"n5"}""") as GuideDecision.Action).ask)
+        assertEquals(PhoneStep.Forward, (ask().decide("""{"action":"scroll_forward","ref":"n5"}""") as GuideDecision.Action).step)
         for (label in listOf("确认购买", "发送", "授权", "登录", "Delete", "Publish", "Allow", "Install")) {
             assertFalse(mayClickGuideLabel(label))
         }
@@ -98,7 +119,7 @@ class ScreenGuidePlanTest {
         assertEquals("请你接手这一步", (question("请支付").decide(wait) as GuideDecision.Wait).instruction)
         val ambiguous = question("提交", nodes + control("n8", "提交"))
         assertEquals("请你接手这一步", (ambiguous.decide(wait) as GuideDecision.Wait).instruction)
-        assertEquals("本次协助结束", (q.decide(done) as GuideDecision.End).summary)
+        assertEquals("这一步完成了", (q.decide(done) as GuideDecision.End).summary)
         val scrolled = question("翻页", done = listOf("向下翻页"))
         assertEquals("已向下翻页", (scrolled.decide(done) as GuideDecision.End).summary)
         assertNull(q.decide("""{"action":"wait","ref":"n2"}"""))
@@ -106,7 +127,7 @@ class ScreenGuidePlanTest {
 
     @Test fun insertionRequiresBothTheUsersTextAndConfirmation() {
         val allowed = ask().decide("""{"action":"insert_text","ref":"n4","text":"两份"}""") as GuideDecision.Action
-        assertTrue(allowed.ask)
+        assertEquals(PhoneStep.Insert, allowed.step)
         assertEquals("两份", allowed.insertion)
         assertTrue(ask().decide("""{"action":"insert_text","ref":"n4","text":"三份"}""") is GuideDecision.Point)
         assertTrue(ask().decide("""{"action":"insert_text","ref":"n4"}""") is GuideDecision.Point)

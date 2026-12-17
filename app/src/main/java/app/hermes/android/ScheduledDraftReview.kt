@@ -28,7 +28,7 @@ internal fun ScheduledDraftReview(
 ) {
     var reviewing by remember(slot) { mutableStateOf(false) }
     val form = slot.draft ?: return
-    val status = if (slot.savedId == null) "尚未确认创建结果" else "已保存，未能定时执行"
+    val status = if (slot.partialSave) "已保存，未能定时执行" else "尚未确认创建结果"
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,

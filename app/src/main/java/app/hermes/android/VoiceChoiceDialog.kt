@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,7 +28,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -136,7 +136,7 @@ internal fun VoiceEngineDialog(
                     when {
                         mode !in modes -> "当前服务器连接不可用"
                         mode == ListeningTtsEngineMode.LOCAL_OFFLINE -> null
-                        mode == ListeningTtsEngineMode.LOCAL_ONLINE_FALLBACK -> "缺少离线音色时联网"
+                        mode == ListeningTtsEngineMode.LOCAL_ONLINE_FALLBACK -> "需要时由系统联网朗读"
                         else -> "正文发给原 Bot 朗读"
                     }
                 add(VoiceEntry(mode, mode.shortLabel, note, enabled = mode in modes))
@@ -160,12 +160,13 @@ private data class SystemVoices(
 @Composable
 private fun systemVoices(): SystemVoices? {
     val context = LocalContext.current.applicationContext
-    var revision by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { revision++ }
-    var engine by remember(revision) { mutableStateOf<TextToSpeech?>(null) }
-    var result by remember(revision) { mutableStateOf<SystemVoices?>(null) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    // A single client per visible dialog. Resume after Android's voice settings reads the new catalog.
+    if (!lifecycle.isAtLeast(Lifecycle.State.RESUMED)) return null
+    var engine by remember(context) { mutableStateOf<TextToSpeech?>(null) }
+    var result by remember(context) { mutableStateOf<SystemVoices?>(null) }
     val failure = SystemVoices(emptyList(), "无法读取系统音色")
-    DisposableEffect(context, revision) {
+    DisposableEffect(context) {
         var disposed = false
         var client: TextToSpeech? = null
         val main = Handler(Looper.getMainLooper())
@@ -186,23 +187,22 @@ private fun systemVoices(): SystemVoices? {
             client?.shutdown()
         }
     }
-    LaunchedEffect(revision) {
+    LaunchedEffect(context) {
         delay(8000)
         if (result == null) result = failure
     }
-    LaunchedEffect(engine, revision) {
+    LaunchedEffect(engine) {
         val client = engine ?: return@LaunchedEffect
         val choices =
             withContext(Dispatchers.IO) {
                 try {
                     val system = client.defaultEngine ?: return@withContext null
-                    client.voices
-                        .orEmpty()
+                    val preferred = context.readingLocale().speechLanguage()
+                    AndroidVoiceClient(client).choices()
                         .asSequence()
-                        .map(::toCandidate)
                         .filter { it.installed && !it.isNetworkRequired }
                         .sortedWith(
-                            compareByDescending<ListeningVoiceCandidate> { it.locale.language == Locale.getDefault().language }
+                            compareByDescending<ListeningVoiceCandidate> { it.locale.speechLanguage() == preferred }
                                 .thenBy { it.locale.language }
                                 .thenByDescending { it.quality }
                                 .thenBy { it.name },
@@ -218,7 +218,7 @@ private fun systemVoices(): SystemVoices? {
             result =
                 when {
                     choices == null -> failure
-                    choices.isEmpty() -> SystemVoices(emptyList(), "未安装离线音色")
+                    choices.isEmpty() -> SystemVoices(emptyList(), "系统未列出可选的离线音色")
                     else -> SystemVoices(choices)
                 }
         }

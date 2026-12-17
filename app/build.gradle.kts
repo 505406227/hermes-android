@@ -167,7 +167,7 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 42
+        versionCode = 43
         versionName = "1.0.4"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -245,6 +245,7 @@ dependencies {
     implementation(libs.commonmark.strikethrough)
     implementation(libs.commonmark.task.list)
     implementation(libs.androidsvg)
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

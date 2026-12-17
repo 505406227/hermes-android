@@ -19,6 +19,12 @@ internal object PhoneProtocol {
     const val ACCOUNT_START = 11
     const val ACCOUNT_POLL = 12
     const val ACCOUNT_FINISH = 13
+    const val GUIDE_SUPPORT = 14
+    const val GUIDE_START = 15
+    const val GUIDE_CANCEL = 16
+    const val GUIDE_IMAGE = 17
+    const val GUIDE_IMAGE_SIDE = 1280
+    const val GUIDE_IMAGE_BYTES = 192 * 1024
     const val OLLAMA = "https://ollama.com/v1"
     const val SUGGESTED_MODEL = "deepseek-v4.1-flash:1017"
     const val RUNNING = "running"

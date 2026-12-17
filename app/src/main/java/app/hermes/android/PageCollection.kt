@@ -1,10 +1,10 @@
 package app.hermes.android
 
 internal enum class PageTask(val label: String, val action: String) {
-    Excerpt("摘录", "quote"),
-    Summary("总结", "summarize"),
-    Translate("翻译", "translate"),
-    Todo("待办", "extract_todos"),
+    Excerpt("摘录原文", "quote"),
+    Summary("总结要点", "summarize"),
+    Translate("译成中文", "translate"),
+    Todo("提取待办", "extract_todos"),
 }
 
 internal fun PhoneAssistDraft.asPrompt(): String {

@@ -153,6 +153,7 @@ internal fun SlidingChoices(
     position: (() -> Float)? = null,
     firstMenu: (@Composable (Boolean) -> Unit)? = null,
     menuExpanded: Boolean = false,
+    reselect: Int? = null,
 ) {
     if (options.isEmpty()) return
     val colors = MaterialTheme.colorScheme
@@ -180,7 +181,7 @@ internal fun SlidingChoices(
                             interactionSource = interactions, indication = null,
                         ) {
                             motion.releaseToSource()
-                            if (!active || project) onSelect(index)
+                            if (!active || project || index == reselect) onSelect(index)
                         }
                         .heightIn(min = if (large) 52.dp else HandTarget)
                         .padding(horizontal = 7.dp, vertical = 6.dp),

@@ -107,63 +107,6 @@ internal fun formatSplitPaneCollapsedSummary(
         SplitSecondaryPane.ANALYTICS -> "统计 · 近 $analyticsPeriodDays 天"
     }
 
-internal data class AnalyticsOwner(
-    val profile: String,
-    val auth: Int,
-    val grant: Pair<Long, Long>,
-)
-
-/** Each refresh gets a distinct token, even when the same period is selected twice. */
-internal class AnalyticsReads {
-    class Read(val owner: AnalyticsOwner, val days: Int)
-
-    private var current by mutableStateOf<Read?>(null)
-    var snapshot by mutableStateOf(AnalyticsDashboardSnapshot())
-        private set
-
-    fun forOwner(owner: AnalyticsOwner?): AnalyticsDashboardSnapshot =
-        when {
-            owner == null -> AnalyticsDashboardSnapshot(periodDays = snapshot.periodDays, error = "无法查看统计")
-            current?.owner == owner -> snapshot
-            else -> AnalyticsDashboardSnapshot(periodDays = snapshot.periodDays, loading = true)
-        }
-
-    fun begin(owner: AnalyticsOwner, days: Int): Read {
-        val previous = forOwner(owner).takeIf { it.periodDays == days } ?: AnalyticsDashboardSnapshot(periodDays = days)
-        val read = Read(owner, days)
-        current = read
-        snapshot = previous.copy(loading = true, error = null)
-        return read
-    }
-
-    fun finish(read: Read, result: CachedProbeResult<AnalyticsDashboardSnapshot>): Boolean {
-        if (current !== read) return false
-        val denied = AnalyticsDashboardSnapshot(periodDays = read.days, error = "无法查看统计")
-        snapshot =
-            when (result) {
-                is CachedProbeResult.Available -> result.value.copy(periodDays = read.days, loading = false, error = null)
-                is CachedProbeResult.TransientFailure -> {
-                    if ((result.error as? ApiException)?.httpCode in listOf(401, 403, 404)) {
-                        denied
-                    } else {
-                        snapshot.copy(loading = false, error = "暂时无法查看统计")
-                    }
-                }
-                else -> denied
-            }
-        return true
-    }
-
-    fun retain(profiles: Set<String>) {
-        if (current?.owner?.profile !in profiles) clear()
-    }
-
-    fun clear() {
-        current = null
-        snapshot = AnalyticsDashboardSnapshot()
-    }
-}
-
 /**
  * Thin Wave 2 workspace controller scoped strictly to `(api, accountKey, authGeneration)`.
  *
@@ -182,6 +125,7 @@ internal class Wave2WorkspaceController(
     private val currentAuthGeneration: () -> Int,
     private val isLogged: () -> Boolean,
     private val isProfileAllowed: (String) -> Boolean,
+    private val directoryGrant: (String) -> Long?,
     private val onToast: (String) -> Unit = {},
     recorder: VoiceAudioRecorderBackend? = null,
 ) {
@@ -217,15 +161,20 @@ internal class Wave2WorkspaceController(
         private set
     var kanbanSnapshot by mutableStateOf(KanbanBoardSnapshot())
         private set
-    var analyticsAvailable by mutableStateOf(true)
-        private set
-    private val analyticsReads = AnalyticsReads()
-    val analyticsSnapshot get() = analyticsReads.snapshot
-
-    @Volatile
-    private var cloudReadRevision = 0L
-    var cloudSnapshot by mutableStateOf(CloudMachinesSnapshot())
-        private set
+    val usage = AnalyticsReads(
+        scope, WorkspaceReadStores(appContext, accountKey)::forProfile,
+        { owner -> analyticsOwner(owner.profile, owner.auth) == owner }, analytics::fetchAnalytics,
+    )
+    private val serverReads = ServerDiscoveryReads(
+        scope = scope,
+        home = api.origin.toString(),
+        authorized = ::isCurrentAuth,
+        nativeGeneration = { api.nativeGateway.authenticationGeneration },
+        readHealth = { probeServerHealth(it, probeTransport) },
+        readCloud = cloudDiscovery::fetchCloudMachines,
+    )
+    val cloudSnapshot get() = serverReads.cloud
+    val cloudDiscoveryChecked get() = serverReads.cloudChecked
     var foreignSessions by mutableStateOf<List<ForeignSessionItem>>(emptyList())
         private set
     var foreignImportSupported by mutableStateOf(true)
@@ -239,11 +188,9 @@ internal class Wave2WorkspaceController(
     var voiceState by mutableStateOf<VoiceDictationState>(VoiceDictationState.Idle)
         private set
     private val voiceUnavailable = mutableStateMapOf<String, Boolean>()
-    val serverHealthByOrigin = mutableStateMapOf<String, ServerHealthSnapshot>()
-    val authProvidersByOrigin = mutableStateMapOf<String, List<DashboardAuthProviderOption>>()
-    val authDiscoveryErrors = mutableStateMapOf<String, String>()
-    private val loginProbes = mutableMapOf<String, Any>()
-    private val healthProbes = mutableMapOf<String, Any>()
+    val serverHealthByOrigin get() = serverReads.health
+    val authProvidersByOrigin get() = serverReads.providers
+    val authDiscoveryErrors get() = serverReads.loginErrors
     val moaProgressBySession = mutableStateMapOf<String, MoaTurnProgress>()
     val moaReferencesBySession = mutableStateMapOf<String, Map<Long, List<MoaReferenceOutput>>>()
     val moaAggregatorBySession = mutableStateMapOf<String, Map<Long, String>>()
@@ -844,46 +791,9 @@ internal class Wave2WorkspaceController(
     // Read-Only Analytics & GitHub PR / Linear Proxy Previews
     // ------------------------------------------------------------------------
 
-    private fun analyticsOwner(profile: String?, authGen: Int): AnalyticsOwner? =
+    fun analyticsOwner(profile: String?, authGen: Int): AnalyticsOwner? =
         profile?.takeIf { isCurrentAuth(authGen) && isProfileAllowed(it) }
-            ?.let { AnalyticsOwner(it, authGen, sprint.captureProfileEpoch(it)) }
-
-    fun analyticsFor(profile: String?, authGen: Int): AnalyticsDashboardSnapshot =
-        analyticsReads.forOwner(analyticsOwner(profile, authGen))
-
-    fun loadAnalytics(
-        profile: String,
-        days: Int = analyticsSnapshot.periodDays,
-        authGen: Int,
-        onUnauthorized: (Int) -> Unit = {},
-    ) {
-        val capturedEpoch = boundaryEpoch
-        val owner = analyticsOwner(profile, authGen) ?: return
-        val read = analyticsReads.begin(owner, days)
-        scope.launch {
-            val result =
-                try {
-                    analytics.fetchAnalytics(profile = profile, days = days)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    CachedProbeResult.TransientFailure(error)
-                }
-            if (!isCurrent(authGen, capturedEpoch) || owner != analyticsOwner(profile, authGen)) return@launch
-            if (!analyticsReads.finish(read, result)) return@launch
-            when (result) {
-                is CachedProbeResult.Available -> analyticsAvailable = true
-                CachedProbeResult.Unsupported -> {
-                    analyticsAvailable = false
-                    if (splitState.activePane == SplitSecondaryPane.ANALYTICS) splitState = splitState.close()
-                }
-                is CachedProbeResult.TransientFailure -> {
-                    if ((result.error as? ApiException)?.httpCode == 401) onUnauthorized(authGen)
-                }
-                else -> Unit
-            }
-        }
-    }
+            ?.let { name -> directoryGrant(name)?.let { AnalyticsOwner(name, authGen, it) } }
 
     fun requestExternalPreview(
         ref: ExternalPreviewRef,
@@ -945,72 +855,26 @@ internal class Wave2WorkspaceController(
     fun refreshStaleHealth(
         servers: List<DashboardServer>,
         authGen: Int,
-    ) {
-        val now = System.currentTimeMillis()
-        val stale =
-            servers.filter {
-                val previous = serverHealthByOrigin[it.originKey]
-                previous?.state != ServerHealthState.CHECKING &&
-                    (previous?.checkedAt == null || now - previous.checkedAt !in 0L..60_000L)
-            }
-        refreshServerHealth(stale, authGen)
-    }
+    ) = refreshServerHealth(servers, authGen)
 
     fun refreshServerHealth(
         servers: List<DashboardServer>,
         authGen: Int,
-    ) {
-        if (servers.isEmpty()) return
-        val capturedEpoch = boundaryEpoch
-        val request = Any()
-        servers.forEach { server ->
-            healthProbes[server.originKey] = request
-            serverHealthByOrigin[server.originKey] =
-                ServerHealthSnapshot(originKey = server.originKey, state = ServerHealthState.CHECKING)
-        }
-        scope.launch {
-            val results =
-                try {
-                    probeServersHealth(servers = servers, transport = probeTransport)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    servers.associate { it.originKey to ServerHealthSnapshot(it.originKey, ServerHealthState.UNKNOWN) }
-                }
-            if (!isCurrent(authGen, capturedEpoch)) return@launch
-            results.forEach { (originKey, snapshot) ->
-                if (healthProbes.remove(originKey, request)) {
-                    serverHealthByOrigin[originKey] = snapshot.copy(checkedAt = System.currentTimeMillis())
-                }
-            }
-        }
-    }
+        force: Boolean = false,
+    ) = serverReads.health(servers, authGen, force)
 
     fun probeAuthProviders(
         server: DashboardServer,
         dashboard: DashboardSessions,
         authGen: Int,
+        force: Boolean = false,
     ) {
-        val capturedEpoch = boundaryEpoch
-        val id = server.originKey
-        val probe = Any()
-        loginProbes[id] = probe
-        authDiscoveryErrors.remove(id)
-        authProvidersByOrigin.remove(id)
-        scope.launch {
-            val result =
-                try {
-                    Result.success(dashboard.fetchAuthProviders(server))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    Result.failure(failure)
-                }
-            if (!isCurrent(authGen, capturedEpoch) || !loginProbes.remove(id, probe) || server !in dashboard.servers) return@launch
-            result.exceptionOrNull()?.let { failure ->
-                authDiscoveryErrors[id] = (failure as? NativeSignInException)?.message ?: "暂时无法获取登录方式。"
-            }
-            authProvidersByOrigin[id] = result.getOrDefault(emptyList())
+        val credentials = dashboard.credentialRevision
+        fun valid() = server in dashboard.servers && dashboard.account?.api === api &&
+            server.origin != api.origin && credentials == dashboard.credentialRevision
+        serverReads.login(server, authGen, force, ::valid) {
+            val signedIn = withContext(Dispatchers.IO) { dashboard.savedServerCredentialUserId(server) != null }
+            if (signedIn || !valid()) emptyList() else dashboard.fetchAuthProviders(server)
         }
     }
 
@@ -1018,36 +882,10 @@ internal class Wave2WorkspaceController(
         refresh: Boolean = false,
         authGen: Int,
         onUnauthorized: (Int) -> Unit = {},
-    ) {
-        val capturedEpoch = boundaryEpoch
-        if (!isCurrent(authGen, capturedEpoch)) return
-        val request = ++cloudReadRevision
+        force: Boolean = false,
+    ) = serverReads.cloud(refresh, authGen, force, onUnauthorized)
 
-        fun current() = isCurrent(authGen, capturedEpoch) && request == cloudReadRevision
-        cloudSnapshot = cloudSnapshot.copy(loading = true, error = null)
-        scope.launch {
-            try {
-                val result =
-                    cloudDiscovery.fetchCloudMachines(
-                        refresh = refresh,
-                        beforeSend = { if (!current()) throw CancellationException("账号已切换") },
-                    )
-                if (!current()) return@launch
-                cloudSnapshot = result
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: ApiException) {
-                if (current() && error.httpCode == 401) onUnauthorized(authGen)
-                if (current()) {
-                    cloudSnapshot = cloudSnapshot.copy(loading = false, error = "无法读取云端机器")
-                }
-            } catch (_: Exception) {
-                if (current()) {
-                    cloudSnapshot = cloudSnapshot.copy(loading = false, error = "无法读取云端机器")
-                }
-            }
-        }
-    }
+    fun forgetServer(origin: String) = serverReads.forget(origin)
 
     // ------------------------------------------------------------------------
     // MoA, Background Prompt (/bg), Safe Workflows, Handoff, Redirect, Reactions
@@ -1552,57 +1390,58 @@ internal class Wave2WorkspaceController(
         return Result.success(totalDeleted)
     }
 
-    suspend fun countEmptySessions(
-        profile: String,
-        authGen: Int,
+    fun cleanupTarget(profile: String?, authGen: Int): EmptySessionTarget? {
+        if (profile == null || !isCurrentAuth(authGen) || !isProfileAllowed(profile)) return null
+        val grant = directoryGrant(profile) ?: return null
+        return EmptySessionTarget(profile, accountKey, authGen, grant, boundaryEpoch)
+    }
+
+    private suspend fun cleanUpRequest(
+        target: EmptySessionTarget,
         onUnauthorized: (Int) -> Unit,
+        request: suspend (() -> Unit) -> Int,
     ): Result<Int> {
-        val capturedEpoch = boundaryEpoch
-        if (!isCurrent(authGen, capturedEpoch) || !isProfileAllowed(profile)) {
-            return Result.failure(ApiException("当前 Bot 不可用"))
+        val captured = boundaryEpoch
+        fun current() = isCurrent(target.authGen, captured) && target == cleanupTarget(target.profile, target.authGen)
+        fun checkAccess() {
+            if (!current()) throw ApiException("当前 Bot 不可用", 403)
         }
-        return when (val res = sprint.sessionControl.emptySessionCount(profile)) {
-            is CachedProbeResult.Available -> Result.success(res.value)
-            is CachedProbeResult.TransientFailure -> {
-                if (res.error is ApiException && res.error.httpCode == 401) onUnauthorized(authGen)
-                Result.failure(res.error)
-            }
-            is CachedProbeResult.Unsupported -> Result.failure(ApiException("当前服务器不支持清理空会话"))
-            is CachedProbeResult.Denied -> Result.failure(ApiException(res.reason))
-            is CachedProbeResult.ResourceUnavailable -> Result.failure(ApiException(res.reason))
+        return try {
+            checkAccess()
+            val count = request(::checkAccess)
+            checkAccess()
+            Result.success(count)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error is ApiException && error.httpCode == 401 && current()) onUnauthorized(target.authGen)
+            Result.failure(error)
+        }
+    }
+
+    suspend fun countEmptySessions(
+        target: EmptySessionTarget,
+        onUnauthorized: (Int) -> Unit,
+    ) = cleanUpRequest(target, onUnauthorized) { check ->
+        when (val res = sprint.sessionControl.emptySessionCount(target.profile, beforeSend = check)) {
+            is CachedProbeResult.Available -> res.value
+            is CachedProbeResult.TransientFailure -> throw res.error
+            is CachedProbeResult.Unsupported -> throw ApiException("当前服务器不支持清理空会话", 501)
+            is CachedProbeResult.Denied -> throw ApiException(res.reason, 403)
+            is CachedProbeResult.ResourceUnavailable -> throw ApiException(res.reason)
         }
     }
 
     suspend fun deleteEmptySessions(
-        profile: String,
-        authGen: Int,
+        target: EmptySessionTarget,
+        knownCount: Int,
         onUnauthorized: (Int) -> Unit,
-    ): Result<Int> {
-        val capturedEpoch = boundaryEpoch
-        if (!isCurrent(authGen, capturedEpoch) || !isProfileAllowed(profile)) {
-            return Result.failure(ApiException("当前 Bot 不可用"))
-        }
-        return try {
-            when (
-                val outcome =
-                    sprint.sessionControl.deleteEmptySessions(
-                        profile = profile,
-                        beforeSend = {
-                            if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("账号已切换")
-                        },
-                    )
-            ) {
-                is SessionMutationOutcome.Applied -> Result.success(outcome.value)
-                is SessionMutationOutcome.Rejected -> Result.failure(ApiException(outcome.reason))
-                else -> Result.failure(ApiException("当前服务器不支持清理空会话"))
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiException) {
-            if (error.httpCode == 401) onUnauthorized(authGen)
-            Result.failure(error)
-        } catch (error: Exception) {
-            Result.failure(error)
+    ) = cleanUpRequest(target, onUnauthorized) { check ->
+        when (val result = sprint.sessionControl.deleteEmptySessions(target.profile, knownCount, beforeSend = check)) {
+            is SessionMutationOutcome.Applied -> result.value
+            is SessionMutationOutcome.Rejected -> throw ApiException(result.reason)
+            is SessionMutationOutcome.UnknownOutcome -> throw ApiException(result.reason, maybeAccepted = true)
+            else -> throw ApiException("当前服务器不支持清理空会话", 501)
         }
     }
 
@@ -1785,7 +1624,7 @@ internal class Wave2WorkspaceController(
     // ------------------------------------------------------------------------
 
     fun retainAuthorizedProfiles(authorizedProfiles: Set<String>) {
-        analyticsReads.retain(authorizedProfiles)
+        usage.retain(authorizedProfiles)
         libraryIndex.retainProfiles(authorizedProfiles)
         refreshLibraryArtifacts()
         handoffPlatformsByProfile.keys.toList().forEach { profile ->
@@ -1818,9 +1657,8 @@ internal class Wave2WorkspaceController(
         splitState = splitState.resetForAccountChange("")
         kanbanAvailable = false
         kanbanSnapshot = KanbanBoardSnapshot()
-        analyticsAvailable = true
-        analyticsReads.clear()
-        cloudSnapshot = CloudMachinesSnapshot()
+        usage.clear()
+        serverReads.clear()
         foreignSessions = emptyList()
         foreignImportSupported = true
         foreignSessionsLoading = false
@@ -1831,11 +1669,6 @@ internal class Wave2WorkspaceController(
         inFlightExternalPreviews.clear()
         failedExternalPreviews.clear()
         externalPreviews.clear()
-        serverHealthByOrigin.clear()
-        authProvidersByOrigin.clear()
-        authDiscoveryErrors.clear()
-        loginProbes.clear()
-        healthProbes.clear()
         moaProgressBySession.clear()
         moaReferencesBySession.clear()
         moaAggregatorBySession.clear()

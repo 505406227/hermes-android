@@ -17,9 +17,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -116,6 +118,10 @@ internal object PhonePermissions {
     }
 }
 
+/** Only the result of a picker opened for this unchanged grant may alter it. */
+internal fun folderSelectionKey(owner: String, profile: String, revision: String?, edit: Boolean) =
+    phoneTextDigest("$owner\u0000$profile\u0000${revision.orEmpty()}\u0000$edit")
+
 @Composable
 internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
     val context = LocalContext.current.applicationContext
@@ -127,35 +133,52 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
     var folder by remember(account, profile) { mutableStateOf(store.folder(owner, profile)) }
     var busy by remember(account, profile) { mutableStateOf(false) }
     var issue by remember(account, profile) { mutableStateOf<String?>(null) }
-    var available by remember(account, profile) { mutableStateOf<Boolean?>(if (account.api.phone != null) true else null) }
-    var edit by remember(account, profile) { mutableStateOf(false) }
+    var missingPermission by remember(account, profile) { mutableStateOf(false) }
+    var pending by rememberSaveable(owner, profile) { mutableStateOf<String?>(null) }
+    var syncRevision by remember(account, profile) { mutableIntStateOf(0) }
+    var syncFailed by remember(account, profile) { mutableStateOf(false) }
     val resume = rememberProfileResumeRevision()
+    val remote = account.api.phone == null
     fun current() = account === sessions.account && account.api.photoAccount == owner
-    suspend fun checkSupport(expected: PhoneFolder?) {
-        if (account.api.phone != null || !current()) return
-        val value = try {
+    fun unchanged(expected: PhoneFolder?) = current() && store.folder(owner, profile) == expected
+
+    suspend fun supported(): Boolean? {
+        if (!remote) return true
+        return try {
             gateway.updateFileAccess(profile)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         }
-        if (current() && folder == expected && store.folder(owner, profile) == expected) available = value
     }
-    fun update(next: suspend (PhoneFolder?) -> Unit) {
-        if (busy || !current()) return
+
+    fun update(granting: Boolean = false, next: (PhoneFolder?) -> Unit) {
+        val old = folder
+        if (busy || !unchanged(old)) return
         busy = true
         issue = null
-        val old = folder
         scope.launch {
             try {
+                // Defer negotiation until the system picker returns a choice. Revocation always works offline.
+                if (granting && remote) {
+                    val ready = supported()
+                    if (!unchanged(old)) return@launch
+                    if (ready != true) {
+                        issue = if (ready == false) "暂不支持共享，请切换服务器或稍后重试" else "未连接，请检查网络后重试"
+                        return@launch
+                    }
+                }
                 if (old != null) PhonePermissions.dismiss(old)
                 withContext(NonCancellable + Dispatchers.IO) {
-                    if (!current()) return@withContext
+                    if (!unchanged(old)) return@withContext
                     next(old)
                     gateway.forgetFileAccess(profile)
                 }
+                if (!current()) return@launch
                 folder = store.folder(owner, profile)
+                syncFailed = false
+                if (remote) syncRevision++
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -165,23 +188,43 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
             }
         }
     }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null && current()) update { store.choose(owner, profile, uri, edit, account.api.origin.toString(), ::current) }
+        val ticket = pending
+        pending = null
+        if (uri != null && ticket != null && unchanged(folder)) {
+            val edit = when (ticket) {
+                folderSelectionKey(owner, profile, folder?.revision, false) -> false
+                folderSelectionKey(owner, profile, folder?.revision, true) -> true
+                else -> return@rememberLauncherForActivityResult
+            }
+            update(granting = true) { old ->
+                store.choose(owner, profile, uri, edit, account.api.origin.toString()) { unchanged(old) }
+            }
+        }
     }
     fun choose(editable: Boolean) {
-        edit = editable
-        runCatching { picker.launch(folder?.uri) }.onFailure { issue = "无法打开文件选择器" }
+        if (busy || !unchanged(folder)) return
+        pending = folderSelectionKey(owner, profile, folder?.revision, editable)
+        runCatching { picker.launch(folder?.uri) }.onFailure {
+            pending = null
+            issue = "无法打开文件选择器"
+        }
     }
     LaunchedEffect(account, profile, resume, busy) {
         if (busy || !current()) return@LaunchedEffect
         val old = store.folder(owner, profile)
         folder = old
-        if (old != null && !withContext(Dispatchers.IO) { store.current(old) }) {
-            if (!busy && folder == old) issue = "请重新选择文件夹"
-            return@LaunchedEffect
+        val missing = old != null && !withContext(Dispatchers.IO) {
+            runCatching { store.current(old) }.getOrDefault(false)
         }
-        if (issue == "请重新选择文件夹") issue = null
-        checkSupport(old)
+        if (!busy && folder == old && unchanged(old)) missingPermission = missing
+    }
+    LaunchedEffect(account, profile, syncRevision) {
+        if (syncRevision == 0 || !remote || !current()) return@LaunchedEffect
+        val expected = folder
+        val ready = supported()
+        if (unchanged(expected)) syncFailed = expected != null && ready != true
     }
 
     SettingsControlSection("这台手机的文件 · $profile") {
@@ -189,19 +232,23 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
         ProfileSettingSwitch(
             "共享文件夹", shared != null,
             { enabled -> if (enabled) choose(false) else update { it?.let(store::remove) } },
-            enabled = !busy && (available != false || shared != null),
+            enabled = !busy,
             supporting = issue ?: when {
-                available == false -> "这台服务器暂不支持此 Bot 访问手机文件"
+                missingPermission -> "请重新选择文件夹"
+                syncFailed -> "共享尚未连接"
                 shared == null -> "由你选择文件夹，每次访问先征得你同意。"
                 else -> ""
             },
         )
         if (shared != null) {
-            ProfileSettingsRow("文件夹", shared.label, enabled = !busy && available != false, iconRes = R.drawable.ic_attach_file) { choose(false) }
+            if (syncFailed && !missingPermission) {
+                ProfileSettingsRow("重新连接", enabled = !busy, showChevron = false) { syncRevision++ }
+            }
+            ProfileSettingsRow("文件夹", shared.label, enabled = !busy, iconRes = R.drawable.ic_attach_file) { choose(false) }
             ProfileSettingSwitch(
                 "允许修改文件", shared.edit,
                 { enabled -> if (enabled) choose(true) else update { it?.let(store::revokeWrites) } },
-                enabled = !busy && (shared.edit || available != false),
+                enabled = !busy,
                 supporting = if (shared.edit) "保存前由你确认" else "",
             )
         }

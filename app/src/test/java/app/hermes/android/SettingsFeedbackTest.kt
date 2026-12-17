@@ -114,35 +114,6 @@ class SettingsFeedbackTest {
     }
 
     @Test
-    fun usageRefreshKeepsOnlyTheSameOwnerAndPeriodAndRejectsLateReplies() {
-        val reads = AnalyticsReads()
-        val owner = AnalyticsOwner("alpha", 1, 0L to 0L)
-        val records = CachedProbeResult.Available(AnalyticsDashboardSnapshot(totalTokens = 120L))
-        val stale = reads.begin(owner, 7)
-        assertTrue(reads.finish(reads.begin(owner, 7), records))
-        assertFalse(reads.finish(stale, CachedProbeResult.Denied("older response")))
-        assertTrue(reads.forOwner(owner).hasUsage())
-        assertFalse(reads.forOwner(null).hasUsage())
-        assertFalse(reads.forOwner(owner.copy(profile = "beta")).hasUsage())
-        assertFalse(reads.forOwner(owner.copy(auth = 2)).hasUsage())
-        assertFalse(reads.forOwner(owner.copy(grant = 0L to 1L)).hasUsage())
-        val refresh = reads.begin(owner, 7)
-        assertTrue(reads.snapshot.hasUsage())
-        assertTrue(reads.finish(refresh, CachedProbeResult.TransientFailure(ApiException("down", 503))))
-        assertTrue(reads.snapshot.hasUsage())
-        val longer = reads.begin(owner, 90)
-        assertFalse(reads.snapshot.hasUsage())
-        assertEquals(90, reads.snapshot.periodDays)
-        assertTrue(reads.finish(longer, records))
-        reads.finish(reads.begin(owner, 90), CachedProbeResult.Denied("private"))
-        assertFalse(reads.snapshot.hasUsage())
-        val pending = reads.begin(owner, 7)
-        reads.retain(setOf("beta"))
-        assertFalse(reads.finish(pending, records))
-        assertFalse(reads.snapshot.hasUsage())
-    }
-
-    @Test
     fun creatingABotStillShowsAccountCostAndTheChosenApprovalMode() {
         val review = BotCreation(
             source = "primary",

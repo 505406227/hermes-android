@@ -41,6 +41,7 @@ internal class PhoneMcp(context: Context, private val api: Api) {
         val body = data?.toString()?.toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url(endpoint).method(method, body).build()
         return access.client.newCall(request).execute().use { response ->
+            if (response.code == 401 || response.code == 403) throw ApiException("无权查看 MCP 服务", response.code)
             check(response.isSuccessful && !response.body.source().request(4_194_305))
             JSONObject(response.body.string())
         }
@@ -80,6 +81,10 @@ internal class PhoneMcp(context: Context, private val api: Api) {
         try {
             check(request("POST", "", data).optString("name") == name)
         } catch (failure: Exception) {
+            if (failure.isBotPermissionDenied()) {
+                runCatching { hosts.update(name, null) }
+                throw failure
+            }
             // A response can be lost after a successful save.
             val saved = runCatching { parsePhoneServers(request("GET", "")).any { it.name == name && it.host == target.host } }
             if (saved.getOrNull() == false) runCatching { hosts.update(name, null) }

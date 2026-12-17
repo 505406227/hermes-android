@@ -40,6 +40,13 @@ internal enum class HomeTab(
     Settings("设置"),
 }
 
+internal data class SettingsOrigin(
+    val page: HomePage,
+    val backTo: HomePage?,
+    val profile: String?,
+    val selecting: Boolean,
+)
+
 internal class MobileNavigation(
     initial: HomePage,
 ) {
@@ -50,10 +57,41 @@ internal class MobileNavigation(
     var standardPage by mutableStateOf<HomePage?>(null)
     var standardSession by mutableStateOf<String?>(null)
     var scheduleReturn by mutableStateOf<String?>(null)
+    var libraryReturn by mutableStateOf<HermesWorkspace.Library?>(null)
+    var botReturn by mutableStateOf<HermesWorkspace.Settings?>(null)
+    var viaHistory by mutableStateOf(false)
+    fun canReturnFromChat(minimal: Boolean): Boolean =
+        if (minimal) viaHistory else backTo != null || libraryReturn != null || scheduleReturn != null || botReturn != null
+    var settingsOrigin by mutableStateOf<SettingsOrigin?>(null)
+        private set
+
+    fun fromSettings(profile: String?, selecting: Boolean) {
+        settingsOrigin = SettingsOrigin(page, backTo, profile, selecting)
+        if (selecting) {
+            page = HomePage.Chat
+            backTo = null
+        } else {
+            page = HomePage.Archived
+        }
+    }
+
+    fun returnToSettings(): HermesWorkspace.Settings? {
+        val origin = settingsOrigin ?: return null
+        settingsOrigin = null
+        page = origin.page
+        backTo = origin.backTo
+        return HermesWorkspace.Settings(
+            profile = origin.profile,
+            initialSection = ConsolidatedSettingsSection.SESSION_MAINTENANCE.takeIf { origin.selecting },
+        )
+    }
 
     fun chat() {
         scheduleReturn = null
-        if (page != HomePage.Chat) {
+        libraryReturn = null
+        botReturn = null
+        viaHistory = page == HomePage.History
+        if (page != HomePage.Chat && !viaHistory) {
             backTo =
                 when (page) {
                     HomePage.Search, HomePage.Projects, HomePage.Archived -> page
@@ -65,6 +103,13 @@ internal class MobileNavigation(
 
     fun backFromChat() {
         scheduleReturn = null
+        libraryReturn = null
+        botReturn = null
+        if (viaHistory) {
+            viaHistory = false
+            page = HomePage.History
+            return
+        }
         page = backTo ?: HomePage.Messages
         backTo = null
     }
@@ -83,6 +128,17 @@ internal class MobileNavigation(
                         owner,
                         it.scheduleReturn.orEmpty(),
                         it.projectFilter.orEmpty(),
+                    it.settingsOrigin?.page?.name.orEmpty(),
+                    it.settingsOrigin?.backTo?.name.orEmpty(),
+                    it.settingsOrigin?.profile.orEmpty(),
+                    (it.settingsOrigin?.selecting == true).toString(),
+                    (it.libraryReturn != null).toString(),
+                    it.libraryReturn?.profile.orEmpty(),
+                    it.libraryReturn?.artifactId.orEmpty(),
+                    it.viaHistory.toString(),
+                    it.botReturn?.profile.orEmpty(),
+                    it.botReturn?.initialSection?.name.orEmpty(),
+                    it.botReturn?.openBot.toString(),
                     )
                 },
                 restore = { fields ->
@@ -96,6 +152,20 @@ internal class MobileNavigation(
                         standardSession = fields.getOrNull(5)?.takeIf(String::isNotBlank)
                         scheduleReturn = fields.getOrNull(7)?.takeIf(String::isNotBlank)
                     projectFilter = fields.getOrNull(8)?.takeIf(String::isNotBlank)
+                    settingsOrigin = page(9)?.let {
+                        SettingsOrigin(it, page(10), fields.getOrNull(11)?.ifBlank { null }, fields.getOrNull(12).toBoolean())
+                    }
+                    viaHistory = fields.getOrNull(16).toBoolean()
+                    botReturn = fields.getOrNull(17)?.takeIf(String::isNotBlank)?.let { profile ->
+                        HermesWorkspace.Settings(
+                            profile,
+                            ConsolidatedSettingsSection.entries.firstOrNull { it.name == fields.getOrNull(18) },
+                            fields.getOrNull(19).toBoolean(),
+                        )
+                    }
+                    if (fields.getOrNull(13).toBoolean()) {
+                        libraryReturn = HermesWorkspace.Library(fields.getOrNull(14)?.ifBlank { null }, fields.getOrNull(15)?.ifBlank { null })
+                    }
                     }
                 },
             )
