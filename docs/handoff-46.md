@@ -9,10 +9,16 @@
 
 气泡单独可用。不要恢复 BTW 旁路问答、独立模型设置、后台连续观察、拼图轮询或自动附带画面和音频。保留普通聊天里的独立命令。界面交互以[移动规范](mobile-interface.md)为准。
 
+## 云端续开发记录
+
+从 `de4855c` 接手后，标准私聊已支持对服务端提供的 `session` 选项二次确认。请求按原生协议的选项处理，不从命令文字判断工具。群聊、文件修改、简洁模式和旧桌面协议均不新增会话授权入口。审批卡与气泡草稿、队列恢复已补回归测试。
+
+云端验证通过 364 项 JVM 测试和 33 项 Python 测试。已从源码生成 ARM64 调试 APK，核实构建号 46 和内置启动脚本的 `computer_use`。设备测试仅编译通过，云端未连接 Android 设备。以下设备验收仍需完成。
+
 ## 接下来按顺序做
 
 1. 先复跑 `GuideVisualDeviceTest.imageAndNumberedViewsRespectTheRequestedDisclosure`。上次失败是全透明测试图被拒绝。用例已改成先验证拒绝，再填充不透明底色测试标号和纯图。修订版已编译，尚未在设备上复跑。不要放宽空画面检查。没有模拟器时先跑可用的测试，并保留设备待验项。
-2. 补齐手机操作的会话审批。当前 `UiBlocks.kt` 的 `ApprovalCard` 只展示「拒绝」和「允许一次」。上游提供 `session` 时，考虑让用户明确选择本会话同类操作，默认仍只允许一次。沿用 `ChatPromptDock.kt`、`NativePromptActions.kt` 和 `NativePrompts.kt` 的提交与失效校验。气泡收到请求时保持收拢，不自动弹开，不挤掉回答。先验证标准私聊，群聊和文件修改保持各自的审批边界。
+2. 复跑 `SessionApprovalDeviceTest`，再在隔离环境的标准私聊验证拒绝、允许一次、取消二次确认、断线重连和本会话允许。确认同类操作可继续，不同动作或交付方式需按上游规则另行审批。气泡收到请求时保持收拢，不自动弹开，不挤掉回答。群聊和文件修改保持各自的审批边界。
 3. 检查气泡发出追问后立即收起、切换 Bot、锁屏、撤权、断线重连和进程重启。重点确认不串会话、不重发、不自动提交恢复的草稿。列表有活跃会话时重新进入应回到顶部，空闲时保留位置，迟到的数据不能打断手动滚动。
 4. 用仓库内的构建脚本从干净环境生成调试包。核对 APK 内置启动脚本启用了 `computer_use`。不要沿用旧运行时或绕过 `verifyPrebuiltRuntime`。完成后报告提交、测试及未验证项。若云端使用任务分支，请以 `main` 为合并目标，确认实际合并状态后再报告。
 
@@ -33,20 +39,20 @@
 ```sh
 python -B -m unittest discover -s gateway/runtime/tests -p 'test_boot.py'
 python -B -m unittest discover -s gateway/runtime/tests -p 'test_runtime_payload.py'
-./gradlew :app:testDebugUnitTest --tests '*SessionBubble*Test' --tests '*Phone*Test' --tests '*Guide*Test' --tests '*Queue*Test' --tests '*NativeGateway*Test' --tests '*ToolLocationsTest' --tests '*RunningInputTest'
+./gradlew :app:testDebugUnitTest --tests '*SessionApproval*Test' --tests '*SessionBubble*Test' --tests '*Phone*Test' --tests '*Guide*Test' --tests '*Queue*Test' --tests '*NativeGateway*Test' --tests '*ToolLocationsTest' --tests '*RunningInputTest'
 ./gradlew :app:assembleDebug
 ```
 
 有 Android 14 x86_64 专用模拟器时，再执行下列命令。
 
 ```sh
-./gradlew -PgatewayAbi=x86_64 :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.hermes.android.GuideVisualDeviceTest,app.hermes.android.GuideSetupDeviceTest,app.hermes.android.ConversationEntryDeviceTest,app.hermes.android.ToolLocationsDeviceTest
+./gradlew -PgatewayAbi=x86_64 :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.hermes.android.GuideVisualDeviceTest,app.hermes.android.SessionApprovalDeviceTest,app.hermes.android.GuideSetupDeviceTest,app.hermes.android.ConversationEntryDeviceTest,app.hermes.android.ToolLocationsDeviceTest
 ```
 
 交接前通过了 57 项定向 JVM 测试、8 项启动配置测试和 3 项运行时检查。Android 14 模拟器验证过会话列表、执行位置标记、授权界面和本机 OCR。另用隔离环境验证过以下场景，临时测试服务及凭据未入库。
 
 - 给 A 打开气泡，切到 B，在其他应用中发消息。回复回到 A，B 仍为当前会话，两处草稿不变。
 - A 正在执行时，从气泡追问并关掉气泡。无需返回主界面，队列继续，追问收到原会话的回答。
-- 本机和隔离的远端均使用视觉模型操作合成商品页。查看详情、进入规格，读出 125 克、32 元。本机测试由测试程序显式模拟一次会话授权，随后两次点击完成。正式界面尚未提供该选项。
+- 本机和隔离的远端均使用视觉模型操作合成商品页。查看详情、进入规格，读出 125 克、32 元。本机测试由测试程序显式模拟一次会话授权，随后两次点击完成。当时的界面尚未提供该选项，本轮新增的确认流程仍待设备实测。
 
 未做 ARM64 真机验收，未发布构建 46。不要把模拟器记录当成真机结论。

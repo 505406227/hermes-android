@@ -90,4 +90,32 @@ class SessionBubbleTest {
         assertFalse(deliverBubbleText(s, "不可发送", RunningInput.Queue, { _, _ -> fail() }) { sent.add(it) })
         assertEquals(1, sent.size)
     }
+
+    @Test fun pendingApprovalNeverReplacesTheAnswerOrSubmitsAnything() {
+        val session = conversation("a")
+        val turn = LiveTurn().apply { parts = listOf(Part.Text("正在查看规格")) }
+        session.live = turn
+        val request = ApprovalInfo("tap", "computer_use: tap", "点击", listOf("once", "deny", "session"))
+        turn.addApproval(request)
+        turn.addApproval(request)
+        assertEquals("正在查看规格", session.bubbleAnswer())
+        assertNull(turn.parts.filterIsInstance<Part.Approval>().single().resolved)
+        assertTrue(session.queue.entries.isEmpty())
+    }
+
+    @Test fun backgroundDeliveryEndsWithTheLastBubbleReplyAndDoesNotSurviveRestart() {
+        val session = conversation("a")
+        session.input = "未发送的草稿"
+        assertTrue(session.enqueuePrompt("追问", consumeDraft = false, fromBubble = true))
+        assertTrue(session.enqueuePrompt("稍后", consumeDraft = false))
+        val queue = session.queue
+        val head = queue.entries.first()
+        assertTrue(head.fromBubble)
+        assertFalse(queue.remove(head.id).entries.any { it.fromBubble })
+        val restored = ComposerQueue.decode(queue.encode())
+        assertFalse(restored.entries.any { it.fromBubble })
+        assertEquals(queue.entries.map { it.id }, restored.entries.map { it.id })
+        assertEquals(listOf("追问", "稍后"), restored.entries.map { it.text })
+        assertEquals("未发送的草稿", session.input)
+    }
 }

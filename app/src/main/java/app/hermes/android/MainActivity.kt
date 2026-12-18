@@ -7837,6 +7837,7 @@ internal fun Root(
                                                 currentRoom?.let { requestedGroupEvent = GroupEventLocation(it.key, eventId) }
                                             },
                                             onSourceRevealed = { requestedLocation = null },
+                                            allowSessionApproval = !minimal && isPrivateAuthority && session.hostedRoomKey == null,
                                             onApproval = { turn, part, choice -> answerNativeApproval(scope, session, turn, part, choice) },
                                             onClarify = { turn, part, skip -> answerNativeClarification(scope, session, turn, part, skip) },
                                             onRetry = { retryLast(session) },

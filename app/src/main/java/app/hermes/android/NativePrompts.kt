@@ -719,15 +719,22 @@ internal fun LiveTurn.showClarification(prompt: Part.Clarify) {
     }
 }
 
+// The gateway supplies choices, but no reliable tool or device ID. Never infer scope from text.
+internal fun Part.Approval.canRespond(choice: String, contract: NativeChatContract?): Boolean =
+    resolved == null && choice in choices && when (choice) {
+        "deny" -> true
+        "once" -> !editUnavailable
+        "session" -> contract == NativeChatContract.SessionAuthority && edit == null && !editUnavailable
+        else -> false
+    }
+
 internal suspend fun NativeGatewayConnection.respondNativeApproval(
     sessionId: String,
     generation: Long?,
     prompt: Part.Approval,
     choice: String,
 ): NativePromptStatus {
-    require(prompt.resolved == null && choice in prompt.choices)
-    require(!prompt.editUnavailable || choice == "deny")
-    require(prompt.edit == null || choice in setOf("once", "deny"))
+    require(prompt.canRespond(choice, contract))
     if (contract == NativeChatContract.PlainDesktop) {
         val result =
             call("approval.respond", JSONObject().put("session_id", sessionId).put("request_id", prompt.requestId).put("choice", choice))

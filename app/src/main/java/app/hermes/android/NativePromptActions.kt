@@ -19,7 +19,7 @@ internal fun answerNativeApproval(
     prompt: Part.Approval,
     choice: String,
 ) {
-    if (choice !in prompt.choices || (prompt.editUnavailable && choice != "deny")) return
+    if (!prompt.canRespond(choice, turn.native?.connection?.contract)) return
     submitNativePrompt(scope, session, turn, prompt, prompt.requestId, { connection, sid, generation ->
         connection.respondNativeApproval(sid, generation, prompt, choice)
     }) { status ->

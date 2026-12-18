@@ -25,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -972,6 +974,7 @@ fun ApprovalCard(
     blocked: Boolean = false,
     feedback: String? = null,
     compact: Boolean = false,
+    allowSession: Boolean = false,
     onSubmit: (choice: String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1125,6 +1128,30 @@ fun ApprovalCard(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+        }
+        if (allowSession && enabled) {
+            var confirming by remember(part) { mutableStateOf(false) }
+            TextButton(onClick = { confirming = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("本会话允许同类操作…")
+            }
+            if (confirming) {
+                AlertDialog(
+                    onDismissRequest = { confirming = false },
+                    title = { Text("本会话允许同类操作？") },
+                    text = {
+                        Text(
+                            "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。",
+                        )
+                    },
+                    dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirming = false
+                            onSubmit("session")
+                        }) { Text("本会话允许") }
+                    },
+                )
             }
         }
     }

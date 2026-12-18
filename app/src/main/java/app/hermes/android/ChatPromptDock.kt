@@ -35,6 +35,7 @@ internal fun ChatWithPrompts(
     p: Palette,
     live: LiveTurn?,
     readState: MessageReadState?,
+    allowSessionApproval: Boolean,
     notices: List<MessageRequest>,
     busy: String?,
     selected: String?,
@@ -80,7 +81,9 @@ internal fun ChatWithPrompts(
                     val notice = notices.singleOrNull { it.time == live.startedAt && it.section == part.promptSection() }
                     VisibleRequestCard(readState, notice) {
                         when (part) {
-                            is Part.Approval ->
+                            is Part.Approval -> key(native?.connection, native?.generation, part) {
+                                val connection = native?.connection
+                                val generation = native?.generation
                                 ApprovalCard(
                                     p = p,
                                     part = part,
@@ -89,8 +92,14 @@ internal fun ChatWithPrompts(
                                     available = connected,
                                     blocked = busy != null,
                                     feedback = live.promptFeedback[part.requestId],
-                                    onSubmit = { choice -> onApproval(live, part, choice) },
+                                    allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
+                                    onSubmit = { choice ->
+                                        if (native?.connection === connection && native?.generation == generation) {
+                                            onApproval(live, part, choice)
+                                        }
+                                    },
                                 )
+                            }
                             is Part.Clarify -> {
                                 val id = part.requestId
                                 val waiting = live.awaitingClarify[id]?.let { it === native?.connection } == true

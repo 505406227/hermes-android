@@ -18,4 +18,14 @@ ARM64 手机只装一个 APK。直接覆盖安装，保留原有数据。有新�
 
 [连接帮助](docs/compatibility.md) · [头像设置](docs/avatars.md) · [数据与权限](docs/android.md#数据与权限) · [从源码构建](docs/local-gateway.md#从源码构建) · [反馈问题](https://github.com/505406227/hermes-android/issues)
 
+<details>
+<summary>远端部署核对清单</summary>
+
+| 功能 | 如何核实 |
+| --- | --- |
+| Bot、资料和聊天 | `runtime.describe` 只说明连接初始实例的运行信息。用 `profiles.describe(name)` 核对目标 Bot 的名称和配置，再确认新建及重开的会话都由该 Bot 处理。 |
+| 群聊 | 确认 `gateway.ready.payload.session_authority == true`，再检查 `groups.capabilities` 返回的可用功能和当前账号的群组权限。 |
+
+</details>
+
 项目原创部分尚未指定开源许可证。
