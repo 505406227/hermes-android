@@ -2,7 +2,6 @@ package app.hermes.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -36,6 +35,11 @@ class GuideVisualTest {
         val full = geometry.copy(window = display, root = display, localRoot = display)
         assertFalse(full.allows(display))
         assertFalse(full.allows(content))
+        assertTrue(full.allows(content, viewport = true))
+        assertFalse(full.allows(display, viewport = true))
+        assertFalse(full.allows(selection, viewport = true))
+        assertEquals(content, full.crop(content, display.width, display.height, viewport = true))
+        assertNull(full.crop(content, 100, 100, viewport = true))
         assertFalse(full.allows(selection.copy(top = 87)))
         assertFalse(full.allows(selection.copy(bottom = 2101)))
         assertFalse(geometry.allows(panel))
@@ -79,74 +83,8 @@ class GuideVisualTest {
         }
     }
 
-    @Test
-    fun tapRequiresExplicitIntentCurrentPageAndControlOfThatExactApp() {
-        val tickets = GuideVisualTickets()
-        assertFalse(tickets.take(tickets.start(), false, grant, page, page))
-        assertFalse(tickets.take(tickets.start(), true, grant, page, page.copy(pkg = "other")))
-        assertFalse(tickets.take(tickets.start(), true, grant, page, page.copy(id = 9)))
-        assertFalse(tickets.take(tickets.start(), true, grant, page, null))
-        assertFalse(tickets.take(tickets.start(), true, null, page, page))
-        assertFalse(tickets.take(tickets.start(), true, grant.copy(controls = emptySet()), page, page))
-        assertFalse(tickets.take(tickets.start(), true, GuideGrant(readAll = true, controls = setOf("other")), page, page))
-        assertTrue(tickets.take(tickets.start(), true, grant, page, page))
-    }
-
-    @Test
-    fun aLateCallbackCannotCancelANewerSelectionAndUnknownResultsNeverRetry() {
-        val tickets = GuideVisualTickets()
-        val earlier = tickets.start()
-        val current = tickets.start()
-        tickets.invalidate(earlier)
-        assertFalse(tickets.take(earlier, true, grant, page, page))
-        assertTrue(tickets.take(current, true, grant, page, page))
-        assertFalse(tickets.take(current, true, grant, page, page))
-        val interrupted = tickets.start()
-        assertFalse(tickets.take(interrupted, true, grant, page, null))
-        assertFalse(tickets.take(interrupted, true, grant, page, page))
-        val lost = tickets.start()
-        tickets.invalidate(lost)
-        assertFalse(tickets.take(lost, true, grant, page, page))
-    }
-
-    @Test
-    fun aPageReturnOrASettledRedrawCannotReviveAnOldSelection() {
-        val pages = GuidePageEvents()
-        pages.settle(page)
-        val initial = pages.visualEpoch
-        pages.settle(page)
-        assertSame(initial, pages.visualEpoch)
-        pages.invalidate()
-        assertNotSame(initial, pages.visualEpoch)
-        pages.settle(page)
-        assertNotSame(initial, pages.visualEpoch)
-        val second = pages.visualEpoch
-        pages.clear()
-        pages.settle(page)
-        assertNotSame(second, pages.visualEpoch)
-        val third = pages.visualEpoch
-        pages.reset()
-        pages.settle(page)
-        assertNotSame(third, pages.visualEpoch)
-    }
-
-    @Test
-    fun gestureCompletionAloneCannotConfirmNavigationOrExposeScreenData() {
-        val first = GuideVisualEvidence(GuideVisualOwner(page, Any()), geometry, "first")
-        val next = GuideVisualEvidence(GuideVisualOwner(page, Any()), geometry, "next")
-        fun confirmed(read: GuideVisualEvidence) = read.confirmsNavigationFrom(first, read)
-        assertFalse(next.confirmsNavigationFrom(first, null))
-        assertFalse(next.confirmsNavigationFrom(first, first))
-        assertTrue(confirmed(next))
-        assertFalse(confirmed(next.copy(owner = first.owner)))
-        assertFalse(confirmed(next.copy(tree = first.tree)))
-        assertFalse(confirmed(next.copy(owner = GuideVisualOwner(page.copy(pkg = "other"), Any()))))
-        val replacement = next.copy(owner = GuideVisualOwner(page.copy(id = 8), Any()))
-        assertFalse(replacement.confirmsNavigationFrom(first, next))
-        assertTrue(confirmed(replacement))
-        assertFalse(confirmed(replacement.copy(tree = first.tree)))
-        assertFalse(confirmed(next.copy(geometry = geometry.copy(rotation = 1))))
-        assertFalse(first.toString().contains("first"))
-        assertFalse(first.owner.toString().contains("store"))
+    @Test fun aNewReadOfTheSamePageHasDistinctVisualAuthority() {
+        val page = GuideWindow("shop", 12)
+        assertFalse(GuideVisualOwner(page, Any()) == GuideVisualOwner(page, Any()))
     }
 }

@@ -26,24 +26,30 @@ internal data class PhoneProtocol(val supported: Boolean, val profiles: Boolean,
         return onlyProfile && (claimed == null || claimed == expected)
     }
 
-    fun describe(folder: PhoneFolder): JSONObject {
+    fun describe(access: PhoneBridgeAccess): JSONObject {
         val kernel = Os.uname()
         check(kernel.sysname == "Linux")
         return JSONObject().apply {
-            put("device_id", folder.deviceId)
+            put("device_id", access.deviceId)
             put("mode", "ask")
             put("os", "linux")
-            put("os_version", "Android ${Build.VERSION.RELEASE} (Linux, isolated folder on this phone)")
+            val description = when {
+                access.computer == null -> "isolated folder on this phone"
+                access.folder == null -> "computer_use on the foreground Android app, no shell or file access"
+                else -> "computer_use on the foreground Android app and an isolated folder"
+            }
+            put("os_version", "Android ${Build.VERSION.RELEASE} ($description)")
             put("arch", kernel.machine.take(32))
             put("hostname", "android-phone")
             put("username", "phone")
             put("home", PHONE_HOME)
             put("cwd", PHONE_HOME)
             put("temp_dir", "/tmp")
-            put("shell", "just-bash 3.6.4 (virtual Bash, selected folder only, no host execution or network)")
-            put("shell_available", true)
-            put("computer_use", false)
-            if (connections) put("connection_id", folder.deviceId)
+            put("shell", if (access.folder != null) "just-bash 3.6.4 (virtual Bash, selected folder only, no host execution or network)"
+                else "Android screen driver only")
+            put("shell_available", access.folder != null)
+            put("computer_use", access.computer != null)
+            if (connections) put("connection_id", access.deviceId)
         }
     }
 
@@ -57,6 +63,9 @@ internal data class PhoneProtocol(val supported: Boolean, val profiles: Boolean,
 }
 
 internal data class PhoneCallScope(val session: String, val epoch: String, val run: NativeAdmission)
+internal data class PhoneBridgeAccess(val folder: PhoneFolder?, val computer: PhoneComputerAccess?) {
+    val deviceId = folder?.deviceId ?: requireNotNull(computer).deviceId
+}
 internal interface PhoneExecution {
     suspend fun execute(command: String, cwd: String?, input: String?, seconds: Int): JSONObject
     suspend fun dispose()
@@ -70,26 +79,34 @@ internal class PhoneEndpoint(
     val onlyProfile: () -> Boolean,
 ) {
     val folders = PhoneFolders(context)
-    fun folder() = if (selected()) folders.folder(owner, profile)?.takeIf(folders::current) else null
+    fun access(): PhoneBridgeAccess? {
+        if (!selected()) return null
+        val folder = folders.folder(owner, profile)?.takeIf(folders::current)
+        val computer = PhoneComputerAccess.lookup(owner, profile)
+        return if (folder != null || computer != null) PhoneBridgeAccess(folder, computer) else null
+    }
 
     fun connect(
-        folder: PhoneFolder,
+        access: PhoneBridgeAccess,
         protocol: PhoneProtocol,
         parent: CoroutineScope,
         session: (String) -> PhoneCallScope?,
         send: (JSONObject) -> Unit,
     ): PhoneBridge = PhoneBridge(
-        folder.deviceId, profile, protocol, parent,
+        access.deviceId, profile, protocol, parent,
         onlyProfile = onlyProfile,
-        current = { selected() && folders.current(folder) },
+        current = { selected() && (access.folder?.let(folders::current) != false) &&
+            (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile)) },
         scope = session,
-        canWrite = folder.edit,
-        approve = { request -> PhonePermissions.ask(folder, request) },
+        canWrite = access.folder?.edit == true,
+        approve = { request -> access.folder?.let { PhonePermissions.ask(it, request) } == true },
+        computer = access.computer?.let { it::execution },
         onPhone = { scope, call, name ->
             phoneToolExecution(context, owner, profile, scope, call, name)
         },
         clock = SystemClock::elapsedRealtime,
         create = { request, allowed ->
+            val folder = requireNotNull(access.folder)
             val shell = PhoneShell(context, folder, request, allowed) { write -> PhonePermissions.save(folder, write) }
             object : PhoneExecution {
                 override suspend fun execute(command: String, cwd: String?, input: String?, seconds: Int) =
@@ -116,6 +133,7 @@ internal class PhoneBridge(
     private val clock: () -> Long,
     private val create: (PhoneFileRequest, () -> Boolean) -> PhoneExecution,
     private val send: (JSONObject) -> Unit,
+    private val computer: ((PhoneCallScope, String, () -> Boolean) -> PhoneExecution?)? = null,
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + Dispatchers.IO)
@@ -129,19 +147,18 @@ internal class PhoneBridge(
     private inner class Grant(
         val owner: PhoneCallScope,
         val callId: String,
-        request: PhoneFileRequest,
+        val tool: String,
     ) {
-        val tool = request.tool
         val key = UUID.randomUUID().toString()
         val deadline = clock() + 180_000L
-        val shell = create(request) { valid() }
+        lateinit var execution: PhoneExecution
         val executions = ConcurrentHashMap.newKeySet<String>()
         fun valid() = supervisor.isActive && grants[key] === this && clock() < deadline &&
             scope(owner.session) == owner && current() && (protocol.profiles || onlyProfile())
         fun revoke() {
             if (!grants.remove(key, this)) return
             running.values.filter { it.grant === this }.forEach { it.job.cancel() }
-            CoroutineScope(Dispatchers.IO).launch { shell.dispose() }
+            CoroutineScope(Dispatchers.IO).launch { execution.dispose() }
         }
     }
 
@@ -217,11 +234,18 @@ internal class PhoneBridge(
         val detail = (p.opt("detail") as? String).orEmpty()
         val denied = JSONObject().put("denied", true).put("reason", "Not authorized on this phone")
         if (callId.length > 200 || grants.size >= 8) return denied
-        val request = PhoneFileRequest.parse(tool, summary, detail, canWrite) ?: return denied
         if (callId.isNotBlank() && !started.add(phoneTextDigest("$owner\u0000$callId"))) return denied
-        if (withTimeoutOrNull(120_000L) { approve(request) } != true) return denied
+        val grant = Grant(owner, callId, tool)
+        if (tool == "computer_use") {
+            if (callId.isBlank()) return denied
+            grant.execution = computer?.invoke(owner, detail, grant::valid) ?: return denied
+        } else {
+            val request = PhoneFileRequest.parse(tool, summary, detail, canWrite) ?: return denied
+            if (withTimeoutOrNull(120_000L) { approve(request) } != true) return denied
+            currentCoroutineContext().ensureActive()
+            grant.execution = create(request, grant::valid)
+        }
         currentCoroutineContext().ensureActive()
-        val grant = Grant(owner, callId, request)
         grants[grant.key] = grant
         if (!grant.valid()) {
             grant.revoke()
@@ -249,7 +273,7 @@ internal class PhoneBridge(
             val end = grant.callId.takeIf(String::isNotBlank)?.let { onPhone(owner, it, grant.tool) }
             var completed = false
             try {
-                val result = grant.shell.execute(command, cwd, input, seconds)
+                val result = grant.execution.execute(command, cwd, input, seconds)
                 currentCoroutineContext().ensureActive()
                 if (!grant.valid()) throw SecurityException()
                 completed = true

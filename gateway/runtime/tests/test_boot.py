@@ -31,6 +31,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(saved["custom_providers"][1]["name"], "备用")
                 self.assertEqual(saved["custom_providers"][0]["api_key"], entry["grant"])
                 self.assertIn("todo", saved["platform_toolsets"]["cli"])
+                self.assertEqual(saved["platform_toolsets"]["cli"].count("computer_use"), 1)
                 self.assertEqual(saved["plugins"]["enabled"].count("phone_documents"), 1)
 
     def test_login_and_api_use_their_own_transport(self):

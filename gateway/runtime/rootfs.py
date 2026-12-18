@@ -10,6 +10,9 @@ import sys
 import tarfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runtime_payload import mobile_files
+
 work = Path(sys.argv[1]).resolve()
 cache = Path(sys.argv[2]).resolve()
 sources = json.loads(Path(__file__).with_name("sources.json").read_text())[sys.argv[3]]
@@ -96,15 +99,13 @@ items["etc/hostname"] = ("b", b"hermes-android\n", 0o644)
 items["etc/resolv.conf"] = ("b", b"", 0o644)
 items["etc/localtime"] = ("s", "../usr/share/zoneinfo/Etc/UTC", 0)
 # The mobile tool lives beside the upstream plugins. The pinned Hermes checkout stays untouched.
-for f in ("__init__.py", "plugin.yaml", "office.py", "feeds.py", "attachments.py", "folder.py"):
-    items["app/plugins/phone_documents/" + f] = ("p", Path(__file__).with_name("phone_documents") / f, 0o644)
+for target, source, mode in mobile_files():
+    items[target] = ("p", source, mode)
 stats = {}
 for k in list(items):
     for parent in pathlib.PurePosixPath(k).parents:
         if parent.as_posix() != ".":
             items.setdefault(parent.as_posix(), ("d", None, 0))
-for f in ("boot.py", "cli.py", "phone_accounts.py"):
-    items["runtime/" + f] = ("p", Path(__file__).with_name(f), 0o600)
 with tarfile.open(work / "runtime.tar.gz", "w:gz", format=tarfile.GNU_FORMAT, compresslevel=5) as out:
     for k in sorted(items, key=lambda k: (items[k][0] == "s", k)):
         if any(items.get(s.as_posix(), ("d",))[0] == "s" for s in pathlib.PurePosixPath(k).parents):

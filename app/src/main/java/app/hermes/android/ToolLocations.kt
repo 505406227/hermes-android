@@ -150,7 +150,7 @@ internal fun phoneToolExecution(
     name: String,
 ): (Boolean) -> Unit {
     if (call.isBlank() || scope.session.isBlank() || owner.isBlank() || profile.isBlank() ||
-        ToolRoute.forTool(name)?.device != ToolDevice.User
+        ToolRoute.forTool(name) == null
     ) return {}
     val turn = scope.proof() ?: return {}
     val key = receiptKey(owner, profile, scope.session, call, name, turn)
@@ -203,7 +203,7 @@ internal class ToolLocations(
     private val claimed: (ToolTarget) -> Boolean = { false },
 ) {
     fun resolve(target: ToolTarget): ToolDevice? = when {
-        target.device == ToolDevice.User && ToolRoute.forTool(target.name)?.device == ToolDevice.User &&
+        target.device != null && ToolRoute.forTool(target.name)?.device == target.device &&
             target.id.isNotBlank() && claimed(target) -> ToolDevice.Phone
         target.device != null -> target.device
         embedded && target.name in embeddedTools -> ToolDevice.Phone

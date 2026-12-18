@@ -3,9 +3,6 @@ package app.hermes.android
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.view.InputDevice
-import android.view.MotionEvent
-import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -35,40 +32,26 @@ class GuideVisualDeviceTest {
         }
     }
 
-    @Test
-    fun bothKindsOfVirtualClickReachTheBubbleButFingerAndPenAlwaysTakeOver() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val events = mutableListOf<GuideVirtualTap?>()
-        instrumentation.runOnMainSync {
-            val overlay = AssistOverlayWindow(instrumentation.targetContext, true, {}) { events.add(it) }
-            fun send(id: Int, tool: Int, time: Long) {
-                val pointer = MotionEvent.PointerProperties().apply {
-                    this.id = 0
-                    toolType = tool
-                }
-                val event = MotionEvent.obtain(
-                    time, time, MotionEvent.ACTION_OUTSIDE, 1, arrayOf(pointer),
-                    arrayOf(MotionEvent.PointerCoords()), 0, 0, 1f, 1f, id, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
-                )
-                try {
-                    overlay.root.dispatchTouchEvent(event)
-                } finally {
-                    event.recycle()
-                }
-            }
-            send(0, MotionEvent.TOOL_TYPE_UNKNOWN, 101L)
-            send(-1, MotionEvent.TOOL_TYPE_UNKNOWN, 102L)
-            send(0, MotionEvent.TOOL_TYPE_FINGER, 103L)
-            send(-1, MotionEvent.TOOL_TYPE_STYLUS, 104L)
-            send(12, MotionEvent.TOOL_TYPE_UNKNOWN, 105L)
+    @Test fun imageAndNumberedViewsRespectTheRequestedDisclosure() = runBlocking {
+        val image = Bitmap.createBitmap(360, 240, Bitmap.Config.ARGB_8888)
+        try {
+            val area = GuideVisualBox(16, 30, 376, 270)
+            val frame = PhoneFrame(42, 0, 0, listOf(PhoneElement(
+                "0.1", PhoneRole.Button, "查看详情", "60 60 180 108", setOf(PhoneStep.Open),
+            )), packageName = "demo")
+            assertNull(image.encodePhoneView(frame, area, 1, true))
+            image.eraseColor(0xFFFAFAF6.toInt())
+            val (pixels, marked) = checkNotNull(image.encodePhoneView(frame, area, 1, true))
+            val plain = checkNotNull(image.encodePhoneView(frame, area, 0, false))
+            assertEquals(pixels.digest, plain.first.digest)
+            assertNotEquals(marked, plain.second)
+            val view = PhoneComputerView(frame, 1, pixels = pixels)
+            assertFalse(view.encode("demo", marked, "ax").has("screenshot_png_b64"))
+            assertEquals(1, view.encode("demo", marked, "som").getJSONArray("elements").length())
+            assertEquals(0, view.encode("demo", plain.second, "vision").getJSONArray("elements").length())
+            assertEquals(plain.second, view.encode("demo", plain.second, "vision").getString("screenshot_png_b64"))
+        } finally {
+            image.recycle()
         }
-        assertEquals(
-            listOf(
-                GuideVirtualTap(GuideTapKind.Control, 101L),
-                GuideVirtualTap(GuideTapKind.Gesture, 102L),
-                null, null, null,
-            ),
-            events,
-        )
     }
 }

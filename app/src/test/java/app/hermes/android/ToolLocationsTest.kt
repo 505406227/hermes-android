@@ -83,9 +83,16 @@ class ToolLocationsTest {
         assertEquals(ToolDevice.Computer, claimed.resolve(first.copy(device = ToolDevice.Computer).target()))
         val repeated = repeatedToolCalls(sequenceOf(first, first.copy(device = null), first.copy(name = "patch")))
         assertEquals(setOf("call" to "terminal"), repeated)
-        val scoped = ToolLocations { (id, name) -> (id to name) !in repeated }
+        val scoped = ToolLocations { (id, name) -> name == "terminal" && (id to name) !in repeated }
         assertEquals(ToolDevice.User, scoped.resolve(first.target()))
-        assertEquals(ToolDevice.Computer, scoped.resolve(first.copy(name = "computer_use", device = ToolDevice.Computer).target()))
+        val capture = first.copy(name = "computer_use", device = ToolDevice.Computer)
+        assertEquals(ToolDevice.Computer, scoped.resolve(capture.target()))
+        assertEquals(ToolDevice.Computer, claimed.resolve(capture.target()))
+        val phoneReceipt = ToolLocations { (id, name) -> id == "call" && name == "computer_use" }
+        assertEquals(ToolDevice.Phone, phoneReceipt.resolve(capture.target()))
+        assertEquals(ToolDevice.Computer, phoneReceipt.resolve(capture.copy(callId = "other").target()))
+        assertNull(phoneReceipt.resolve(capture.copy(device = null).target()))
+        assertEquals(ToolDevice.User, phoneReceipt.resolve(first.target()))
     }
 
     @Test fun flatAndStructuredPreviewPersistOnlyVerifiedRoutingWithoutArguments() {

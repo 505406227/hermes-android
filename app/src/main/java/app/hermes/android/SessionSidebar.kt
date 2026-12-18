@@ -2026,6 +2026,12 @@ private fun SessionHistoryList(
 ) {
     val pull = rememberPullToRefreshState()
     val rows = rememberSidebarRows(items, list, drawerOpen, headerCount = shortcuts.size)
+    ConversationListEntry(
+        list, drawerOpen && reportViewport && !multiSelectMode,
+        items.any { !it.cloudArchived && (it.status == RUNNING_LABEL || it.hasPendingApproval ||
+            it.matchesPendingApproval(pendingApprovalSessionKeys)) },
+        rows.firstOrNull()?.key,
+    )
     val current = items.associateBy { it.key }
     val drawerVisible by rememberUpdatedState(reportViewport)
     val reportVisibleSessions by rememberUpdatedState(onVisibleSessionsChanged)

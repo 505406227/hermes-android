@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -111,7 +112,7 @@
         </service>
 
         <activity
-            android:name=".GuideInstructionActivity"
+            android:name=".SessionReplyActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:taskAffinity="${applicationId}.guide"

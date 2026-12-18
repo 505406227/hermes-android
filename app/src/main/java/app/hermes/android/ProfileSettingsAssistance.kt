@@ -86,7 +86,7 @@ internal fun ProfileSettingsAssistance(
         ProfileSettingsLayout("提取页面文字", { page = AssistancePage.Home }) {
             SettingsControlSection("带到聊天里") {
                 Text(
-                    if (guiding) "结束陪伴后可用。" else "选好用途，再选应用。预览后放入聊天草稿。",
+                    if (guiding) "停止手机操作后可用。" else "选好用途，再选应用。预览后放入聊天草稿。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -109,7 +109,7 @@ internal fun ProfileSettingsAssistance(
                 "用无障碍快捷按钮取字", policy.canUseShortcut,
                 { shortcut -> change { it.copy(shortcut = shortcut && it.canRead) } },
                 enabled = signedIn && policy.canRead,
-                supporting = if (policy.canRead) "在其他应用按一下，预览当前页文字。" else "先在「自动化」开启「读取页面」。",
+                supporting = if (policy.canRead) "在其他应用按一下，预览当前页文字。" else "先开启「手动读取页面」。",
             )
             if (policy.canRead && !service) {
                 ProfileSettingsRow("开启无障碍服务", iconRes = R.drawable.ic_settings) { PhoneAssist.openSettings(context) }
@@ -136,26 +136,20 @@ internal fun ProfileSettingsAssistance(
     }
     ProfileSettingsLayout("自动化", onBack, scrollState = scroll) {
         val bot = profile ?: account?.api?.nativeGateway?.currentProfile
-        val guide = rememberGuideStart(account, bot)
-        if (guide != null || guiding) {
-            SettingsControlSection("一起用手机") {
-                if (account != null && bot != null && signedIn) {
-                    key(account, bot) { GuidePreferences(account, bot) }
-                }
+        if (android.os.Build.VERSION.SDK_INT >= 30 && account != null && bot != null && signedIn) {
+            SettingsControlSection("操作手机") {
                 if (guiding) {
                     GuideRunningRow()
-                } else if (guide != null) {
-                    Button(onClick = guide, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        AppIcon(AppIconName.Sparkle)
-                        Spacer(Modifier.width(8.dp))
-                        Text("选择陪伴范围")
+                } else {
+                    ProfileSettingsRow("允许操作手机", bot, iconRes = R.drawable.ic_phone_assist_page) {
+                        PhoneAssist.guide(context, GuideSource(account, bot))
                     }
                 }
             }
         }
-        SettingsControlSection("页面权限") {
+        SettingsControlSection("手动操作") {
             ProfileSettingSwitch(
-                "读取页面", policy.canRead, { read -> change { it.withPageRead(read) } },
+                "手动读取页面", policy.canRead, { read -> change { it.withPageRead(read) } },
                 enabled = signedIn,
             )
             ProfileSettingSwitch(

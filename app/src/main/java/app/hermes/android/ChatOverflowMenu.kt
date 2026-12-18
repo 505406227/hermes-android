@@ -27,7 +27,8 @@ internal fun ChatOverflowMenu(
     target: () -> SessionSidebarItem?,
     organization: SessionOrganization,
     mutations: SidebarMutationCallbacks,
-    onGuide: (() -> Unit)? = null,
+    onBubble: (() -> Unit)? = null,
+    bubbleOpen: Boolean = false,
     tools: @Composable (List<ConversationAction>, () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -91,10 +92,10 @@ internal fun ChatOverflowMenu(
                     mutations.onCloudArchive?.invoke(item, !archived)
                 }
             }
-            if (onGuide != null) {
-                ContextActionItem("一起用手机", R.drawable.ic_sparkle) {
+            if (onBubble != null) {
+                ContextActionItem(if (bubbleOpen) "关闭气泡" else "悬浮气泡", R.drawable.ic_session_bubble) {
                     expanded = false
-                    onGuide()
+                    onBubble()
                 }
             }
             ContextActionItem("浏览器", R.drawable.ic_browser) {

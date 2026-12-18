@@ -117,6 +117,7 @@ internal fun MessageList(
 ) {
     val colors = MaterialTheme.colorScheme
     swiped.HandleBack(active)
+    ConversationListEntry(state, active, rows.any { it.activeTurn }, rows.firstOrNull()?.key)
     LaunchedEffect(rows.map { it.key }) {
         swiped.retain(rows.mapTo(hashSetOf()) { it.key })
     }

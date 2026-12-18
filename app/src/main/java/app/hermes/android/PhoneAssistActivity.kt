@@ -48,25 +48,10 @@ class PhoneAssistActivity : ComponentActivity() {
                                 route = GuideRouteStatus.Checking
                                 if (!running) route = source.checkGuideRoute()
                             }
-                            val prefs = remember(source) { source.account.storage.chatPreferences(this) }
-                            var readEnabled by remember(source) { mutableStateOf(PhoneAssist.policy(this).canRead) }
-                            DisposableEffect(prefs) {
-                                val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                                    if (PhoneAssistPolicy.affectsPolicy(key)) readEnabled = PhoneAssist.policy(this@PhoneAssistActivity).canRead
-                                }
-                                prefs.registerOnSharedPreferenceChangeListener(listener)
-                                readEnabled = PhoneAssist.policy(this@PhoneAssistActivity).canRead
-                                onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-                            }
                             GuideSetup(
                                 bot = source.displayName,
                                 location = if (api.phone != null) "本机" else api.origin.host,
                                 serviceEnabled = remember(resumeVersion) { PhoneAssist.isEnabled(this) },
-                                readEnabled = readEnabled,
-                                changeRead = { allow ->
-                                    if (permitted(page)) PhoneAssist.update(this, source.account) { it.withPageRead(allow) }
-                                    readEnabled = PhoneAssist.policy(this).canRead
-                                },
                                 route = route,
                                 retryRoute = { retry++ },
                                 resumeVersion = resumeVersion,
@@ -112,7 +97,7 @@ class PhoneAssistActivity : ComponentActivity() {
     private fun openTarget(
         target: PhoneAssistTarget?,
         page: PhoneAssistPage.Pick,
-        goal: GuideGoal? = null,
+        grant: GuideGrant? = null,
     ) {
         if (isFinishing || !permitted(page)) {
             finish()
@@ -128,15 +113,15 @@ class PhoneAssistActivity : ComponentActivity() {
             return
         }
         val controller = page.guide?.let { source ->
-            val grant = goal?.grant ?: return
-            if (service.guiding || !grant.valid || !PhoneAssist.policy(this).canRead) return
+            grant ?: return
+            if (service.guiding || !grant.valid) return
             if (target != null && target.pkg !in grant.apps) return
             if (!source.authorized()) {
-                PhoneAssist.notice(this, "请在「自动化」里重新选择 Bot 或模型")
+                PhoneAssist.notice(this, "请重新选择 Bot")
                 finish()
                 return
             }
-            ScreenGuideSession(service, source, target, goal)
+            ScreenGuideSession(service, source, grant)
         }
         if (!service.begin(target, page.reply, client = controller, action = page.action)) {
             PhoneAssist.notice(this, "暂时无法打开协助，请重试")

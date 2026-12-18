@@ -98,7 +98,7 @@ class Api internal constructor(
         NativeGateway(origin, client, socketTransport = transport, phone = phone) {
             identity?.let { AccountStorageScope.forAccount(origin, it).identity }
         }.also { gateway ->
-            photoContext?.let { gateway.installPhoneFiles(it.applicationContext) }
+            photoContext?.let { gateway.installPhoneAccess(it.applicationContext) }
             auth?.register(gateway)
         }
 

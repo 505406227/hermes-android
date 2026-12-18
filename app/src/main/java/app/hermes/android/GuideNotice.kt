@@ -25,10 +25,10 @@ private const val GUIDE_NOTICE_ID = 710282
 internal enum class GuideNoticeStatus(
     val title: String,
 ) {
-    Ready("屏幕陪伴中"),
-    Watching("正在陪你看屏幕"),
+    Ready("已允许操作手机"),
+    Watching("正在查看屏幕"),
     Operating("正在帮你操作"),
-    Paused("屏幕陪伴已暂停"),
+    Paused("手机操作已暂停"),
 }
 
 internal enum class GuideNoticeCommand { Pause, Resume, Stop }
@@ -137,7 +137,7 @@ internal class GuideNotice(
             if (!notificationAvailable(app, GUIDE_NOTICE_CHANNEL)) return hide()
             if (!registered) {
                 notifications.createNotificationChannel(
-                    NotificationChannel(GUIDE_NOTICE_CHANNEL, "屏幕陪伴控制", NotificationManager.IMPORTANCE_LOW).apply {
+                    NotificationChannel(GUIDE_NOTICE_CHANNEL, "手机操作", NotificationManager.IMPORTANCE_LOW).apply {
                         lockscreenVisibility = Notification.VISIBILITY_SECRET
                         setShowBadge(false)
                         enableLights(false)

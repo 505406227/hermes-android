@@ -91,11 +91,12 @@ internal fun SessionState.enqueuePrompt(
     previousTurn: LiveTurn? = live,
     attachments: List<ComposerAttachment> = draftAttachments,
     consumeDraft: Boolean = true,
+    fromBubble: Boolean = false,
 ): Boolean {
     if ((text.isBlank() && attachments.isEmpty()) || directoryViewOnly) return false
     val entries = queue.entries.toMutableList()
     val sources = if (consumeDraft) queue.draftReferences else null
-    entries += QueuedPrompt(Api.newIdempotencyKey(), text, attachments, sources)
+    entries += QueuedPrompt(Api.newIdempotencyKey(), text, attachments, sources, fromBubble)
     val next =
         queue.copy(
             entries = entries,

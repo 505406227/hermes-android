@@ -25,49 +25,21 @@ class GatewayService : Service() {
                 reply: Parcel?,
                 flags: Int,
             ): Boolean {
-                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.GUIDE_IMAGE || reply == null) return false
+                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.ACCOUNT_FINISH || reply == null) return false
                 if (getCallingUid() != Process.myUid()) throw SecurityException()
                 data.enforceInterface(PhoneProtocol.DESCRIPTOR)
-                val limit = when (code) {
-                    PhoneProtocol.GUIDE_IMAGE -> PhoneProtocol.GUIDE_IMAGE_BYTES + 65536
-                    PhoneProtocol.GUIDE_START -> 65536
-                    else -> 16384
-                }
-                if (data.dataAvail() > limit) throw SecurityException()
+                if (data.dataAvail() > 16384) throw SecurityException()
                 val instance = data.readString().orEmpty()
                 val input =
                     when (code) {
                         PhoneProtocol.CONFIGURE, PhoneProtocol.MODELS, PhoneProtocol.FORGET, PhoneProtocol.DOCUMENT,
-                        PhoneProtocol.ACCOUNT_START, PhoneProtocol.ACCOUNT_POLL, PhoneProtocol.ACCOUNT_FINISH,
-                        PhoneProtocol.GUIDE_SUPPORT, PhoneProtocol.GUIDE_START,
-                        PhoneProtocol.GUIDE_CANCEL, PhoneProtocol.GUIDE_IMAGE -> data.readString()
+                        PhoneProtocol.ACCOUNT_START, PhoneProtocol.ACCOUNT_POLL, PhoneProtocol.ACCOUNT_FINISH -> data.readString()
                         else -> null
                     }
-                val callback = if (code == PhoneProtocol.GUIDE_START || code == PhoneProtocol.GUIDE_IMAGE) data.readStrongBinder() else null
-                val image = if (code == PhoneProtocol.GUIDE_IMAGE) data.createByteArray() else null
                 if (data.dataAvail() != 0) throw SecurityException()
                 return try {
                     val result =
-                        if (code in PhoneProtocol.GUIDE_SUPPORT..PhoneProtocol.GUIDE_IMAGE) {
-                            // No ticket exchange or serial worker lock on the request/cancel path.
-                            check(current === worker && instance == vault.instance)
-                            val calls = current.guides
-                            val value = requireNotNull(input)
-                            when (code) {
-                                PhoneProtocol.GUIDE_CANCEL -> {
-                                    calls?.cancel(value)
-                                    "ok"
-                                }
-                                PhoneProtocol.GUIDE_SUPPORT -> if (calls?.supports(JSONObject(value)) == true) "ok" else "no"
-                                else -> {
-                                    val crop = if (code == PhoneProtocol.GUIDE_IMAGE) {
-                                        requireNotNull(GuideImage.read(requireNotNull(image)))
-                                    } else null
-                                    val owner = GuidePermission.remote(requireNotNull(callback))
-                                    if (calls?.start(JSONObject(value), owner, crop) == true) "ok" else "no"
-                                }
-                            }
-                        } else if (code == PhoneProtocol.DOCUMENT) {
+                        if (code == PhoneProtocol.DOCUMENT) {
                             check(current === worker && instance == vault.instance)
                             current.convertDocument(requireNotNull(input))
                             "ok"
@@ -92,8 +64,6 @@ class GatewayService : Service() {
                     }
                     reply.writeException(IllegalStateException("Gateway not available"))
                     true
-                } finally {
-                    image?.fill(0)
                 }
             }
         }

@@ -8,6 +8,8 @@ internal data class QueuedPrompt(
     val text: String,
     val attachments: List<ComposerAttachment> = emptyList(),
     val references: ReferenceSelection? = null,
+    // Only the running app can follow up outside the chat. Restored drafts use the usual foreground checks.
+    val fromBubble: Boolean = false,
 ) {
     fun encode(): JSONObject =
         JSONObject().put("id", id).put("text", text).apply {

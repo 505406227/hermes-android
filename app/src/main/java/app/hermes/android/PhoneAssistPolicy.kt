@@ -2,6 +2,8 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 
+internal const val MANUAL_ASSIST_DURATION_MS = 180_000L
+
 /** Per-account manual actions. Calendar grants belong to the individual Bot and never enter this policy. */
 internal data class PhoneAssistPolicy(
     val enabled: Boolean = false,
@@ -14,21 +16,13 @@ internal data class PhoneAssistPolicy(
     val canFill get() = enabled && fill
     val canUseShortcut get() = canRead && shortcut
 
-    fun effectiveDuration(original: Long) = minOf(original, PhoneTaskState.DURATION_MS)
+    fun effectiveDuration(original: Long) = minOf(original, MANUAL_ASSIST_DURATION_MS)
 
-    fun permitsTask(
-        reply: String?,
-        controlled: Boolean,
-    ): Boolean =
-        when {
-            controlled -> reply == null && canRead
-            reply == null -> canRead
-            else -> canFill
-        }
+    fun permitsTask(reply: String?): Boolean = if (reply == null) canRead else canFill
 
     fun permits(page: PhoneAssistPage): Boolean =
         when (page) {
-            is PhoneAssistPage.Pick -> if (page.guide != null) page.reply == null else permitsTask(page.reply, controlled = false)
+            is PhoneAssistPage.Pick -> if (page.guide != null) page.reply == null else permitsTask(page.reply)
             is PhoneAssistPage.Preview, is PhoneAssistPage.Return -> canRead
         }
 

@@ -153,7 +153,7 @@ internal class NativeGatewaySocket(
     private val deviceMutex = Mutex()
     @Volatile private var deviceRequests = false
     @Volatile private var bridge: PhoneBridge? = null
-    @Volatile private var activeFolder: PhoneFolder? = null
+    @Volatile private var activePhoneAccess: PhoneBridgeAccess? = null
     @Volatile private var lastDeclaration: String? = null
     @Volatile private var protocol: PhoneProtocol? = null
 
@@ -165,47 +165,47 @@ internal class NativeGatewaySocket(
         }
 
     /** Only this internal channel may advertise device support. Regular RPC callers cannot change it. */
-    suspend fun syncFolder(probe: Boolean = false): Boolean {
+    suspend fun syncPhoneAccess(probe: Boolean = false): Boolean {
         val endpoint = deviceEndpoint ?: return false
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
             deviceMutex.withLock {
                 if (isClosed || synchronized(lock) { readyEvent?.authorityReady() != true }) return@withLock false
                 try {
-                    val folder = endpoint.folder()
-                    if (folder != null && activeFolder == folder && bridge != null &&
+                    val access = endpoint.access()
+                    if (access != null && activePhoneAccess == access && bridge != null &&
                         (protocol?.profiles == true || endpoint.onlyProfile())
                     ) return@withLock true
-                    if (folder == null && lastDeclaration == null && !probe) return@withLock false
-                    revokeFolder()
+                    if (access == null && lastDeclaration == null && !probe) return@withLock false
+                    revokePhoneAccess()
                     withTimeoutOrNull(4500L) {
                         val contract = protocol ?: PhoneProtocol.read(
                             request(null, "client.capabilities", JSONObject().put("server_requests", true)),
                         ).also { protocol = it; deviceRequests = true }
                         if (!contract.supported) return@withTimeoutOrNull false
-                        if (folder == null || (!contract.profiles && !endpoint.onlyProfile())) {
+                        if (access == null || (!contract.profiles && !endpoint.onlyProfile())) {
                             lastDeclaration?.let { id ->
                                 val off = JSONObject().put("device_id", id).put("mode", "off")
                                 request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", off))
                                 lastDeclaration = null
                             }
-                            return@withTimeoutOrNull folder == null && (contract.profiles || endpoint.onlyProfile())
+                            return@withTimeoutOrNull access == null && (contract.profiles || endpoint.onlyProfile())
                         }
-                        val descriptor = contract.describe(folder)
-                        lastDeclaration = folder.deviceId
+                        val descriptor = contract.describe(access)
+                        lastDeclaration = access.deviceId
                         val result = request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", descriptor))
-                        if (PhoneProtocol.read(result) != contract || endpoint.folder() != folder || isClosed ||
+                        if (PhoneProtocol.read(result) != contract || endpoint.access() != access || isClosed ||
                             (!contract.profiles && !endpoint.onlyProfile())
                         ) return@withTimeoutOrNull false
-                        val instance = endpoint.connect(folder, contract, lifetime, ::executionScope) { response ->
+                        val instance = endpoint.connect(access, contract, lifetime, ::executionScope) { response ->
                             synchronized(lock) {
-                                if (!isClosed && activeFolder == folder) socket?.send(response.toString())
+                                if (!isClosed && activePhoneAccess == access) socket?.send(response.toString())
                             }
                         }
                         synchronized(lock) {
                             if (isClosed) {
                                 instance.close()
                             } else {
-                                activeFolder = folder
+                                activePhoneAccess = access
                                 bridge = instance
                             }
                         }
@@ -213,21 +213,21 @@ internal class NativeGatewaySocket(
                     } ?: false
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                    // A missing/older file bridge is independent of the chat connection.
+            } catch (_: Exception) {
+                    // A missing/older device bridge is independent of the chat connection.
                     false
                 }
             }
         }
     }
 
-    internal suspend fun refreshLegacyFolder() {
-        if (lastDeclaration != null && protocol?.profiles == false) syncFolder()
+    internal suspend fun refreshLegacyPhoneAccess() {
+        if (lastDeclaration != null && protocol?.profiles == false) syncPhoneAccess()
     }
 
-    internal fun revokeFolder() {
+    internal fun revokePhoneAccess() {
         val old = synchronized(lock) {
-            activeFolder = null
+            activePhoneAccess = null
             bridge.also { bridge = null }
         }
         old?.close()
@@ -242,13 +242,12 @@ internal class NativeGatewaySocket(
         allowBranch: Boolean = false,
         workspace: NativeWorkspaceAccess? = null,
         allowSessionControl: Boolean = false,
-        guideImage: Boolean = false,
     ): NativeGatewayConnection =
         synchronized(lock) {
             val event = readyEvent ?: throw (failure ?: disconnected())
             failure?.let { throw it }
             val contract = if (event.authorityReady()) NativeChatContract.SessionAuthority else NativeChatContract.PlainDesktop
-            NativeGatewayConnection(this, contract, receivePrompts, allowBranch, allowSessionControl, guideImage).also { handle ->
+            NativeGatewayConnection(this, contract, receivePrompts, allowBranch, allowSessionControl).also { handle ->
                 handles.add(handle)
                 if (workspace != null) workspaceHandles[handle] = workspace
                 consumers++
@@ -311,9 +310,7 @@ internal class NativeGatewaySocket(
         if (handle != null) {
             val allowed =
                 when (workspace) {
-                    null -> if (handle.guideImage) {
-                        guideImageCallAllowed(handle.contract, method, params)
-                    } else chatCallAllowed(handle.contract, method, params)
+                    null -> chatCallAllowed(handle.contract, method, params)
                     NativeWorkspaceAccess.PhoneTools ->
                         profile == "default" && handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     NativeWorkspaceAccess.Groups ->
@@ -404,7 +401,6 @@ internal class NativeGatewaySocket(
         if (!handle.receivePrompts && method !in readOnlyCalls && !branch && !sessionControl) throw permissionDenied()
         if (scope != null && (sessionId != null && sessionId != scope || binding && sessionId != scope)) throw permissionDenied()
         if (scope == null && method !in unboundCalls) throw permissionDenied()
-        if (handle.guideImage && sessionId != null && sessionId != handle.verifiedGuideSession) throw permissionDenied()
         if (method == "clarify.lock") {
             val requestId = params.string("request_id") ?: throw permissionDenied()
             val session = scope ?: throw permissionDenied()
@@ -444,19 +440,7 @@ internal class NativeGatewaySocket(
     }
 
     /** Keep the last connection alive through the end acknowledgement, even on cancellation. */
-    suspend fun endGuideImage(handle: NativeGatewayConnection) {
-        val sessionId = handle.verifiedGuideSession ?: return
-        check(handle.guideImage)
-        subscriptionRpc.withLock {
-            synchronized(lock) {
-                if (handle !in handles || handle.subscription?.sessionId != sessionId) return
-                handle.subscription = null
-            }
-            detachUnused(sessionId, endGuide = true)
-        }
-    }
-
-    private suspend fun detachUnused(sessionId: String, endGuide: Boolean = false) {
+    private suspend fun detachUnused(sessionId: String) {
         val subscription =
             synchronized(lock) {
                 if (handles.any { it.subscription?.sessionId == sessionId }) return
@@ -466,7 +450,6 @@ internal class NativeGatewaySocket(
         if (subscription.isEmpty()) return
         try {
             val params = JSONObject().put("session_id", sessionId).put("subscription_id", subscription)
-            if (endGuide) params.put("end_reason", "guide_done")
             request(null, "session.detach", params)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1368,7 +1351,7 @@ internal class NativeGatewaySocket(
                     pending.values.toList().also { pending.clear() },
                 )
             }
-        revokeFolder()
+        revokePhoneAccess()
         ready.completeExceptionally(error)
         listeners.forEach { it.terminate(error, discardBuffered) }
         calls.forEach { it.response.completeExceptionally(error.unknownAcceptance()) }
@@ -1398,7 +1381,6 @@ private fun isAllowedSessionControlCall(
     when (method) {
         "session.mutate" -> params.string("operation") in sessionControlMutateOperations
         "config.set" -> params.string("key") == "service_tier"
-        "llm.oneshot",
         "prompt.btw",
         "prompt.background",
         "prompt.resume_queue",

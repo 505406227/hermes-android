@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.ui.focus.focusRequester
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -48,31 +49,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 
 @Composable
-internal fun rememberGuideStart(
-    account: DashboardAccount?,
-    profile: String?,
-    profiles: BotProfileStore? = LocalGuideOptions.current?.profiles,
-): (() -> Unit)? {
-    if (Build.VERSION.SDK_INT < 30 || account == null || profile == null || !account.api.hasSession()) return null
-    val context = LocalContext.current
-    return {
-        val source = guideSource(context, account, profile)
-        if (PhoneAssistService.active?.guiding != true &&
-            (!source.authorized() || profiles?.canStartChat(source.profile) == false)
-        ) {
-            PhoneAssist.notice(context, "请在「自动化」里重新选择 Bot 或模型")
-        } else {
-            PhoneAssist.guide(context, source)
-        }
-    }
-}
-
-@Composable
 internal fun GuideRunningRow() {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("陪伴中", Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+        val name = PhoneAssistService.active?.activeGuideSource?.displayName.orEmpty()
+        Text(name, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
         TextButton(onClick = { PhoneAssistService.active?.takeIf { it.guiding }?.finishSession() }) {
-            Text("结束陪伴", color = MaterialTheme.colorScheme.error)
+            Text("停止操作", color = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -105,18 +87,16 @@ internal fun GuideSetup(
     bot: String,
     location: String,
     serviceEnabled: Boolean,
-    readEnabled: Boolean,
-    changeRead: (Boolean) -> Unit,
     route: GuideRouteStatus,
     retryRoute: () -> Unit,
     resumeVersion: Int,
     back: () -> Unit,
     openSettings: () -> Unit,
     loadTargets: suspend () -> List<PhoneAssistTarget>,
-    start: (PhoneAssistTarget?, GuideGoal) -> Unit,
+    start: (PhoneAssistTarget?, GuideGrant) -> Unit,
 ) {
     if (PhoneAssistService.active?.guiding == true) {
-        ProfileSettingsLayout("一起用手机", back) { GuideRunningRow() }
+        ProfileSettingsLayout("操作手机", back) { GuideRunningRow() }
         return
     }
     // The draft survives a trip to system settings, but is never reused for another launch.
@@ -125,7 +105,6 @@ internal fun GuideSetup(
     var launchPkg by rememberSaveable { mutableStateOf<String?>(null) }
     var controlAll by rememberSaveable { mutableStateOf(false) }
     var controls by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var commentary by rememberSaveable { mutableStateOf(false) }
     var fill by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf<PickScope?>(null) }
     val targets = rememberAssistTargets(resumeVersion, picker != null || apps.isNotEmpty() || controls.isNotEmpty(), loadTargets)
@@ -153,21 +132,17 @@ internal fun GuideSetup(
     val initial = targets?.firstOrNull { it.pkg == launchPkg && it.pkg in apps }
     val grant = GuideGrant(
         readAll = readAll, apps = apps.toSet(), controlAll = controlAll,
-        controls = controls.toSet(), commentary = commentary, fill = fill && acting,
+        controls = controls.toSet(), fill = fill && acting,
     )
     val valid = grant.valid && (launchPkg == null || initial != null) &&
         (apps + controls).all { pkg -> targets?.any { it.pkg == pkg } == true }
-    ProfileSettingsLayout("一起用手机", back) {
+    ProfileSettingsLayout("操作手机", back) {
         Text("$bot · $location", style = MaterialTheme.typography.titleMedium)
         Text(
-            "点气泡聊天或交代任务。不限时，锁屏或手动结束。",
+            "需要时，$bot 可以读取前台应用的文字和画面，并在你允许的范围内操作。锁屏后停止。",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         SettingsControlSection("能看哪里") {
-            ProfileSettingSwitch(
-                "读取页面", readEnabled, changeRead,
-                supporting = "与「自动化」共用，关闭后停止读屏。",
-            )
             GuideScopeLine(
                 listOf(GuideScope.Apps, GuideScope.Follow),
                 when {
@@ -179,11 +154,6 @@ internal fun GuideSetup(
                 if (it == GuideScope.Follow) selectApps(true, emptyList()) else picker = PickScope.Read
             }
             if (apps.isNotEmpty()) GuideAppNames(apps, targets) { picker = PickScope.Read }
-            ProfileSettingSwitch(
-                "主动说话", commentary, { commentary = it },
-                supporting = if (commentary) "页面停稳后，自动把可见文字发给 $bot 的模型，让它说两句。"
-                    else "只在你提问或交代任务时，把可见文字发给 $bot 的模型。",
-            )
         }
         SettingsControlSection("能操作哪里") {
             GuideScopeLine(
@@ -203,7 +173,7 @@ internal fun GuideSetup(
             if (controls.isNotEmpty()) GuideAppNames(controls, targets) { picker = PickScope.Control }
             ProfileSettingSwitch(
                 "允许填字", fill, { fill = it }, enabled = acting,
-                supporting = if (acting) "可直接点击和翻页。发送、付款由你完成。" else "",
+                supporting = if (acting) "发送、付款由你完成。" else "",
             )
         }
         if (!serviceEnabled) {
@@ -216,15 +186,15 @@ internal fun GuideSetup(
         GuideNoticeOption()
         when (route) {
             GuideRouteStatus.Offline -> ProfileSettingsRow("暂时连不上 Bot", "重试", iconRes = R.drawable.ic_robot, onClick = retryRoute)
-            GuideRouteStatus.Reselect -> Text("请在「自动化」里重新选择 Bot 或模型。")
-            GuideRouteStatus.Unsupported -> Text("当前服务器不支持屏幕陪伴。")
+            GuideRouteStatus.Reselect -> Text("请重新选择 Bot。")
+            GuideRouteStatus.Unsupported -> Text("当前服务器不支持操作手机。")
             else -> Unit
         }
         Button(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            enabled = serviceEnabled && readEnabled && valid && route == GuideRouteStatus.Ready,
-            onClick = { start(initial, GuideGoal("", GuideMode.Point, grant)) },
-        ) { Text("开始陪伴") }
+            enabled = serviceEnabled && valid && route == GuideRouteStatus.Ready,
+            onClick = { start(initial, grant) },
+        ) { Text("允许操作手机") }
     }
     picker?.let { scope ->
         if (scope == PickScope.Launch) {
@@ -263,7 +233,7 @@ internal fun GuideSetup(
 }
 
 @Composable
-internal fun GuideField(value: String, speak: Boolean, recording: (Boolean) -> Unit, change: (String) -> Unit) {
+internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Boolean, change: (String) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val available = remember { SpeechRecognizer.isRecognitionAvailable(context) }
@@ -300,7 +270,7 @@ internal fun GuideField(value: String, speak: Boolean, recording: (Boolean) -> U
                     if (voice !== mic) return
                     val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                     stop()
-                    if (phrase.isNotEmpty()) change((original + phrase).take(480)) else fallback = true
+                    if (phrase.isNotEmpty()) change((original + phrase).take(4096)) else fallback = true
                 }
             })
             mic.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -321,7 +291,8 @@ internal fun GuideField(value: String, speak: Boolean, recording: (Boolean) -> U
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    LaunchedEffect(Unit) { if (speak) start() }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) stop() }
         owner.lifecycle.addObserver(observer)
@@ -330,24 +301,22 @@ internal fun GuideField(value: String, speak: Boolean, recording: (Boolean) -> U
             stop()
         }
     }
-    val confidential = privateGuideLabel(value)
+
     OutlinedTextField(
         value = value,
+        enabled = enabled,
         onValueChange = {
-            if (voice == null && it.length <= 480) {
+            if (voice == null && it.length <= 4096) {
                 fallback = false
                 change(it)
             }
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus),
         label = { Text(if (voice == null) "说点什么" else "正在听…") },
         minLines = 2,
         maxLines = 6,
-        isError = confidential,
-        supportingText = if (!confidential && !fallback) null else {
-            { Text(if (confidential) "请删去敏感内容" else "这次没能听写") }
-        },
-        trailingIcon = if (available) {
+        supportingText = if (fallback) ({ Text("这次没能听写") }) else null,
+        trailingIcon = if (available && enabled) {
             {
                 IconButton(onClick = { if (voice == null) start() else stop() }) {
                     Icon(painterResource(if (voice == null) R.drawable.ic_mic else R.drawable.ic_stop),

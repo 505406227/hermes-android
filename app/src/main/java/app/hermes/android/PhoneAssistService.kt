@@ -23,86 +23,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 
-/** Optional controller for a local task. No binder, network listener or incoming intent can install one. */
-internal interface PhoneTaskControl {
-    val grant: GuideGrant? get() = null
-    val handsOn: Boolean get() = false
-    val inInstruction: Boolean get() = false
-    val followsWindows: Boolean get() = !inInstruction
-    fun onInstructionReturned() = Unit
-    fun onTapDispatched(kind: GuideTapKind) = Unit
-
-    fun onArrived()
-
-    fun onInvalidated() = Unit
-
-    fun onUnavailable() = Unit
-
-    fun onWindowChanged() = Unit
-
-    fun onClosed()
-}
-
 internal data class GuideWindow(val pkg: String, val id: Int)
 
 internal fun PhoneAssistPolicy.taskDuration(grant: GuideGrant?): Long? =
-    if (grant == null) effectiveDuration(PhoneTaskState.DURATION_MS) else null
-
-internal fun GuideGrant.acceptsPageEvent(
-    eligible: Set<String>,
-    front: GuideWindow?,
-    pkg: String?,
-    window: Int,
-): Boolean = pkg != null && pkg in eligible && canRead(pkg) && (front == null || (front.pkg == pkg && front.id == window))
-
-/** Invalidate once per burst. Keep no text or Android nodes outside a read. */
-internal class GuidePageEvents {
-    // A settled page must not inherit visual authority from an earlier visit to the same window id.
-    var visualEpoch: Any = Any()
-        private set
-    var window: GuideWindow? = null
-        private set
-    var invalidated = false
-        private set
-    private var unavailable = false
-
-    fun reset() {
-        visualEpoch = Any()
-        window = null
-        invalidated = false
-        unavailable = false
-    }
-
-    fun invalidate(): Boolean {
-        if (invalidated) return false
-        visualEpoch = Any()
-        invalidated = true
-        return !unavailable
-    }
-
-    fun clear(): Boolean {
-        visualEpoch = Any()
-        window = null
-        invalidated = false
-        if (unavailable) return false
-        unavailable = true
-        return true
-    }
-
-    // During navigation the executor owns the bounded readback, not the idle window timer.
-    // A known different or restricted foreground calls clear() immediately and cannot resume.
-    fun waitForRoot(missingMs: Long, readingBack: Boolean): Boolean =
-        missingMs in 0L until 900L || (readingBack && window != null && missingMs >= 0L)
-
-    fun settle(next: GuideWindow): Boolean {
-        val changed = invalidated || next != window
-        if (changed) visualEpoch = Any()
-        window = next
-        unavailable = false
-        invalidated = false
-        return changed
-    }
-}
+    if (grant == null) effectiveDuration(MANUAL_ASSIST_DURATION_MS) else null
 
 class PhoneAssistService : AccessibilityService() {
     internal companion object {
@@ -114,7 +38,7 @@ class PhoneAssistService : AccessibilityService() {
         val target: PhoneAssistTarget?,
         val reply: String?,
         val owner: DashboardAccount,
-        val client: PhoneTaskControl?,
+        val client: ScreenGuideSession?,
         var durationMs: Long?,
         val action: PageTask,
         val grant: GuideGrant?,
@@ -122,40 +46,26 @@ class PhoneAssistService : AccessibilityService() {
     ) {
         val opened = SystemClock.elapsedRealtime()
         val authentication = owner.api.nativeGateway.authenticationGeneration
-        val pages = GuidePageEvents()
-        var foreground: GuideWindow? = null
+        // Exists only during one authorized call. No tree or page history is kept here.
+        var window: GuideVisualOwner? = null
         var reachedTarget = false
-        var returningUntil = 0L
-        var observedWindowId: Int? = null
-        var missingSince = 0L
         var approvedWindow: Int? = null
         var reading: PageCollection? = null
     }
 
     private var task by mutableStateOf<Task?>(null)
     internal val guiding: Boolean get() = task?.grant != null
-    internal val activeGuideSource: GuideSource? get() = (task?.client as? ScreenGuideSession)?.source
+    internal val activeGuideSource: GuideSource? get() = task?.client?.source
     private var overlay: PhoneAssistOverlay? = null
     private val handler = Handler(Looper.getMainLooper())
     private val nextPage = Runnable { task?.let { collectPage(it) } }
     private val expire = Runnable { finishSession() }
-    private var refreshScheduled = false
-    private var dirtySince: Long? = null
-    private val refresh = Runnable {
-        refreshScheduled = false
-        dirtySince = null
-        updateTarget()
-    }
-    // Some devices omit the final focus event while an Activity is being replaced. Compare
-    // window IDs only. Never poll the tree, capture pixels, or ask a model on a timer.
+    private val refresh = Runnable { updateTarget() }
+    // Revocation and lock checks need no accessibility events and never examine foreground content.
     private val checkGrant = object : Runnable {
         override fun run() {
             val current = task?.takeIf { it.grant != null } ?: return
             if (!permitted(current)) return finishSession()
-            if (!refreshScheduled && current.client?.followsWindows == true) {
-                val focused = withActiveWindow(strict = true) { it.id }
-                if (focused != current.observedWindowId) scheduleRefresh(0L)
-            }
             handler.postDelayed(this, 1000L)
         }
     }
@@ -171,7 +81,10 @@ class PhoneAssistService : AccessibilityService() {
         object : AccessibilityButtonController.AccessibilityButtonCallback() {
             override fun onClicked(controller: AccessibilityButtonController) {
                 val pending = task
-                if (pending?.client != null) return
+            if (pending?.client != null) {
+                finishSession()
+                return
+            }
                 if (pending?.reply == null && !PhoneAssist.policy(this@PhoneAssistService).canUseShortcut) {
                     PhoneAssist.notice(this@PhoneAssistService, "请在「自动化 → 提取页面文字」开启快捷按钮")
                     return
@@ -194,15 +107,16 @@ class PhoneAssistService : AccessibilityService() {
     internal fun begin(
         target: PhoneAssistTarget?,
         reply: String?,
-        client: PhoneTaskControl? = null,
+        client: ScreenGuideSession? = null,
         action: PageTask = PageTask.Excerpt,
     ): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         val account = DashboardSessions.get(this).account ?: return false
         val policy = PhoneAssist.policy(this)
-        if (active !== this || task != null || !policy.permitsTask(reply, client != null)) return false
+        if (active !== this || task != null) return false
         val grant = client?.grant?.let { it.copy(apps = it.apps.toSet(), controls = it.controls.toSet()) }
-        if (grant == null && target == null) return false
+        if (client == null && (target == null || !policy.permitsTask(reply))) return false
+        if (client != null && (reply != null || client.source.account !== account)) return false
         if (grant != null && (!grant.valid || Build.VERSION.SDK_INT < 30 || !unlocked())) return false
         // Check the component without loading and sorting labels for every installed app.
         val launchers = phoneAssistLaunchers(this)
@@ -219,42 +133,28 @@ class PhoneAssistService : AccessibilityService() {
         task = current
         if (duration != null) {
             handler.postDelayed(expire, duration)
+            scheduleRefresh(250L)
         } else {
-            if (!followPageEvents(true)) {
-                finishSession()
-                return false
-            }
-            current.reachedTarget = true
-            // Attach the visible stop control before accepting any screen data.
             requireNotNull(client).onArrived()
             if (task !== current) return false
             handler.postDelayed(checkGrant, 1000L)
         }
-        scheduleRefresh(250L)
         return true
     }
 
-    private fun followPageEvents(enabled: Boolean): Boolean = runCatching {
-        val info = serviceInfo ?: return false
-        val pages = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_SCROLLED or
-            AccessibilityEvent.TYPE_VIEW_FOCUSED
-        info.eventTypes = if (enabled) info.eventTypes or pages else info.eventTypes and pages.inv()
-        info.notificationTimeout = if (enabled) 0L else 100L
-        serviceInfo = info
-        true
-    }.getOrDefault(false)
-
     private fun scheduleRefresh(delayMs: Long) {
         handler.removeCallbacks(refresh)
-        refreshScheduled = handler.postDelayed(refresh, delayMs)
+        handler.postDelayed(refresh, delayMs)
     }
 
-    private fun schedulePageRefresh() {
-        val now = SystemClock.elapsedRealtime()
-        val started = dirtySince ?: now.also { dirtySince = it }
-        // Wait for one quiet frame of content. Animated pages must not starve the next check.
-        val delay = (started + 750L - now).coerceIn(0L, 220L)
-        if (delay != 0L || !refreshScheduled) scheduleRefresh(delay)
+    /** A new call acquires the foreground afresh. Returning to idle always drops its window. */
+    internal fun guideFocus(client: ScreenGuideSession, acquire: Boolean = false): GuideWindow? {
+        val current = task?.takeIf { it.client === client } ?: return null
+        current.window = null
+        if (!acquire || !client.followsWindows || !permitted(current)) return null
+        val page = foreground(current) ?: return null
+        current.window = GuideVisualOwner(page, Any())
+        return page
     }
 
     internal fun finishSession() {
@@ -263,16 +163,13 @@ class PhoneAssistService : AccessibilityService() {
         handler.removeCallbacks(checkGrant)
         handler.removeCallbacks(expire)
         handler.removeCallbacks(refresh)
-        refreshScheduled = false
-        dirtySince = null
         overlay?.remove()
         overlay = null
         handler.removeCallbacks(nextPage)
-        if (ended?.grant != null) followPageEvents(false)
         ended?.client?.onClosed()
     }
 
-    internal fun closeTask(client: PhoneTaskControl) {
+    internal fun closeTask(client: ScreenGuideSession) {
         if (task?.client === client) finishSession()
     }
 
@@ -293,26 +190,20 @@ class PhoneAssistService : AccessibilityService() {
             task === current &&
             DashboardSessions.get(this).account === current.owner &&
             current.owner.api.nativeGateway.authenticationGeneration == current.authentication &&
-            policy.permitsTask(current.reply, current.client != null) &&
+            (current.grant != null || policy.permitsTask(current.reply)) &&
             (current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }
                 ?: (unlocked() && current.grant != null && current.grant == current.client?.grant))
 
     private fun unlocked() = getSystemService(PowerManager::class.java).isInteractive &&
         getSystemService(KeyguardManager::class.java).let { !it.isKeyguardLocked && !it.isDeviceLocked }
 
-    internal fun permitsControl(client: PhoneTaskControl, step: PhoneStep, pkg: String, window: Int): Boolean {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        val current = task?.takeIf { it.client === client && it.reachedTarget } ?: return false
-        val policy = PhoneAssist.policy(this)
-        if (!client.handsOn || client.inInstruction || !permitted(current, policy) || step == PhoneStep.Observe) return false
-        val grant = current.grant
-        if (grant == null) {
-            return current.target?.pkg == pkg && current.approvedWindow == window &&
-                (step !in setOf(PhoneStep.Insert, PhoneStep.Focus) || policy.canFill)
-        }
+    internal fun permitsControl(client: ScreenGuideSession, step: PhoneStep, pkg: String, window: Int): Boolean {
+        val current = task?.takeIf { it.client === client } ?: return false
+        val grant = current.grant ?: return false
+        if (!client.handsOn || !permitted(current) || !grant.allowsStep(pkg, step)) return false
         val expected = GuideWindow(pkg, window)
-        return !current.pages.invalidated && current.pages.window == expected &&
-            grant.allowsStep(pkg, step) && foreground(current) == expected && permitted(current)
+        return current.window?.page == expected && foreground(current) == expected &&
+            client.handsOn && permitted(current)
     }
 
     // Reuse a single display-bound context. Creating one per validation registers additional window tokens.
@@ -323,17 +214,10 @@ class PhoneAssistService : AccessibilityService() {
             .getSystemService(WindowManager::class.java)
     }
 
-    /** A canvas need not expose text, but it must still have one approved and non-sensitive foreground root. */
-    internal fun guideWindow(client: PhoneTaskControl): GuideWindow? =
-        if (Build.VERSION.SDK_INT >= 34) visualEvidence(client, null)?.owner?.page else null
-
-    internal fun visualOwner(client: PhoneTaskControl): GuideVisualOwner? {
-        if (Looper.myLooper() != Looper.getMainLooper() || client.inInstruction) return null
-        val current = task?.takeIf { it.client === client && it.reachedTarget && !it.pages.invalidated } ?: return null
-        val page = current.pages.window ?: return null
-        if (page != current.foreground || page.pkg !in current.eligible || current.grant?.canRead(page.pkg) != true) return null
-        if (!permitted(current) || !PhoneAssist.isServerAllowed(this)) return null
-        return GuideVisualOwner(page, current.pages.visualEpoch)
+    internal fun visualOwner(client: ScreenGuideSession): GuideVisualOwner? {
+        if (Looper.myLooper() != Looper.getMainLooper() || !client.followsWindows) return null
+        val current = task?.takeIf { it.client === client } ?: return null
+        return current.window?.takeIf { permitted(current) }
     }
 
     private fun approved(current: Task, root: AccessibilityNodeInfo): GuideWindow? {
@@ -342,64 +226,22 @@ class PhoneAssistService : AccessibilityService() {
         return GuideWindow(pkg, root.windowId)
     }
 
-    private fun foreground(current: Task, recordWindow: Boolean = false): GuideWindow? {
-        val root = activeRoot(strict = true)
-        // Record even an out-of-scope window so it won't be inspected again on every tick.
-        if (recordWindow) current.observedWindowId = root?.windowId
-        if (root == null) {
-            // Android can announce a new window before its root is attached.
-            if (recordWindow && current.missingSince == 0L) current.missingSince = SystemClock.elapsedRealtime()
-            return null
-        }
-        current.missingSince = 0L
-        return try {
-            // A known out-of-scope foreground must drop even a submitted action's old read-back.
-            approved(current, root).also { if (it == null) unavailable(current) }
-        } finally {
-            root.recycle()
-        }
-    }
-
-    private fun unavailable(current: Task) {
-        if (task === current && current.pages.clear()) current.client?.onUnavailable()
+    private fun foreground(current: Task): GuideWindow? {
+        val root = activeRoot(strict = true) ?: return null
+        return try { approved(current, root) } finally { root.recycle() }
     }
 
     internal fun <T : Any> withTargetRoot(
-        client: PhoneTaskControl,
-        use: (AccessibilityNodeInfo) -> GuideTreeRead<T>,
+        client: ScreenGuideSession,
+        use: (AccessibilityNodeInfo) -> T?,
     ): T? {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val current = task?.takeIf { it.client === client && it.grant != null && it.reachedTarget } ?: return null
-        if (!permitted(current)) {
-            finishSession()
-            return null
-        }
-        if (client.inInstruction || !client.followsWindows) return null
-        // A redraw never authorizes a second action. Wait until the service has a settled
-        // foreground before reading the result of the original action.
-        if (client.handsOn && current.pages.invalidated) return null
-        val root = activeRoot(strict = true)
-        if (root == null) {
-            if (!refreshScheduled) scheduleRefresh(160L)
-            return null
-        }
+        val current = task?.takeIf { it.client === client } ?: return null
+        val expected = visualOwner(client) ?: return null
+        val root = activeRoot(strict = true) ?: return null
         return try {
-            val page = approved(current, root)
-            if (page == null || page != current.pages.window) {
-                if (page == null || page.pkg != current.pages.window?.pkg) unavailable(current)
-                if (page != null && task === current && !refreshScheduled) scheduleRefresh(160L)
-                return null
-            }
-            val result = use(root)
-            if (result is GuideTreeRead.Ready) {
-                result.value.takeIf { permitted(current) && current.pages.window == page }
-            } else {
-                if (result.waitForRedraw(client.handsOn)) {
-                    if (current.pages.invalidate()) client.onInvalidated()
-                    if (!refreshScheduled) scheduleRefresh(160L)
-                } else unavailable(current)
-                null
-            }
+            if (approved(current, root) != expected.page) return null
+            use(root)?.takeIf { visualOwner(client) == expected }
         } finally {
             root.recycle()
         }
@@ -407,43 +249,24 @@ class PhoneAssistService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val current = task ?: return
-        if (event == null) return
-        val grant = current.grant
-        if (grant == null) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-            ) scheduleRefresh(0L)
-            return
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) return
+        if (current.client == null) {
+            scheduleRefresh(0L)
+        } else {
+            // Navigation invalidates the current observation, never the user's grant.
+            val previous = current.window ?: return
+            if (previous.page != foreground(current)) current.window = null
         }
-        if (!permitted(current)) return finishSession()
-        val client = current.client ?: return finishSession()
-        if (!client.followsWindows) return
-        // Do not inspect event text, its source tree or any keyboard announcements.
-        val pkg = event.packageName?.toString()
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                val next = foreground(current)
-                if (task !== current) return
-                val previous = current.foreground
-                // Overlay layout, marker movement and keyboard windows do not change the app.
-                if (next == previous && (next == null || event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                        event.windowId != next.id || pkg == packageName)
-                ) return
-                current.foreground = next
-                val last = current.pages.window
-                if (next != null && last != null && next.pkg != last.pkg) unavailable(current)
-            }
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_VIEW_SCROLLED,
-            AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
-                if (!grant.acceptsPageEvent(current.eligible, current.foreground, pkg, event.windowId)) return
-            }
-            else -> return
-        }
-        if (task === current && current.pages.invalidate()) client.onInvalidated()
-        if (task === current) schedulePageRefresh()
     }
 
-    override fun onInterrupt() = finishSession()
+    override fun onInterrupt() {
+        // Android interrupted accessibility feedback. Discard the observation without
+        // terminating an independent session. A disconnected service always revokes it.
+        val current = task ?: return
+        if (current.client == null || !permitted(current)) finishSession() else current.window = null
+    }
 
     override fun onUnbind(intent: Intent): Boolean {
         disconnect()
@@ -477,7 +300,11 @@ class PhoneAssistService : AccessibilityService() {
         }
 
     private inline fun <T> withActiveWindow(strict: Boolean, use: (AccessibilityWindowInfo) -> T?): T? {
-        if (!PhoneAssist.isServerAllowed(this) || !unlocked()) return null
+        if (!unlocked()) return null
+        val current = task
+        if (current?.grant != null) {
+            if (!strict || current.client?.followsWindows != true || !permitted(current)) return null
+        } else if (!PhoneAssist.isServerAllowed(this)) return null
         val layers = windows
         try {
             if (layers.any { (it.isFocused || it.isActive) && it.type == AccessibilityWindowInfo.TYPE_SYSTEM }) return null
@@ -493,91 +320,17 @@ class PhoneAssistService : AccessibilityService() {
         }
     }
 
-    internal fun returnToTarget(client: PhoneTaskControl) {
-        val current = task?.takeIf { it.client === client && client.inInstruction } ?: return
-        current.returningUntil = SystemClock.elapsedRealtime() + 2500L
-        scheduleRefresh(200L)
-    }
-
     private fun updateTarget() {
         val current = task ?: return
         if (!permitted(current)) return finishSession()
-        if (current.grant != null) {
-            val client = current.client ?: return finishSession()
-            if (client.inInstruction) {
-                if (current.returningUntil == 0L) return
-                // The editor and IME may still own focus when finish() returns. Do not
-                // treat that transition as a user switching away from the requested page.
-                val returningRoot = activeRoot(strict = true)
-                val transitioning = returningRoot == null || returningRoot.packageName?.toString() == packageName
-                returningRoot?.recycle()
-                if (transitioning && SystemClock.elapsedRealtime() < current.returningUntil) {
-                    scheduleRefresh(120L)
-                    return
-                }
-                current.returningUntil = 0L
-                current.pages.reset()
-                client.onInstructionReturned()
-                if (!permitted(current) || client.inInstruction) return
-            }
-            if (!client.followsWindows) return
-            val next = foreground(current, recordWindow = true)
-            val last = current.pages.window
-            if (next != null && last != null && next.pkg != last.pkg) unavailable(current)
-            if (task !== current) return
-            current.foreground = next
-            if (next == null) {
-                // Activity transitions can expose neither window for a moment. Revoke pending
-                // actions immediately, but let a submitted gesture observe its own result.
-                // A known disallowed foreground was already cleared by foreground().
-                val since = current.missingSince
-                if (since != 0L && current.pages.waitForRoot(SystemClock.elapsedRealtime() - since, client.handsOn)) {
-                    if (current.pages.invalidate()) client.onInvalidated()
-                    if (!refreshScheduled) scheduleRefresh(160L)
-                } else unavailable(current)
-            } else if (current.pages.settle(next)) {
-                client.onWindowChanged()
-            }
-            return
-        }
         val target = current.target ?: return finishSession()
-        val root = activeRoot(strict = current.client != null)
+        val root = activeRoot()
         val pkg = root?.packageName?.toString()
         val window = root?.windowId
         root?.recycle()
-        val now = SystemClock.elapsedRealtime()
-        if (current.client?.inInstruction == true) {
-            // The foreground voice sheet has no access to the screen task. Only return to its original app.
-            if (current.returningUntil == 0L) return
-            if (target.pkg == pkg && window != null) {
-                current.approvedWindow = window
-                current.returningUntil = 0L
-                current.client.onInstructionReturned()
-            } else if (now < current.returningUntil && (pkg == null || pkg == packageName)) {
-                scheduleRefresh(160L)
-            } else {
-                finishSession()
-            }
-            return
-        }
-        if (current.client != null && current.reachedTarget && root == null) {
-            if (current.missingSince == 0L) current.missingSince = now
-            if (now - current.missingSince > 850L) return finishSession()
-            scheduleRefresh(160L)
-            return
-        }
-        current.missingSince = 0L
         if (current.reading != null && (pkg != target.pkg || window != current.approvedWindow)) return finishSession()
         if (pkg == target.pkg) {
-            val first = !current.reachedTarget
             current.reachedTarget = true
-            if (current.client != null) {
-                if (window == null) return finishSession()
-                val changed = window != current.approvedWindow
-                current.approvedWindow = window
-                if (first) current.client.onArrived() else if (changed) current.client.onWindowChanged()
-                return
-            }
             if (overlay == null) {
                 val control = PhoneAssistOverlay(this)
                 overlay = control
@@ -590,7 +343,7 @@ class PhoneAssistService : AccessibilityService() {
                     PhoneAssist.notice(this, "系统暂时无法显示本次协助按钮")
                 }
             }
-        } else if (current.reachedTarget && (pkg != null || current.client != null)) {
+        } else if (current.reachedTarget && pkg != null) {
             finishSession()
         } else if (overlay != null) {
             overlay?.remove()

@@ -21,11 +21,12 @@ import okio.ByteString.Companion.toByteString
 private fun ScreenshotResult.selectedImage(
     geometry: GuideVisualGeometry,
     selection: GuideVisualBox,
+    viewport: Boolean,
     needed: () -> Boolean,
 ): Bitmap? {
     hardwareBuffer.use { buffer ->
         if (!needed()) return null
-        val crop = geometry.crop(selection, buffer.width, buffer.height) ?: return null
+        val crop = geometry.crop(selection, buffer.width, buffer.height, viewport) ?: return null
         val source = Bitmap.wrapHardwareBuffer(buffer, colorSpace) ?: return null
         try {
             val region = Bitmap.createBitmap(source, crop.left, crop.top, crop.width, crop.height)
@@ -51,7 +52,7 @@ private suspend fun PhoneAssistService.awaitSelectedImage(
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     val image =
                         try {
-                            screenshot.selectedImage(evidence.geometry, selection) { waiting.isActive }
+                            screenshot.selectedImage(evidence.geometry, selection, evidence.viewport) { waiting.isActive }
                         } catch (_: RuntimeException) {
                             null
                         }

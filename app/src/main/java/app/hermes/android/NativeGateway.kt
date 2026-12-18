@@ -63,8 +63,8 @@ private class GatewayFamily(
             .retryOnConnectionFailure(false)
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
-    var fileContext: android.content.Context? = null
-    @Volatile var fileAccessActive = false
+    var deviceContext: android.content.Context? = null
+    @Volatile var phoneAccessActive = false
     var generation = 0L
     var connectionGeneration = 0L
     var directory: NativeProfileDirectory? = null
@@ -156,9 +156,6 @@ internal class NativeGateway private constructor(
     )
 
     val authenticationGeneration: Long get() = synchronized(poolLock) { family.generation }
-    internal fun captureGuideOptions(profile: String, raw: JSONObject) {
-        family.phone?.captureGuideOptions(profile, raw)
-    }
 
     internal val knownDirectory: NativeProfileDirectory? get() = synchronized(poolLock) { family.directory }
     internal val currentProfile: String?
@@ -192,33 +189,38 @@ internal class NativeGateway private constructor(
         }
     }
 
-    internal fun installPhoneFiles(context: android.content.Context, active: Boolean = false) {
-        family.fileContext = context
-        family.fileAccessActive = active
+    internal fun installPhoneAccess(context: android.content.Context, active: Boolean = false) {
+        family.deviceContext = context
+        family.phoneAccessActive = active
     }
 
-    internal fun activatePhoneFiles(active: Boolean) {
-        family.fileAccessActive = active
+    internal fun activatePhoneAccess(active: Boolean) {
+        family.phoneAccessActive = active
         if (!active) {
             val sockets = synchronized(poolLock) { family.routes.values.mapNotNull { it.pooled?.connection } }
-            sockets.forEach { it.revokeFolder() }
+            sockets.forEach { it.revokePhoneAccess() }
         }
     }
 
-    internal suspend fun updateFileAccess(profile: String): Boolean {
+    internal suspend fun updatePhoneAccess(profile: String): Boolean {
         val target = withProfile(profile)
         val handle = target.open(receivePrompts = false)
         return try {
             val current = synchronized(poolLock) { target.pooled?.connection }
-            current?.syncFolder(probe = true) == true
+            current?.syncPhoneAccess(probe = true) == true
         } finally {
             handle.close()
         }
     }
 
-    internal fun forgetFileAccess(profile: String) {
+    internal suspend fun refreshConnectedPhone(profile: String) {
+        val socket = synchronized(poolLock) { family.routes[profile]?.pooled?.connection } ?: return
+        if (!socket.isClosed) socket.syncPhoneAccess()
+    }
+
+    internal fun forgetPhoneAccess(profile: String) {
         val current = synchronized(poolLock) { family.routes[profile]?.pooled?.connection }
-        current?.revokeFolder()
+        current?.revokePhoneAccess()
     }
 
     suspend fun open(
@@ -228,17 +230,12 @@ internal class NativeGateway private constructor(
         allowSessionControl: Boolean = false,
     ): NativeGatewayConnection = openScoped(expectedAuthentication, receivePrompts, allowBranch, null, allowSessionControl)
 
-    /** A single crop has its own session and cannot resume a chat or use general chat controls. */
-    suspend fun openGuideImage(expectedAuthentication: Long): NativeGatewayConnection =
-        openScoped(expectedAuthentication, true, false, null, guideImage = true)
-
     private suspend fun openScoped(
         expectedAuthentication: Long,
         receivePrompts: Boolean,
         allowBranch: Boolean,
         workspace: NativeWorkspaceAccess?,
         allowSessionControl: Boolean = false,
-        guideImage: Boolean = false,
     ): NativeGatewayConnection {
         val gateway =
             if (routeProfile == null) {
@@ -247,7 +244,7 @@ internal class NativeGateway private constructor(
             } else {
                 this
             }
-        return gateway.openPooled(expectedAuthentication, receivePrompts, allowBranch, workspace, allowSessionControl, guideImage)
+        return gateway.openPooled(expectedAuthentication, receivePrompts, allowBranch, workspace, allowSessionControl)
     }
 
     private suspend fun openPooled(
@@ -256,7 +253,6 @@ internal class NativeGateway private constructor(
         allowBranch: Boolean,
         workspace: NativeWorkspaceAccess?,
         allowSessionControl: Boolean = false,
-        guideImage: Boolean = false,
     ): NativeGatewayConnection {
         val context = currentCoroutineContext()
         // The auth lock can revoke the pool. Read its identity before taking the pool lock and fence it by generation below.
@@ -271,9 +267,9 @@ internal class NativeGateway private constructor(
             }
         try {
             slot.dial.await()
-            if (workspace == null && family.fileContext != null) slot.connection.syncFolder()
+            if (workspace == null && family.deviceContext != null) slot.connection.syncPhoneAccess()
             context.ensureActive()
-            val handle = slot.connection.acquire(receivePrompts, allowBranch, workspace, allowSessionControl, guideImage)
+            val handle = slot.connection.acquire(receivePrompts, allowBranch, workspace, allowSessionControl)
             try {
                 synchronized(poolLock) {
                     context.ensureActive()
@@ -333,16 +329,16 @@ internal class NativeGateway private constructor(
             slot.connection.revoke()
             slot.dial.cancel()
         }
-        if (family.fileAccessActive && owner != null) {
-            family.fileContext?.let { app ->
+        if (family.phoneAccessActive && owner != null) {
+            family.deviceContext?.let { app ->
                 kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    if (family.fileAccessActive && owner == family.accountIdentity() && generation == authenticationGeneration) {
+                    if (family.phoneAccessActive && owner == family.accountIdentity() && generation == authenticationGeneration) {
                         PhoneFolders(app).retainProfiles(owner, directory.profiles)
                     }
                 }
             }
         }
-        refresh.forEach { if (!it.isClosed) it.refreshLegacyFolder() }
+        refresh.forEach { if (!it.isClosed) it.refreshLegacyPhoneAccess() }
         return directory
     }
 
@@ -485,11 +481,11 @@ internal class NativeGateway private constructor(
                 ::notifyReactionEvent,
                 ::notifyModelCatalogChanged,
                 onDevice = family.phone != null,
-                deviceEndpoint = family.fileContext?.let { app ->
+                deviceEndpoint = family.deviceContext?.let { app ->
                     val bot = checkNotNull(routeProfile)
                     PhoneEndpoint(
                         app, account, bot,
-                        selected = { family.fileAccessActive && family.accountIdentity() == account },
+                        selected = { family.phoneAccessActive && family.accountIdentity() == account },
                         onlyProfile = { synchronized(poolLock) { family.directory?.profiles?.singleOrNull() == bot } },
                     )
                 },

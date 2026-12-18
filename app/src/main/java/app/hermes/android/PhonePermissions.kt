@@ -145,7 +145,7 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
     suspend fun supported(): Boolean? {
         if (!remote) return true
         return try {
-            gateway.updateFileAccess(profile)
+            gateway.updatePhoneAccess(profile)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -173,7 +173,7 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
                 withContext(NonCancellable + Dispatchers.IO) {
                     if (!unchanged(old)) return@withContext
                     next(old)
-                    gateway.forgetFileAccess(profile)
+                    gateway.forgetPhoneAccess(profile)
                 }
                 if (!current()) return@launch
                 folder = store.folder(owner, profile)

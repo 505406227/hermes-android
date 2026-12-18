@@ -29,20 +29,19 @@ class GuideSetupDeviceTest {
     private val browser = PhoneAssistTarget(ComponentName("test.browser", "Browser"), "浏览器")
     private val revision = mutableIntStateOf(0)
     private val enabled = mutableStateOf(true)
-    private val read = mutableStateOf(true)
     private val route = mutableStateOf(GuideRouteStatus.Ready)
     private var catalog = listOf(notes, reader, browser)
     private var loads = 0
     private var target: PhoneAssistTarget? = null
-    private var goal: GuideGoal? = null
+    private var goal: GuideGrant? = null
 
     private fun open() {
         ui.setContent {
             HermesTheme {
                 GuideSetup(
                     bot = "助手", location = "example.org",
-                    serviceEnabled = enabled.value, readEnabled = read.value, resumeVersion = revision.intValue,
-                    changeRead = { read.value = it }, route = route.value, retryRoute = { route.value = GuideRouteStatus.Ready },
+                    serviceEnabled = enabled.value, resumeVersion = revision.intValue,
+                    route = route.value, retryRoute = { route.value = GuideRouteStatus.Ready },
                     back = {}, openSettings = {},
                     loadTargets = { loads++; catalog },
                 ) { app, request ->
@@ -54,7 +53,7 @@ class GuideSetupDeviceTest {
     }
 
     private fun toggle(label: String) = ui.onNode(isToggleable() and hasText(label))
-    private fun start() = ui.onNodeWithText("开始陪伴").performScrollTo()
+    private fun start() = ui.onNodeWithText("允许操作手机").performScrollTo()
     private fun choose(index: Int, vararg labels: String) {
         ui.onAllNodesWithText("指定应用")[index].performScrollTo().performClick()
         labels.forEach { toggle(it).performClick() }
@@ -65,7 +64,8 @@ class GuideSetupDeviceTest {
         open()
         start().assertIsNotEnabled()
         ui.onAllNodesWithText("想做什么").assertCountEquals(0)
-        toggle("主动说话").assertIsOff()
+        ui.onAllNodesWithText("主动说话").assertCountEquals(0)
+        ui.onAllNodesWithText("实况").assertCountEquals(0)
         toggle("允许填字").assertIsOff().assertIsNotEnabled()
         ui.onNodeWithText("跟随我").performScrollTo().performClick()
         ui.onNodeWithText("只看").assertIsSelected()
@@ -73,8 +73,7 @@ class GuideSetupDeviceTest {
         ui.runOnIdle {
             assertEquals(0, loads)
             assertNull(target)
-            assertTrue(requireNotNull(goal).text.isEmpty())
-            assertEquals(GuideGrant(readAll = true), goal?.grant)
+            assertEquals(GuideGrant(readAll = true), goal)
         }
     }
 
@@ -86,24 +85,22 @@ class GuideSetupDeviceTest {
         toggle(reader.label).performClick()
         ui.onNodeWithText("完成").performClick()
         toggle("允许填字").performScrollTo().performClick()
-        toggle("主动说话").performScrollTo().performClick()
         start().performClick()
         ui.runOnIdle {
             assertEquals(1, loads)
             assertNull(target)
             assertEquals(
-                GuideGrant(apps = setOf(notes.pkg, reader.pkg), controls = setOf(reader.pkg), commentary = true, fill = true),
-                goal?.grant,
+                GuideGrant(apps = setOf(notes.pkg, reader.pkg), controls = setOf(reader.pkg), fill = true),
+                goal,
             )
             catalog = listOf(notes, browser)
             revision.intValue++
         }
         toggle("允许填字").assertIsOff().assertIsNotEnabled()
-        toggle("主动说话").assertIsOn()
         start().performClick()
         ui.runOnIdle {
             assertEquals(2, loads)
-            assertEquals(GuideGrant(apps = setOf(notes.pkg), commentary = true), goal?.grant)
+            assertEquals(GuideGrant(apps = setOf(notes.pkg)), goal)
         }
     }
 
@@ -124,15 +121,13 @@ class GuideSetupDeviceTest {
         toggle("允许填字").assertIsOff().assertIsNotEnabled()
         ui.runOnIdle { assertNull(goal) }
         start().performClick()
-        ui.runOnIdle { assertEquals(GuideGrant(apps = setOf(notes.pkg)), goal?.grant) }
+        ui.runOnIdle { assertEquals(GuideGrant(apps = setOf(notes.pkg)), goal) }
     }
 
     @Test fun startDoesNotEnableReadOrBypassAnUnavailableBot() {
-        read.value = false
         open()
         ui.onNodeWithText("跟随我").performScrollTo().performClick()
-        start().assertIsNotEnabled()
-        toggle("读取页面").assertIsOff().performScrollTo().performClick()
+        ui.onAllNodesWithText("读取页面").assertCountEquals(0)
         start().assertIsEnabled()
         for (status in listOf(GuideRouteStatus.Checking, GuideRouteStatus.Unsupported, GuideRouteStatus.Reselect, GuideRouteStatus.Offline)) {
             ui.runOnIdle { route.value = status }
@@ -141,8 +136,6 @@ class GuideSetupDeviceTest {
         ui.runOnIdle { assertNull(goal) }
         ui.onNodeWithText("重试").performScrollTo().performClick()
         start().assertIsEnabled()
-        toggle("读取页面").performScrollTo().performClick()
-        start().assertIsNotEnabled()
         ui.runOnIdle { assertNull(goal) }
     }
 
@@ -157,7 +150,7 @@ class GuideSetupDeviceTest {
         choose(0, reader.label)
         start().performClick()
         ui.runOnIdle {
-            assertEquals(GuideGrant(apps = setOf(notes.pkg)), goal?.grant)
+            assertEquals(GuideGrant(apps = setOf(notes.pkg)), goal)
             assertNull(target)
         }
     }

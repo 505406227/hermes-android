@@ -18,7 +18,10 @@ internal data class MessageFeedRow(
     val shelf: SessionShelf?,
     val local: SessionState? = null,
     val room: HostedGroupRoom? = null,
+    val running: Boolean = false,
 ) {
+    val activeTurn: Boolean get() = !archived && (running || item.hasPendingApproval ||
+        summary.status == MessageStatus.Working || summary.status == MessageStatus.Waiting)
     val pinned: Boolean get() = item.cloudPinned || shelf == SessionShelf.Pinned
     val archived: Boolean get() = item.cloudArchived || shelf == SessionShelf.Archived
     val title: String get() = item.title.ifBlank { "新会话" }
@@ -160,17 +163,18 @@ internal fun rememberMessageFeed(
                     cached = entry?.transcriptFingerprint()?.let(previews::get),
                     read = readState::hasRead,
                 )
+            val running = row.sessionIds.any { it in runningSessionIds }
             val guardedItem =
                 row.copy(
                     hasPendingApproval = row.matchesPendingApproval(pendingApprovalSessionKeys) || summary.status == MessageStatus.Waiting,
                     deletionBlockedReason =
-                        if (row.sessionIds.any { it in runningSessionIds } || summary.status == MessageStatus.Working) {
+                        if (running || summary.status == MessageStatus.Working) {
                             "请先停止回复"
                         } else {
                             row.deletionBlockedReason
                         },
                 )
-            MessageFeedRow(guardedItem, summary, shelf, local)
+            MessageFeedRow(guardedItem, summary, shelf, local, running = running)
         }
     val rooms =
         groups.rooms

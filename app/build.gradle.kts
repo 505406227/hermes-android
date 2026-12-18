@@ -46,8 +46,22 @@ val phoneShell = tasks.register<Exec>("phoneShell") {
     )
     if (gradle.startParameter.isOffline) args("--offline")
 }
+// -PgatewayRuntime bypasses provisioning. A valid archive can still carry obsolete phone tools.
+val verifyPrebuiltRuntime = tasks.register<Exec>("verifyPrebuiltRuntime") {
+    dependsOn(provisionRuntime)
+    onlyIf { prepared != null }
+    val stamp = layout.buildDirectory.file("verified-gateway/$abi.txt").get().asFile
+    inputs.file(archive)
+    inputs.files(rootProject.fileTree("gateway/runtime") { include("*.py", "phone_documents/*.py", "phone_documents/plugin.yaml") })
+    outputs.file(stamp)
+    workingDir(rootProject.projectDir)
+    commandLine(
+        providers.gradleProperty("python").orElse("python").get(),
+        "-I", "-B", "gateway/runtime/runtime_payload.py", archive.absolutePath, "--stamp", stamp.absolutePath,
+    )
+}
 val embedRuntime = tasks.register<Sync>("embedRuntime") {
-    dependsOn(provisionRuntime, phoneShell)
+    dependsOn(verifyPrebuiltRuntime, phoneShell)
     from(shellAssets) {
         include("worker.js")
         into("assets/phone-shell")
@@ -167,7 +181,7 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 45
+        versionCode = 46
         versionName = "1.0.4"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

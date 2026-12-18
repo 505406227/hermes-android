@@ -227,7 +227,7 @@ internal object PhoneAssist {
         val service = PhoneAssistService.active
         if (service?.guiding == true) {
             if (page !is PhoneAssistPage.Pick || page.guide == null) {
-                notice(context, "请先在气泡里结束陪伴")
+                notice(context, "请先停止手机操作")
                 return
             }
         } else {

@@ -207,7 +207,6 @@ internal fun ProfileSettingsScreen(
     connectionStatus: ServerHealthState? = null,
     onSwitchServer: (() -> Unit)? = null,
     onClaimLegacy: (() -> Unit)? = null,
-    guideOptions: GuideOptions? = null,
     modelCatalog: ModelCatalogSnapshot? = null,
     modelCatalogLoading: Boolean = false,
     modelCatalogError: String? = null,
@@ -513,9 +512,7 @@ internal fun ProfileSettingsScreen(
                 owner = voiceOwner,
                 onBack = { page = "" },
             )
-        "assist" -> androidx.compose.runtime.CompositionLocalProvider(LocalGuideOptions provides guideOptions) {
-            ProfileSettingsAssistance(activeProfile) { page = "" }
-        }
+        "assist" -> ProfileSettingsAssistance(activeProfile) { page = "" }
         "servers" -> {
             val scheme = MaterialTheme.colorScheme
             val back = {

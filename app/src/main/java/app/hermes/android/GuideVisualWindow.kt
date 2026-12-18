@@ -20,14 +20,9 @@ internal data class GuideVisualEvidence(
     val owner: GuideVisualOwner,
     val geometry: GuideVisualGeometry,
     val tree: String,
+    val viewport: Boolean = false,
 ) {
     override fun toString() = "GuideVisualEvidence(redacted)"
-
-    // An open action may replace the Activity. This is readback only. It never transfers a
-    // pixel selection or the right to dispatch a gesture to the new window.
-    fun confirmsNavigationFrom(before: GuideVisualEvidence, previousRead: GuideVisualEvidence?): Boolean =
-        this == previousRead && owner.page.pkg == before.owner.page.pkg && geometry == before.geometry &&
-            tree != before.tree && owner.epoch !== before.owner.epoch
 }
 
 internal fun Rect.visualBox() = GuideVisualBox(left, top, right, bottom)
@@ -36,12 +31,13 @@ internal fun GuideVisualBox.rect() = Rect(left, top, right, bottom)
 
 @RequiresApi(34)
 internal fun PhoneAssistService.visualEvidence(
-    client: PhoneTaskControl,
+    client: ScreenGuideSession,
     selection: GuideVisualBox?,
     target: Pair<Int, Int>? = null,
+    viewport: Boolean = false,
 ): GuideVisualEvidence? =
     try {
-        inspectVisualWindow(client, selection, target)
+        inspectVisualWindow(client, selection, target, viewport)
     } catch (_: RuntimeException) {
         // No root, invalid layer, display removed or access revoked. Never switch to a display capture.
         null
@@ -49,10 +45,12 @@ internal fun PhoneAssistService.visualEvidence(
 
 @RequiresApi(34)
 private fun PhoneAssistService.inspectVisualWindow(
-    client: PhoneTaskControl,
+    client: ScreenGuideSession,
     selection: GuideVisualBox?,
     target: Pair<Int, Int>?,
+    viewport: Boolean,
 ): GuideVisualEvidence? {
+    if (viewport && (!client.canCapture || selection != null || target != null)) return null
     val owner = visualOwner(client) ?: return null
     clearCache()
     val layers = windows
@@ -70,7 +68,12 @@ private fun PhoneAssistService.inspectVisualWindow(
         try {
             if (!root.refresh() || !root.isVisibleToUser || !root.isEnabled) return null
             val geometry = visualGeometry(app, root) ?: return null
-            if (selection != null && !geometry.allows(selection)) return null
+            val area = if (viewport) geometry.visible else selection
+            if (area != null && !geometry.allows(area, viewport)) return null
+            if (viewport) {
+                // takeScreenshotOfWindow omits accessibility overlays, including our stop bubble.
+                if (layers.any { it !== app && it.type != Window.TYPE_ACCESSIBILITY_OVERLAY && it.obstructs(app, area) }) return null
+            }
             val focus = root.findFocus(Node.FOCUS_INPUT)
             if (focus != null) {
                 try {
@@ -81,10 +84,10 @@ private fun PhoneAssistService.inspectVisualWindow(
                     focus.recycle()
                 }
             }
-            val scan = VisualTree(owner.page, selection, target)
+            val scan = VisualTree(owner.page, area, target)
             val fingerprint = scan.check(root, app.title?.toString()) ?: return null
             if (owner != visualOwner(client)) return null
-            return GuideVisualEvidence(owner, geometry, fingerprint)
+            return GuideVisualEvidence(owner, geometry, fingerprint, viewport)
         } finally {
             root.recycle()
         }

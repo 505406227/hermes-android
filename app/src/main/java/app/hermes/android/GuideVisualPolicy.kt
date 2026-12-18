@@ -40,11 +40,12 @@ internal data class GuideVisualGeometry(
     val localRoot: GuideVisualBox,
     val rotation: Int,
 ) {
-    fun allows(selection: GuideVisualBox): Boolean {
+    val visible get() = content.intersection(window).intersection(root)
+
+    fun allows(selection: GuideVisualBox, viewport: Boolean = false): Boolean {
         if (!display.contains(content) || !display.contains(window) || !root.valid || !localRoot.valid) return false
         if (root.width != localRoot.width || root.height != localRoot.height) return false
-        val visible = content.intersection(window).intersection(root)
-        return visible.contains(selection) && visible != selection
+        return visible.contains(selection) && (visible == selection) == viewport
     }
 
     /** Accept only a proven 1:1 mapping. A full-size app surface may extend behind system insets. */
@@ -52,8 +53,9 @@ internal data class GuideVisualGeometry(
         selection: GuideVisualBox,
         width: Int,
         height: Int,
+        viewport: Boolean = false,
     ): GuideVisualBox? {
-        if (!allows(selection)) return null
+        if (!allows(selection, viewport)) return null
         val surface =
             when {
                 width == window.width && height == window.height -> window
@@ -150,33 +152,4 @@ internal fun visualTapTarget(
     val hit = lines.singleOrNull { it.bounds.contains(x, y) } ?: return null
     if (!hit.consistent || !local.contains(hit.bounds) || !safeVisualNavigation(hit.label)) return null
     return hit.takeIf { lines.count { word -> word.label.sameGuideLabel(hit.label) } == 1 }
-}
-
-/** A new selection, a lost window or a submitted attempt invalidates a previous action permanently. */
-internal class GuideVisualTickets {
-    class Ticket {
-        internal var attempted = false
-    }
-
-    private var latest: Ticket? = null
-
-    fun start(): Ticket = Ticket().also { latest = it }
-
-    fun current(ticket: Ticket): Boolean = latest === ticket
-
-    fun invalidate(ticket: Ticket) {
-        if (current(ticket)) latest = null
-    }
-
-    fun take(
-        ticket: Ticket,
-        explicit: Boolean,
-        grant: GuideGrant?,
-        expected: GuideWindow,
-        now: GuideWindow?,
-    ): Boolean {
-        if (!current(ticket) || ticket.attempted) return false
-        ticket.attempted = true
-        return explicit && expected == now && grant?.allowsStep(expected.pkg, PhoneStep.Open) == true
-    }
 }

@@ -8,32 +8,21 @@ import android.view.accessibility.AccessibilityNodeInfo as Node
 
 internal fun GuideGrant.allowsStep(pkg: String, step: PhoneStep): Boolean =
     valid && canRead(pkg) && canControl(pkg) && when (step) {
-        PhoneStep.Observe -> false
         PhoneStep.Focus, PhoneStep.Insert -> fill
         PhoneStep.Forward, PhoneStep.Backward, PhoneStep.Open -> true
     }
 
-/** A partially detached tree cannot supply any data. Only an existing readback may wait for it. */
-internal sealed interface GuideTreeRead<out T : Any> {
-    class Ready<T : Any>(val value: T) : GuideTreeRead<T>
-    object Detached : GuideTreeRead<Nothing>
-    object Blocked : GuideTreeRead<Nothing>
+internal enum class PhoneSubmission { Accepted, Stale, Unconfirmed }
 
-    fun waitForRedraw(readingBack: Boolean): Boolean = this === Detached && readingBack
-}
-
-/** Android nodes are borrowed only during one main-thread read. The model never supplies display coordinates. */
+/** Android nodes are borrowed only for a single validated read or action. */
 internal class ScreenGuideReader(
     private val service: PhoneAssistService,
-    private val client: PhoneTaskControl,
-    private val owner: () -> PhoneTaskBinding?,
+    private val client: ScreenGuideSession,
     private val covered: (Rect) -> Boolean,
-    private val requestedLabel: () -> String?,
-) : PhoneScreenPort {
-    override fun binding() = owner()
-    override fun read(): PhoneFrame? = visit { _, frame, _ -> frame }
+) {
+    fun read(): PhoneFrame? = visit { _, frame, _ -> frame }
 
-    override fun apply(
+    fun apply(
         expected: PhoneFrame,
         element: PhoneElement,
         step: PhoneStep,
@@ -43,86 +32,63 @@ internal class ScreenGuideReader(
         val pkg = current.packageName
         val node = nodes.getOrNull(current.elements.indexOf(element)) ?: return@visit PhoneSubmission.Stale
         if (!node.refresh() || !node.belongs(root.windowId, pkg) || !node.isVisibleToUser || !node.isEnabled ||
-            owner() == null || privateGuideLabel(node.hintText?.toString().orEmpty()) ||
+            !client.followsWindows || privateGuideLabel(node.hintText?.toString().orEmpty()) ||
             privateGuideLabel(node.contentDescription?.toString().orEmpty())
         ) return@visit PhoneSubmission.Stale
         val bounds = Rect().also(node::getBoundsInScreen)
         if (bounds.flattenToString() != element.bounds ||
             (element.role != PhoneRole.Scroll && covered(bounds))
         ) return@visit PhoneSubmission.Stale
-        fun allowed() = service.permitsControl(client, step, pkg, current.window) && owner() != null
-        fun submit(action: Int, receipt: PhoneSubmission): PhoneSubmission {
+        fun allowed() = service.permitsControl(client, step, pkg, current.window)
+        fun submit(action: Int): PhoneSubmission {
             if (node.actionList.none { it.id == action } || !allowed()) return PhoneSubmission.Stale
-            if (action == Node.ACTION_CLICK) client.onTapDispatched(GuideTapKind.Control)
-            return if (node.performAction(action)) receipt else PhoneSubmission.Unconfirmed
+            return if (node.performAction(action)) PhoneSubmission.Accepted else PhoneSubmission.Unconfirmed
         }
         when (step) {
-            PhoneStep.Forward -> submit(Node.ACTION_SCROLL_FORWARD, PhoneSubmission.Moved)
-            PhoneStep.Backward -> submit(Node.ACTION_SCROLL_BACKWARD, PhoneSubmission.Moved)
+            PhoneStep.Forward -> submit(Node.ACTION_SCROLL_FORWARD)
+            PhoneStep.Backward -> submit(Node.ACTION_SCROLL_BACKWARD)
             PhoneStep.Open -> {
-                if (element.role == PhoneRole.Text) {
-                    // Named navigation on a custom view with a label but no accessibility action.
-                    // An attempted ACTION_CLICK must never be followed by a synthetic second tap.
-                    if (Build.VERSION.SDK_INT < 34 || node.isCheckable || node.isEditable ||
-                        node.actionList.any { it.id == Node.ACTION_CLICK || it.id == Node.ACTION_SET_TEXT } ||
-                        !element.label.sameGuideLabel(requestedLabel()) || !safeVisualNavigation(element.label) ||
-                        current.elements.count { it.label.sameGuideLabel(element.label) } != 1 || !allowed()
-                    ) return@visit PhoneSubmission.Stale
-                    val x = bounds.centerX()
-                    val y = bounds.centerY()
-                    val area = bounds.visualBox()
-                    if (!area.contains(x, y) || service.visualEvidence(client, area, x to y) == null ||
-                        !allowed() || covered(bounds)
-                    ) return@visit PhoneSubmission.Stale
-                    client.onTapDispatched(GuideTapKind.Gesture)
-                    return@visit if (service.dispatchGesture(guideTapGesture(x, y), null, null)) {
-                        PhoneSubmission.Opened
-                    } else PhoneSubmission.Unconfirmed
-                }
                 if (!mayClickGuideLabel(element.label) || !node.isClickable || node.isCheckable || node.isEditable ||
                     node.actionList.any { it.id == Node.ACTION_SET_TEXT }
                 ) return@visit PhoneSubmission.Stale
                 val currentLabel = (node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription)
                     ?.toString()?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
                 if (currentLabel.isNotBlank() && currentLabel != element.label) return@visit PhoneSubmission.Stale
-                submit(Node.ACTION_CLICK, PhoneSubmission.Opened)
+                submit(Node.ACTION_CLICK)
             }
-            PhoneStep.Focus -> submit(Node.ACTION_FOCUS, PhoneSubmission.Focused)
+            PhoneStep.Focus -> submit(Node.ACTION_FOCUS)
             PhoneStep.Insert -> {
                 val proof = element.editor ?: return@visit PhoneSubmission.Stale
                 if (text.isNullOrBlank() || privateGuideLabel(text) || !allowed()) return@visit PhoneSubmission.Stale
-                val original = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
-                val next = insertPhoneAssistText(original, text, proof.start, proof.end)
                 val result = fillPhoneAssistField(root, pkg, text, node, proof)
                 when {
-                    result.accepted -> PhoneSubmission.Inserted(phoneTextDigest(next))
+                    result.accepted -> PhoneSubmission.Accepted
                     result == PhoneAssistFillResult.Rejected -> PhoneSubmission.Unconfirmed
                     else -> PhoneSubmission.Stale
                 }
             }
-            PhoneStep.Observe -> PhoneSubmission.Stale
         }
     } ?: PhoneSubmission.Stale
 
     private fun Node.belongs(window: Int, pkg: String) = windowId == window && packageName?.toString() == pkg && !sensitive()
 
     private fun <T : Any> visit(block: (Node, PhoneFrame, List<Node>) -> T): T? {
-        if (owner() == null) return null
+        if (!client.followsWindows) return null
         if (Build.VERSION.SDK_INT >= 33) service.clearCache()
         return service.withTargetRoot(client) { root ->
-            val pkg = root.packageName?.toString() ?: return@withTargetRoot GuideTreeRead.Blocked
+            val pkg = root.packageName?.toString() ?: return@withTargetRoot null
             val grant = client.grant
-            if (grant?.canRead(pkg) != true) return@withTargetRoot GuideTreeRead.Blocked
+            if (!grant.canRead(pkg)) return@withTargetRoot null
             val window = root.windowId
-            if (!root.refresh()) return@withTargetRoot GuideTreeRead.Detached
-            if (!root.belongs(window, pkg)) return@withTargetRoot GuideTreeRead.Blocked
+            if (!root.refresh()) return@withTargetRoot null
+            if (!root.belongs(window, pkg)) return@withTargetRoot null
             val display = service.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-                ?: return@withTargetRoot GuideTreeRead.Blocked
+                ?: return@withTargetRoot null
             val focused = root.findFocus(Node.FOCUS_INPUT)
             if (focused != null) {
                 val confidential = !focused.belongs(root.windowId, pkg) || privateGuideLabel(focused.hintText?.toString().orEmpty())
                 focused.recycle()
-                if (confidential) return@withTargetRoot GuideTreeRead.Blocked
+                if (confidential) return@withTargetRoot null
             }
             val borrowed = mutableListOf<Node>()
             val selected = mutableListOf<Node>()
@@ -132,7 +98,6 @@ internal class ScreenGuideReader(
             var detached = false
             var confidentialPage = false
             val canControl = grant.canControl(pkg)
-            val coordinateLabel = if (canControl && Build.VERSION.SDK_INT >= 34) requestedLabel() else null
             val canFill = grant.allowsStep(pkg, PhoneStep.Insert)
             fun collect(node: Node, path: String, depth: Int): String? {
                 if (limited || confidentialPage || depth > 40 || borrowed.size > 380 || items.size > 100) {
@@ -207,9 +172,7 @@ internal class ScreenGuideReader(
                             if (!canFill) return@buildSet
                             if (!node.isFocused && Node.ACTION_FOCUS in actions) add(PhoneStep.Focus)
                         }
-                        PhoneRole.Text -> if (label.sameGuideLabel(coordinateLabel) && Node.ACTION_CLICK !in actions &&
-                            !node.isCheckable && safeVisualNavigation(label)
-                        ) add(PhoneStep.Open)
+                        PhoneRole.Text -> Unit
                     }
                 }
                 items.add(PhoneElement(path, role, label, rect.flattenToString(), steps, node.isFocused))
@@ -220,8 +183,8 @@ internal class ScreenGuideReader(
                 collect(root, "0", 0)
                 if (limited || confidentialPage || privateGuidePage(pageLabels.asSequence()) ||
                     privateGuidePage(items.asSequence().map { it.label })
-                ) return@withTargetRoot GuideTreeRead.Blocked
-                if (detached) return@withTargetRoot GuideTreeRead.Detached
+                ) return@withTargetRoot null
+                if (detached) return@withTargetRoot null
                 // Only a permitted editor on a fully checked page may supply a local proof.
                 if (canFill) {
                     for ((i, item) in items.withIndex()) {
@@ -237,7 +200,7 @@ internal class ScreenGuideReader(
                     }
                 }
                 val frame = PhoneFrame(window, display.displayId, display.rotation, items, packageName = pkg)
-                GuideTreeRead.Ready(block(root, frame, selected))
+                block(root, frame, selected)
             } finally {
                 borrowed.forEach { it.recycle() }
             }

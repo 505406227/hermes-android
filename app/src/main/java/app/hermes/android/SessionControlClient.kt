@@ -1983,9 +1983,7 @@ internal class SessionControlClient(
         suspend fun resolve(result: CachedProbeResult<JSONObject>): ModelCatalogSnapshot {
             checkAuth()
             return when (result) {
-                is CachedProbeResult.Available -> projectDesensitizedModelCatalog(result.value, expectedProfile = profile).also {
-                    gateway.captureGuideOptions(profile, result.value)
-                }
+                is CachedProbeResult.Available -> projectDesensitizedModelCatalog(result.value, expectedProfile = profile)
                 is CachedProbeResult.Denied -> throw ApiException("当前账号无权读取该 Bot 的模型目录", 403)
                 CachedProbeResult.Unsupported,
                 is CachedProbeResult.ResourceUnavailable,

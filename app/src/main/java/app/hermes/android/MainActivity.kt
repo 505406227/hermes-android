@@ -934,6 +934,7 @@ class ChatState internal constructor(
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     fun dispose() {
+        SessionBubbleHost.detach(this)
         appScope.cancel()
     }
 
@@ -3331,7 +3332,9 @@ internal fun Root(
             }
         }
         if (submissionId.isNotBlank()) clearDraft(submissionId)
-        if (state.currentKey != s.key) commitTurn(s, turn)
+        if (state.currentKey != s.key ||
+            (SessionBubbleHost.current?.session === s && !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        ) commitTurn(s, turn)
         if (childCursor != null) watchSubagents(s, restart = true)
         fetchTitle(s)
     }
@@ -4012,14 +4015,14 @@ internal fun Root(
             s.placeholderSid ||
             !s.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
         ) {
-            if (s.input.trim() != text.trim()) restoreInput(s, text)
+            if (consumeDraft && s.input.trim() != text.trim()) restoreInput(s, text)
             state.hint = "此记录仅支持查看，请在绑定 Bot 的会话中发送"
             return false
         }
         if (!restoring && !fromQueue && s.desktopUnconfirmed) s.desktopUnconfirmed = false
         if (!restoring) {
             if (s.nativePending != null) {
-                if (s.input.trim() != text.trim()) restoreInput(s, text)
+                if (consumeDraft && s.input.trim() != text.trim()) restoreInput(s, text)
                 state.hint = "上一条消息还在等待确认"
                 return false
             }
@@ -5412,6 +5415,54 @@ internal fun Root(
                 }
             }
         }
+        DisposableEffect(activity, transcripts, directoryPolling, verifiedRoutes, networkRevision) {
+            val auth = state.authGeneration
+            val lifecycle = activity.lifecycle
+            var visible by mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            val observer = LifecycleEventObserver { owner, _ ->
+                visible = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            }
+            lifecycle.addObserver(observer)
+            // One dispatcher for the composer and bubble. Directory polling still stops with the activity.
+            val worker = state.appScope.launch {
+                val probed = mutableSetOf<SessionState>()
+
+                fun dispatchFor(s: SessionState): QueueDispatch? {
+                    if (s.queue.entries.isEmpty()) return null
+                    // Keep FIFO through the last explicit bubble reply, even if its window has since closed.
+                    if (!visible && s.queue.entries.none { it.fromBubble }) return null
+                    val states = state.directory.activities
+                    val known = activeProfiles[s.botProfile] == true
+                    val status =
+                        s.sessionId?.let { states[profileSessionKey(s.botProfile, it)] }
+                            ?: s.storedSessionId?.let { states[profileSessionKey(s.botProfile, it)] }
+                    if (status != null) return s.queueDispatch(known, status)
+                    val row = state.directory.sessions().firstOrNull { it.findLocal(listOf(s)) === s }
+                    return s.queueDispatch(known, row?.activityIn(states))
+                }
+                snapshotFlow {
+                    if (!state.queueRestoreReady) return@snapshotFlow emptyList()
+                    state.sessions.values.mapNotNull(::dispatchFor)
+                }.collect { candidates ->
+                    for (candidate in candidates) {
+                        val (s, head, verifyIdle) = candidate
+                        if (!state.logged || state.authGeneration != auth || state.sessions[s.key] !== s) continue
+                        if (dispatchFor(s) != candidate) continue
+                        s.live?.takeIf { it.finished }?.let { commitTurn(s, it) }
+                        if (verifyIdle) {
+                            if (probed.add(s)) observeDirectorySession(s)
+                        } else {
+                            probed.remove(s)
+                            startNative(s, head.text, head.id, fromQueue = true, attachments = head.attachments)
+                        }
+                    }
+                }
+            }
+            onDispose {
+                worker.cancel()
+                lifecycle.removeObserver(observer)
+            }
+        }
         LaunchedEffect(activity, transcripts, directoryPolling, verifiedRoutes, networkRevision) {
             val auth = state.authGeneration
             val gatewayAuth = api.nativeGateway.authenticationGeneration
@@ -5464,38 +5515,6 @@ internal fun Root(
                                 .forSession(profile)
                                 .reactionEvents
                                 .collect { signal -> wave2.onReactionEvent(signal) }
-                        }
-                    }
-                    launch {
-                        val probed = mutableSetOf<SessionState>()
-
-                        fun dispatchFor(s: SessionState): QueueDispatch? {
-                            if (s.queue.entries.isEmpty()) return null
-                            val states = state.directory.activities
-                            val known = activeProfiles[s.botProfile] == true
-                            val status =
-                                s.sessionId?.let { states[profileSessionKey(s.botProfile, it)] }
-                                    ?: s.storedSessionId?.let { states[profileSessionKey(s.botProfile, it)] }
-                            if (status != null) return s.queueDispatch(known, status)
-                            val row = state.directory.sessions().firstOrNull { it.findLocal(listOf(s)) === s }
-                            return s.queueDispatch(known, row?.activityIn(states))
-                        }
-                        snapshotFlow {
-                            if (!state.queueRestoreReady) return@snapshotFlow emptyList()
-                            state.sessions.values.mapNotNull(::dispatchFor)
-                        }.collect { candidates ->
-                            for (candidate in candidates) {
-                                val (s, head, verifyIdle) = candidate
-                                if (!state.logged || state.authGeneration != auth || state.sessions[s.key] !== s) continue
-                                if (dispatchFor(s) != candidate) continue
-                                s.live?.takeIf { it.finished }?.let { commitTurn(s, it) }
-                                if (verifyIdle) {
-                                    if (probed.add(s)) observeDirectorySession(s)
-                                } else {
-                                    probed.remove(s)
-                                    startNative(s, head.text, head.id, fromQueue = true, attachments = head.attachments)
-                                }
-                            }
                         }
                     }
                     for (profile in verifiedRoutes) {
@@ -7467,14 +7486,36 @@ internal fun Root(
                                                     {
                                                         key(uiAuth, session.key, currentRoom?.key) {
                                                             ChatOverflowMenu(
-                                                                onGuide = rememberGuideStart(
-                                                                    dashboardAccount.takeIf {
-                                                                        currentRoom == null && state.current === session &&
-                                                                            canChat(session.botProfile) && !session.directoryViewOnly
-                                                                    },
-                                                                    session.botProfile ?: activeChatProfile,
-                                                                    profiles = profiles,
-                                                                ),
+                                                                bubbleOpen = SessionBubbleHost.current?.session === session,
+                                                                onBubble = if (currentRoom != null || dashboardAccount == null) null else
+                                                                    rememberBubbleAction(
+                                                                        activity, state, session,
+                                                                        allowed = { s ->
+                                                                            state.logged && state.authGeneration == uiAuth &&
+                                                                                activity.dashboard.account === dashboardAccount &&
+                                                                                canChat(s.botProfile) && canEditTarget(s) && !isSessionDenied(s) &&
+                                                                                s.projectStart == null && s.pendingInquiry == null &&
+                                                                                roomSlot(s)?.let(groups::roomForDraft) == null
+                                                                        },
+                                                                        send = { s, text ->
+                                                                            deliverBubbleText(
+                                                                                s, text, botPreferences.runningInput(),
+                                                                                steer = { turn, card ->
+                                                                                    steerPrompt(state, s, turn, text, card) {
+                                                                                        state.logged && state.authGeneration == uiAuth &&
+                                                                                            canChat(s.botProfile) && !isSessionDenied(s)
+                                                                                    }
+                                                                                },
+                                                                            ) { message ->
+                                                                                startNative(s, message, Api.newIdempotencyKey(),
+                                                                                    attachments = emptyList(), consumeDraft = false)
+                                                                            }
+                                                                        },
+                                                                        visit = { s ->
+                                                                            state.currentKey = s.key
+                                                                            revealDestinationChat()
+                                                                        },
+                                                                    ),
                                                                 actions = structuredActions,
                                                                 target = {
                                                                     if (currentRoom != null ||
@@ -8750,19 +8791,6 @@ internal fun Root(
                             },
                             onSkillsChanged = { refreshCapabilities(it, includeDetails = true, skillsChanged = true) },
                             onSelectedProfileChange = { settingsSelectedProfile = it },
-                            guideOptions = GuideOptions(
-                                profiles = profiles,
-                                models = sprint.modelCatalogs,
-                                capabilities = capabilitySnapshots,
-                                prepare = { bot ->
-                                    if (canChat(bot) && state.authGeneration == pageAuth) {
-                                        if (capabilitySnapshots[bot]?.runtimeSummary == null) {
-                                            refreshCapabilities(bot, includeDetails = false)
-                                        }
-                                        sprint.loadModelCatalog(bot, pageAuth, readFirstTurnDefault = true, onUnauthorized = ::handle401)
-                                    }
-                                },
-                            ),
                             modelCatalog = settingsProfile?.let(sprint.modelCatalogs::get),
                             modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
                             modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),

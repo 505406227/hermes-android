@@ -405,7 +405,7 @@ internal class DashboardSessions(
         legacyOffer = null
         error = null
         account = next
-        next.api.nativeGateway.activatePhoneFiles(true)
+        next.api.nativeGateway.activatePhoneAccess(true)
         if (next.api.phone == null) {
             phonePrefs.edit { remove("active") }
             next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
@@ -539,7 +539,7 @@ internal class DashboardSessions(
         secondary.clear()
         retired.forEach { it.deactivate() }
         val previous = account ?: return
-        previous.api.nativeGateway.activatePhoneFiles(false)
+        previous.api.nativeGateway.activatePhoneAccess(false)
         previous.lockViews()
         account = null
         PhoneAssist.stop()

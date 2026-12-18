@@ -10,8 +10,6 @@ import android.os.Parcel
 import app.hermes.android.gateway.GatewayService
 import app.hermes.android.gateway.AccountChallenge
 import app.hermes.android.gateway.AccountProvider
-import app.hermes.android.gateway.GuideCatalog
-import app.hermes.android.gateway.GuidePermission
 import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -196,7 +194,6 @@ internal class PhoneBinding(
 
     suspend fun start(progress: (String) -> Unit): PhoneAccess {
         withContext(Dispatchers.IO) { call(PhoneProtocol.START) }
-        var guideLease: String? = null
         val port =
             withTimeout(320_000) {
                 var result = 0
@@ -206,7 +203,6 @@ internal class PhoneBinding(
                         PhoneProtocol.UNPACKING, PhoneProtocol.STARTING -> progress(state)
                         PhoneProtocol.RUNNING -> {
                             result = info.getInt("port")
-                            guideLease = (info.opt("guideLease") as? String)?.takeIf(PhoneProtocol.instance::matches)
                         }
                         else -> throw GatewayIssue(state)
                     }
@@ -214,41 +210,7 @@ internal class PhoneBinding(
                 }
                 result
             }
-        return PhoneAccess(home, port, this, guideLease)
-    }
-
-    fun supportsGuide(selection: JSONObject): Boolean =
-        call(PhoneProtocol.GUIDE_SUPPORT, selection.toString()) == "ok"
-
-    suspend fun guide(selection: JSONObject, stillAllowed: () -> Boolean, image: ByteArray?): String? = withTimeoutOrNull(36_000L) {
-        val target = remote ?: return@withTimeoutOrNull null
-        val context = currentCoroutineContext()
-        val result = CompletableDeferred<String?>()
-        val id = UUID.randomUUID().toString().replace("-", "")
-        val permission = object : GuidePermission {
-            override fun allowed(): Boolean =
-                context.isActive && alive && !result.isCompleted && runCatching(stillAllowed).getOrDefault(false)
-
-            override fun answer(text: String?) {
-                result.complete(text?.takeIf { allowed() })
-            }
-        }
-        if (!permission.allowed()) return@withTimeoutOrNull null
-        try {
-            val payload = selection.put("id", id).toString()
-            val code = if (image == null) PhoneProtocol.GUIDE_START else PhoneProtocol.GUIDE_IMAGE
-            if (call(code, payload, GuidePermission.bind(permission), image = image) != "ok") return@withTimeoutOrNull null
-            // No polling over Binder. A changed page can revoke a grant while the provider is thinking.
-            while (!result.isCompleted) {
-                if (!alive || !stillAllowed()) return@withTimeoutOrNull null
-                delay(100L)
-            }
-            result.await()?.takeIf { alive && stillAllowed() }
-        } finally {
-            result.cancel()
-            // A lease may have just been released while another binding keeps this process alive.
-            runCatching { call(PhoneProtocol.GUIDE_CANCEL, id, cancelTarget = target) }
-        }
+        return PhoneAccess(home, port, this)
     }
 
     override fun onServiceConnected(
@@ -282,24 +244,15 @@ internal class PhoneBinding(
     private fun call(
         code: Int,
         input: String? = null,
-        callback: IBinder? = null,
-        cancelTarget: IBinder? = null,
-        image: ByteArray? = null,
     ): String {
-        require(cancelTarget == null || code == PhoneProtocol.GUIDE_CANCEL)
-        val binder = cancelTarget ?: remote ?: throw GatewayIssue("closed")
+        val binder = remote ?: throw GatewayIssue("closed")
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
             data.writeInterfaceToken(PhoneProtocol.DESCRIPTOR)
             data.writeString(home)
             if (input != null) data.writeString(input)
-            if (callback != null) data.writeStrongBinder(callback)
-            if (image != null) {
-                require(code == PhoneProtocol.GUIDE_IMAGE && image.size in 16..PhoneProtocol.GUIDE_IMAGE_BYTES)
-                data.writeByteArray(image)
-            }
-            if ((closed && cancelTarget == null) || !binder.transact(code, data, reply, 0)) throw GatewayIssue("closed")
+            if (closed || !binder.transact(code, data, reply, 0)) throw GatewayIssue("closed")
             reply.readException()
             if (closed || binder !== remote) throw GatewayIssue("closed")
             return reply.readString()?.takeIf { it.length <= if (code == PhoneProtocol.MODELS || code == PhoneProtocol.SETTINGS) 196608 else 4096 } ?: throw GatewayIssue("protocol")
@@ -346,7 +299,6 @@ internal class PhoneAccess(
     home: String,
     private val port: Int,
     val binding: PhoneBinding,
-    private val guideLease: String?,
 ) {
     private val owner = NativeAccountIdentity(home, "device")
     private val transport =
@@ -363,62 +315,6 @@ internal class PhoneAccess(
 
     @Volatile private var active = true
     val identity: NativeAccountIdentity? get() = owner.takeIf { active }
-    @Volatile private var guideCatalog = GuideCatalog()
-
-    fun captureGuideOptions(profile: String, raw: JSONObject) {
-        if (active && guideLease != null && profile == "default") guideCatalog = GuideCatalog.read(profile, raw)
-    }
-
-    fun guideVision(profile: String, provider: String, model: String): Boolean? {
-        val catalog = guideCatalog
-        if (!active || !binding.alive || profile != "default" || provider !in catalog.ports) return false
-        return catalog.vision(provider, model)
-    }
-
-    private fun selection(profile: String, provider: String): JSONObject? {
-        if (!active || !binding.alive || guideLease == null || profile != "default") return null
-        val port = guideCatalog.ports[provider] ?: return null
-        return JSONObject().put("profile", profile).put("provider", provider).put("lease", guideLease).put("relay", port)
-    }
-
-    suspend fun supportsGuide(profile: String, provider: String): Boolean = withContext(Dispatchers.IO) {
-        val route = selection(profile, provider) ?: return@withContext false
-        try {
-            binding.supportsGuide(route) && active && guideCatalog.ports[provider] == route.getInt("relay")
-        } catch (_: GatewayIssue) {
-            false
-        }
-    }
-
-    suspend fun guideReply(
-        profile: String,
-        provider: String,
-        model: String,
-        effort: String,
-        prompt: String,
-        stillAllowed: () -> Boolean,
-        image: ByteArray? = null,
-    ): String? = withContext(Dispatchers.IO) {
-        val route = selection(profile, provider) ?: return@withContext null
-        if (!PhoneProtocol.modelId.matches(model) || (effort.isNotEmpty() && effort !in allowedReasoningEfforts) ||
-            prompt.length !in 2..4000 || !stillAllowed()
-        ) return@withContext null
-        val port = route.getInt("relay")
-        if (image != null && (image.size !in 16..PhoneProtocol.GUIDE_IMAGE_BYTES ||
-                guideVision(profile, provider, model) == false)
-        ) return@withContext null
-        try {
-            route.put("model", model).put("effort", effort).put("prompt", prompt)
-            binding.guide(route, {
-                val catalog = guideCatalog
-                active && catalog.ports[provider] == port && (image == null || catalog.vision(provider, model) != false) &&
-                    stillAllowed()
-            }, image)
-        } catch (_: GatewayIssue) {
-            null
-        }
-    }
-
     val client: OkHttpClient =
         transport
             .newBuilder()
@@ -469,7 +365,6 @@ internal class PhoneAccess(
 
     fun release() {
         active = false
-        guideCatalog = GuideCatalog()
         transport.dispatcher.cancelAll()
         transport.connectionPool.evictAll()
         binding.close()

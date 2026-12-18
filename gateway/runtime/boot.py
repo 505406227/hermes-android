@@ -80,7 +80,7 @@ def configure(data):
     if "phone_documents" not in plugins:
         plugins.append("phone_documents")
     toolsets = cfg.setdefault("platform_toolsets", {}).setdefault("cli", [])
-    for item in ("phone_documents", "skills"):
+    for item in ("phone_documents", "skills", "computer_use"):
         if item not in toolsets:
             toolsets.append(item)
     roots = cfg.setdefault("skills", {}).setdefault("external_dirs", [])
