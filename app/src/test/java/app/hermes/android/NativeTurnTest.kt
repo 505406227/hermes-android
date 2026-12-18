@@ -759,10 +759,76 @@ class NativeTurnTest {
             }
         }
 
+    private fun offerApproval(id: String): Part.Approval {
+        turn.addApproval(ApprovalInfo(id, "computer_use: tap", "点击", listOf("once", "deny", "session", "always")))
+        return turn.parts.filterIsInstance<Part.Approval>().single { it.requestId == id }
+    }
+
+    @Test
+    fun privateApprovalSendsOnlyTheExplicitChoiceForTheOriginalRequest() =
+        runTest {
+            val sent = mutableListOf<JSONObject>()
+            val link = scriptedAuthorityConnection(JSONObject(), approvals = sent)
+            val session = SessionState("local").apply { live = turn }
+            stream.connection = link
+            try {
+                for ((index, choice) in listOf("session", "once", "deny").withIndex()) {
+                    val prompt = offerApproval("tap-$index")
+                    answerNativeApproval(this, session, turn, prompt, "always")
+                    testScheduler.runCurrent()
+                    assertEquals(index, sent.size)
+
+                    repeat(2) { answerNativeApproval(this, session, turn, prompt, choice) }
+                    testScheduler.runCurrent()
+                    assertEquals(index + 1, sent.size)
+                    val params = sent.last()
+                    assertEquals("session-1", params.getString("session_id"))
+                    assertEquals(7L, params.getLong("execution_generation"))
+                    assertEquals(prompt.requestId, params.getString("prompt_id"))
+                    assertEquals(choice, params.getString("choice"))
+                    assertEquals(choice, (turn.parts.last() as Part.Approval).resolved)
+                    assertNull(session.approvalBusy)
+
+                    answerNativeApproval(this, session, turn, prompt, choice)
+                    testScheduler.runCurrent()
+                    assertEquals(index + 1, sent.size)
+                }
+            } finally {
+                link.close()
+            }
+        }
+
+    @Test
+    fun reconnectBeforeDispatchDropsTheOldConfirmationAndAllowsAFreshChoice() =
+        runTest {
+            val sent = mutableListOf<JSONObject>()
+            val original = scriptedAuthorityConnection(JSONObject(), approvals = sent)
+            val replacement = scriptedAuthorityConnection(JSONObject(), approvals = sent)
+            val session = SessionState("local").apply { live = turn }
+            stream.connection = original
+            try {
+                val prompt = offerApproval("tap")
+                answerNativeApproval(this, session, turn, prompt, "session")
+                stream.connection = replacement
+                testScheduler.runCurrent()
+                assertTrue(sent.isEmpty())
+                assertNull(session.approvalBusy)
+                assertNull((turn.parts.single() as Part.Approval).resolved)
+
+                answerNativeApproval(this, session, turn, prompt, "once")
+                testScheduler.runCurrent()
+                assertEquals("once", sent.single().getString("choice"))
+            } finally {
+                original.close()
+                replacement.close()
+            }
+        }
+
     private suspend fun scriptedAuthorityConnection(
         submitReply: JSONObject,
         eventAfterSubmit: JSONObject? = null,
         receiptReply: JSONObject = submitReply,
+        approvals: MutableList<JSONObject>? = null,
     ): NativeGatewayConnection {
         val transport = NativeGatewaySocket(101L, onUnused = NativeGatewaySocket::close, profile = "default")
         val handshake = Request.Builder().url("http://localhost/").build()
@@ -789,6 +855,11 @@ class NativeTurnTest {
                             "session.resume" -> nativeGatewayTestSnapshot("session-1", "epoch-1")
                             "session.detach" -> JSONObject().put("detached", true)
                             "config.set" -> JSONObject()
+                            "approval.respond" -> {
+                                val params = request.getJSONObject("params")
+                                checkNotNull(approvals).add(params)
+                                JSONObject().put("prompt_id", params.getString("prompt_id")).put("status", "resolved")
+                            }
                             "prompt.submit" -> submitReply
                             "prompt.receipt" -> receiptReply
                             "session.events.since" -> JSONObject().put("events", JSONArray()).put("replay_epoch", "epoch-1")
