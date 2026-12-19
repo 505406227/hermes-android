@@ -139,7 +139,7 @@ internal fun messageDocuments(
     val documents = mutableListOf<MessageDocument>()
     var position = 0
     var i = 0
-    var match = documentStart.find(source)
+    var match = if ('<' in source) documentStart.find(source) else null
     while (position < source.length) {
         val fence = fences.getOrNull(i)
         if (fence != null && fence.start < position) {
