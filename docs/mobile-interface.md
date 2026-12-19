@@ -1,6 +1,6 @@
 # Android 界面与交互规范
 
-2026-12-18 · Hermes Android 1.0.4，构建 46 开发中
+2026-12-18 · Hermes Android 1.0.4，构建 46 开发中 · Android 14 及以上
 
 用户首先要能读消息、说清任务、判断进度和找到结果。下列规则优先于早期示意图。
 
@@ -31,7 +31,7 @@
 
 色彩参考[伦巴赫美术馆「蓝骑士」收藏](https://www.lenbachhaus.de/digital/sammlung-online/album/der-blaue-reiter)中德劳内的《城市之窗》和康定斯基的《印象 III（音乐会）》。页头用相交的整块色面和一处较深的交点，正文留白。程序绘制几何图形，无需画作图片。
 
-导航参考 [Apple 的玻璃材质示范](https://developer.apple.com/videos/play/wwdc2025/219/)。Android 端使用独立绘图层和[系统着色器](https://developer.android.com/develop/ui/views/graphics/agsl/using-agsl)。Android 13 及以上支持边缘折射。旧设备用矢量高光。文字、角标与手指落点始终保持原形。
+导航参考 [Apple 的玻璃材质示范](https://developer.apple.com/videos/play/wwdc2025/219/)。Android 端使用独立绘图层和[系统着色器](https://developer.android.com/develop/ui/views/graphics/agsl/using-agsl)，支持边缘折射。文字、角标与手指落点始终保持原形。
 
 - 页头的折面共享顶点。进入页面时折面展开，停留时缓慢往返，正文保持静止。
 - 页签和底栏都可以点按或拖动。底栏跨页共用一个坐标，手指折返时立即反向，松手后才确认目标。拖动角标不切页。消息圆点依次起伏，工作台四块转向重排，设置齿轮随位移转动。

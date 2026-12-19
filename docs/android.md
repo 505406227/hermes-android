@@ -4,7 +4,7 @@
 
 [下载正式版](https://github.com/505406227/hermes-android/releases/latest)
 
-一个 APK 包含本机、远端和浏览器。ARM64 手机可安装，远端需要 Android 8.0 及以上，本机需要 Android 10 及以上。[第一次使用](local-gateway.md)
+一个 APK 包含本机、远端和浏览器。ARM64 手机可安装，构建 46 起需要 Android 14 及以上。[第一次使用](local-gateway.md)
 
 升级时直接覆盖安装。请勿先卸载，以免丢失本机会话和设置。
 
@@ -47,13 +47,13 @@
 
 气泡沿用会话的 Bot、模型、思考等级和历史。切换聊天不会改变气泡的去向。气泡不会自动看屏幕或录音，也不用开启手机操作。
 
-**操作手机**　Android 11 起，打开「设置 → 自动化」，选择 Bot，点「允许操作手机」。按需选择能看、能操作的应用和是否允许填字。根据提示开启无障碍服务。
+**操作手机**　打开「设置 → 自动化」，选择 Bot，点「允许操作手机」。按需选择能看、能操作的应用和是否允许填字。根据提示开启无障碍服务。
 
 在同一个 Bot 的聊天中说「帮我看看这页有哪些规格」。需要时，Bot 可以读取允许范围内的前台页面，连续点选或翻页。切换页面不用重新开启。可以在通知栏暂停或结束，也可以在设置里点「停止操作」。锁屏后停止。关气泡不影响正在执行的任务。
 
 遇到审批时，请回到原会话选择「拒绝」或「允许一次」。标准模式私聊中，如果 Hermes 提供「本会话允许同类操作…」，点开并确认后，同一会话中相同动作、相同执行方式（前台或后台）的后续请求可能不再询问，包括在其他设备上的操作。只想批准眼前这一步时，请选「允许一次」。
 
-页面文字和图片可能发给所选站点和模型服务。Android 14 起支持单个应用窗口的截图。页面缺少可读控件时，手机可以用 [ML Kit](https://developers.google.com/ml-kit/terms) 在本地识字。Google 会收集使用与性能数据。请只选择愿意分享的应用。
+页面文字和图片可能发给所选站点和模型服务。支持单个应用窗口的截图。页面缺少可读控件时，手机可以用 [ML Kit](https://developers.google.com/ml-kit/terms) 在本地识字。Google 会收集使用与性能数据。请只选择愿意分享的应用。
 
 **共享文件夹**　选好 Bot，打开「共享文件夹」，用系统选择器指定目录。默认只读。打开「允许修改文件」后，每次保存前仍要确认。关闭共享即可撤销这个 Bot 的访问。
 
@@ -65,7 +65,7 @@
 
 ## 从源码构建
 
-本地验证环境使用 JDK 25、Android SDK Platform 37.2 和 Build Tools 37.0.0。工程使用 Gradle Wrapper 9.9.2，最低 Android API 26。通过 `ANDROID_HOME` 指定 SDK，或在本机的 `local.properties` 填写 `sdk.dir`。另需 Git、CPython 3.14 和 uv。首次构建会下载 Gradle、Maven 依赖和[内置运行环境](local-gateway.md#从源码构建)。全部缓存后可加 `--offline`。
+本地验证环境使用 JDK 25、Android SDK Platform 37.2 和 Build Tools 37.0.0。工程使用 Gradle Wrapper 9.9.2，最低 Android 14（API 34）。通过 `ANDROID_HOME` 指定 SDK，或在本机的 `local.properties` 填写 `sdk.dir`。另需 Git、CPython 3.14 和 uv。首次构建会下载 Gradle、Maven 依赖和[内置运行环境](local-gateway.md#从源码构建)。全部缓存后可加 `--offline`。
 
 ```shell
 ./gradlew :app:assembleDebug

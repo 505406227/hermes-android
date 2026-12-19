@@ -179,7 +179,7 @@ android {
 
     defaultConfig {
         applicationId = "app.hermes.android"
-        minSdk = 26
+        minSdk = 34
         targetSdk = 34
         versionCode = 46
         versionName = "1.0.4"

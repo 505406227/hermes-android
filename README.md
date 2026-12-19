@@ -10,11 +10,11 @@
 
 ARM64 手机只装一个 APK。直接覆盖安装，保留原有数据。有新版时，设置图标会显示小圆点。默认由你点下载，可在「关于 Hermes → 应用更新」开启自动更新。
 
-- **本机**　Android 10 起，登录模型账号或填写 API 密钥。会话留在手机上，推理由所选服务完成。
-- **远端**　Android 8 起，用自己的 Hermes Webapp 地址登录。
+- **本机**　登录模型账号或填写 API 密钥。会话留在手机上，推理由所选服务完成。
+- **远端**　用自己的 Hermes Webapp 地址登录。
 - **聊天**　切换模型，预览网页和图表，把日程加入日历，保存 Word、Excel 和 PowerPoint 文件。
 
-[开发中的构建 46](docs/android.md#让助手使用手机)支持把私聊悬浮在其他应用上，也可以单独授权 Bot 操作手机。上面的下载链接仍是正式版 45。
+[开发中的构建 46](docs/android.md#让助手使用手机)支持把私聊悬浮在其他应用上，也可以单独授权 Bot 操作手机。构建 46 起仅支持 Android 14 及以上。上面的下载链接仍是正式版 45。
 
 [连接帮助](docs/compatibility.md) · [头像设置](docs/avatars.md) · [数据与权限](docs/android.md#数据与权限) · [从源码构建](docs/local-gateway.md#从源码构建) · [反馈问题](https://github.com/505406227/hermes-android/issues)
 
