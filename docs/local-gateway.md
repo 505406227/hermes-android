@@ -1,6 +1,6 @@
 # 在手机上运行 Hermes
 
-[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-45/Hermes-Android-1.0.4-45-arm64.apk) · ARM64 手机 · 本机模式需要 Android 10 或更高版本
+[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-45/Hermes-Android-1.0.4-45-arm64.apk) · ARM64 手机 · 构建 46 起需要 Android 14 或更高版本
 
 只装一个 APK。本机和远端共用同一个图标。建议留出 1 GB 空间。
 
@@ -19,7 +19,7 @@
 
 - 本机聊天可以直接说「把本周开支做成 Excel」。点回复里的文件即可保存，之后也能在工作台找到。需要模型支持工具调用。
 - 在本机聊天里发来 Word、Excel 或 PowerPoint 附件，助手可以读正文和数据，按要求生成修改后的副本。支持 `.docx`、`.xlsx` 和 `.pptx`。原文件不变。
-- 双击消息，点下载图标可另存为 Word 或 PowerPoint。消息里有表格时也能选 Excel。Android 10 起可在手机上转换，远端聊天也能用。
+- 双击消息，点下载图标可另存为 Word 或 PowerPoint。消息里有表格时也能选 Excel。可在手机上转换，远端聊天也能用。
 - 在「系统提示词」点「手机阅读说明」旁的铅笔，按 Bot 编辑或关闭标签。改动后右上角会出现「恢复预设」。新会话第一条消息使用当前设置。
 
 想让助手直接读手机里的文件，可以在「设置 → 自动化」中[共享文件夹](android.md#让助手使用手机)。用本机和远端模式时都要单独授权。
