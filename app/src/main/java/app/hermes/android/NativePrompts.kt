@@ -827,7 +827,9 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
                     .put(field, value),
             )
         } catch (error: NativeGatewayRpcException) {
-            if (error.reason == "stale_generation") return NativePromptStatus.Expired
+            if (error.reason == "stale_generation" || (method == "approval.respond" && error.reason == "not_found")) {
+                return NativePromptStatus.Expired
+            }
             throw error
         }
     if (reply.clean("prompt_id") != id) throw invalidPromptReply()

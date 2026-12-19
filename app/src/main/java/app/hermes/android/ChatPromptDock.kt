@@ -90,7 +90,7 @@ internal fun ChatWithPrompts(
                                     compact = limit < 320.dp,
                                     busy = busy == part.requestId,
                                     available = connected,
-                                    blocked = busy != null,
+                                    blocked = busy != null || native?.stopping == true,
                                     feedback = live.promptFeedback[part.requestId],
                                     allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
                                     onSubmit = { choice ->

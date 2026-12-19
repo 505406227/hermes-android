@@ -765,6 +765,62 @@ class NativeTurnTest {
     }
 
     @Test
+    fun stopBlocksNewAndQueuedApprovalsUntilAnExplicitRetry() =
+        runTest {
+            val sent = mutableListOf<JSONObject>()
+            val link = scriptedAuthorityConnection(JSONObject(), approvals = sent)
+            val session = SessionState("local").apply { live = turn }
+            stream.connection = link
+            try {
+                val prompt = offerApproval("tap")
+                stream.stopping = true
+                answerNativeApproval(this, session, turn, prompt, "session")
+                assertNull(session.approvalBusy)
+                stream.stopping = false
+                testScheduler.runCurrent()
+                assertTrue(sent.isEmpty())
+
+                answerNativeApproval(this, session, turn, prompt, "once")
+                stream.stopping = true
+                testScheduler.runCurrent()
+                assertTrue(sent.isEmpty())
+                assertNull(session.approvalBusy)
+                assertNull((turn.parts.single() as Part.Approval).resolved)
+
+                stream.stopping = false
+                answerNativeApproval(this, session, turn, prompt, "deny")
+                testScheduler.runCurrent()
+                assertEquals("deny", sent.single().getString("choice"))
+            } finally {
+                link.close()
+            }
+        }
+
+    @Test
+    fun missingSessionExpiresApprovalWithoutRetryingOrClaimingConsent() =
+        runTest {
+            val sent = mutableListOf<JSONObject>()
+            val link = scriptedAuthorityConnection(JSONObject(), approvals = sent, approvalFailure = "not_found")
+            val session = SessionState("local").apply { live = turn }
+            stream.connection = link
+            try {
+                val prompt = offerApproval("tap")
+                turn.waitingApproval = true
+                answerNativeApproval(this, session, turn, prompt, "once")
+                testScheduler.runCurrent()
+                assertEquals("invalid", (turn.parts.single() as Part.Approval).resolved)
+                assertFalse(turn.waitingApproval)
+                assertNull(turn.promptFeedback[prompt.requestId])
+                assertNull(session.approvalBusy)
+                answerNativeApproval(this, session, turn, prompt, "once")
+                testScheduler.runCurrent()
+                assertEquals(1, sent.size)
+            } finally {
+                link.close()
+            }
+        }
+
+    @Test
     fun privateApprovalSendsOnlyTheExplicitChoiceForTheOriginalRequest() =
         runTest {
             val sent = mutableListOf<JSONObject>()
@@ -829,6 +885,7 @@ class NativeTurnTest {
         eventAfterSubmit: JSONObject? = null,
         receiptReply: JSONObject = submitReply,
         approvals: MutableList<JSONObject>? = null,
+        approvalFailure: String? = null,
     ): NativeGatewayConnection {
         val transport = NativeGatewaySocket(101L, onUnused = NativeGatewaySocket::close, profile = "default")
         val handshake = Request.Builder().url("http://localhost/").build()
@@ -870,6 +927,10 @@ class NativeTurnTest {
                             .put("jsonrpc", "2.0")
                             .put("id", request.get("id"))
                             .put("result", result)
+                    if (method == "approval.respond" && approvalFailure != null) {
+                        ack.remove("result")
+                        ack.put("error", JSONObject().put("code", 4004).put("data", JSONObject().put("reason", approvalFailure)))
+                    }
                     transport.onMessage(this, ack.toString())
                     if (method == "prompt.submit" && eventAfterSubmit != null) {
                         transport.onMessage(this, eventAfterSubmit.toString())

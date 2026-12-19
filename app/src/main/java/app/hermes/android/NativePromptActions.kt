@@ -122,7 +122,9 @@ private fun submitNativePrompt(
             native.connection === connection &&
             native.generation == generation
 
-    if (!stillAttached() ||
+    fun canDispatch() = stillAttached() && (prompt !is Part.Approval || !native.stopping)
+
+    if (!canDispatch() ||
         session.approvalBusy != null ||
         prompt !in turn.parts ||
         !prompt.pendingQuestionOrApproval() ||
@@ -137,7 +139,7 @@ private fun submitNativePrompt(
     turn.promptFeedback.remove(id)
     scope.launch {
         try {
-            if (!stillAttached() || prompt !in turn.parts) return@launch
+            if (!canDispatch() || prompt !in turn.parts) return@launch
             val status = send(connection, sid, generation)
             if (!stillAttached()) return@launch
             if (status in listOf(NativePromptStatus.Review, NativePromptStatus.Open, NativePromptStatus.AwaitingSettlement) &&
