@@ -117,6 +117,14 @@ internal fun SessionState.matchesSessionKey(sid: String): Boolean {
         (sessionId == raw || confirmedRealSid == raw || storedSessionId == raw || historySessionId == raw)
 }
 
+/** A restore scan observes an existing denial. It must not invalidate a newer, explicit read. */
+internal fun SessionState.holdPendingIfDenied(denied: Boolean): Boolean {
+    if (previewUnavailable) return true
+    if (!denied) return false
+    clearUnavailableHistory()
+    return true
+}
+
 internal fun SessionState.clearUnavailableHistory() {
     historyEpoch++
     holdForAccessLoss()
