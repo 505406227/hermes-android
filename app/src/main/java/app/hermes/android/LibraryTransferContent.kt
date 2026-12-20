@@ -41,7 +41,7 @@ internal fun SafeLibraryArtifact.transferContent(): LibraryTransferContent? {
         LibraryArtifactKind.ATTACHMENT -> {
             val delivery = deliveryReference()
             if (delivery != null) {
-                if (delivery.size <= 0L) return null
+                if (delivery.size <= 0L || delivery.large) return null
                 return LibraryTransferContent(title, delivery.mime, size = delivery.size)
             }
             val file = group?.takeIf { it.valid }?.file

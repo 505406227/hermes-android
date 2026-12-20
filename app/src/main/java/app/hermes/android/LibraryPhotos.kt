@@ -98,6 +98,12 @@ internal fun LibraryPicture(
     modifier: Modifier,
     full: Boolean = false,
 ) {
+    if (entry.deliveryReference()?.large == true) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text("大图暂不预览", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        }
+        return
+    }
     val available = actions.downloadable(entry) && actions.canRead(entry)
     if (full) {
         if (available) {

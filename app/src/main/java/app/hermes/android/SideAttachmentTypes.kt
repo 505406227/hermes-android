@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import java.io.InputStream
 import java.util.zip.ZipInputStream
 
 /** The side-agent envelope is separate from normal chat uploads and from interjections. */
@@ -142,7 +143,9 @@ private fun ByteArray.matchesClipHeader(ext: String): Boolean {
 
 // Inspect container membership only. Limit both entry count and decompression work,
 // never extract a server-supplied archive path to the phone filesystem.
-internal fun ByteArray.matchesOffice(ext: String): Boolean {
+internal fun ByteArray.matchesOffice(ext: String): Boolean = inputStream().matchesOffice(ext, 24 * 1024 * 1024) {}
+
+internal fun InputStream.matchesOffice(ext: String, limit: Int, verify: () -> Unit): Boolean {
     val required = when (ext) {
         "docx" -> "word/document.xml"
         "xlsx" -> "xl/workbook.xml"
@@ -150,15 +153,17 @@ internal fun ByteArray.matchesOffice(ext: String): Boolean {
         else -> return false
     }
     return try {
-        ZipInputStream(inputStream()).use { archive ->
-            var remaining = 24 * 1024 * 1024
+        ZipInputStream(this).use { archive ->
+            var remaining = limit
             val chunk = ByteArray(8192)
             var manifest = false
             var document = false
             val seen = mutableSetOf<String>()
             repeat(2049) {
+                verify()
                 val name = archive.nextEntry?.name ?: return manifest && document
                 if (it == 2048 ||
+                    name.length > 1024 ||
                     !seen.add(name) ||
                     name.endsWith("vbaProject.bin", ignoreCase = true)
                 ) {
@@ -166,6 +171,7 @@ internal fun ByteArray.matchesOffice(ext: String): Boolean {
                 }
                 var content = 0
                 while (true) {
+                    verify()
                     val count = archive.read(chunk)
                     if (count <= 0) break
                     remaining -= count
@@ -178,6 +184,7 @@ internal fun ByteArray.matchesOffice(ext: String): Boolean {
             false
         }
     } catch (_: Exception) {
+        verify()
         false
     }
 }

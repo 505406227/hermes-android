@@ -152,11 +152,15 @@ internal fun OfficeFileRow(file: OfficeFile, actions: LibraryActions) {
 @Composable
 internal fun GeneratedFileRow(file: SafeLibraryArtifact, source: PrivateFileSource) {
     val actions = source.actions
-    val client = actions.deliveries ?: return
     val reference = file.deliveryReference() ?: return
     fun allowed() = file.profile == source.profile && file.sessionId in source.sessions &&
         actions.privateAllowed(file.profile, file.sessionId)
     if (!allowed()) return
+    if (reference.large) {
+        ManagedSaveCard(file, actions, ::allowed, showTitle = true)
+        return
+    }
+    val client = actions.deliveries ?: return
     val context = LocalContext.current
     val save = rememberDeliverySaver(
         "${actions.owner}:delivery:${file.id}:${file.messageId}", ::allowed,

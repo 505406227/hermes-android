@@ -52,14 +52,27 @@ internal fun deliverySegments(path: String): List<String>? {
     return parts
 }
 
-private val serverRef = Regex("delivery:(media|file):([0-9]{1,9}):([0-9a-f]{64})")
+// A receipt is cheap to keep even when the phone cannot stage its bytes. The
+// composer, preview and transfer budgets are deliberately independent of this.
+internal const val MAX_MANAGED_SAVE_BYTES = 256L * 1024 * 1024
+private val serverRef = Regex("delivery:(media|file):(0|[1-9][0-9]{0,18}):([0-9a-f]{64})")
 
 internal class DeliveryReference(
     val media: Boolean,
     val size: Long,
     val mime: String,
     val pathKey: String
-)
+) {
+    val large: Boolean get() = !media && size > MAX_COMPOSER_ATTACHMENT_BYTES
+    val canStage: Boolean get() = large && size <= MAX_MANAGED_SAVE_BYTES
+}
+
+internal fun deliverySubtitle(media: Boolean, size: Long): String = when {
+    media -> "取回当前路径的图片"
+    size > MAX_MANAGED_SAVE_BYTES -> "原会话文件 · ${formatArtifactSize(size)} · 超过手机另存上限"
+    size > MAX_COMPOSER_ATTACHMENT_BYTES -> "原会话文件 · ${formatArtifactSize(size)} · 另存前需核对来源"
+    else -> "取回当前路径的文件 · ${formatArtifactSize(size)}"
+}
 
 /** A persisted reference contains no server path, URL, credential or tool output. */
 internal fun SafeLibraryArtifact.deliveryReference(): DeliveryReference? {
@@ -85,7 +98,7 @@ internal fun SafeLibraryArtifact.deliveryReference(): DeliveryReference? {
     val size = match.groupValues[2].toLongOrNull() ?: return null
     val mime = generatedMime(title) ?: return null
     if (media && (size != 0L || !mime.startsWith("image/"))) return null
-    if (!media && size !in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()) return null
+    if (!media && size <= 0L) return null
     val pathKey = deliveryId(profile, sessionId, match.groupValues[3])
     // Prior builds used the path key alone. Keep those records readable and retain their dismissals.
     if (id != pathKey && id != receiptId(pathKey, messageId)) return null
@@ -119,7 +132,7 @@ internal class ServerDelivery private constructor(
             id = receiptId(deliveryId(profile, session, digest), row),
             kind = LibraryArtifactKind.ATTACHMENT,
             title = name,
-            subtitle = if (media) "取回当前路径的图片" else "取回当前路径的文件 · ${formatArtifactSize(size)}",
+            subtitle = deliverySubtitle(media, size),
             payloadText = marker,
             profile = profile,
             sessionId = session,
@@ -200,11 +213,7 @@ internal class ServerDelivery private constructor(
             } else {
                 val changed = data.optJSONArray("files_modified") ?: return null
                 if (changed.length() != 1 || changed.opt(0) != path) return null
-                data.nativeInteger("bytes_written")?.takeIf {
-                    it in
-                        1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()
-                }
-                    ?: return null
+                data.nativeInteger("bytes_written")?.takeIf { it > 0L } ?: return null
             }
             return ServerDelivery(path, row, media, size, name)
         }

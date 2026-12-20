@@ -91,12 +91,8 @@ class ServerDeliveryTest {
             ),
             receipt.copy(result = write().dropLast(1) + ",\"resolved_path\":\"/tmp/forged.md\"}"),
             receipt.copy(result = write(size = 0)),
-            receipt.copy(
-                result = write(
-                    size =
-                    MAX_COMPOSER_ATTACHMENT_BYTES + 1
-                )
-            ),
+            receipt.copy(result = write(size = -1)),
+            receipt.copy(result = write().replace("\"bytes_written\":6", "\"bytes_written\":6.5")),
             picture.copy(result = picture.result.replace("true", "false")),
             picture.copy(result = picture.result.replace(image, "/home/user/downloads/photo.png"))
         )
