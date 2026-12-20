@@ -173,11 +173,11 @@ internal fun ChatComposer(
             lineHeight = 20.sp * messageScale,
             lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
         )
-    val nativeCanAct = native?.canControl == true && native.generation != null && !native.stopping && !native.steering
+    val nativeCanAct = native?.canControl == true && native.generation != null && !native.stopping && !native.steering &&
+        session.feedback.pendingStop() == null
     val canSteer =
         writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() && !session.directoryViewOnly
-    val canStop = running && native?.canControl == true && !native.stopping && !session.directoryViewOnly &&
-        !session.replacement.writing
+    val canStop = live != null && session.canRequestStop(live)
     val hasText = input.isNotBlank()
     val hasAttachments = session.draftAttachments.isNotEmpty()
     val attachmentEnabled = allowSend && attachmentIntake != null && session.canOpenAttachmentPanel()

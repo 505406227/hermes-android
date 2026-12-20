@@ -10,7 +10,7 @@ internal data class RunningTarget(
     val admission: NativeAdmission,
 ) {
     fun matches(session: SessionState, turn: LiveTurn, connection: NativeGatewayConnection): Boolean =
-        session.botProfile == profile && session.sessionId == sessionId && session.live === turn &&
+        session.botProfile == profile && session.sessionId == sessionId && session.live === turn && session.feedback.pendingStop() == null &&
             !turn.finished && !session.directoryViewOnly && !session.previewUnavailable && session.hostedRoomKey == null &&
             turn.parts.none { it.pendingQuestionOrApproval() } &&
             turn.native?.let {

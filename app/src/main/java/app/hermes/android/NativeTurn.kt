@@ -426,6 +426,9 @@ internal class NativeTurnStream(
         return true
     }
     var stopping by mutableStateOf(false)
+    var stopCheckedOn by mutableStateOf<NativeGatewayConnection?>(null)
+
+    fun checkStopReceipt() { checkReceipt.trySend(true) }
     var steering by mutableStateOf(false)
     var supportsHoldQueue by mutableStateOf(false)
         private set
@@ -504,6 +507,7 @@ internal class NativeTurnStream(
         checkReferences: suspend (ReferenceSelection) -> Unit = { throw ReferenceUnavailable() },
         checkPlacement: suspend (ProjectPlacement, Boolean) -> Unit = { _, _ -> throw ProjectOpeningError("项目归属未确认") },
         onLive: () -> Unit = {},
+        onReceipt: (JSONObject) -> Unit = {},
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
         if ((checkpoint.references != null || checkpoint.reply != null) && connection.contract != NativeChatContract.SessionAuthority) {
@@ -686,6 +690,7 @@ internal class NativeTurnStream(
         if (held == null) bindKnownClarifications(connection, attached.sessionId, turn)
         this.connection = connection
         notice = pendingHold?.notice
+        onReceipt(receipt)
         recoveryAction = if (pendingHold == null) null else NativeRecoveryAction.Reconnect
         val budget = NativeReconnectBudget.startLive(onLive)
         while (true) {
@@ -701,6 +706,7 @@ internal class NativeTurnStream(
                 // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
                 budget?.checkingReceipt()
                 val confirmed = getReceipt(includeResult = true)
+                onReceipt(confirmed)
                 if (pendingHold != null) {
                     if (confirmed.hasReceiptError() || confirmed.clean("admission_id") != admissionId ||
                         confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
@@ -818,6 +824,7 @@ internal class NativeTurnStream(
         turn: LiveTurn,
         onSubagentEvent: (NativeEvent) -> Unit = {},
         onLive: () -> Unit = {},
+        onReceipt: (JSONObject) -> Unit = {},
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
         check(admissionId.isNotBlank() && epoch.isNotBlank())
@@ -826,6 +833,7 @@ internal class NativeTurnStream(
             connection, attached, turn, "", "", true, checkpoint,
             onSubagentEvent = onSubagentEvent,
             onLive = onLive,
+            onReceipt = onReceipt,
             save = save,
         )
     }

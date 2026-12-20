@@ -66,7 +66,7 @@ internal fun SessionState.queueDispatch(
     val first = queue.entries.firstOrNull() ?: return null
     if (desktopUnconfirmed ||
         previewUnavailable ||
-        queue.paused || queue.awaitingReview ||
+        queue.paused || queue.awaitingReview || feedback.pendingStop() != null ||
         holdingQueue ||
         queue.steering != null ||
         sessionId.isNullOrBlank() ||
@@ -103,13 +103,14 @@ internal fun SessionState.enqueuePrompt(
             entries = entries,
             draftReferences = if (consumeDraft) null else queue.draftReferences,
             draftReply = if (consumeDraft) null else queue.draftReply,
-            paused = queue.paused || (previousTurn?.finished == true && previousTurn.endedStatus != "completed"),
+            paused = queue.paused || feedback.pendingStop() != null || (previousTurn?.finished == true && previousTurn.endedStatus != "completed"),
         )
     val remainingText = if (consumeDraft) draftWithoutQueuedText(input, text) else input
     return saveComposer(next, remainingText, if (consumeDraft) draftAttachments - attachments.toSet() else draftAttachments)
 }
 
 private fun SessionState.resumeQueue(id: String): Boolean {
+    if (feedback.pendingStop() != null) return false
     if (!queue.paused || queue.awaitingReview || queue.entries.firstOrNull()?.id != id) return false
     val runningId = queueTurnId()?.takeIf { live?.finished == false }
     return saveComposer(queue.copy(paused = false, resumedTurn = runningId)).also {
@@ -210,7 +211,9 @@ internal fun steerPrompt(
         }
         return
     }
-    if (!native.canControl || native.stopping || native.steering || session.queue.steering != null) return
+    if (!native.canControl || native.stopping || native.steering || session.queue.steering != null ||
+        session.feedback.pendingStop() != null
+    ) return
     if (turn.parts.any { it.pendingQuestionOrApproval() }) return
     val connection = native.connection ?: return
     val generation = native.generation ?: return

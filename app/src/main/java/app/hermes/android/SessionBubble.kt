@@ -122,7 +122,7 @@ internal fun SessionState.bubbleAction(preference: RunningInput): ComposerAction
         return ComposerAction.Send.takeIf { nativePending == null && canSubmitInDirectory() }
     }
     val native = turn?.native
-    val canSteer = turn != null && !turn.finished && native?.canControl == true && native.generation != null &&
+    val canSteer = feedback.pendingStop() == null && turn != null && !turn.finished && native?.canControl == true && native.generation != null &&
         !native.steering && !native.stopping && !sessionId.isNullOrBlank() && queue.steering == null &&
         turn.parts.none { it.pendingQuestionOrApproval() }
     return if (canSteer && preference == RunningInput.Interject) ComposerAction.Interject else ComposerAction.Queue
