@@ -1768,6 +1768,14 @@ internal fun applyRunEnded(
 // ============================================================================
 
 class MainActivity : ComponentActivity() {
+    internal var lastInteractionAt = 0L
+        private set
+
+    override fun onUserInteraction() {
+        lastInteractionAt = SystemClock.elapsedRealtime()
+        super.onUserInteraction()
+    }
+
     internal val dashboard by lazy { DashboardSessions.get(this) }
     internal val themePreferences by lazy { HermesThemePreferences.create(this) }
     private val unassigned by lazy {
@@ -7841,6 +7849,12 @@ internal fun Root(
                                             state.authGeneration == uiAuth && !isSessionDenied(session) &&
                                                 if (currentRoom == null) canListSessions(session.botProfile)
                                                 else canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom),
+                                        )
+                                        ReadingPresence(
+                                            activity, api.nativeGateway, dashboardAccount?.storage?.identity ?: accountKey,
+                                            resultInbox, session, mayRead && currentRoom == null && state.logged &&
+                                                state.authGeneration == uiAuth && canChat(session.botProfile) &&
+                                                navigation.page == HomePage.Chat && state.current === session,
                                         )
                                         val librarySessionId = session.historySessionId
                                         val libraryProfile = session.botProfile
