@@ -38,7 +38,7 @@ class ReportExportsTest {
         val files = ServerDeliveryClient(server.url("/"), OkHttpClient(), { _, _, _, verify ->
             verify()
             ExpandedMessageResult.Loaded(tool)
-        }, { { authorized } })
+        }, { _, _ -> { authorized } })
         val ledger = ReportLedger({ memory[it] }) { key, record ->
             if (record == null) memory.remove(key) else memory[key] = record
             true

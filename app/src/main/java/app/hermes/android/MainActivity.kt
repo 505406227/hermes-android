@@ -1912,27 +1912,25 @@ class MainActivity : ComponentActivity() {
             LocalAvatarBook provides current.avatars,
             LocalPhoneApi provides account.api.takeIf { it.phone != null },
         ) {
-            DeliveryDocumentHost(owner = storage.key) {
-                Root(
-                    this,
-                    account.api,
-                    current.state,
-                    current.inbox,
-                    storage.searchDatabaseName,
-                    current.prefs,
-                    storage.key,
-                    onSignOut = { dashboard.signOut(account.api, it) },
-                    onSwitchServer = dashboard::chooseAnother,
-                    dashboardAccount = account,
-                    accountPreferences = current.preferences,
-                    onClaimLegacy =
-                        if (remember(storage) { dashboard.migration.canClaimLegacy(storage) }) {
-                            { dashboard.requestClaim(account) }
-                        } else {
-                            null
-                        },
-                )
-            }
+            Root(
+                this,
+                account.api,
+                current.state,
+                current.inbox,
+                storage.searchDatabaseName,
+                current.prefs,
+                storage.key,
+                onSignOut = { dashboard.signOut(account.api, it) },
+                onSwitchServer = dashboard::chooseAnother,
+                dashboardAccount = account,
+                accountPreferences = current.preferences,
+                onClaimLegacy =
+                    if (remember(storage) { dashboard.migration.canClaimLegacy(storage) }) {
+                        { dashboard.requestClaim(account) }
+                    } else {
+                        null
+                    },
+            )
         }
     }
 
@@ -6554,7 +6552,7 @@ internal fun Root(
             !inviteGroup,
     ) { backToMessages() }
 
-    AccountSurface(profiles, Modifier.fillMaxSize().background(p.bg)) {
+    AccountSurface(profiles, Modifier.fillMaxSize().background(p.bg), accountLibrary) {
         if (state.logged) {
             val uiAuth = state.authGeneration
             val botFilterOptions =
@@ -7991,7 +7989,7 @@ internal fun Root(
                                         }
                                     }
                                     // key 保证切换会话时滚动位置、打字机、跟随状态整套重建
-                                    key(session.key) {
+                                    SessionDeliveryHost(session, currentRoom) {
                                         val mayRead =
                                             workspace == null &&
                                                 requestedRooms == null &&
@@ -9117,7 +9115,15 @@ internal fun Root(
                         match.qualifiedSessionKey.isBlank() ||
                             match.invalidationEpoch == currentSearchInvalidationEpoch(match.qualifiedSessionKey)
                     )
-            }?.let { match -> CachedMatchDialog(match.message) { detachedSearchMatch = null } }
+            }?.let { match ->
+                val source = match.qualifiedSessionKey.takeIf { it.sessionProfile() == match.botProfile }
+                DeliveryDocumentHost(match.botProfile, source?.rawSessionId(), allowed = {
+                    detachedSearchMatch === match && source != null &&
+                        match.invalidationEpoch == currentSearchInvalidationEpoch(source)
+                }) {
+                    CachedMatchDialog(match.message) { detachedSearchMatch = null }
+                }
+            }
         if (state.logged) {
             val pageAuth = state.authGeneration
             val rootTab = !minimal && navigation.page == HomePage.Messages

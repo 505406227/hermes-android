@@ -21,6 +21,7 @@ internal class LibraryActions(
     val deliveries: ServerDeliveryClient? = null,
     val confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
     val reportExports: ReportExports? = null,
+    val capture: (String, String) -> DeliveryPermission? = { _, _ -> null },
 )
 
 /** One permission check for workbench, split pane, search and all result callbacks. */
@@ -235,6 +236,21 @@ internal class AccountLibrary(
         return bytes
     }
 
+    val owner get() = controller.accountKey
+
+    fun capture(profile: String, session: String): DeliveryPermission? {
+        val permitted = controller.captureDelivery(profile, session)
+        if (session.startsWith("group:")) {
+            val room = rooms.singleOrNull { it.key == session && it.profile == profile } ?: return null
+            val group = groups.captureDownload(room)
+            return { permitted() && group() && current() }
+        }
+        return {
+            permitted() && current() && canDisplay(profile) &&
+                privateLibrarySourceAllowed(profile, session, denied, aliases)
+        }
+    }
+
     fun actions(
         forward: ((SafeLibraryArtifact, LibraryTransferContent) -> Unit)? = null,
         open: (SafeLibraryArtifact) -> Unit,
@@ -252,6 +268,7 @@ internal class AccountLibrary(
         deliveries = controller.serverDeliveries,
         confirmed = controller.confirmedDeliveries::get,
         reportExports = controller.reportExports,
+        capture = ::capture,
         privateAllowed = { profile, session ->
             current() && canDisplay(profile) && privateLibrarySourceAllowed(profile, session, denied, aliases)
         },

@@ -47,7 +47,7 @@ internal class ServerDeliveryClient(
     private val origin: HttpUrl,
     transport: OkHttpClient,
     private val expand: suspend (String, String, Long, () -> Unit) -> ExpandedMessageResult,
-    private val permission: (String) -> () -> Boolean,
+    private val permission: (String, String) -> DeliveryPermission,
 ) {
     private val http = transport.newBuilder()
         .cache(null)
@@ -57,7 +57,7 @@ internal class ServerDeliveryClient(
         .build()
 
     fun lease(item: SafeLibraryArtifact, allowed: () -> Boolean): DeliveryLease {
-        val current = permission(item.profile)
+        val current = permission(item.profile, item.sessionId)
         return DeliveryLease { current() && allowed() }.also { it.verify() }
     }
 

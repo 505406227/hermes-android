@@ -1097,7 +1097,11 @@ internal fun RoutinesInboxDetailScreen(
                         },
             ) {
                 SelectionContainer {
-                    AssistantMessageBody(p = p, source = effectiveBody)
+                    DeliveryDocumentHost(item.profile, item.sessionId, allowed = {
+                        !bodyState.denied && !bodyState.loading && bodyState.error.isNullOrBlank()
+                    }) {
+                        AssistantMessageBody(p = p, source = effectiveBody)
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))

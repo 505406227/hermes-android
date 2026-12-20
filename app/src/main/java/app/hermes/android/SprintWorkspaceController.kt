@@ -105,6 +105,15 @@ internal class SprintWorkspaceController(
     private var globalEpoch: Long = 0L
     private val profileEpochs = mutableMapOf<String, Long>()
     private var lastRetainedProfiles: Set<String>? = null
+    private val deliveryRevocations = DeliveryRevocations()
+
+    fun captureDeliveryAccess(profile: String, session: String): DeliveryPermission {
+        val aliases = sessionAliases(profile, session) + session
+        val current = deliveryRevocations.capture(profile, aliases)
+        return {
+            current() && !isDirectoryDenied(profile) && aliases.none { isPhysicalSessionDenied(profile, it) }
+        }
+    }
 
     init {
         deniedPhysicalPrefs.all.keys.forEach { key ->
@@ -160,6 +169,7 @@ internal class SprintWorkspaceController(
     ) {
         if (isDirectoryDenied(profile) == denied) return
         if (denied) {
+            deliveryRevocations.revoke(profile)
             deniedDirectories[profile] = true
             directoryAccess.edit { putBoolean(profile, true) }
             api.sentPhotos()?.forget(profile)
@@ -212,6 +222,7 @@ internal class SprintWorkspaceController(
         if (raw.isBlank()) return
         val canonical = profileSessionKey(profile, raw)
         val bodyKey = routineDraftKey(profile, raw)
+        deliveryRevocations.revoke(profile, raw)
         deniedPhysicalSessions[canonical] = true
         deniedPhysicalPrefs.edit { putBoolean(canonical, true) }
         api.sentPhotos()?.forget(profile, setOf(raw))
@@ -459,6 +470,7 @@ internal class SprintWorkspaceController(
     }
 
     fun clearPrivateAuthorityCachesForProfile(profile: String) {
+        deliveryRevocations.revoke(profile)
         profileEpochs[profile] = (profileEpochs[profile] ?: 0L) + 1L
         writeCoordinator.invalidateProfile(accountKey, profile)
         modelCatalogs.remove(profile)
@@ -572,6 +584,7 @@ internal class SprintWorkspaceController(
     }
 
     fun clearAll() {
+        deliveryRevocations.reset()
         globalEpoch++
         profileEpochs.clear()
         sessionEpochs.clear()
@@ -638,10 +651,12 @@ internal class SprintWorkspaceController(
             }
         val revokedProfileNames = knownProfiles.filter { it !in allowed }
         if (allowed.isEmpty()) {
+            deliveryRevocations.reset()
             globalEpoch++
             profileEpochs.clear()
         } else {
             for (revoked in revokedProfileNames) {
+                deliveryRevocations.revoke(revoked)
                 profileEpochs[revoked] = (profileEpochs[revoked] ?: 0L) + 1L
             }
         }
@@ -855,6 +870,7 @@ internal class SprintWorkspaceController(
             }
         }
         deletedIds.forEach { sid ->
+            deliveryRevocations.revoke(profile, sid)
             val bodyKey = routineDraftKey(profile, sid)
             val canonical = profileSessionKey(profile, sid)
             deniedRoutineBodies.remove(bodyKey)

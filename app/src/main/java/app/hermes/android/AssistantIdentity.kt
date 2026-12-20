@@ -25,9 +25,10 @@ internal val LocalAvatarDirectory = staticCompositionLocalOf<BotProfileStore?> {
 internal fun AccountSurface(
     profiles: BotProfileStore,
     modifier: Modifier = Modifier,
+    library: AccountLibrary? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    CompositionLocalProvider(LocalAvatarDirectory provides profiles) {
+    CompositionLocalProvider(LocalAvatarDirectory provides profiles, LocalDeliveryActions provides library) {
         Box(modifier = modifier, content = content)
     }
 }

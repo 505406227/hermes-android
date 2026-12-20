@@ -130,7 +130,14 @@ internal fun OfficeFileRow(file: OfficeFile, actions: LibraryActions) {
     fun allowed() = file.available(api, actions)
     if (!allowed()) return
     val context = LocalContext.current
-    val save = rememberDeliverySaver("${actions.owner}:office:${file.saveIdentity}", ::allowed, file::recheck) { message ->
+    val save = rememberDeliverySaver(
+        "${actions.owner}:office:${file.saveIdentity}", ::allowed,
+        capture = {
+            val origin = file.origin
+            if (origin == null) actions.current else actions.capture(origin.profile, origin.session)
+        },
+        recheck = file::recheck,
+    ) { message ->
         if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
     val label = file.origin?.let { "${file.name} · ${it.profile}" } ?: file.name
@@ -153,6 +160,7 @@ internal fun GeneratedFileRow(file: SafeLibraryArtifact, source: PrivateFileSour
     val context = LocalContext.current
     val save = rememberDeliverySaver(
         "${actions.owner}:delivery:${file.id}:${file.messageId}", ::allowed,
+        capture = { actions.capture(file.profile, file.sessionId) },
         recheck = { client.source(file, client.lease(file, ::allowed)) },
     ) { message ->
         if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()

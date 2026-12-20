@@ -144,16 +144,20 @@ internal class Wave2WorkspaceController(
         expand = { profile, session, row, guard ->
             sprint.sessionControl.expandMessage(profile, session, row, inlineImages = false, beforeSend = guard)
         },
-        permission = { profile ->
-            val generation = currentAuthGeneration()
-            val epoch = boundaryEpoch
-            val grant = directoryGrant(profile)
-            val allowed = {
-                grant != null && isCurrent(generation, epoch) && isProfileAllowed(profile) && directoryGrant(profile) == grant
-            }
-            allowed
-        },
+        permission = ::captureDelivery,
     )
+
+    fun captureDelivery(profile: String, session: String): DeliveryPermission {
+        val generation = currentAuthGeneration()
+        val epoch = boundaryEpoch
+        val grant = directoryGrant(profile)
+        val access = api.nativeGateway.phoneProfileAccess(profile)
+        val physical = if (session.startsWith("group:")) null else sprint.captureDeliveryAccess(profile, session)
+        return {
+            access.current && grant != null && isCurrent(generation, epoch) && isProfileAllowed(profile) &&
+                directoryGrant(profile) == grant && physical?.invoke() != false
+        }
+    }
     val backgroundCorrelator: BackgroundTaskCorrelator = BackgroundTaskCorrelator()
     val reportExports = ReportExports(serverDeliveries, ReportLedger(appContext.accountPreferences("library_reports", accountKey)))
 

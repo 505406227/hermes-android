@@ -10,6 +10,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,20 +23,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.IOException
-import java.util.UUID
 
 internal typealias DeliverySaver = (String, String, suspend () -> ByteArray) -> Unit
 
+internal val LocalDeliveryActions = staticCompositionLocalOf<AccountLibrary?> { null }
 private val LocalDeliverySaver = staticCompositionLocalOf<DeliverySaver?> { null }
-private val stagedName = Regex("save-[a-zA-Z0-9-]+\\.tmp")
+private const val LOST_SOURCE = "文件来源已不可访问，请重新打开原消息"
+private const val PARTIAL = "保存已中断，请核对保存位置是否留下不完整文件"
 
-/** Keep the chosen bytes across a picker round trip, even if the originating message leaves the screen. */
+/** Capture the original checks before loading data. Never borrow a later row's restored authorization. */
 @Composable
 internal fun rememberDeliverySaver(
     owner: String,
-    allowed: () -> Boolean = { true },
+    allowed: DeliveryPermission,
+    capture: () -> DeliveryPermission?,
     recheck: (suspend () -> Unit)? = null,
     onMessage: (String?) -> Unit,
 ): DeliverySaver {
@@ -43,109 +44,130 @@ internal fun rememberDeliverySaver(
     val scope = rememberCoroutineScope()
     val report by rememberUpdatedState(onMessage)
     val currentOwner by rememberUpdatedState(owner)
-    val canSave by rememberUpdatedState(allowed)
-    val verifySource by rememberUpdatedState(recheck)
-    val directory = remember(context) { File(context.cacheDir, "group-downloads") }
-    var staged by rememberSaveable { mutableStateOf<String?>(null) }
-    var stagedOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    val currentAllowed by rememberUpdatedState(allowed)
+    var staged by remember { mutableStateOf<PendingDelivery?>(null) }
+    var waiting by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val save =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val name = staged
-            val origin = stagedOwner
+            val original = staged
             staged = null
-            stagedOwner = null
-            if (name != null && stagedName.matches(name)) {
-                val source = File(directory, name)
-                val destination = result.data?.data
-                scope.launch {
-                    try {
-                        if (result.resultCode == Activity.RESULT_OK && destination != null) {
-                            if (origin != currentOwner || !canSave()) {
-                                report("文件来源已不可访问")
-                                return@launch
-                            }
-                            verifySource?.invoke()
-                            withContext(Dispatchers.IO) {
-                                source.inputStream().use { input ->
-                                    check(origin == currentOwner && canSave())
-                                    checkNotNull(context.contentResolver.openOutputStream(destination, "wt")).use { output ->
-                                        val buffer = ByteArray(32 * 1024)
-                                        var copied = 0L
-                                        while (true) {
-                                            val length = input.read(buffer)
-                                            if (length < 0) break
-                                            check(origin == currentOwner && canSave())
-                                            output.write(buffer, 0, length)
-                                            copied += length
-                                        }
-                                        check(copied == source.length() && origin == currentOwner && canSave())
-                                    }
-                                }
-                            }
-                            report(if (origin == currentOwner && canSave()) "文件已保存" else "文件来源已不可访问，请核对保存位置")
+            waiting = false
+            val destination = result.data?.data
+            if (result.resultCode != Activity.RESULT_OK || destination == null) {
+                return@rememberLauncherForActivityResult
+            }
+            if (original == null || !original.allowed(currentOwner)) {
+                report(LOST_SOURCE)
+                return@rememberLauncherForActivityResult
+            }
+            busy = true
+            scope.launch {
+                var opened = false
+                try {
+                    original.revalidate(currentOwner)
+                    withContext(Dispatchers.IO) {
+                        original.write({ currentOwner }) {
+                            opened = true
+                            checkNotNull(context.contentResolver.openOutputStream(destination, "wt"))
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: ApiException) {
-                        report(failure.message ?: "无法核实文件来源")
-                    } catch (_: Exception) {
-                        report(if (origin == currentOwner && canSave()) "无法保存文件，请重新选择保存位置" else "文件来源已不可访问，请核对保存位置")
-                    } finally {
-                        source.delete()
                     }
+                    report(if (original.allowed(currentOwner)) "文件已保存" else PARTIAL)
+                } catch (cancelled: CancellationException) {
+                    if (opened) Toast.makeText(context, PARTIAL, Toast.LENGTH_SHORT).show()
+                    throw cancelled
+                } catch (failure: Exception) {
+                    report(
+                        when {
+                            opened -> PARTIAL
+                            !original.allowed(currentOwner) -> LOST_SOURCE
+                            failure is ApiException -> failure.message ?: "无法核实文件来源"
+                            else -> "无法保存文件，请重新选择保存位置"
+                        },
+                    )
+                } finally {
+                    busy = false
                 }
             }
         }
-    return { name, mime, load ->
-        if (staged == null && !busy) {
-            busy = true
-            scope.launch {
-                val file = File(directory, "save-${UUID.randomUUID()}.tmp")
-                var handedToPicker = false
-                try {
-                    val bytes = load()
-                    withContext(Dispatchers.IO) {
-                        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法准备保存文件")
-                        writeStagedDocument(file, bytes)
-                    }
-                    check(currentOwner == owner && canSave()) { "文件来源已不可访问" }
-                    staged = file.name
-                    stagedOwner = owner
-                    save.launch(
-                        Intent(Intent.ACTION_CREATE_DOCUMENT)
-                            .addCategory(Intent.CATEGORY_OPENABLE)
-                            .setType(mime)
-                            .putExtra(Intent.EXTRA_TITLE, name),
-                    )
-                    handedToPicker = true
-                    report(null)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    report(failure.message ?: "无法准备保存文件")
-                } finally {
-                    if (!handedToPicker) {
-                        staged = null
-                        stagedOwner = null
-                        file.delete()
-                    }
-                    busy = false
-                }
+    return save@{ name, mime, load ->
+        if (waiting || busy) return@save
+        val grant = capture()
+        if (grant == null || !grant() || !allowed() || currentOwner != owner) {
+            report(LOST_SOURCE)
+            return@save
+        }
+        busy = true
+        scope.launch {
+            try {
+                val permitted = { grant() && allowed() && currentAllowed() }
+                check(permitted() && currentOwner == owner) { LOST_SOURCE }
+                val delivery = PendingDelivery(owner, load(), permitted, recheck)
+                check(delivery.allowed(currentOwner)) { LOST_SOURCE }
+                staged = delivery
+                waiting = true
+                save.launch(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(mime)
+                        .putExtra(Intent.EXTRA_TITLE, name),
+                )
+                report(null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                staged = null
+                waiting = false
+                report(failure.message ?: "无法准备保存文件")
+            } finally {
+                busy = false
             }
         }
     }
 }
 
 @Composable
-internal fun DeliveryDocumentHost(
-    owner: String = "reply",
+internal fun SessionDeliveryHost(
+    session: SessionState,
+    room: HostedGroupRoom?,
     content: @Composable () -> Unit,
 ) {
+    key(session.key) {
+        val revision = session.accessRevision
+        val profile = room?.profile ?: session.botProfile
+        val source = room?.key ?: session.historySessionId
+        DeliveryDocumentHost(profile, source, allowed = {
+            session.accessRevision == revision && !session.previewUnavailable &&
+                if (room != null) {
+                    session.hostedRoomKey == source && room.created
+                } else {
+                    session.hostedRoomKey == null && session.botProfile == profile &&
+                        session.historySessionId == source && !session.showingPreview
+                }
+        }, content)
+    }
+}
+
+@Composable
+internal fun DeliveryDocumentHost(
+    profile: String?,
+    session: String?,
+    allowed: DeliveryPermission,
+    content: @Composable () -> Unit,
+) {
+    val actions = LocalDeliveryActions.current
     val context = LocalContext.current
     val save =
-        rememberDeliverySaver(owner) { message ->
-            if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        if (actions == null || profile.isNullOrBlank() || session.isNullOrBlank()) {
+            null
+        } else {
+            rememberDeliverySaver(
+                owner = "${actions.owner}:$profile:$session",
+                allowed = allowed,
+                capture = { actions.capture(profile, session) },
+            ) { message ->
+                if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
         }
     CompositionLocalProvider(LocalDeliverySaver provides save, content = content)
 }
