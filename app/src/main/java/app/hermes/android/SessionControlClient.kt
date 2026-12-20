@@ -2159,6 +2159,7 @@ internal class SessionControlClient(
         expectedGeneration: Long? = null,
         effort: String?,
         refreshOnce: suspend () -> Unit = {},
+        beforeMutation: suspend () -> Unit = {},
         beforeSend: () -> Unit = {},
     ): SessionMutationOutcome<Boolean> {
         if (connection.contract != NativeChatContract.SessionAuthority) return SessionMutationOutcome.Unavailable
@@ -2188,6 +2189,7 @@ internal class SessionControlClient(
                     rev = snapshot.runtimeRevision
                     gen = snapshot.runtimeGeneration
                 }
+                beforeMutation()
                 val reply =
                     connection.call(
                         "session.mutate",

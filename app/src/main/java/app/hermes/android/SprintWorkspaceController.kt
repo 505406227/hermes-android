@@ -11,7 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Stable
@@ -43,6 +45,7 @@ internal class SprintWorkspaceController(
 
     val routinesSnapshots = mutableStateMapOf<String, RoutinesInboxSnapshot>()
     private val controlReads = SessionControlReads()
+    private val choiceReviews = SessionChoiceReviews(context, accountKey)
     val sessionParameters = mutableStateMapOf<String, SessionParameterState>()
     val deferredHints = mutableStateMapOf<String, DeferredChoice>()
     val contextSummaries = mutableStateMapOf<String, SessionContextSummary>()
@@ -876,6 +879,7 @@ internal class SprintWorkspaceController(
         routineDraftPrefs.edit {
             deletedIds.forEach { sid -> remove(routineDraftKey(profile, sid)) }
         }
+        choiceReviews.remove(profile, deletedIds)
         writeCoordinator.invalidateSessions(accountKey, profile, deletedIds, deleted = true)
         rewindRecoveryRevision++
     }
@@ -1140,6 +1144,43 @@ internal class SprintWorkspaceController(
         return true
     }
 
+    private fun restoreChoice(sessionKey: String, profile: String, sid: String): DeferredChoice? {
+        val stored = choiceReviews.current(profile, sid)
+        if (stored == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = stored
+        return stored
+    }
+
+    private suspend fun recordSelection(
+        sessionKey: String,
+        attempt: SessionChoiceReviews.Attempt,
+        allowed: () -> Boolean,
+    ) {
+        if (!allowed()) throw ApiException("当前会话已不可访问", 403)
+        val saved = withContext(Dispatchers.IO) { attempt.record() }
+        if (!allowed()) throw ApiException("当前会话已不可访问", 403)
+        if (!saved) throw ApiException("本次选择未能保存，未发送更改", 409)
+        deferredHints[sessionKey] = attempt.target
+    }
+
+    private fun settleSelection(
+        sessionKey: String,
+        profile: String,
+        sid: String,
+        attempt: SessionChoiceReviews.Attempt,
+        result: SessionMutationOutcome<*>,
+    ): Boolean {
+        val applies = attempt.finish(result)
+        val latest = restoreChoice(sessionKey, profile, sid)
+        if (attempt.failed) {
+            parameterErrors[sessionKey] = "选择未能保存或已变化，未发送更改，请核对"
+            return false
+        }
+        if (!applies && latest?.selectionId == attempt.target.selectionId) {
+            parameterErrors[sessionKey] = "选择结果未能保存，请核对实际档位"
+        }
+        return applies
+    }
+
     fun refreshSessionControls(
         session: SessionState,
         profile: String,
@@ -1160,11 +1201,14 @@ internal class SprintWorkspaceController(
             return
         }
         val sessionKey = session.key
-        val requestedSid = session.sessionId
+        val requestedSid = session.sessionId ?: return
         val epoch = captureProfileEpoch(profile)
         if (sessionParameters[sessionKey]?.applying == true || compactingSessionKey == sessionKey) return
         val readToken = controlReads.startControls(sessionKey)
         val sessionEpoch = captureSessionEpoch(sessionKey)
+        if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return
+        trackSessionOwner(sessionKey, profile)
+        restoreChoice(sessionKey, profile, sessionCanonicalIds[sessionKey] ?: requestedSid)
         scope.launch {
             var isAuthority = false
 
@@ -1190,13 +1234,18 @@ internal class SprintWorkspaceController(
                     val attached = handle.attached
                     val connGen = handle.connectionGeneration
                     if (!controlReads.currentControls(sessionKey, readToken)) return@withAttachedAuthoritySession
+                    val pending = restoreChoice(sessionKey, profile, attached.sessionId)
                     loadModelCatalog(profile, authGen, onUnauthorized = onUnauthorized)
                     val (provider, model) =
-                        extractSessionModelAndProvider(
-                            attached.snapshot,
-                            sessionParameters[sessionKey]?.provider?.ifBlank { fallbackProvider } ?: fallbackProvider,
-                            sessionParameters[sessionKey]?.model?.ifBlank { fallbackModel } ?: fallbackModel,
-                        )
+                        if (pending != null) {
+                            extractSessionModelAndProvider(attached.snapshot)
+                        } else {
+                            extractSessionModelAndProvider(
+                                attached.snapshot,
+                                sessionParameters[sessionKey]?.provider?.ifBlank { fallbackProvider } ?: fallbackProvider,
+                                sessionParameters[sessionKey]?.model?.ifBlank { fallbackModel } ?: fallbackModel,
+                            )
+                        }
 
                     val reasoningRes =
                         sessionControl.readReasoningEffort(handle.connection, profile, attached.sessionId, connGen)
@@ -1213,8 +1262,9 @@ internal class SprintWorkspaceController(
                         return@withAttachedAuthoritySession
                     }
 
+                    if (pending != choiceReviews.current(profile, attached.sessionId)) return@withAttachedAuthoritySession
                     val measured = (contextRes as? CachedProbeResult.Available)?.value
-                    val resolvedModel = model.ifBlank { measured?.model.orEmpty() }
+                    val resolvedModel = if (pending == null) model.ifBlank { measured?.model.orEmpty() } else model
                     val previous = sessionParameters[sessionKey]
                     if (previous != null && (previous.provider != provider || previous.model != resolvedModel)) {
                         contextSummaries.remove(sessionKey)
@@ -1250,12 +1300,14 @@ internal class SprintWorkspaceController(
                             promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
                             applying = false,
                         ).forCatalog(modelCatalogs[profile])
-                    val pending = deferredHints[sessionKey]
                     if (pending != null) {
                         // Never treat the Bot default or a cached route as a successful switch.
                         val (actualProvider, actualModel) = extractSessionModelAndProvider(attached.snapshot)
                         val readback = sessionParameters.getValue(sessionKey).copy(provider = actualProvider, model = actualModel)
-                        val remaining = pending.afterRead(readback, session.live?.finished == false || attached.snapshot.opt("running") == true)
+                        val remaining = choiceReviews.compare(
+                            profile, attached.sessionId, pending, readback,
+                            running = session.live?.finished == false || attached.snapshot.opt("running") == true,
+                        )
                         if (remaining == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = remaining
                     }
                 }
@@ -1509,6 +1561,7 @@ internal class SprintWorkspaceController(
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
                     val writeKey = SessionWriteKey(accountKey, profile, canonicalSid)
+                    val attempt = choiceReviews.start(profile, canonicalSid, DeferredChoice(providerSlug, model))
                     var usedRevision = 0L
                     var usedGeneration = 0L
                     val outcome =
@@ -1529,6 +1582,10 @@ internal class SprintWorkspaceController(
                                 }
                             },
                             sendMutateWithVersion = { reqId, rev, gen, payload ->
+                                recordSelection(sessionKey, attempt) {
+                                    isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                                        !isPhysicalSessionDenied(profile, canonicalSid)
+                                }
                                 handle.connection.call(
                                     "session.mutate",
                                     JSONObject()
@@ -1555,13 +1612,12 @@ internal class SprintWorkspaceController(
                     }
                     applyModelMutationOutcome(
                         outcome = outcome,
+                        attempt = attempt,
                         sessionKey = sessionKey,
                         profile = profile,
                         sid = canonicalSid,
                         revision = usedRevision,
                         generation = usedGeneration,
-                        connection = handle.connection,
-                        connGen = handle.connectionGeneration,
                         authGen = authGen,
                         epoch = epoch,
                         sessionEpoch = sessionEpoch,
@@ -1641,6 +1697,9 @@ internal class SprintWorkspaceController(
                         parameterErrors[sessionKey] = "确认信息已过期，请重新选择模型"
                         return@withAttachedAuthoritySession
                     }
+                    val attempt = choiceReviews.start(
+                        profile, canonicalSid, DeferredChoice(confirmation.targetProvider, confirmation.targetModel),
+                    )
                     val outcome =
                         writeCoordinator.confirmModelMutation(
                             confirmationHandle = confirmation.confirmationHandle,
@@ -1649,6 +1708,10 @@ internal class SprintWorkspaceController(
                             currentRevision = rev,
                             currentGeneration = gen,
                             sendMutate = { reqId, payload ->
+                                recordSelection(sessionKey, attempt) {
+                                    isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                                        !isPhysicalSessionDenied(profile, canonicalSid)
+                                }
                                 handle.connection.call(
                                     "session.mutate",
                                     JSONObject()
@@ -1675,13 +1738,12 @@ internal class SprintWorkspaceController(
                     }
                     applyModelMutationOutcome(
                         outcome = outcome,
+                        attempt = attempt,
                         sessionKey = sessionKey,
                         profile = profile,
                         sid = canonicalSid,
                         revision = rev,
                         generation = gen,
-                        connection = handle.connection,
-                        connGen = handle.connectionGeneration,
                         authGen = authGen,
                         epoch = epoch,
                         sessionEpoch = sessionEpoch,
@@ -1707,24 +1769,22 @@ internal class SprintWorkspaceController(
         }
     }
 
-    private suspend fun applyModelMutationOutcome(
+    private fun applyModelMutationOutcome(
         outcome: SessionMutationOutcome<SessionModelApplied>,
+        attempt: SessionChoiceReviews.Attempt,
         sessionKey: String,
         profile: String,
         sid: String,
         revision: Long,
         generation: Long,
-        connection: NativeGatewayConnection,
-        connGen: Long,
         authGen: Int,
         epoch: Pair<Long, Long>,
         sessionEpoch: Long,
     ) {
+        if (!settleSelection(sessionKey, profile, sid, attempt, outcome)) return
         when (outcome) {
             is SessionMutationOutcome.Applied -> {
                 if (outcome.deferred) {
-                    val requested = outcome.value
-                    deferredHints[sessionKey] = DeferredChoice(requested.provider, requested.model)
                     parameterErrors.remove(sessionKey)
                     return
                 }
@@ -1736,39 +1796,14 @@ internal class SprintWorkspaceController(
                     sid,
                 )
                 val previous = sessionParameters[sessionKey] ?: return
-                val selected = previous.afterModelChoice(outcome.value.provider, outcome.value.model)
+                // Do not publish a requested model or its old effort as active. The read-only
+                // pass in the current conversation will verify the authoritative pair.
                 contextSummaries.remove(sessionKey)
                 if (contextSessionKey == sessionKey) contextSessionKey = null
-                sessionParameters[sessionKey] = selected
-                val readToken = controlReads.startControls(sessionKey)
-                val reasoning = sessionControl.readReasoningEffort(connection, profile, sid, connGen)
-                val tierRes = sessionControl.readServiceTier(connection, profile, sid, selected.model, connGen)
-                val usage = sessionControl.readContextSummary(connection, profile, sid, connGen)
-                if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
-                    !controlReads.currentControls(sessionKey, readToken)
-                ) {
-                    return
-                }
-                val tier = (tierRes as? CachedProbeResult.Available)?.value
-                val measured =
-                    (usage as? CachedProbeResult.Available)?.value?.takeIf {
-                        controlReads.currentContext(sessionKey, readToken) && it.belongsToModel(selected.model)
-                    }
-                if (measured != null) contextSummaries[sessionKey] = measured
-                sessionParameters[sessionKey] =
-                    selected
-                        .copy(
-                            reasoningEffort = (reasoning as? CachedProbeResult.Available)?.value,
-                            canSwitchReasoning = reasoning is CachedProbeResult.Available,
-                            serviceTier = normalizeServiceTierForUi(tier?.value),
-                            supportedServiceTiers = tier?.options.orEmpty(),
-                            canToggleFast = tier?.canToggleFast == true,
-                            promptCacheHitPercent = computePromptCacheHitPercent(measured),
-                            promptCacheWarmUntilEpochSec = measured?.promptCacheWarmUntilEpochSec,
-                        ).forCatalog(modelCatalogs[profile])
-                deferredHints.remove(sessionKey)
+                sessionParameters[sessionKey] = previous.awaitingModelReadback()
                 parameterErrors.remove(sessionKey)
             }
+
             is SessionMutationOutcome.ConfirmationRequired -> {
                 if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
                     !isPhysicalSessionDenied(profile, sid)
@@ -1834,12 +1869,19 @@ internal class SprintWorkspaceController(
                     onPlainDesktop = { parameterErrors[sessionKey] = "当前会话暂不支持切换推理档位" },
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
+                    val attempt = choiceReviews.start(profile, canonicalSid, DeferredChoice(current.provider, current.model, effort))
                     val outcome =
                         sessionControl.mutateReasoningEffort(
                             connection = handle.connection,
                             profile = profile,
                             sessionId = canonicalSid,
                             effort = effort,
+                            beforeMutation = {
+                                recordSelection(sessionKey, attempt) {
+                                    isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                                        !isPhysicalSessionDenied(profile, canonicalSid)
+                                }
+                            },
                             beforeSend = {
                                 if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                     !session.choiceAvailable(profile) ||
@@ -1856,32 +1898,9 @@ internal class SprintWorkspaceController(
                     ) {
                         return@withAttachedAuthoritySession
                     }
+                    if (!settleSelection(sessionKey, profile, canonicalSid, attempt, outcome)) return@withAttachedAuthoritySession
                     when (outcome) {
-                        is SessionMutationOutcome.Applied -> {
-                            val requested = DeferredChoice(current.provider, current.model, effort)
-                            deferredHints[sessionKey] = requested
-                            if (outcome.value) return@withAttachedAuthoritySession
-                            val readback =
-                                sessionControl.readReasoningEffort(
-                                    handle.connection,
-                                    profile,
-                                    canonicalSid,
-                                    handle.connectionGeneration,
-                                )
-                            if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
-                                deferredHints[sessionKey] !== requested || session.previewUnavailable ||
-                                isPhysicalSessionDenied(profile, canonicalSid)
-                            ) {
-                                return@withAttachedAuthoritySession
-                            }
-                            sessionParameters[sessionKey]?.let { prev ->
-                                val reported = (readback as? CachedProbeResult.Available)?.value
-                                val active = prev.copy(reasoningEffort = reported).forCatalog(modelCatalogs[profile])
-                                sessionParameters[sessionKey] = active
-                                val remaining = requested.afterRead(active.copy(applying = false), running = false)
-                                if (remaining == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = remaining
-                            }
-                        }
+                        is SessionMutationOutcome.Applied -> parameterErrors.remove(sessionKey)
                         is SessionMutationOutcome.Conflict -> parameterErrors[sessionKey] = outcome.reason
                         is SessionMutationOutcome.Rejected -> parameterErrors[sessionKey] = outcome.reason
                         is SessionMutationOutcome.UnknownOutcome -> parameterErrors[sessionKey] = outcome.reason
