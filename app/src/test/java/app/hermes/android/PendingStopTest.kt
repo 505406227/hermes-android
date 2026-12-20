@@ -82,6 +82,7 @@ class PendingStopTest {
     @Test fun reconnectOnlyChecksTheReceiptAndRevocationRetiresThePrompt() =
         runBlocking {
             val wire = AuthoritySocketFixture()
+            assertTrue(s.holdWaitingForStop(turn))
             s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, record().key())
             val connection = wire.attach()
             assertFalse(s.canRequestStop(turn))
@@ -92,6 +93,10 @@ class PendingStopTest {
                 s.reviewStop(turn, connection, receipt())
                 assertEquals("重试停止", s.stopAction(turn))
                 assertEquals(listOf("session.resume"), wire.methods)
+                assertFalse(s.canRequestStop(turn))
+                assertTrue(s.queue.paused)
+                assertEquals("新草稿", s.input)
+                assertEquals("q", s.queue.entries.single().id)
                 s.holdForAccessLoss()
                 assertNull(s.feedback.pendingStop())
                 assertNull(s.stopAction(turn))
@@ -100,6 +105,25 @@ class PendingStopTest {
                 connection.close()
             }
         }
+
+    @Test fun onlyAnAccessibleLiveTurnWithoutAnOutstandingStopCanBePaused() {
+        assertTrue(s.canRequestStop(turn))
+        assertFalse(s.canRequestStop(LiveTurn().also { it.native = native }))
+        native.stopping = true
+        assertFalse(s.canRequestStop(turn))
+        native.stopping = false
+        s.directoryViewOnly = true
+        assertFalse(s.canRequestStop(turn))
+        s.directoryViewOnly = false
+        s.previewUnavailable = true
+        assertFalse(s.canRequestStop(turn))
+        s.previewUnavailable = false
+        assertTrue(s.canRequestStop(turn))
+        s.holdForAccessLoss()
+        assertFalse(s.canRequestStop(turn))
+        assertTrue(s.queue.paused)
+        assertEquals("新草稿", s.input)
+    }
 
     @Test fun readingAnotherIssueCannotDropAnInFlightOrDisconnectedStop() =
         runBlocking {
