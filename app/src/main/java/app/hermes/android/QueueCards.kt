@@ -5,6 +5,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,31 +47,38 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.abs
 
 @Composable
+internal fun rememberQueueCardDrag(
+    session: SessionState,
+    actions: ComposerQueueActions,
+    onComposerHover: (Boolean) -> Unit,
+): QueueCardDrag {
+    val latestActions = rememberUpdatedState(actions)
+    val latestHover = rememberUpdatedState(onComposerHover)
+    val feedback = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    return remember(session, scope, feedback) {
+        QueueCardDrag(
+            scope,
+            hold = { latestActions.value.dragging(it) },
+            showComposer = { latestHover.value(it) },
+            vibrate = { feedback.performHapticFeedback(HapticFeedbackType.LongPress) },
+        )
+    }
+}
+
+@Composable
 internal fun QueueCards(
     p: Palette,
     queue: ComposerQueue,
     actions: ComposerQueueActions,
     live: LiveTurn?,
     composerBounds: Rect,
-    onComposerHover: (Boolean) -> Unit,
+    drag: QueueCardDrag,
     modifier: Modifier = Modifier,
     collapseSignal: Int = 0,
     canSteer: Boolean = live != null && !live.finished,
-    dockHeight: Dp = 0.dp,
 ) {
     val latestActions = rememberUpdatedState(actions)
-    val latestHover = rememberUpdatedState(onComposerHover)
-    val feedback = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
-    val drag =
-        remember(scope, feedback) {
-            QueueCardDrag(
-                scope,
-                hold = { latestActions.value.dragging(it) },
-                showComposer = { latestHover.value(it) },
-                vibrate = { feedback.performHapticFeedback(HapticFeedbackType.LongPress) },
-            )
-        }
 
     var detail by remember { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf(QueueDeckMode.Stack) }
@@ -117,15 +125,8 @@ internal fun QueueCards(
     }
 
     BoxWithConstraints(modifier.fillMaxWidth().zIndex(1f)) {
-        val footer = with(density) { composerBounds.height.toDp() }.coerceAtLeast(48.dp) + 12.dp + dockHeight
-        val available =
-            if (maxHeight ==
-                Dp.Infinity
-            ) {
-                row * 10
-            } else {
-                (maxHeight - footer).coerceAtLeast(0.dp)
-            }
+        // The parent has already measured the editor and the attachment picker.
+        val available = if (maxHeight == Dp.Infinity) row * 10 else maxHeight
         val natural = row * entries.size
         val listHeight = natural.coerceAtMost(available)
         val stackHeight = (row + 8.dp).coerceAtMost(listHeight)
@@ -386,34 +387,40 @@ internal fun QueueCards(
                     }
                 }
             }
-
-            val held = drag.card
-            if (held != null) {
-                val index = entries.indexOfFirst { it.id == held.entry.id }
-                val hint =
-                    when (drag.target) {
-                        QueueDrop.Steer -> "松开插话"
-                        QueueDrop.Composer -> "松开以放回输入框"
-                        QueueDrop.Sort -> null
-                    }
-                QueueCardFace(
-                    p,
-                    held.entry,
-                    if (index < 0) held.number else index + 1,
-                    row,
-                    modifier =
-                        Modifier.clearAndSetSemantics { }.graphicsLayer {
-                            val origin = deck?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-                            translationX = drag.point.x - held.grab.x - origin.x
-                            translationY = drag.point.y - held.grab.y - origin.y
-                            scaleX = 1.015f
-                            scaleY = 1.015f
-                            shadowElevation = 4.dp.toPx()
-                            shape = RoundedCornerShape(18.dp)
-                        },
-                    dragHint = hint,
-                )
-            }
         }
+    }
+}
+
+/** Keep the held card above both the editor and the scrollable portion it came from. */
+@Composable
+internal fun BoxScope.QueueCardPreview(
+    p: Palette,
+    queue: ComposerQueue,
+    drag: QueueCardDrag,
+    reduced: Boolean,
+) {
+    val held = drag.card ?: return
+    val index = queue.entries.indexOfFirst { it.id == held.entry.id }
+    if (index < 0) return
+    val row = with(LocalDensity.current) { (14.sp.toDp() + 24.dp).coerceAtLeast(48.dp) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val hint = when (drag.target) {
+        QueueDrop.Steer -> "松开插话"
+        QueueDrop.Composer -> "松开以放回输入框"
+        QueueDrop.Sort -> null
+    }
+    Box(Modifier.matchParentSize().onGloballyPositioned { origin = it.positionInRoot() }) {
+        QueueCardFace(
+            p, held.entry, index + 1, row,
+            modifier = Modifier.clearAndSetSemantics { }.graphicsLayer {
+                translationX = drag.point.x - held.grab.x - origin.x
+                translationY = drag.point.y - held.grab.y - origin.y
+                scaleX = if (reduced) 1f else 1.015f
+                scaleY = scaleX
+                shadowElevation = 4.dp.toPx()
+                shape = RoundedCornerShape(18.dp)
+            },
+            dragHint = hint,
+        )
     }
 }
