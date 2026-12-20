@@ -24,11 +24,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @Composable
 internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val key = owner.key("queue")
+    val receiptKey = owner.key("queue-result")
+    var last by remember(owner) {
+        mutableStateOf(runCatching {
+            PromptActionReceipt.decode(JSONObject(owner.prefs.getString(receiptKey, null) ?: return@runCatching null))
+                ?.takeIf { it.session == owner.id && it.original.isNotBlank() }
+        }.getOrNull())
+    }
     var draft by remember(owner) { mutableStateOf(ServerQueueEdit.decode(owner.prefs.getString(key, null))) }
     var snapshot by remember(owner) { mutableStateOf<ServerQueue?>(null) }
     var busy by remember(owner) { mutableStateOf(false) }
@@ -41,21 +49,46 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
         draft = edit
     }
 
+    fun rememberResult(receipt: PromptActionReceipt, edited: ServerQueueEdit?) {
+        if (!owner.retainsAccess() || receipt.session != owner.id || receipt.status == ActionStatus.Unknown) return
+        val editor = owner.prefs.edit().putString(receiptKey, receipt.json().toString())
+        if (edited != null) {
+            if (draft != edited || receipt.submission != edited.submissionId || receipt.original != edited.admissionId) return
+            editor.remove(key)
+        }
+        if (editor.commit()) {
+            last = receipt
+            if (edited != null) draft = null
+        } else notice = "未能保存回执，请勿重复修改"
+    }
+
     fun refresh(change: QueueChange? = null) {
         if (busy || !owner.allowed()) return
         busy = true
         notice = null
         scope.launch {
             var submitted = false
+            var replied = false
+            var prepared: ServerQueueEdit? = null
             try {
                 val result = owner.attached(write = change != null) { connection, attached ->
                     val fresh = attached.serverQueue() ?: return@attached false
                     snapshot = fresh
                     if (change == null) {
                         val previous = draft
-                        if (previous?.attempted == true && fresh.rows.any { it.inputId == previous.submissionId }) {
-                            save(null)
-                            notice = "服务器已接收上次修改"
+                        if (previous?.attempted == true) {
+                            if (previous.compatible(owner.id, fresh.epoch)) {
+                                val trace = previous.receipt
+                                if (trace != null) {
+                                    val recovered = trace.refresh(connection, attached, owner::verify)
+                                    rememberResult(recovered, previous)
+                                }
+                            } else notice = "会话记录已变化，不能重试上次修改"
+                        } else {
+                            last?.let { receipt ->
+                                val updated = receipt.refresh(connection, attached, owner::verify)
+                                if (updated != receipt) rememberResult(updated, null)
+                            }
                         }
                         return@attached true
                     }
@@ -64,24 +97,31 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                         return@attached true
                     }
                     change.edit?.let { edit ->
-                        val pending = edit.copy(attempted = true)
+                        val receipt = edit.receipt ?: PromptActionReceipt.start(attached, edit.submissionId, edit.admissionId)
+                            ?: return@attached false
+                        val pending = edit.copy(attempted = true, receipt = receipt)
                         if (!owner.prefs.edit().putString(key, pending.encode()).commit()) {
                             notice = "无法保存修改草稿，尚未提交"
                             return@attached true
                         }
                         draft = pending
+                        prepared = pending
                     }
                     val reply = connection.call(change.method, change.params()) {
                         owner.verify()
+                        if (connection.subscription != NativeGatewaySubscription(owner.id, change.epoch)) {
+                            throw ApiException("会话已变化", 403)
+                        }
                         submitted = true
                     }
-                    owner.verify()
+                    replied = true
                     if (!change.acknowledged(reply)) {
                         notice = "结果未确认，请刷新队列并核对原消息"
                     } else {
-                        if (change.edit != null) save(null)
+                        val receipt = prepared?.receipt?.withReceipt(reply)
+                        if (receipt != null) rememberResult(receipt, prepared)
                         snapshot = fresh.copy(rows = fresh.rows.filterNot { it.id == change.row.id })
-                        notice = if (change.edit != null) "已修改并放到队尾" else "已转入执行中的任务，实际采用情况请看结果"
+                        if (change.edit == null) notice = "已转入执行中的任务，实际采用情况请看结果"
                     }
                     true
                 }
@@ -94,8 +134,14 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                if (submitted && !replied &&
+                    error.definitelyDeclined(if (change?.edit != null) NativeWrite.QueueEdit else NativeWrite.QueueSteer)
+                ) submitted = false
                 notice = notice?.let { "$it。队列暂未更新" } ?: owner.errorMessage(error, submitted)
             } finally {
+                if (prepared != null && !submitted && change?.edit != null &&
+                    owner.retainsAccess() && draft == prepared
+                ) save(change.edit)
                 busy = false
             }
         }
@@ -115,8 +161,14 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                 Text("仅在手机 $local 条" + if (queue?.held == true) " · 服务器已暂停后续消息" else "")
                 if (busy) Text("正在核对…")
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                last?.let { Text("上次修改 · ${it.label}", style = MaterialTheme.typography.bodyMedium) }
                 if (edit != null) {
-                    Text(if (edit.attempted) "上次修改结果待核对，重试将沿用原编号" else "修改草稿")
+                    Text(when {
+                        edit.attempted && (queue == null || !edit.compatible(owner.id, queue.epoch)) ->
+                            "无法核实上次修改的会话周期，请核对原消息"
+                        edit.attempted -> "上次修改结果待核对，重试将沿用原编号"
+                        else -> "修改草稿"
+                    })
                     OutlinedTextField(
                         value = edit.text,
                         onValueChange = { save(edit.copy(text = it)) },
@@ -128,7 +180,8 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                     FlowRow {
                         TextButton(enabled = !busy, onClick = { discard = true }) { Text("丢弃草稿") }
                         TextButton(
-                            enabled = !busy && editing != null && edit.text.isNotBlank() && edit.text != editing.text,
+                            enabled = !busy && editing != null && edit.text.isNotBlank() && edit.text != editing.text &&
+                                edit.compatible(owner.id, queue.epoch),
                             onClick = {
                                 if (queue != null && editing != null) {
                                     confirmed = QueueChange(queue.sessionId, queue.epoch, editing, queue.running, edit)
@@ -146,7 +199,9 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                         FlowRow {
                             TextButton(
                                 enabled = !busy && row.canEdit && edit == null,
-                                onClick = { save(ServerQueueEdit(row.id, row.text, Api.newIdempotencyKey())) },
+                                onClick = {
+                                    if (queue != null) save(ServerQueueEdit(row.id, row.text, Api.newIdempotencyKey(), epoch = queue.epoch))
+                                },
                             ) { Text("修改") }
                             TextButton(
                                 enabled = !busy && row.canSteer && edit?.admissionId != row.id,

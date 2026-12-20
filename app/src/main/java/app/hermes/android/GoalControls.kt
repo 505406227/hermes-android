@@ -143,19 +143,25 @@ internal data class GoalContinuation(
     val token: String,
     val id: String,
     val attempted: Boolean = false,
+    val receipt: PromptActionReceipt? = null,
 ) {
     fun params(sessionId: String): JSONObject = JSONObject().put("session_id", sessionId)
         .put("submission_id", id).put("text", message).put("goal_resume", token)
         .put("display_kind", "hidden")
 
     fun encode() = JSONObject().put("epoch", epoch).put("revision", revision).put("title", title)
-        .put("message", message).put("token", token).put("id", id).put("attempted", attempted).toString()
+        .put("message", message).put("token", token).put("id", id).put("attempted", attempted)
+        .put("receipt", receipt?.json()).toString()
 
     companion object {
         fun decode(raw: String?): GoalContinuation? = runCatching {
             val json = JSONObject(raw ?: return null)
             GoalContinuation(json.getString("epoch"), json.getString("revision"), json.getString("title"),
-                json.getString("message"), json.getString("token"), json.getString("id"), json.getBoolean("attempted"))
+                json.getString("message"), json.getString("token"), json.getString("id"),
+                json.getBoolean("attempted") || json.has("receipt"),
+                PromptActionReceipt.decode(json.optJSONObject("receipt"))?.takeIf {
+                    it.submission == json.opt("id") && it.epoch == json.opt("epoch") && it.original.isEmpty()
+                })
                 .takeIf { it.message.isNotBlank() && it.id.isNotBlank() }
         }.getOrNull()
 
