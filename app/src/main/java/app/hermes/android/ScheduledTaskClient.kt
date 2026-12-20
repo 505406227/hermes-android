@@ -133,9 +133,11 @@ internal class ScheduledTaskClient(
         }
     }
 
-    suspend fun list(): List<ScheduledTask> =
-        request(jobs) { raw ->
-            val rows = JSONArray(raw)
+    suspend fun list(): List<ScheduledTask> = listForOwner(guarded = false)
+
+    private suspend fun listForOwner(guarded: Boolean): List<ScheduledTask> =
+        request(jobs, guardRead = guarded) { raw ->
+            val rows = if (guarded) StrictJsonReader(raw).read() as JSONArray else JSONArray(raw)
             val tasks = List(rows.length()) { checkedJob(rows.getJSONObject(it)) }
             if (tasks.distinctBy { it.id }.size != tasks.size) throw ApiException("发现重复任务，请刷新后再试", 403)
             listedIds = tasks.mapTo(mutableSetOf()) { it.id }
@@ -297,6 +299,22 @@ internal class ScheduledTaskClient(
         return submitCreation(fields, target)
     }
 
+    /** A list has no installation ID. Verify the routed target on both sides of a fresh scoped read. */
+    suspend fun recoverPaused(slot: ScheduledDraftStore.Slot): PausedDraftLookup {
+        val install = slot.draft?.pausedInstall ?: return PausedDraftLookup.Unknown
+        val expected = slot.request ?: return PausedDraftLookup.Unknown
+        if (!slot.submitted || slot.draft?.target != profile || slot.partialSave) return PausedDraftLookup.Unknown
+        val id = slot.draftId
+        val target = pausedTarget(id)
+        if (target.installId != install) return PausedDraftLookup.TargetChanged
+        val matches = listForOwner(guarded = true).filter { it.pausedDraft?.id == id }
+        if (pausedTarget(id).installId != install) return PausedDraftLookup.TargetChanged
+        if (!slot.stillPending(id) || matches.isEmpty()) return PausedDraftLookup.Unknown
+        val row = matches.singleOrNull() ?: return PausedDraftLookup.Changed
+        if (!target.matches(row, expected) || slot.savedId?.let { it != row.id } == true) return PausedDraftLookup.Changed
+        return PausedDraftLookup.Matched(row)
+    }
+
     private suspend fun submitCreation(fields: JSONObject, paused: PausedCronTarget?): ScheduledTask {
         checkProfile()
         val validated = validateWriteFields(fields, creating = true)
@@ -320,7 +338,7 @@ internal class ScheduledTaskClient(
             val result = request(url, "POST", validated.put("paused", true), creating = true) { raw ->
                 val row = StrictJsonReader(raw, maxDepth = 16, maxKeys = 256).read() as JSONObject
                 val task = checkedJob(row)
-                paused.verifyReceipt(row, task, validated)
+                paused.verifyReceipt(task, validated)
                 task
             }
             try {
@@ -830,6 +848,14 @@ internal class ScheduledTaskClient(
                     StrictJsonReader(response.peekBody(16_384).string(), maxDepth = 8, maxKeys = 64).read() as? JSONObject
                 }.getOrNull()
             val detail = body?.optJSONObject("detail") ?: body
+            if (code == 409 && response.request.url.encodedPath.startsWith("/api/cron/jobs/paused/")) {
+                // Only this specific native rejection is issued before the store is touched.
+                return if (body?.opt("detail") == "The target machine or profile has changed.") {
+                    ScheduledTargetChanged()
+                } else {
+                    ScheduledDraftConflict()
+                }
+            }
             // A proxy can return a bare 424. Only an explicit receipt identifies an unregistered job.
             if (code == 424 || detail?.opt("retry_create") == false) {
                 val savedId =

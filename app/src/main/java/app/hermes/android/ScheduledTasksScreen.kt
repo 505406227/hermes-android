@@ -149,6 +149,7 @@ internal enum class ScheduledOperation(val action: String, val review: String) {
 
 internal fun scheduledFailure(error: ApiException, operation: ScheduledOperation? = null): String =
     when {
+        error is ScheduledTargetChanged || error is ScheduledDraftConflict -> error.message.orEmpty()
         error is ScheduledCreateRetryForbidden && error.savedId != null -> "任务已保存，请检查定时设置"
         error is ScheduledCreateRetryForbidden -> ScheduledOperation.CREATE.review
         operation != null && error.maybeAccepted -> operation.review
@@ -291,7 +292,7 @@ internal fun ScheduledTasksScreen(
         mutableStateOf(initialPrompt != null && !slot.submitted)
     }
     var createTargetProfile by remember(slot, editing) { mutableStateOf(slot.draft?.target) }
-    var partialReceipt by remember(client, allBotsOverview) { mutableStateOf<Pair<String, String>?>(null) }
+    var duplicate by remember(slot, createTargetProfile) { mutableStateOf<ScheduledDraftStore.Slot?>(null) }
     val lostDraftOwner = slot.draft?.target?.let { it !in owners } == true
     LaunchedEffect(slot) {
         if (slot.submitted && selected == null) editing = false
@@ -573,25 +574,12 @@ internal fun ScheduledTasksScreen(
                 verified = true
                 if (id != null) {
                     scheduleNavigation.verified(activeClient.profile, id)
-                    if (slot.savedId == id && slot.draft?.target == activeClient.profile && slot.closeReview(activeClient.profile)) {
+                    val accepted = writeCheck?.accepted
+                    if (accepted != null && accepted.id == id && accepted.profile == activeClient.profile &&
+                        slot.savedId == id && !slot.partialSave && slot.draft?.target == activeClient.profile &&
+                        slot.closeReview(activeClient.profile)
+                    ) {
                         draftRevision++
-                    }
-                } else if (slot.submitted) {
-                    val target = slot.draft?.target
-                    val saved = slot.savedId
-                    if (target != null && saved != null && target in owners && target !in failedProfiles) {
-                        val found =
-                            if (allBotsOverview) {
-                                onLoadMultiBotJobs != null &&
-                                    fetchedMultiBotJobs.any { it.ownerProfile == target && it.task.id == saved }
-                            } else {
-                                target == client.profile && jobs.any { it.id == saved && it.profile == target }
-                            }
-                        val partial = slot.partialSave
-                        if (found && slot.closeReview(target)) {
-                            if (partial) partialReceipt = target to saved
-                            draftRevision++
-                        }
                     }
                 }
                 readError = ""
@@ -694,9 +682,11 @@ internal fun ScheduledTasksScreen(
                 else -> ScheduledOperation.EDIT
             }
         if (creation != null && !creation.reserve(effectiveOwner, pausedTarget, creationPayload, install)) {
-            notice = if (creation.pendingMatch(install = install) != null) "请先核对上次的创建结果" else "草稿未保存，请返回后重新打开。"
+            duplicate = creation.pendingMatch(install = install)
+            notice = if (duplicate != null) "已有相同计划等待核对，本次未提交。" else "草稿未保存，请返回后重新打开。"
             return
         }
+        duplicate = null
         writing = true
         notice = ""
         selected?.let { scheduleNavigation.markPending(effectiveOwner, it) }
@@ -725,7 +715,7 @@ internal fun ScheduledTasksScreen(
                 editing = false
                 verified = false
                 confirmingWrite = true
-                notice = if (creation?.submitted == true && !isSplitSecondary) "" else scheduledFailure(error, operation)
+                notice = scheduledFailure(error, operation)
                 effectiveCache?.expireJob(null)
                 revision++
             } catch (error: ApiException) {
@@ -737,11 +727,15 @@ internal fun ScheduledTasksScreen(
                     if (selected != null && effectiveOwner == client.profile) jobs = jobs.filterNot { it.id == selected }
                     detail = null
                 }
-                val unresolved = error.maybeAccepted || error.httpCode == 409
+                val unresolved = error.maybeAccepted || error.httpCode == 409 && error !is ScheduledTargetChanged
                 if (creation != null) {
                     if (unresolved || !creation.reject()) {
                         editing = false
                         verified = false
+                    } else if (error is ScheduledTargetChanged) {
+                        // Drop the stale preflight and retain the full form, including its old target.
+                        draftRevision++
+                        revision++
                     }
                 }
                 pendingOperation = operation.takeIf { creation == null && error.maybeAccepted }
@@ -758,7 +752,6 @@ internal fun ScheduledTasksScreen(
                 notice =
                     when {
                         missing -> "服务器上已找不到此任务"
-                        creation?.submitted == true && !isSplitSecondary -> ""
                         else -> scheduledFailure(error, operation)
                     }
             } finally {
@@ -917,34 +910,42 @@ internal fun ScheduledTasksScreen(
                     tone = if (readError.isNotBlank()) HermesBadgeTone.Danger else HermesBadgeTone.Secondary,
                 )
             }
-            if (!editing && selected == null && !isSplitSecondary) {
-                val pendingOwner = slot.draft?.target
-                if (slot.submitted) {
-                    val canReview =
-                        enabled &&
-                            pendingOwner != null &&
-                            pendingOwner in owners &&
-                            pendingOwner !in failedProfiles &&
-                            (if (allBotsOverview) onLoadMultiBotJobs != null else client.profile == pendingOwner)
-                    ScheduledDraftReview(slot, canReview) {
-                        if (canReview && slot.closeReview(pendingOwner)) {
-                            draftRevision++
-                            notice = ""
-                        } else {
-                            notice = "未能清除本次记录，请刷新后核对。"
-                        }
-                    }
-                } else {
-                    partialReceipt?.let { (profile, jobId) ->
-                        if (enabled && profile in owners && profile !in failedProfiles) {
-                            TextButton(onClick = {
-                                selectedOwnerProfile = profile
-                                selected = jobId
-                                partialReceipt = null
-                            }) { Text("未能定时执行 · 查看任务") }
-                        }
-                    }
+            val review = duplicate ?: slot.takeIf { it.submitted && !editing }
+            if (selected == null && review != null && !writing) {
+                val pendingOwner = review.draft?.target
+                val mayRead = pendingOwner != null && pendingOwner in owners && pendingOwner !in failedProfiles
+                val reviewClient = remember(client, pendingOwner, mayRead, authorizedBots) {
+                    if (!mayRead) null else resolveOwnerClientForCronTask(pendingOwner, client, clientForProfile)
                 }
+                ScheduledDraftReview(
+                    slot = review,
+                    client = reviewClient.takeIf { enabled },
+                    revision = revision,
+                    canReview = mayRead && canLeave(),
+                    onUnauthorized = onUnauthorized,
+                    onOpen = { id ->
+                        if (enabled && mayRead && review.stillPending(review.draftId)) {
+                            editing = false
+                            selectedOwnerProfile = pendingOwner
+                            selected = id
+                            duplicate = null
+                        }
+                    },
+                    onFinish = { keep ->
+                        if (mayRead && canLeave() &&
+                            (if (keep) review.keepAsDraft(pendingOwner) else review.closeReview(pendingOwner))
+                        ) {
+                            duplicate = null
+                            if (review === slot) {
+                                draftRevision++
+                                editing = keep
+                            }
+                            notice = if (keep) "已保留为手机草稿，没有提交新任务。" else "已清除本机记录，服务端任务未更改。"
+                        } else {
+                            notice = "记录已变化，请重新打开核对。"
+                        }
+                    },
+                )
             }
             when {
                 editing && selected == null && (slot.invalid || lostDraftOwner || slot.submitted && !writing) -> {
@@ -1045,7 +1046,7 @@ internal fun ScheduledTasksScreen(
                     val create: () -> Unit = {
                         editorPrompt = null
                         selectedOwnerProfile = null
-                        partialReceipt = null
+                        duplicate = null
                         editing = true
                         notice = ""
                     }

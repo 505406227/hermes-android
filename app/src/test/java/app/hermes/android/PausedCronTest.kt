@@ -127,9 +127,110 @@ class PausedCronTest {
         }
     }
 
+    @Test fun restoredSubmissionNeedsTheExactDraftInstallationAndEffectiveFields() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val api = client(server)
+            val store = ScheduledDraftStore()
+            val slot = store.open("rose", false, null)
+            val form = ScheduledDraft(
+                "rose", "Daily", "Summarize", CronScheduleKind.DAILY,
+                LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), timezone = "Asia/Shanghai",
+                model = "test-model", provider = "test-provider", repeat = "3", catchUp = true, grace = 60,
+                pausedInstall = install,
+            )
+            assertTrue(slot.edit(form))
+            val fields = form.creationFields()
+            val bound = PausedCronTarget(api, slot.draftId, "rose", install)
+            assertTrue(slot.reserve("rose", bound, fields))
+            val restored = store.open("rose", false, null)
+            val native = JSONObject(job.replace(draftId.toString(), restored.draftId.toString()))
+                .put("timezone", "Asia/Shanghai").put("model", "test-model").put("provider", "test-provider")
+                .put("repeat", JSONObject().put("times", 3).put("completed", 0)).put("catch_up", true).put("grace_minutes", 60)
+            fun replies(rows: String, after: String = target) {
+                server.enqueue(json(target))
+                server.enqueue(json(rows))
+                server.enqueue(json(after))
+            }
+            replies("[$native]")
+            assertEquals(id, (api.recoverPaused(restored) as PausedDraftLookup.Matched).task.id)
+            val mismatches = listOf(
+                "timezone" to "Europe/Paris", "model" to "other", "provider" to "other",
+                "repeat" to 2, "repeat" to JSONObject().put("times", 3).put("completed", 1),
+                "catch_up" to false, "grace_minutes" to 90, "enabled" to true,
+            )
+            for ((key, value) in mismatches) {
+                val changed = JSONObject(native.toString()).put(key, value)
+                replies("[$changed]")
+                assertEquals(key, PausedDraftLookup.Changed, api.recoverPaused(restored))
+            }
+            replies("[]")
+            assertEquals(PausedDraftLookup.Unknown, api.recoverPaused(restored))
+            replies("[$native]".replace(restored.draftId.toString(), UUID.randomUUID().toString()))
+            assertEquals(PausedDraftLookup.Unknown, api.recoverPaused(restored))
+            replies("[$native,${JSONObject(native.toString()).put("id", "abcdefabcdef")}]")
+            assertEquals(PausedDraftLookup.Changed, api.recoverPaused(restored))
+            replies("[$native]", target.replace(install, "b".repeat(32)))
+            assertEquals(PausedDraftLookup.TargetChanged, api.recoverPaused(restored))
+            server.enqueue(json(target))
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertTrue(runCatching { api.recoverPaused(restored) }.isFailure)
+            repeat(server.requestCount) { assertEquals("GET", server.takeRequest().method) }
+            assertTrue(restored.stillPending(bound.draftId))
+            server.enqueue(json(JSONObject(native.toString()).put("timezone", "Europe/Paris").toString()))
+            val error = runCatching { api.createPaused(fields, bound) }.exceptionOrNull()
+            assertTrue(error is ApiException && error.maybeAccepted)
+            assertEquals("POST", server.takeRequest().method)
+            assertFalse(restored.keepAsDraft("lily"))
+            assertTrue(restored.keepAsDraft("rose"))
+            assertFalse(slot.stillPending(bound.draftId))
+            assertFalse(slot.closeReview("rose"))
+            val fresh = store.open("rose", false, null)
+            assertNotEquals(bound.draftId, fresh.draftId)
+            assertEquals(form, fresh.draft)
+            assertFalse(fresh.submitted)
+        }
+    }
+
+    @Test fun targetChangedIsDistinctFromAnExistingOrPartiallySavedDraft() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val api = client(server)
+            val bound = PausedCronTarget(api, draftId, "rose", install)
+            suspend fun submit(code: Int, detail: Any): Throwable? {
+                server.enqueue(json(JSONObject().put("detail", detail).toString()).setResponseCode(code))
+                return runCatching { api.createPaused(input, bound) }.exceptionOrNull()
+            }
+            val prewrite = submit(409, "The target machine or profile has changed.")
+            assertTrue(prewrite is ScheduledTargetChanged && !prewrite.maybeAccepted)
+            val store = ScheduledDraftStore()
+            val slot = store.open("rose", false, null)
+            val form = ScheduledDraft(
+                "rose", "Daily", "Summarize", CronScheduleKind.DAILY,
+                LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), pausedInstall = install,
+            )
+            assertTrue(slot.edit(form))
+            assertTrue(slot.reserve("rose", PausedCronTarget(api, slot.draftId, "rose", install)))
+            assertTrue(slot.reject())
+            val returned = store.open("rose", false, null)
+            assertEquals(form, returned.draft)
+            assertFalse(returned.submitted)
+            assertFalse(returned.reserve("rose", PausedCronTarget(api, returned.draftId, "rose", "b".repeat(32))))
+            val conflict = submit(409, "This draft already exists.")
+            assertTrue(conflict is ScheduledDraftConflict && conflict.maybeAccepted)
+            assertNull((submit(424, "unknown") as ScheduledCreateRetryForbidden).savedId)
+            val saved = JSONObject().put("job_id", id).put("job_saved", true).put("retry_create", false)
+                .put("scheduler_registered", false).put("profile", "rose")
+            assertEquals(id, (submit(424, saved) as ScheduledCreateRetryForbidden).savedId)
+            assertNull((submit(424, saved.put("profile", "lily")) as ScheduledCreateRetryForbidden).savedId)
+            assertEquals(5, server.requestCount)
+        }
+    }
+
     @Test fun verifyEquivalentNativeIntervalsAndOneShotOffsetsWithoutAcceptingDifferentSchedules() {
         val interval = TaskSchedule("interval", "every 120m", "")
         assertTrue(interval.matchesPausedRequest("every 2h"))
+        assertTrue(TaskSchedule("interval", "every 43200m", "").matchesPausedRequest("every 720h"))
         assertFalse(interval.matchesPausedRequest("every 2d"))
         assertFalse(interval.matchesPausedRequest("0 2 * * *"))
         val once = TaskSchedule("once", "2034-12-30T09:00:00+08:00", "")

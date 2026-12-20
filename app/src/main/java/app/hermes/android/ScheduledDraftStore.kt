@@ -68,7 +68,12 @@ internal class ScheduledDraftStore(
         val partialSave get() = entry?.partialSave == true
         val installation get() = entry?.install ?: draft?.pausedInstall
         val request get() = entry?.request()
-        val draftId = entry?.draftId ?: UUID.randomUUID()
+        private val localId = UUID.randomUUID()
+        val draftId get() = entry?.draftId ?: localId
+
+        fun stillPending(id: UUID): Boolean = synchronized(store.lock) {
+            !closed && submitted && draftId == id && store.read(key) == raw
+        }
 
         fun edit(form: ScheduledDraft): Boolean =
             !invalid &&
@@ -121,6 +126,12 @@ internal class ScheduledDraftStore(
         fun reject(): Boolean = submitted && savedId == null && update(entry?.copy(submitted = false, install = null, fields = null))
 
         fun closeReview(owner: String): Boolean = submitted && owner == draft?.target && update(null)
+
+        /** Only after an explicit user review. A previously spent draft ID must never be reused. */
+        fun keepAsDraft(owner: String): Boolean {
+            val form = draft?.takeIf { submitted && it.target == owner } ?: return false
+            return update(Entry(form, UUID.randomUUID()))
+        }
 
         fun discard(): Boolean = !submitted && update(null)
 
