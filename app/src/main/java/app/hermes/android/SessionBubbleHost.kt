@@ -25,9 +25,11 @@ internal class SessionBubbleHost(
     private val allowed: (SessionState) -> Boolean,
     private val deliver: suspend (SessionState, String) -> Boolean,
     private val visit: (SessionState) -> Unit,
+    private val preference: () -> RunningInput = { RunningInput.Queue },
 ) {
     val draft = BubbleDraft()
     val session get() = target.session
+    val action get() = session.bubbleAction(preference())
     private val auth = state.authGeneration
     private val app = activity.applicationContext
     private val screenLock = app.getSystemService(KeyguardManager::class.java)
@@ -49,6 +51,7 @@ internal class SessionBubbleHost(
     fun attach() {
         if (!available()) return
         current?.close()
+        state.bubbleDraftFor(session)?.let(draft::bind)
         current = this
         val context = PhoneAssistService.active ?: app
         val view = GuideBubble(context, ::close, ::edit)
@@ -109,12 +112,15 @@ internal class SessionBubbleHost(
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 
-    fun send(id: String?) {
-        if (editing(id) !== this || !available() || draft.sending) return
+    fun send(id: String?, expected: ComposerAction?, turn: LiveTurn?) {
+        if (editing(id) !== this || !available() || draft.sending || expected == null ||
+            expected != action || session.live !== turn
+        ) return
         state.appScope.launch {
             val accepted = draft.send { text ->
                 try {
-                    editing(id) === this@SessionBubbleHost && available() && deliver(session, text)
+                    editing(id) === this@SessionBubbleHost && available() && expected == action &&
+                        session.live === turn && deliver(session, text)
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
@@ -154,14 +160,18 @@ internal fun rememberBubbleAction(
     allowed: (SessionState) -> Boolean,
     send: suspend (SessionState, String) -> Boolean,
     visit: (SessionState) -> Unit,
+    preference: () -> RunningInput = { RunningInput.Queue },
 ): (() -> Unit)? {
     val authorized by rememberUpdatedState(allowed)
     val deliver by rememberUpdatedState(send)
     val navigate by rememberUpdatedState(visit)
+    val policy by rememberUpdatedState(preference)
     val captured = remember(session, state.authGeneration) { BubbleTarget(session) }
     fun show() {
         if (!captured.matches(session) || !authorized(session)) return
-        SessionBubbleHost(activity, state, captured, { authorized(it) }, { s, text -> deliver(s, text) }, { navigate(it) }).attach()
+        SessionBubbleHost(
+            activity, state, captured, { authorized(it) }, { s, text -> deliver(s, text) }, { navigate(it) }, { policy() },
+        ).attach()
     }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (Settings.canDrawOverlays(activity)) show()

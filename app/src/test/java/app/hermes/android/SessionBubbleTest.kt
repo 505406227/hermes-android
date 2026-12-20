@@ -61,6 +61,62 @@ class SessionBubbleTest {
         assertFalse(target.matches(s))
     }
 
+    @Test fun interruptedDraftRequiresExplicitRecoveryInTheSameAccountProfileAndSession() = runBlocking {
+        val context = OfflineComposerFixture()
+        val store = ComposerDraftStore(context.getSharedPreferences("account-a", 0))
+        val other = ComposerDraftStore(context.getSharedPreferences("account-b", 0))
+        val a = BubbleDraft().apply { bind(store.bubble("iris", "chat")) }
+        a.text = "unsent"
+        assertNull(other.bubble("iris", "chat").read())
+        assertNull(store.bubble("another", "chat").read())
+        assertNull(store.bubble("iris", "different").read())
+        val restored = BubbleDraft().apply { bind(store.bubble("iris", "chat")) }
+        assertEquals("", restored.text)
+        assertEquals("unsent", restored.recovery?.text)
+        assertFalse(restored.send { fail(); false })
+        restored.resolveRecovery(true)
+        assertEquals("unsent", restored.text)
+        assertFalse(a.send { fail(); false })
+        assertTrue(restored.send {
+            assertTrue(store.bubble("iris", "chat").read()?.uncertain == true)
+            true
+        })
+        assertNull(store.bubble("iris", "chat").read())
+    }
+
+    @Test fun interjectUsesOnlyTheBubbleEvenWhenAHasSourcesAndFilesAndBHasOtherText() = runBlocking {
+        val s = conversation("a")
+        val other = conversation("b").apply { input = "other text" }
+        val file = ComposerAttachment("id", "note.txt", "text/plain", 30)
+        val references = ReferenceSelection(ReferenceTarget("iris", "project", "stored-a"), listOf(SessionReference("source", "note")))
+        assertTrue(s.saveComposer(ComposerQueue(draftReferences = references), "ordinary draft", listOf(file)))
+        val shell = NativeGatewaySocket(1000, profile = "iris")
+        val stream = NativeTurnStream(NativeCheckpoint()).apply {
+            connection = NativeGatewayConnection(shell, NativeChatContract.SessionAuthority, true)
+            bind("turn", 7)
+        }
+        val turn = LiveTurn().apply { native = stream }
+        s.live = turn
+        assertEquals(ComposerAction.Interject, s.bubbleAction(RunningInput.Interject))
+        stream.stopping = true
+        assertEquals(ComposerAction.Queue, s.bubbleAction(RunningInput.Interject))
+        stream.stopping = false
+        var steered = false
+        assertTrue(deliverBubbleText(s, "follow-up", RunningInput.Interject, { observed, id ->
+            assertSame(turn, observed)
+            assertEquals(s.queue.entries.single().id, id)
+            steered = true
+        }) { fail(); false })
+        assertTrue(steered)
+        assertEquals("ordinary draft", s.input)
+        assertEquals(listOf(file), s.draftAttachments)
+        assertEquals(references, s.queue.draftReferences)
+        assertEquals("other text", other.input)
+        assertTrue(s.queue.entries.single().attachments.isEmpty())
+        assertNull(s.queue.entries.single().references)
+        shell.close()
+    }
+
     @Test fun busySessionQueuesOnlyTheNewTextAndKeepsItsOriginalDraft() = runBlocking {
         val s = conversation("a")
         s.input = "写了一半"

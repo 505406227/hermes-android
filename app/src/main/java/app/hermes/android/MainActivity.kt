@@ -1006,6 +1006,9 @@ class ChatState internal constructor(
     internal fun privateDraftSlot(profile: String): String =
         if (composer.botProfile == profile) composer.composerSlot else drafts?.newSlot(profile) ?: newComposerSlot(profile)
 
+    internal fun bubbleDraftFor(session: SessionState): BubbleDraftStore? =
+        session.botProfile?.let { drafts?.bubble(it, session.historySessionId) }
+
     /** Only called with an authoritative roster or an explicit account logout, never a refresh timeout. */
     internal fun holdUnauthorizedQueues(allowed: Set<String>) {
         for (session in sessions.values.toList() + composer) {
@@ -7601,6 +7604,7 @@ internal fun Root(
                                                                 onBubble = if (currentRoom != null || dashboardAccount == null) null else
                                                                     rememberBubbleAction(
                                                                         activity, state, session,
+                                                                        preference = botPreferences::runningInput,
                                                                         allowed = { s ->
                                                                             state.logged && state.authGeneration == uiAuth &&
                                                                                 activity.dashboard.account === dashboardAccount &&

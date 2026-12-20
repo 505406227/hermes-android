@@ -49,6 +49,9 @@ internal class ComposerDraftStore(
 
     fun read(slot: String): String = prefs.getString(key(slot), null).orEmpty()
 
+    fun bubble(profile: String, id: String?): BubbleDraftStore =
+        BubbleDraftStore(prefs, "mo_bubble:${profile.length}:$profile:" + (id?.let { "session:$it" } ?: "new"))
+
     fun readRewrite(slot: String): String? = prefs.getString(rewriteKey(slot), null)
 
     fun writeRewrite(slot: String, text: String?, sync: Boolean): Boolean {

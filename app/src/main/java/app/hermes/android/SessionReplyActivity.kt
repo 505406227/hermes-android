@@ -72,16 +72,28 @@ class SessionReplyActivity : ComponentActivity() {
                                 Text(it, Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()))
                             }
                         }
-                        GuideField(draft.text, { listening = it }, enabled = !draft.sending) { draft.text = it }
+                        val saved = draft.recovery
+                        if (saved != null) {
+                            Text(if (saved.uncertain) "上次发送结果待核对，请先查看原会话" else "有未发送的气泡草稿")
+                            Text(saved.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { draft.resolveRecovery(false) }) { Text("丢弃") }
+                                TextButton(onClick = { draft.resolveRecovery(true) }) { Text("恢复到输入框") }
+                            }
+                        } else {
+                            GuideField(draft.text, { listening = it }, enabled = !draft.sending) { draft.text = it }
+                        }
                         if (draft.failed || blocked != null) {
                             Text(blocked ?: "没能发送，草稿已保留", color = MaterialTheme.colorScheme.error)
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            val action = host.action
+                            val turn = host.session.live
                             TextButton(onClick = { finish() }) { Text("收起") }
                             Button(
-                                onClick = { host.send(ticket) },
-                                enabled = !listening && !draft.sending && draft.text.isNotBlank() && blocked == null,
-                            ) { Text("发送") }
+                                onClick = { host.send(ticket, action, turn) },
+                                enabled = action != null && !listening && !draft.sending && draft.text.isNotBlank() && blocked == null,
+                            ) { Text(action?.label ?: "暂不可发送") }
                         }
                     }
                 }
