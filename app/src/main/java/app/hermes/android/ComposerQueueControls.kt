@@ -20,7 +20,7 @@ internal fun JSONObject.steerDelivery(
     }
     return when (nativeText("status")) {
         "queued" ->
-            if (returned == generation &&
+            if (!hasReceiptError() && returned == generation &&
                 (!has("delivered") || opt("delivered") == true)
             ) {
                 SteerDelivery.Accepted

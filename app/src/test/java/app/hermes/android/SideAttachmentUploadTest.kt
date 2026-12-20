@@ -103,8 +103,9 @@ class SideAttachmentUploadTest {
                     assertArrayEquals(payload[ext], bytes)
                     media(ext, bytes.size)
                 }
-                "slash.exec" -> JSONObject().put("type", "exec").put("attachments_used", true)
-                else -> JSONObject().put("task_id", "synthetic")
+                "slash.exec" -> JSONObject().put("type", "exec").put("output", "").put("attachments_used", true)
+                "prompt.btw" -> JSONObject().put("task_id", "btw_001abc")
+                else -> JSONObject().put("task_id", "bg_001abc")
             }.also { alter(method, it) }
         }.also { it.extraCapabilities = listOf(SLASH_MEDIA_CAPABILITY) }
 
@@ -242,6 +243,16 @@ class SideAttachmentUploadTest {
     }
 
     @Test fun wrongFileClipOrOwnerReceiptNeverSubmitsOrResends() = runBlocking {
+        for (to in SideDestination.entries) {
+            val failed = fixture { method, reply -> if (method == to.method) reply.put("ok", false) }
+            assertTrue(attempt(failed, to, file("png")).isFailure)
+            assertEquals(1, failed.methods.count { it == to.method })
+        }
+        for ((method, ext) in listOf("file.attach" to "txt", "media.attach_bytes" to "wav")) {
+            val failed = fixture { actual, reply -> if (actual == method) reply.put("ok", false) }
+            assertTrue(attempt(failed, SideDestination.Background, file(ext)).isFailure)
+            assertFalse("prompt.background" in failed.methods)
+        }
         for (key in listOf("uploaded", "name", "ref_path", "ref_text", "path", "session_id")) {
             val f = fixture { method, reply ->
                 if (method ==

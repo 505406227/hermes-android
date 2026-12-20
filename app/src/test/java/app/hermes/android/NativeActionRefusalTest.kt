@@ -59,6 +59,10 @@ class NativeActionRefusalTest {
             SteerDelivery.Rejected,
             refused.put("delivered", false).steerDelivery("a", 4, "插话")
         )
+        assertEquals(SteerDelivery.Rejected, refused.put("ok", false).steerDelivery("a", 4, "插话"))
+        val queued = JSONObject().put("status", "queued").put("execution_generation", 4)
+        assertEquals(SteerDelivery.Accepted, queued.steerDelivery("a", 4, "插话"))
+        assertEquals(SteerDelivery.Unknown, queued.put("ok", false).steerDelivery("a", 4, "插话"))
     }
 
     @Test fun knownReasonsRemainSpecificToEachNativeAction() = runBlocking {

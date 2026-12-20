@@ -21,9 +21,9 @@ class SelectedImagesTest {
         for (target in SideDestination.entries) {
             val f = AuthoritySocketFixture { _, _ ->
                 if (target.slash) {
-                    JSONObject().put("type", "exec").put("attachments_used", true)
+                    JSONObject().put("type", "exec").put("output", "").put("attachments_used", true)
                 } else {
-                    JSONObject().put("task_id", "task")
+                    JSONObject().put("task_id", target.prefix.drop(1) + "_aa01bb")
                 }
             }
             f.extraCapabilities = listOf(SLASH_MEDIA_CAPABILITY)
@@ -101,7 +101,8 @@ class SelectedImagesTest {
         assertNull(
             review.acknowledged(JSONObject().put("type", "send").put("attachments_used", true))
         )
-        assertEquals(false, review.acknowledged(JSONObject().put("attachments_used", false)))
+        assertNull(review.acknowledged(JSONObject().put("attachments_used", false)))
+        assertEquals(false, review.acknowledged(JSONObject().put("type", "exec").put("output", "").put("attachments_used", false)))
         assertNull(question.acknowledged(JSONObject().put("attachments_used", true)))
         assertFalse(review.copy(chosen = listOf(image, image)).belongsTo(listOf(image)))
         assertTrue(review.copy(chosen = listOf(note)).belongsTo(listOf(note)))

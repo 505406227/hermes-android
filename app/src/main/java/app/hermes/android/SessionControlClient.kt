@@ -2375,8 +2375,8 @@ internal class SessionControlClient(
                 beforeSend = beforeSend,
             )
         val taskId =
-            (ack.opt("task_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                ?: throw ApiException("暂时无法确认提问是否送达")
+            ack.sideTaskId(SideDestination.Question)?.takeIf { ack.matchesActionOwner(profile, sessionId) }
+                ?: throw ApiException("暂时无法确认提问是否送达", maybeAccepted = true)
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
         return correlator.awaitResult(key, trimmed, timeoutMillis) { transfer?.completed(taskId, it) }
     }
@@ -2405,8 +2405,8 @@ internal class SessionControlClient(
                 beforeSend = beforeSend,
             )
         val taskId =
-            (ack.opt("task_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                ?: throw ApiException("暂时无法确认后台任务")
+            ack.sideTaskId(SideDestination.Background)?.takeIf { ack.matchesActionOwner(profile, sessionId) }
+                ?: throw ApiException("暂时无法确认后台任务", maybeAccepted = true)
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
         return correlator.awaitResult(key, trimmed, timeoutMillis) { transfer?.completed(taskId, it) }
     }
@@ -2442,36 +2442,9 @@ internal class SessionControlClient(
                 .apply { if (cleanArg.isNotEmpty()) put("arg", cleanArg) }
         return try {
             val reply = connection.call("command.dispatch", params, beforeSend = beforeSend)
-            capabilityCache.markSupported(capKey)
-            when ((reply.opt("type") as? String)?.trim()?.lowercase()) {
-                "send" -> {
-                    val apiText = reply.nativeText("message")
-                    if (apiText.isBlank()) {
-                        SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
-                    } else {
-                        val rawDisplay = (reply.opt("display") as? String)?.trim().orEmpty().ifBlank { apiText }
-                        val display = sanitizeFreeTextHostPaths(rawDisplay)
-                        SafeWorkflowDispatchResult.SendTurn(apiText, display, reply.opt("goal_resume") as? String)
-                    }
-                }
-                "exec" -> {
-                    val rawOutput =
-                        (reply.opt("output") as? String)
-                            ?: (reply.opt("text") as? String)
-                            ?: (reply.opt("message") as? String)
-                            ?: ""
-                    SafeWorkflowDispatchResult.OutputNotice(sanitizeFreeTextHostPaths(rawOutput))
-                }
-                else -> {
-                    val err = (reply.opt("error") as? String)?.let(::sanitizeFreeTextHostPaths)?.takeIf { it.isNotEmpty() }
-                    if (err != null) {
-                        SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
-                    } else {
-                        val fallback = (reply.opt("output") as? String)?.let(::sanitizeFreeTextHostPaths).orEmpty()
-                        SafeWorkflowDispatchResult.OutputNotice(fallback)
-                    }
-                }
-            }
+            val result = reply.workflowReceipt(profile, sessionId, cleanName)
+            if (result != SafeWorkflowDispatchResult.Unconfirmed) capabilityCache.markSupported(capKey)
+            result
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: NativeGatewayRpcException) {

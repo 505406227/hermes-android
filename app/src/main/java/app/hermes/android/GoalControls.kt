@@ -103,7 +103,9 @@ private fun JSONObject.goalSchedule(): String = buildList {
 }.filter { it.isNotBlank() }.joinToString(" · ")
 
 internal fun JSONObject.sessionGoal(epoch: String): SessionGoalSnapshot? {
+    if (hasReceiptError()) return null
     val control = optJSONObject("control") ?: return null
+    if (control.hasReceiptError()) return null
     val revision = control.opt("revision") as? String ?: return null
     if (epoch.isBlank() ||
         listOf("goal", "loop", "heartbeat").any {

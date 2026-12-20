@@ -101,6 +101,10 @@ internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
                 )
                 if (!owner.retainsAccess()) return@attached false
                 when (result) {
+                    SafeWorkflowDispatchResult.Unconfirmed -> {
+                        // Keep the durable attempted marker. The command may already have changed the goal or memory.
+                        if (owner.allowed()) session.queueNotice = "指令结果未确认，原稿已保留，请先核对原会话"
+                    }
                     is SafeWorkflowDispatchResult.SendTurn -> {
                         accepted = true
                         // Store the generated content before a fallible read. An unverified resume

@@ -75,11 +75,10 @@ internal data class SelectedSideFiles(
     val confirmsMediaUse get() = destination.slash && !includesFiles
 
     fun acknowledged(reply: JSONObject): Boolean? {
-        if (reply.has("error")) return null
         return if (destination.slash) {
-            if (reply.has("type") && reply.opt("type") != "exec") return null
+            if (!reply.isCommandOutput()) return null
             reply.opt("attachments_used") as? Boolean
-        } else if ((reply.opt("task_id") as? String)?.isNotBlank() == true) {
+        } else if (reply.sideTaskId(destination) != null) {
             true
         } else {
             null

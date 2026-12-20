@@ -55,6 +55,8 @@ internal data class BackgroundTaskItem(
 )
 
 internal sealed interface SafeWorkflowDispatchResult {
+    data object Unconfirmed : SafeWorkflowDispatchResult
+
     data class SendTurn(
         val apiText: String,
         val displayText: String,

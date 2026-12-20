@@ -63,17 +63,8 @@ internal fun String.withoutSideUploadTokens(): String {
 }
 
 internal fun JSONObject.requireSideOwner(sessionId: String, owner: NativeUploadOwner) {
-    if (has("error") ||
-        has("ref") &&
-        optJSONObject("ref") == null ||
-        listOfNotNull(this, optJSONObject("ref")).any {
-            it.has("session_id") &&
-                it.opt("session_id") != sessionId ||
-                it.has("profile") &&
-                it.opt("profile") != owner.profile
-        }
-    ) {
-        throw NativeAttachmentInvalid("无法确认回执属于当前会话，请核对原会话，草稿已保留")
+    if (has("error") || !matchesActionOwner(owner.profile, sessionId)) {
+        throw NativeAttachmentInvalid("无法确认当前会话的回执，请核对原会话，草稿已保留")
     }
 }
 
