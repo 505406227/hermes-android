@@ -33,18 +33,36 @@ internal class PhoneStagingFile(
         // Providers without a seekable, non-truncating descriptor cannot safely save this way.
         guard()
         open("rw").use { document ->
+            guard()
             val writer = document.fileDescriptor
+            val systemStorage = created.scheme == "content" && created.authority == "com.android.externalstorage.documents"
+            val binding = StageWriteBinding.bind(empty, version(writer), systemStorage) ?: changed()
+            if (Os.pread(writer, ByteArray(1), 0, 1, 0L) != 0) changed()
+            val block = ByteArray(minOf(32 * 1024, contents.size))
+
+            fun checkWriter(readerVersion: StageVersion) {
+                if (!binding.matches(readerVersion, version(writer))) changed()
+            }
+
             while (written < contents.size) {
-                val before = verify(guard, writer)
-                val size = minOf(32 * 1024, contents.size - written)
-                val count = Os.pwrite(writer, contents, written, size, written.toLong())
+                val before = checkedReader(guard)
+                checkWriter(before)
+                val start = written
+                val size = minOf(block.size, contents.size - start)
+                val count = Os.pwrite(writer, contents, start, size, start.toLong())
                 if (count !in 1..size) changed()
                 written += count
-                val after = version(writer) ?: changed()
-                if (!before.sameFile(after) || after.size != written.toLong() || version(original) != after) changed()
+                // The write mount can cache its timestamps. Only the retained read descriptor
+                // supplies the next version for reopening the URI, installation and cleanup.
+                val after = version(original) ?: changed()
+                if (!before.sameFile(after) || after.size != written.toLong()) changed()
+                checkWriter(after)
                 expected = after
+                guard()
+                if (version(original) != after || Os.pread(original, block, 0, count, start.toLong()) != count) changed()
+                if ((0 until count).any { block[it] != contents[start + it] } || version(original) != after) changed()
             }
-            verify(guard, writer)
+            checkWriter(checkedReader(guard))
         }
     }
 
@@ -62,20 +80,16 @@ internal class PhoneStagingFile(
     }
 
     fun verify(guard: () -> Unit) {
-        verify(guard, null)
+        checkedReader(guard)
     }
 
-    private fun verify(
-        guard: () -> Unit,
-        writer: FileDescriptor?,
-    ): StageVersion {
+    private fun checkedReader(guard: () -> Unit): StageVersion {
         guard()
         val previous = expected ?: changed()
         val original = retained?.fileDescriptor ?: changed()
         open("r").use { current ->
             guard()
             if (version(current.fileDescriptor) != previous || version(original) != previous) changed()
-            if (writer != null && version(writer) != previous) changed()
         }
         guard()
         if (version(original) != previous || previous.size != written.toLong()) changed()
@@ -114,8 +128,47 @@ internal class PhoneStagingFile(
         runCatching {
             val stat = Os.fstat(fd)
             if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L || stat.st_ino <= 0L) return null
-            StageVersion(stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec)
+            StageVersion(
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_ctim.tv_sec,
+                stat.st_ctim.tv_nsec,
+                stat.st_mtim.tv_sec,
+                stat.st_mtim.tv_nsec,
+            )
         }.getOrNull()
+}
+
+/** ExternalStorageProvider may return a lower filesystem reader and a FUSE writer for
+ * the same document. Pin each to its own mount. Never relax reader-to-reader comparisons. */
+internal class StageWriteBinding private constructor(
+    private val reader: StageVersion,
+    private val writer: StageVersion,
+) {
+    fun matches(
+        read: StageVersion,
+        write: StageVersion?,
+    ): Boolean {
+        if (write == null || !reader.sameFile(read) || !writer.sameFile(write)) return false
+        return if (reader.device == writer.device) read == write else read.size == write.size
+    }
+
+    companion object {
+        fun bind(
+            read: StageVersion,
+            write: StageVersion?,
+            systemStorage: Boolean,
+        ): StageWriteBinding? {
+            if (write == null || read.size != 0L || write.size != 0L || read.inode != write.inode) return null
+            if (read.device == write.device) {
+                if (read != write) return null
+            } else if (!systemStorage || read.modified != write.modified || read.modifiedNanos != write.modifiedNanos) {
+                return null
+            }
+            return StageWriteBinding(read, write)
+        }
+    }
 }
 
 internal data class StageVersion(
@@ -124,6 +177,8 @@ internal data class StageVersion(
     val size: Long,
     val changed: Long,
     val nanos: Long,
+    val modified: Long,
+    val modifiedNanos: Long,
 ) {
     fun sameFile(other: StageVersion): Boolean = device == other.device && inode == other.inode
 

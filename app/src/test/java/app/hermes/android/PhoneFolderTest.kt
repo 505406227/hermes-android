@@ -7,13 +7,14 @@ class PhoneFolderTest {
     @Test fun interruptedScratchCleanupRequiresOriginalInodeVersionAndExactCommittedPrefix() {
         val planned = ByteArray(100_000) { (it % 251).toByte() }
         val written = 32_768
-        val original = StageVersion(3, 19, written.toLong(), 123, 101)
+        val original = StageVersion(3, 19, written.toLong(), 123, 101, 123, 99)
         val partial = planned.copyOf(written)
         assertTrue(original.ownsPrefix(original, written, planned, partial))
         assertFalse(original.ownsPrefix(null, written, planned, partial))
         assertFalse(original.ownsPrefix(original.copy(inode = 20), written, planned, partial))
         assertFalse(original.ownsPrefix(original.copy(device = 4), written, planned, partial))
         assertFalse(original.ownsPrefix(original.copy(nanos = 102), written, planned, partial))
+        assertFalse(original.ownsPrefix(original.copy(modifiedNanos = 100), written, planned, partial))
         assertFalse(original.ownsPrefix(original, written, planned, partial.copyOf(written - 1)))
         assertFalse(original.ownsPrefix(original, written, planned, partial.copyOf(written + 1)))
         partial[100]++

@@ -30,6 +30,35 @@ class PhoneStagingDeviceTest {
     private fun File.stage() = PhoneStagingFile(Uri.fromFile(this), context.contentResolver::openFileDescriptor)
 
     @Test
+    fun smallAndEmptyDocumentsAreVerifiedAndAnInterruptedFirstBlockIsStillRecognizable() {
+        for (bytes in listOf(ByteArray(0), payload.copyOf(19), payload)) {
+            scratch { file, _ ->
+                val stage = file.stage()
+                try {
+                    val stop = FolderProblem("已停止共享", "Access ended")
+                    val failure =
+                        runCatching {
+                            stage.write(bytes) {
+                                if (file.length() == first.size.toLong()) throw stop
+                            }
+                        }.exceptionOrNull()
+                    if (bytes === payload) {
+                        assertTrue(failure === stop)
+                        assertArrayEquals(first, file.readBytes())
+                    } else {
+                        assertTrue(failure == null)
+                        stage.verify {}
+                        assertArrayEquals(bytes, file.readBytes())
+                    }
+                    assertTrue(stage.matches(Uri.fromFile(file), file.length(), bytes))
+                } finally {
+                    stage.close()
+                }
+            }
+        }
+    }
+
+    @Test
     fun sameUriReboundJustBeforeOpeningForWriteIsNeverTruncated() =
         scratch { file, moved ->
             val user = "user-created".encodeToByteArray()
