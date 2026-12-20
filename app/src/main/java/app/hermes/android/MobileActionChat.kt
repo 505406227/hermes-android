@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,7 +40,7 @@ internal val LocalMobileActions = staticCompositionLocalOf<MobileActionChat?> { 
 internal class MobileActionChat(
     private val account: DashboardAccount,
     private val foreground: () -> Boolean,
-    private val destination: (String) -> MobileChatPlan?,
+    private val destination: (String, Boolean) -> MobileChatPlan?,
 ) {
     class Request(
         val plan: MobileChatPlan,
@@ -49,15 +50,24 @@ internal class MobileActionChat(
     ) {
         val consent = MobileActionConsent()
         var entered by mutableStateOf(false)
-        var status by mutableStateOf("正在核对临时登记，请稍候。")
+        var status by mutableStateOf<String?>(null)
+        var registeredAt by mutableStateOf<Long?>(null)
     }
 
     var current by mutableStateOf<Request?>(null)
         private set
 
-    fun prepare(owner: DashboardAccount, profile: String): MobileChatPlan? {
+    fun prepare(owner: DashboardAccount, profile: String, newChat: Boolean = false): MobileChatPlan? {
         if (owner !== account || current != null || !foreground()) return null
-        return destination(profile)?.takeIf { it.owner === owner && it.profile == profile && it.available() }
+        return destination(profile, newChat)?.takeIf {
+            it.owner === owner && it.profile == profile && it.newChat == newChat && it.available()
+        }
+    }
+
+    fun holdFirstSend(session: SessionState): String? {
+        val active = current ?: return null
+        if (active.chat.session !== session || session.sessionId != null) return null
+        return mobileFirstSendHold(active.plan.newChat, active.registeredAt, SystemClock.elapsedRealtime())
     }
 
     fun start(plan: MobileChatPlan, scope: MobileActionScope): Boolean {
@@ -87,6 +97,7 @@ internal class MobileActionChat(
         }
         val seconds = secondsRemaining(request.window.expires)
         val host = account.api.origin.toString().removeSuffix("/")
+        var help by remember(request) { mutableStateOf(false) }
         Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -100,10 +111,33 @@ internal class MobileActionChat(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(request.scope.label, style = MaterialTheme.typography.bodySmall)
-                    Text(request.status, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        mobileDiscoveryNotice(request.plan.newChat, request.registeredAt, SystemClock.elapsedRealtime()),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    request.status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
-                TextButton(onClick = { stop(request) }) { Text("停止 · $seconds 秒") }
+                Column {
+                    TextButton(onClick = { stop(request) }) { Text("停止 · $seconds 秒") }
+                    TextButton(onClick = { help = true }) { Text("未找到工具？") }
+                }
             }
+        }
+        if (help) {
+            AlertDialog(
+                title = { Text("为什么没有收到申请？") },
+                text = {
+                    Text(
+                        "登记只允许这个 Bot 向手机申请。原私聊可能沿用旧工具列表，等待也不一定更新。" +
+                            "请先确认 Bot 已启用 mobile_device 工具集。如支持工具搜索，可以在此私聊中请它查找手机工具。\n\n" +
+                            "仍找不到时，先停止接收，再到设置重新授权并选「新私聊」。等待后请自行发送，不会自动重发或修改工具配置。" +
+                            "若之前的操作结果未知，请先核对手机。"
+                    )
+                },
+                onDismissRequest = { help = false },
+                confirmButton = { TextButton(onClick = { help = false }) { Text("返回私聊") } },
+                dismissButton = { TextButton(onClick = { stop(request) }) { Text("停止接收") } },
+            )
         }
         request.consent.Dialog(host, request.plan.profile)
     }
@@ -113,7 +147,7 @@ internal class MobileActionChat(
 internal fun rememberMobileActionChat(
     account: DashboardAccount?,
     notice: (String) -> Unit,
-    plan: (String) -> MobileChatPlan?,
+    plan: (String, Boolean) -> MobileChatPlan?,
 ): MobileActionChat? {
     if (account == null) return null
     val context = LocalContext.current
@@ -129,7 +163,7 @@ internal fun rememberMobileActionChat(
                 lifecycle.currentState == Lifecycle.State.RESUMED && phone.unlocked() && dashboard.account === account &&
                     account.api.reminderOwner(account.storage.key) == account.reminderOwner
             },
-            destination = { currentPlan(it) },
+            destination = { profile, newChat -> currentPlan(profile, newChat) },
         )
     }
     val request = controller.current ?: return controller
@@ -169,6 +203,7 @@ internal fun rememberMobileActionChat(
                 actionScope = request.scope,
                 confirmAction = request.consent::confirm,
                 actionStatus = { request.status = it },
+                onRegistered = { request.registeredAt = it },
                 actionWindow = request.window,
             )
             session.run(status = {}) { false }
