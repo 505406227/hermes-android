@@ -181,7 +181,9 @@ internal fun ChatComposer(
             session.feedback.pendingStop() == null
     val canSteer =
         writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() && !session.directoryViewOnly
-    val canStop = live != null && session.canRequestStop(live)
+    // History access can be revoked while the old turn is still attached. Offline chat, on the
+    // other hand, still permits pausing the local queue and asking to check the original turn.
+    val canStop = allowDraft && live != null && session.canRequestStop(live)
     val hasText = input.isNotBlank()
     val hasAttachments = session.draftAttachments.isNotEmpty()
     val attachmentEnabled = allowSend && attachmentIntake != null && session.canOpenAttachmentPanel()

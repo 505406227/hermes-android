@@ -5,6 +5,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -17,6 +22,9 @@ class InputReentryDeviceTest {
         val intake = AttachmentIntake(state, ComposerAttachmentStore(context)) { _, _ -> false }
         val queueActions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {})
         val session = state.composer
+        session.botProfile = "default"
+        session.sessionId = "a"
+        session.lastCreateKey = "submission"
         val text = "把刚才的结果整理一下"
         val checkpoint = NativeCheckpoint("epoch", 3, "active", maybeAccepted = true, inputAfterRow = 20L)
         val open = mutableStateOf(true)
@@ -36,6 +44,25 @@ class InputReentryDeviceTest {
         }
         session.noMore = true
         restore()
+        val original = requireNotNull(session.live)
+        val stream = requireNotNull(original.native)
+        stream.bind("active", 4)
+        val stops = mutableListOf<LiveTurn>()
+        val waiting = QueuedPrompt("waiting", "稍后再问")
+        val other = SessionState("other")
+        val otherQueue = ComposerQueue(entries = listOf(QueuedPrompt("second", "另一段对话")))
+        assertTrue(other.saveComposer(otherQueue))
+
+        fun pauseOffline(turn: LiveTurn) {
+            assertSame(original, turn)
+            assertNull(stream.connection)
+            assertTrue(session.canRequestStop(turn))
+            assertTrue(session.holdWaitingForStop(turn))
+            assertFalse(session.stillBeforeSubmission(turn))
+            val record = requireNotNull(StopRecord.capture(session, turn))
+            session.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, record.key())
+            stops.add(turn)
+        }
         val history = HistoryPage(
             listOf(SessionMessage("user", text, serverId = 21L)) + (22L..45L).map { id ->
                 SessionMessage("tool", "已完成", serverId = id, toolName = "read_file", toolCallId = "call-$id")
@@ -47,9 +74,10 @@ class InputReentryDeviceTest {
             ui.setContent {
                 if (open.value) HermesTheme {
                     ChatScreen(
-                        LocalPalette.current, session, hint = null, allowHistory = allowed.value, loadScope = rememberCoroutineScope(),
-                        loadPage = { _, _ -> null }, onSend = {}, onStop = {},
-                        queue = ComposerQueue(), queueActions = queueActions,
+                        LocalPalette.current, session, hint = null, allowHistory = allowed.value, allowChat = false,
+                        loadScope = rememberCoroutineScope(),
+                        loadPage = { _, _ -> null }, onSend = { error("Unexpected submission") }, onStop = ::pauseOffline,
+                        queue = session.queue, queueActions = queueActions,
                         attachmentIntake = intake, onSendDroppedPhoto = { _, _ -> false },
                         onBranch = {}, onApproval = { _, _, _ -> }, onClarify = { _, _, _ -> },
                         onRetry = {}, onRetryHistory = {}, onTogglePart = { _, _ -> }, onSettled = {},
@@ -69,10 +97,50 @@ class InputReentryDeviceTest {
             ui.onNodeWithText(text).assertIsDisplayed()
             ui.onNodeWithContentDescription("复制消息").assertIsDisplayed()
             ui.onNodeWithTag("own-message-actions").assertIsDisplayed()
-            ui.onNodeWithTag("stop-current-turn").assertIsDisplayed().assertIsNotEnabled()
+            val stop = ui.onNodeWithTag("stop-current-turn")
+            stop.assertIsDisplayed().assertIsEnabled()
             ui.onNodeWithText("恢复的消息").assertDoesNotExist()
             ui.onNodeWithText("正在恢复连接").assertDoesNotExist()
             ui.onNodeWithText("正在加载历史…").assertDoesNotExist()
+            ui.runOnIdle { stream.stopping = true }
+            ui.mainClock.advanceTimeBy(300)
+            stop.assertIsNotEnabled()
+            ui.runOnIdle {
+                stream.stopping = false
+                session.directoryViewOnly = true
+            }
+            ui.mainClock.advanceTimeBy(300)
+            stop.assertIsNotEnabled()
+            ui.runOnIdle {
+                session.directoryViewOnly = false
+                allowed.value = false
+            }
+            ui.mainClock.advanceTimeBy(300)
+            stop.assertIsNotEnabled()
+            ui.runOnIdle {
+                allowed.value = true
+                assertTrue(session.saveComposer(ComposerQueue(entries = listOf(waiting))))
+            }
+            ui.mainClock.advanceTimeBy(300)
+            stop.assertIsEnabled().performClick()
+            ui.mainClock.advanceTimeBy(300)
+            stop.assertIsNotEnabled()
+            ui.runOnIdle {
+                assertSame(original, stops.single())
+                assertTrue(session.queue.paused)
+                assertEquals(listOf(waiting), session.queue.entries)
+                assertEquals("下一条草稿", session.input)
+                assertEquals(otherQueue, other.queue)
+                assertEquals("核对", session.stopAction(original))
+                val pending = requireNotNull(session.feedback.pendingStop())
+                val record = requireNotNull(StopRecord.read(pending.operation))
+                assertEquals("active", record.admission)
+                assertEquals(4L, record.generation)
+                assertFalse(pending.operation.contains("session.interrupt"))
+                assertFalse(pending.operation.contains("下一条草稿"))
+                session.endStop(original)
+                assertTrue(session.saveComposer(ComposerQueue()))
+            }
             ui.runOnIdle {
                 session.historyRetrying = false
                 session.historyError = "暂时无法读取历史消息"
@@ -125,6 +193,7 @@ class InputReentryDeviceTest {
                 ui.onAllNodesWithText("读取文件").assertCountEquals(24)
                 ui.onNodeWithText("read_file").assertDoesNotExist()
             }
+            ui.runOnIdle { assertSame(original, stops.single()) }
         } finally {
             ui.mainClock.autoAdvance = true
         }
