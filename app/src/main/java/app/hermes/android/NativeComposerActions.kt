@@ -35,6 +35,7 @@ internal class NativeComposerActions(
     val wave: Wave2WorkspaceController,
     val onUnauthorized: (Int) -> Unit,
     val reviewAvailable: () -> Boolean,
+    val followReplacement: () -> Unit,
     private val features: () -> HermesFeatures,
 ) {
     val session get() = owner.session
@@ -153,16 +154,18 @@ internal fun rememberComposerActions(
     onUnauthorized: (Int) -> Unit,
     features: () -> HermesFeatures,
     canReview: () -> Boolean,
+    follow: () -> Unit,
     current: () -> Boolean,
 ): NativeComposerActions {
     val isCurrent by rememberUpdatedState(current)
     val latestFeatures by rememberUpdatedState(features)
     val canUseReview by rememberUpdatedState(canReview)
+    val followUp by rememberUpdatedState(follow)
     return remember(controller, wave, session, profile, state, auth, session.sessionId, identity,
         controller.captureSessionEpoch(session.key), controller.captureProfileEpoch(profile),
     ) {
         val owner = SessionActionOwner(controller, session, profile, auth, prefs, onUnauthorized) { isCurrent() }
         NativeComposerActions(owner, state, NativeUploadOwner(identity, profile), store, controller, wave,
-            onUnauthorized, { canUseReview() }) { latestFeatures() }
+            onUnauthorized, { canUseReview() }, { followUp() }) { latestFeatures() }
     }
 }

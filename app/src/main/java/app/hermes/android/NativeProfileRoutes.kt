@@ -403,7 +403,9 @@ internal fun chatCallAllowed(
         "approval.pending" -> !authority && session()
         "approval.received" -> !authority && session("request_id") && text("request_id")
         "prompt.submit" ->
-            if (authority && params.has("goal_resume")) {
+            if (authority && params.has("interrupt_admission_id")) {
+                params.validReplacementSubmit()
+            } else if (authority && params.has("goal_resume")) {
                 params.validGoalContinuation()
             } else if (authority) {
                 session("submission_id", "text", "api_text", "attachments", "clarify_batch", "queued", "reply_to") &&

@@ -688,6 +688,7 @@ class SessionState(
     internal val queueFeedback get() = feedback.current
     internal var sideImageDispatch by mutableStateOf<String?>(null)
     internal var sideImageOutcome by mutableStateOf<String?>(null)
+    internal val replacement = ReplacementState()
     internal var queueNotice: String?
         get() = queueFeedback?.text
         set(value) { feedback.transient(value) }
@@ -8028,6 +8029,12 @@ internal fun Root(
                                                     dashboardAccount?.storage?.identity ?: accountKey, attachmentStore, ::handle401,
                                                     features = { wave2.hermesFeatures(api) },
                                                     canReview = { SLASH_MEDIA_CAPABILITY in activeChatRuntimeSummary?.capabilities.orEmpty() },
+                                                    follow = {
+                                                        if (state.current === session && !isSessionDenied(session)) {
+                                                            historyLoader.requestSessionHistory(session, force = true)
+                                                            observeDirectorySession(session)
+                                                        }
+                                                    },
                                                     current = {
                                                         state.current === session && canChat(activeChatProfile) &&
                                                             !isSessionDenied(session) && canEditTarget(session) &&

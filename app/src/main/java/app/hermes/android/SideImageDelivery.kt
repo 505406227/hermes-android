@@ -7,7 +7,7 @@ import org.json.JSONObject
 internal val SessionActionOwner.sideReceiptKey get() = key("side-images")
 
 internal fun NativeComposerActions.permits(draft: SideImageDraft, selection: SelectedImages): Boolean {
-    if (!owner.allowed() || state.current !== session || !supported.mediaInput ||
+    if (!owner.allowed() || state.current !== session || !supported.mediaInput || session.replacement.writing ||
         !draft.matches(session) || !selection.belongsTo(draft.files)
     ) return false
     return !selection.destination.slash || reviewAvailable() && session.live == null && session.queue.entries.isEmpty()
