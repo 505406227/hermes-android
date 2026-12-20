@@ -30,7 +30,7 @@ internal class MobileChatDestination(
 internal fun SessionState.mobileDraftEligible(): Boolean =
     hostedRoomKey == null && sessionId == null && storedSessionId == null && confirmedRealSid == null &&
         lastCreateKey.isBlank() && live == null && nativePending == null && projectStart == null &&
-        !directoryViewOnly && !previewUnavailable && queue.entries.isEmpty() && queue.steering == null
+        !directoryViewOnly && !previewUnavailable && (queue.entries.isEmpty() || onlySavedFirstDrafts) && queue.steering == null
 
 internal fun planMobileChat(
     account: DashboardAccount,
