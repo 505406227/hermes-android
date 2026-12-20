@@ -4,6 +4,8 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -151,6 +153,39 @@ class ResultNoticeTest {
             assertEquals(7, server.requestCount)
         }
     }
+
+    @Test fun aGroupNoticeChecksOnlyTheOriginalRoomAndIgnoresStaleDenials() =
+        runBlocking {
+            val room = HostedGroupRoom("alpha", "original", "test", listOf(HostedGroupMember("alpha")), true, 2000L)
+            val denied = mutableListOf<HostedGroupRoom>()
+            var current = true
+
+            suspend fun review(read: () -> JSONObject) =
+                checkNoticeRoom(room, { current }, denied::add) { method, params ->
+                    assertEquals("groups.state", method)
+                    assertEquals(1, params.length())
+                    assertEquals(room.id, params.getString("room_id"))
+                    JSONObject().put("room", read())
+                }
+
+            assertTrue(review { room.saved() })
+            assertFalse(review { room.saved().put("profile", "beta") })
+            assertFalse(review { room.saved().put("room_id", "other") })
+            assertFalse(review { room.saved().put("updated_at", 1L) })
+            assertFalse(review { room.saved().put("members", JSONArray()) })
+            assertFalse(review { room.saved().put("disbanded_at", "bad") })
+            assertTrue(denied.isEmpty())
+            assertFalse(review { room.saved().put("disbanded_at", 2L) })
+            assertFalse(review { throw NativeGatewayRpcException(4114, "not_found") })
+            assertFalse(
+                review {
+                    current = false
+                    throw NativeGatewayRpcException(403, "permission_denied")
+                },
+            )
+            assertFalse(review { error("must not read a revoked room") })
+            assertEquals(listOf(room, room), denied)
+        }
 
     @Test fun nothingIsEnabledOrBackfilledByDefault() {
         assertFalse(ResultInboxState(listOf(entry)).notificationsEnabled)
