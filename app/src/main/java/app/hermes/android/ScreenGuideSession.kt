@@ -50,7 +50,7 @@ internal class ScreenGuideSession(
 
     private fun publish() {
         if (!source.authorized()) return stop()
-        val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, ::handle)
+        val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, source.access, ::handle)
         access = registration
         registration.register()
         notice.update(paused = false, watching = false, active = false)

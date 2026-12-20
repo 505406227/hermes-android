@@ -23,7 +23,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -159,12 +158,13 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
     var busy by remember(account, profile) { mutableStateOf(false) }
     var issue by remember(account, profile) { mutableStateOf<String?>(null) }
     var missingPermission by remember(account, profile) { mutableStateOf(false) }
-    var pending by rememberSaveable(owner, profile) { mutableStateOf<String?>(null) }
+    // Do not relink an outstanding picker to a fresh grant after recreation or re-authorization.
+    var pending by remember(account, profile) { mutableStateOf<Pair<String, GuideSource>?>(null) }
     var syncRevision by remember(account, profile) { mutableIntStateOf(0) }
     val resume = rememberProfileResumeRevision()
     val remote = account.api.phone == null
     val network = if (remote) rememberNetworkRevision(context, LocalLifecycleOwner.current.lifecycle) else 0
-    val source = remember(account, profile) { GuideSource(account, profile) }
+    val source = remember(account, profile, gateway.phoneProfileAccess(profile)) { GuideSource(account, profile) }
     var route by remember(source, resume, network, syncRevision) {
         mutableStateOf(if (remote) GuideRouteStatus.Checking else GuideRouteStatus.Ready)
     }
@@ -190,7 +190,7 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
                     gateway.forgetPhoneAccess(profile)
                 }
                 withContext(NonCancellable + Dispatchers.IO) {
-                    if (!unchanged(old)) return@withContext
+                    if (!unchanged(old) || granting && !source.authorized()) return@withContext
                     next(old)
                     gateway.forgetPhoneAccess(profile)
                 }
@@ -210,20 +210,24 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val ticket = pending
         pending = null
+        if (uri != null && (ticket == null || ticket.second !== source || !source.authorized())) {
+            issue = "授权已变更，请重新选择文件夹"
+            return@rememberLauncherForActivityResult
+        }
         if (uri != null && ticket != null && unchanged(folder)) {
-            val edit = when (ticket) {
+            val edit = when (ticket.first) {
                 folderSelectionKey(owner, profile, folder?.revision, false) -> false
                 folderSelectionKey(owner, profile, folder?.revision, true) -> true
                 else -> return@rememberLauncherForActivityResult
             }
             update(granting = true) { old ->
-                store.choose(owner, profile, uri, edit, account.api.origin.toString()) { unchanged(old) }
+                store.choose(owner, profile, uri, edit, account.api.origin.toString()) { unchanged(old) && source.authorized() }
             }
         }
     }
     fun choose(editable: Boolean) {
-        if (busy || route != GuideRouteStatus.Ready || !unchanged(folder)) return
-        pending = folderSelectionKey(owner, profile, folder?.revision, editable)
+        if (busy || route != GuideRouteStatus.Ready || !unchanged(folder) || !source.authorized()) return
+        pending = folderSelectionKey(owner, profile, folder?.revision, editable) to source
         runCatching { picker.launch(folder?.uri) }.onFailure {
             pending = null
             issue = "无法打开文件选择器"

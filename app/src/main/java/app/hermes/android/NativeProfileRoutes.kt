@@ -121,16 +121,21 @@ private fun foreignIdParamsAllowed(params: JSONObject): Boolean =
         params.strictNonBlankString("id", 256) &&
         (params.opt("id") as? String)?.let(::isSafeOpaqueForeignSessionId) == true
 
-internal fun JSONObject.profileDirectory(selection: JSONObject): NativeProfileDirectory {
-    fun profile(key: String): String =
-        (selection.opt(key) as? String)?.takeIf(nativeProfileName::matches) ?: throw invalidProfileDirectory()
-
+internal fun JSONObject.profileNames(): List<String> {
     val rows = optJSONArray("profiles") ?: throw invalidProfileDirectory()
     val names =
         List(rows.length()) { index ->
             (rows.optJSONObject(index)?.opt("name") as? String)?.takeIf(nativeProfileName::matches) ?: throw invalidProfileDirectory()
         }
     if (names.toSet().size != names.size) throw invalidProfileDirectory()
+    return names
+}
+
+internal fun JSONObject.profileDirectory(selection: JSONObject, names: List<String> = profileNames()): NativeProfileDirectory {
+    fun profile(key: String): String =
+        (selection.opt(key) as? String)?.takeIf(nativeProfileName::matches) ?: throw invalidProfileDirectory()
+
+    val rows = optJSONArray("profiles") ?: throw invalidProfileDirectory()
     val summaries =
         names
             .mapIndexedNotNull { index, name ->

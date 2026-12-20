@@ -71,6 +71,7 @@ private class GatewayFamily(
     var connectionGeneration = 0L
     val activeChatConnections = MutableStateFlow<Map<String, Long>>(emptyMap())
     var directory: NativeProfileDirectory? = null
+    val phoneGrants = PhoneProfileGrants()
     val discovery = Mutex()
     lateinit var primary: NativeGateway
     val routes = mutableMapOf<String, NativeGateway>()
@@ -159,6 +160,7 @@ internal class NativeGateway private constructor(
     )
 
     val authenticationGeneration: Long get() = synchronized(poolLock) { family.generation }
+    internal fun phoneProfileAccess(profile: String) = family.phoneGrants.capture(profile)
     internal val activeChatConnections: StateFlow<Map<String, Long>> get() = family.activeChatConnections
 
     internal val knownDirectory: NativeProfileDirectory? get() = synchronized(poolLock) { family.directory }
@@ -177,6 +179,7 @@ internal class NativeGateway private constructor(
         val revoked =
             synchronized(poolLock) {
                 family.generation++
+                family.phoneGrants.reset()
                 family.directory = null
                 family.activeChatConnections.value = emptyMap()
                 (listOf(family.primary) + family.routes.values).mapNotNull { gateway ->
@@ -202,6 +205,7 @@ internal class NativeGateway private constructor(
     internal fun activatePhoneAccess(active: Boolean) {
         family.phoneAccessActive = active
         if (!active) {
+            family.phoneGrants.reset()
             val sockets = synchronized(poolLock) { family.routes.values.mapNotNull { it.pooled?.connection } }
             sockets.forEach {
                 it.withdrawReading()
@@ -332,14 +336,34 @@ internal class NativeGateway private constructor(
         val generation = authenticationGeneration
         return family.discovery.withLock {
             synchronized(poolLock) { requireAuthentication(generation) }
-            fetchDirectory(generation)
+            try {
+                fetchDirectory(generation)
+            } catch (failure: ApiException) {
+                // Only a denial from the directory itself revokes every Bot. A session
+                // denial or a temporary transport failure has a narrower scope.
+                if (failure.httpCode in setOf(401, 403)) {
+                    val sockets = synchronized(poolLock) {
+                        if (family.generation != generation) return@synchronized emptyList()
+                        family.phoneGrants.retain(emptySet())
+                        family.routes.values.mapNotNull { it.pooled?.connection }
+                    }
+                    sockets.forEach { it.revokePhoneAccess() }
+                }
+                throw failure
+            }
         }
     }
 
     private suspend fun fetchDirectory(generation: Long): NativeProfileDirectory {
         val roster = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles"))).build(), 2_097_152)
+        // The roster alone confirms removals, even if looking up the active Bot later fails.
+        val names = roster.profileNames()
+        synchronized(poolLock) {
+            requireAuthentication(generation)
+            family.phoneGrants.restrict(names)
+        }
         val active = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles/active"))).build(), 4096)
-        val directory = roster.profileDirectory(active)
+        val directory = roster.profileDirectory(active, names)
         val audio = mutableListOf<NativeVoiceSocket>()
         val refresh = mutableListOf<NativeGatewaySocket>()
         val owner = family.accountIdentity()
@@ -349,6 +373,7 @@ internal class NativeGateway private constructor(
                 if (family.directory?.profiles?.size == 1 && directory.profiles.size != 1) {
                     refresh.addAll(family.routes.values.mapNotNull { it.pooled?.connection })
                 }
+                family.phoneGrants.retain(directory.profiles)
                 family.directory = directory
                 family.activeChatConnections.value =
                     family.activeChatConnections.value.filterKeys { it in directory.profiles }
@@ -521,7 +546,10 @@ internal class NativeGateway private constructor(
                     val bot = checkNotNull(routeProfile)
                     PhoneEndpoint(
                         app, account, bot,
-                        selected = { family.phoneAccessActive && family.accountIdentity() == account },
+                        selected = {
+                            family.phoneAccessActive && family.accountIdentity() == account &&
+                                phoneProfileAccess(bot).current
+                        },
                         onlyProfile = { synchronized(poolLock) { family.directory?.profiles?.singleOrNull() == bot } },
                     )
                 },
