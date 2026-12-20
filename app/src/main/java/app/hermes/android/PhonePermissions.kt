@@ -105,11 +105,18 @@ internal object PhonePermissions {
         val records = remember(context) { PhoneBackupRecords(context) }
         val backup = remember(owner, records.revision) { records.unresolved(owner) }
         if (backup != null) {
+            val scratch = backup.removePrefix("stage:").takeIf { backup.startsWith("stage:") }
             AlertDialog(
                 onDismissRequest = {},
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-                title = { Text("请核对手机上的原文件") },
-                text = { Text("上次保存可能中断了。请在原文件夹查找以「Hermes-original-${backup.take(8)}」开头的备份，核对内容后再改名。") },
+                title = { Text(if (scratch == null) "请核对手机上的原文件" else "请核对可能残留的临时副本") },
+                text = {
+                    if (scratch == null) {
+                        Text("上次保存可能中断了。请在原文件夹查找以「Hermes-original-${backup.take(8)}」开头的备份，核对内容后再改名。")
+                    } else {
+                        Text("上次保存已中断。请用系统文件管理器在原文件夹查找 Hermes-$scratch.tmp。可能只有部分内容，请核对原文件后再决定是否删除副本。")
+                    }
+                },
                 confirmButton = { TextButton(onClick = { records.dismiss(backup) }) { Text("知道了") } },
             )
             return
