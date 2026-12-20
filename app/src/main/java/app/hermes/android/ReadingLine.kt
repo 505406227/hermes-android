@@ -12,8 +12,16 @@ import androidx.compose.ui.text.TextLayoutResult
 import kotlin.math.roundToInt
 
 /** A block is identified by its Markdown source offset, a character by its displayed UTF-16 offset. */
-internal data class ReadingLine(val block: Int, val character: Int, val top: Int, val height: Int) {
-    fun target(oldScrollInPart: Int, now: ReadingLine): Int {
+internal data class ReadingLine(
+    val block: Int,
+    val character: Int,
+    val top: Int,
+    val height: Int,
+) {
+    fun target(
+        oldScrollInPart: Int,
+        now: ReadingLine,
+    ): Int {
         val clipped = (oldScrollInPart - top).coerceIn(0, height - 1)
         return now.top + (clipped.toLong() * now.height / height).toInt()
     }
@@ -22,7 +30,9 @@ internal data class ReadingLine(val block: Int, val character: Int, val top: Int
 internal val LocalReadingText = staticCompositionLocalOf<ReadingTextSection?> { null }
 
 /** Layouts belong to this composition only. Positions retained by the session contain numbers only. */
-internal class ReadingTextSection(private val changed: () -> Unit) {
+internal class ReadingTextSection(
+    private val changed: () -> Unit,
+) {
     var root: LayoutCoordinates? = null
     private val leaves = sortedMapOf<Int, ReadingTextLeaf>()
     private var ordered: List<ReadingTextLeaf>? = null
@@ -68,7 +78,10 @@ internal class ReadingTextSection(private val changed: () -> Unit) {
     }
 }
 
-internal class ReadingTextLeaf(val start: Int, changed: () -> Unit) {
+internal class ReadingTextLeaf(
+    val start: Int,
+    changed: () -> Unit,
+) {
     var coords: LayoutCoordinates? = null
         private set
     private var result: TextLayoutResult? = null
@@ -79,7 +92,11 @@ internal class ReadingTextLeaf(val start: Int, changed: () -> Unit) {
         if (old == null || old.size != fresh.size || old.lineCount != fresh.lineCount) changed()
     }
 
-    fun locate(origin: LayoutCoordinates, y: Int, character: Int?): ReadingLine? {
+    fun locate(
+        origin: LayoutCoordinates,
+        y: Int,
+        character: Int?,
+    ): ReadingLine? {
         val placed = coords?.takeIf { it.isAttached } ?: return null
         val text = result ?: return null
         if (text.lineCount <= 0) return null

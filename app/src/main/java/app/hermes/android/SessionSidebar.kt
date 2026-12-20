@@ -2488,8 +2488,9 @@ internal fun SidebarSessionRow(
                                 .background(scheme.surfaceContainerHigh, RoundedCornerShape(14.dp))
                                 .clickable(enabled = swipePolicy.canArchive, role = Role.Button) { performArchiveAction() }
                                 .semantics {
-                                    contentDescription = listOfNotNull(swipePolicy.archiveLabel, swipePolicy.shelfIssue?.reason)
-                                        .joinToString("，")
+                                    contentDescription =
+                                        listOfNotNull(swipePolicy.archiveLabel, swipePolicy.shelfIssue?.reason)
+                                            .joinToString("，")
                                 },
                         contentAlignment = Alignment.Center,
                     ) {

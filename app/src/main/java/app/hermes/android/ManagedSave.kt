@@ -1,5 +1,12 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import okhttp3.Response
+import okio.ByteString.Companion.toByteString
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -12,13 +19,6 @@ import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.withContext
-import okhttp3.Response
-import okio.ByteString.Companion.toByteString
 
 internal const val MANAGED_SPACE_RESERVE = 32L * 1024 * 1024
 private const val CHUNK = 32 * 1024
@@ -29,12 +29,16 @@ private val staging = Semaphore(1)
 internal fun Response.matchesManagedFormat(mime: String): Boolean {
     val type = body.contentType() ?: return false
     val actual = "${type.type}/${type.subtype}"
-    return actual == mime || actual == "application/octet-stream" ||
-        mime.startsWith("text/") && actual == "text/plain"
+    return actual == mime ||
+        actual == "application/octet-stream" ||
+        mime.startsWith("text/") &&
+        actual == "text/plain"
 }
 
-internal fun hasManagedSpace(available: Long, size: Long): Boolean =
-    size in 1L..MAX_MANAGED_SAVE_BYTES && available >= MANAGED_SPACE_RESERVE + size
+internal fun hasManagedSpace(
+    available: Long,
+    size: Long,
+): Boolean = size in 1L..MAX_MANAGED_SAVE_BYTES && available >= MANAGED_SPACE_RESERVE + size
 
 internal fun File.checkManagedSpace(size: Long) {
     if (!hasManagedSpace(usableSpace, size)) throw ApiException(NO_SPACE)
@@ -60,6 +64,7 @@ internal class ManagedSave(
         progress: (String, Long) -> Unit = { _, _ -> },
     ) = withContext(Dispatchers.IO) {
         val task = currentCoroutineContext()
+
         fun verify() {
             task.ensureActive()
             permitted()
@@ -74,76 +79,77 @@ internal class ManagedSave(
             recheck()
             verify()
             val path = cache.toPath().resolve("delivery-${UUID.randomUUID()}.part")
-            FileChannel.open(
-                path,
-                StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.READ,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.DELETE_ON_CLOSE,
-                LinkOption.NOFOLLOW_LINKS,
-            ).use { file ->
-                // On Android refuse to stage even one byte if the filesystem left a name.
-                if (File.separatorChar == '/' && !Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
-                    throw UnsupportedOperationException()
-                }
-                val digest = MessageDigest.getInstance("SHA-256")
-                val chunk = ByteArray(CHUNK)
-                var count = 0L
-                progress("下载", 0L)
-                fetch { input ->
-                    while (count < size) {
-                        verify()
-                        val read = input.read(chunk, 0, minOf(chunk.size.toLong(), size - count).toInt())
-                        if (read <= 0) throw ApiException(CHANGED)
-                        verify()
-                        val data = ByteBuffer.wrap(chunk, 0, read)
-                        try {
-                            while (data.hasRemaining()) {
-                                if (file.write(data) <= 0) throw ApiException(NO_SPACE)
+            FileChannel
+                .open(
+                    path,
+                    StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.READ,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.DELETE_ON_CLOSE,
+                    LinkOption.NOFOLLOW_LINKS,
+                ).use { file ->
+                    // On Android refuse to stage even one byte if the filesystem left a name.
+                    if (File.separatorChar == '/' && !Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+                        throw UnsupportedOperationException()
+                    }
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val chunk = ByteArray(CHUNK)
+                    var count = 0L
+                    progress("下载", 0L)
+                    fetch { input ->
+                        while (count < size) {
+                            verify()
+                            val read = input.read(chunk, 0, minOf(chunk.size.toLong(), size - count).toInt())
+                            if (read <= 0) throw ApiException(CHANGED)
+                            verify()
+                            val data = ByteBuffer.wrap(chunk, 0, read)
+                            try {
+                                while (data.hasRemaining()) {
+                                    if (file.write(data) <= 0) throw ApiException(NO_SPACE)
+                                }
+                            } catch (_: IOException) {
+                                throw ApiException(NO_SPACE)
                             }
-                        } catch (_: IOException) {
-                            throw ApiException(NO_SPACE)
+                            digest.update(chunk, 0, read)
+                            count += read
+                            progress("下载", count)
                         }
-                        digest.update(chunk, 0, read)
-                        count += read
-                        progress("下载", count)
+                        verify()
+                        if (input.read() != -1) throw ApiException(CHANGED)
                     }
                     verify()
-                    if (input.read() != -1) throw ApiException(CHANGED)
-                }
-                verify()
-                if (count != size || file.size() != size) throw ApiException(CHANGED)
-                file.force(false)
-                progress("核对文件", count)
-                file.verifyManagedFormat(name, mime, ::verify)
-                verify()
-                recheck()
-                verify()
-                val fingerprint = digest.digest().toByteString().hex()
-                pin(fingerprint)
-                verify()
-                file.position(0)
-                progress("写入", 0L)
-                verify()
-                open().use { output ->
-                    var copied = 0L
-                    val buffer = ByteBuffer.wrap(chunk)
-                    while (copied < size) {
+                    if (count != size || file.size() != size) throw ApiException(CHANGED)
+                    file.force(false)
+                    progress("核对文件", count)
+                    file.verifyManagedFormat(name, mime, ::verify)
+                    verify()
+                    recheck()
+                    verify()
+                    val fingerprint = digest.digest().toByteString().hex()
+                    pin(fingerprint)
+                    verify()
+                    file.position(0)
+                    progress("写入", 0L)
+                    verify()
+                    open().use { output ->
+                        var copied = 0L
+                        val buffer = ByteBuffer.wrap(chunk)
+                        while (copied < size) {
+                            verify()
+                            buffer.clear()
+                            val read = file.read(buffer)
+                            if (read <= 0 || copied + read > size) throw ApiException(CHANGED)
+                            verify()
+                            output.write(chunk, 0, read)
+                            digest.update(chunk, 0, read)
+                            copied += read
+                            progress("写入", copied)
+                        }
                         verify()
-                        buffer.clear()
-                        val read = file.read(buffer)
-                        if (read <= 0 || copied + read > size) throw ApiException(CHANGED)
-                        verify()
-                        output.write(chunk, 0, read)
-                        digest.update(chunk, 0, read)
-                        copied += read
-                        progress("写入", copied)
+                        if (digest.digest().toByteString().hex() != fingerprint) throw ApiException(CHANGED)
                     }
                     verify()
-                    if (digest.digest().toByteString().hex() != fingerprint) throw ApiException(CHANGED)
                 }
-                verify()
-            }
         } catch (_: UnsupportedOperationException) {
             throw ApiException("本机不支持安全暂存大文件，请在原会话让 Bot 拆分文件")
         } catch (_: IOException) {

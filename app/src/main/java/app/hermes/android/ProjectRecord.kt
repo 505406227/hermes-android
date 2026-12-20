@@ -118,8 +118,16 @@ internal fun JSONObject.projectRecord(profile: String): ProjectRecord? {
         } else if (folders.singleOrNull { it.primary }?.path != primary) {
             return null
         }
-        ProjectRecord(profile, id, slug, createdAt, fields, opt("archived") as? Boolean ?: return null, folders,
-            completeProjectAgents())
+        ProjectRecord(
+            profile,
+            id,
+            slug,
+            createdAt,
+            fields,
+            opt("archived") as? Boolean ?: return null,
+            folders,
+            completeProjectAgents(),
+        )
     } catch (_: ApiException) {
         null
     }

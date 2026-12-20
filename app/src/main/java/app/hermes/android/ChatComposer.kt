@@ -173,8 +173,12 @@ internal fun ChatComposer(
             lineHeight = 20.sp * messageScale,
             lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
         )
-    val nativeCanAct = native?.canControl == true && native.generation != null && !native.stopping && !native.steering &&
-        session.feedback.pendingStop() == null
+    val nativeCanAct =
+        native?.canControl == true &&
+            native.generation != null &&
+            !native.stopping &&
+            !native.steering &&
+            session.feedback.pendingStop() == null
     val canSteer =
         writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() && !session.directoryViewOnly
     val canStop = live != null && session.canRequestStop(live)
@@ -191,8 +195,10 @@ internal fun ChatComposer(
     var sideDraft by remember(session, nativeActions) { mutableStateOf<SideAttachmentDraft?>(null) }
     val sideInput = if (locationSharingRoom == null && (hasText || hasAttachments)) SideDestination.parse(input, btwModeActive) else null
     val sideCommand = sideInput?.takeIf { hasAttachments }
-    val typedWorkflow = locationSharingRoom == null && input.trimStart().startsWith("/") &&
-        isSafeWorkflowDispatchName(input.trimStart().takeWhile { !it.isWhitespace() })
+    val typedWorkflow =
+        locationSharingRoom == null &&
+            input.trimStart().startsWith("/") &&
+            isSafeWorkflowDispatchName(input.trimStart().takeWhile { !it.isWhitespace() })
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key, input, slashCapabilities, btwModeActive, queue.hasSources, hasAttachments) {
@@ -247,10 +253,15 @@ internal fun ChatComposer(
         when {
             sideInput != null || typedWorkflow -> ComposerAction.Send
             btwModeActive && hasText -> ComposerAction.Send
-            running && native != null -> runningAction(
-                queue, hasText, hasAttachments || importing, canSteer, runningInput,
-                imageChoice = !queue.hasSources && session.draftAttachments.onlyImages() && !isGroupChat,
-            )
+            running && native != null ->
+                runningAction(
+                    queue,
+                    hasText,
+                    hasAttachments || importing,
+                    canSteer,
+                    runningInput,
+                    imageChoice = !queue.hasSources && session.draftAttachments.onlyImages() && !isGroupChat,
+                )
             running -> ComposerAction.Stop
             (hasAttachments || importing) && hasQueuedMessages -> ComposerAction.AttachmentsQueue
             hasText && hasQueuedMessages -> ComposerAction.Queue
@@ -271,55 +282,66 @@ internal fun ChatComposer(
     val imeCoversFeed = availableHeight < 220.dp && imeOpen
     val showReview = imeCoversFeed && needsAnswer
     val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueueHeld
-    val viewport = composerViewport(
-        available = availableHeight,
-        lineHeight = with(LocalDensity.current) { maxOf(23.sp.toDp(), inputStyle.lineHeight.toDp()) },
-        dock = dock.extraHeight,
-        needsAnswer = needsAnswer,
-        compact = imeCoversFeed || imeOpen && needsAnswer && availableHeight < 580.dp ||
-            availableHeight < 380.dp && (needsAnswer || separateStop || queue.entries.isNotEmpty()),
-        recording = voiceState is VoiceDictationState.Recording || voiceState is VoiceDictationState.Transcribing,
-    )
+    val viewport =
+        composerViewport(
+            available = availableHeight,
+            lineHeight = with(LocalDensity.current) { maxOf(23.sp.toDp(), inputStyle.lineHeight.toDp()) },
+            dock = dock.extraHeight,
+            needsAnswer = needsAnswer,
+            compact =
+                imeCoversFeed ||
+                    imeOpen &&
+                    needsAnswer &&
+                    availableHeight < 580.dp ||
+                    availableHeight < 380.dp &&
+                    (needsAnswer || separateStop || queue.entries.isNotEmpty()),
+            recording = voiceState is VoiceDictationState.Recording || voiceState is VoiceDictationState.Transcribing,
+        )
     val inline = viewport.inline
     val maxEditorLines = viewport.lines
     val draftReply = queue.draftReply
-    val canUseReply = draftReply == null ||
-        (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
-    val replacement = remember(nativeActions, session.replacement.revision) {
-        nativeActions?.let { session.replacement.read(it.owner) }
-    }
-    val retainedReplacement = remember(input, nativeActions, session.replacement.revision) {
-        if (replacement == null) {
-            nativeActions != null && session.replacement.hasRecord(nativeActions.owner)
-        } else {
-            input.isNotBlank() && phoneTextDigest(input) == replacement.draftDigest
+    val canUseReply =
+        draftReply == null ||
+            (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
+    val replacement =
+        remember(nativeActions, session.replacement.revision) {
+            nativeActions?.let { session.replacement.read(it.owner) }
         }
-    }
-    val enabled = !session.replacement.writing && (!retainedReplacement || action == ComposerAction.Stop) &&
-        (!session.workflow.writing || action == ComposerAction.Stop) &&
-        (queue.steering?.keptDraft != true && session.sideImageDispatch == null || action == ComposerAction.Stop) &&
-        (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
-        when (action) {
-            ComposerAction.Clear -> queue.steering == null
-            ComposerAction.Stop -> canStop
-            ComposerAction.Interject -> canSteer && !importing
-            ComposerAction.Queue -> writable && !importing
-            ComposerAction.ImageChoice, ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
-            ComposerAction.Mic -> true
-            ComposerAction.Send ->
-                if (sideInput != null || typedWorkflow) {
-                    writable && !importing && !session.preparingPhonePrompt
-                } else if (btwModeActive) {
-                    writable && hasText && nativeActions != null
-                } else {
-                    writable &&
-                        !importing &&
-                        !session.preparingPhonePrompt &&
-                        (hasText || hasAttachments) &&
-                        live == null &&
-                        session.canSubmitInDirectory()
-                }
+    val retainedReplacement =
+        remember(input, nativeActions, session.replacement.revision) {
+            if (replacement == null) {
+                nativeActions != null && session.replacement.hasRecord(nativeActions.owner)
+            } else {
+                input.isNotBlank() && phoneTextDigest(input) == replacement.draftDigest
+            }
         }
+    val enabled =
+        !session.replacement.writing &&
+            (!retainedReplacement || action == ComposerAction.Stop) &&
+            (!session.workflow.writing || action == ComposerAction.Stop) &&
+            (queue.steering?.keptDraft != true && session.sideImageDispatch == null || action == ComposerAction.Stop) &&
+            (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
+            when (action) {
+                ComposerAction.Clear -> queue.steering == null
+                ComposerAction.Stop -> canStop
+                ComposerAction.Interject -> canSteer && !importing
+                ComposerAction.Queue -> writable && !importing
+                ComposerAction.ImageChoice, ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
+                ComposerAction.Mic -> true
+                ComposerAction.Send ->
+                    if (sideInput != null || typedWorkflow) {
+                        writable && !importing && !session.preparingPhonePrompt
+                    } else if (btwModeActive) {
+                        writable && hasText && nativeActions != null
+                    } else {
+                        writable &&
+                            !importing &&
+                            !session.preparingPhonePrompt &&
+                            (hasText || hasAttachments) &&
+                            live == null &&
+                            session.canSubmitInDirectory()
+                    }
+            }
     val placeholder =
         when {
             session.directoryViewOnly -> externalChannelLabel?.takeIf { it.isNotBlank() }?.let { "$it · 只读" } ?: "只读"
@@ -382,10 +404,18 @@ internal fun ChatComposer(
                 LegacyDraftRecovery(session)
             }
             if (nativeActions != null && allowDraft && writable) {
-                if (!needsAnswer && !btwModeActive && !running && !importing && !dock.open &&
-                    !serverQueueHeld && serverQueueCount == 0 && sessionChoices?.menu == null &&
-                    voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing &&
-                    replacement == null && !session.replacement.hasRecord(nativeActions.owner)
+                if (!needsAnswer &&
+                    !btwModeActive &&
+                    !running &&
+                    !importing &&
+                    !dock.open &&
+                    !serverQueueHeld &&
+                    serverQueueCount == 0 &&
+                    sessionChoices?.menu == null &&
+                    voiceState !is VoiceDictationState.Recording &&
+                    voiceState !is VoiceDictationState.Transcribing &&
+                    replacement == null &&
+                    !session.replacement.hasRecord(nativeActions.owner)
                 ) {
                     PromptSuggestionChip(nativeActions, editorFocus)
                 }
@@ -400,8 +430,15 @@ internal fun ChatComposer(
             }
             reviewImages?.takeIf { allowDraft && writable }?.let { request ->
                 ImageSteerDialog(
-                    session, request, features, runningInput, nativeActions,
-                    onQueue = { actions.enqueue(request.input); dock.close() },
+                    session,
+                    request,
+                    features,
+                    runningInput,
+                    nativeActions,
+                    onQueue = {
+                        actions.enqueue(request.input)
+                        dock.close()
+                    },
                     dismiss = { reviewImages = null },
                 )
             }
@@ -450,7 +487,7 @@ internal fun ChatComposer(
                     title = { Text("清空本机待发消息？") },
                     text = {
                         val retained = if (captured.awaitingReview) "草稿和待核对消息" else "输入框中的草稿"
-                        Text("将移除当前会话的 ${captured.clearableCount} 条待发消息，保留${retained}。")
+                        Text("将移除当前会话的 ${captured.clearableCount} 条待发消息，保留$retained。")
                     },
                     confirmButton = {
                         TextButton(
@@ -517,8 +554,10 @@ internal fun ChatComposer(
             if (draftReply != null && allowDraft && !isGroupChat) {
                 ReplyHeader(draftReply.message, session, onReplyJump, draftReply, features)
             }
-            if (hasAttachments && attachmentIntake != null &&
-                voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing
+            if (hasAttachments &&
+                attachmentIntake != null &&
+                voiceState !is VoiceDictationState.Recording &&
+                voiceState !is VoiceDictationState.Transcribing
             ) {
                 AttachmentTray(p, session, attachmentIntake) { photos, initial ->
                     pages = ComposerPhotoPages(photos, initial, false)
@@ -692,9 +731,12 @@ internal fun ChatComposer(
                                             }
                                             if (sendsInput && locationSharingRoom == null) {
                                                 val typed = slashCapabilities?.let { typedSlashCommand(trimmed, it) }
-                                                val unavailable = if (btwModeActive) {
-                                                    slashCapabilities?.issueFor(SlashCommandId.Btw)
-                                                } else typed?.issue
+                                                val unavailable =
+                                                    if (btwModeActive) {
+                                                        slashCapabilities?.issueFor(SlashCommandId.Btw)
+                                                    } else {
+                                                        typed?.issue
+                                                    }
                                                 val issue = blockedCommandNotice(trimmed) ?: unavailable?.reason
                                                 if (issue != null) {
                                                     blockedNotice = issue
@@ -705,7 +747,8 @@ internal fun ChatComposer(
                                                         blockedNotice = "此快捷操作无法携带引用或附件，原稿已保留"
                                                         return@ComposerRightActionButton
                                                     }
-                                                    if (trimmed.equals(typed.command, true) && !isSafeWorkflowDispatchName(typed.command) &&
+                                                    if (trimmed.equals(typed.command, true) &&
+                                                        !isSafeWorkflowDispatchName(typed.command) &&
                                                         onSlashCommand != null
                                                     ) {
                                                         onSlashCommand(typed)
@@ -753,9 +796,13 @@ internal fun ChatComposer(
                                                     return@ComposerRightActionButton
                                                 }
                                                 if (sideInput != null && !sideInput.slash) {
-                                                    val allowed = slashCapabilities?.sessionAuthority == true &&
-                                                        if (sideInput == SideDestination.Question) slashCapabilities.canBtw
-                                                        else slashCapabilities.canBackground
+                                                    val allowed =
+                                                        slashCapabilities?.sessionAuthority == true &&
+                                                            if (sideInput == SideDestination.Question) {
+                                                                slashCapabilities.canBtw
+                                                            } else {
+                                                                slashCapabilities.canBackground
+                                                            }
                                                     if (nativeActions == null || !allowed || !allowDraft) {
                                                         session.queueNotice = "当前会话不支持这条指令，原稿已保留"
                                                     } else {
@@ -774,23 +821,28 @@ internal fun ChatComposer(
                                                 val safeWorkflow = parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities)
                                                 if (safeWorkflow != null) {
                                                     val request = WorkflowReview(safeWorkflow.first, input, "", Api.newIdempotencyKey())
-                                                    val blockedWorkflow = when {
-                                                        nativeActions == null || !nativeActions.owner.allowed() -> "当前会话暂不能执行这条指令"
-                                                        running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理本会话正在执行或排队的任务"
-                                                        hasAttachments -> "此指令无法携带附件，请先移除附件。原稿已保留"
-                                                        nativeActions.owner.workflowRaw() != null -> "请先核对上次指令"
-                                                        else -> request.unavailable()
+                                                    val blockedWorkflow =
+                                                        when {
+                                                            nativeActions == null || !nativeActions.owner.allowed() -> "当前会话暂不能执行这条指令"
+                                                            running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理本会话正在执行或排队的任务"
+                                                            hasAttachments -> "此指令无法携带附件，请先移除附件。原稿已保留"
+                                                            nativeActions.owner.workflowRaw() != null -> "请先核对上次指令"
+                                                            else -> request.unavailable()
+                                                        }
+                                                    if (blockedWorkflow == null) {
+                                                        reviewCommand = request
+                                                    } else {
+                                                        session.queueNotice = blockedWorkflow
                                                     }
-                                                    if (blockedWorkflow == null) reviewCommand = request
-                                                    else session.queueNotice = blockedWorkflow
                                                     return@ComposerRightActionButton
                                                 }
                                                 if (typedWorkflow || sideInput != null) {
-                                                    session.queueNotice = when {
-                                                        sideInput == SideDestination.Review -> "请添加附件后再使用审阅"
-                                                        sideInput?.argument(trimmed)?.isBlank() == true -> "请先填写任务说明"
-                                                        else -> "当前会话不支持这条指令，原稿已保留"
-                                                    }
+                                                    session.queueNotice =
+                                                        when {
+                                                            sideInput == SideDestination.Review -> "请添加附件后再使用审阅"
+                                                            sideInput?.argument(trimmed)?.isBlank() == true -> "请先填写任务说明"
+                                                            else -> "当前会话不支持这条指令，原稿已保留"
+                                                        }
                                                     return@ComposerRightActionButton
                                                 }
                                             }
@@ -798,7 +850,11 @@ internal fun ChatComposer(
                                             when (action) {
                                                 ComposerAction.Queue -> actions.enqueue(input)
                                                 ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
-                                                ComposerAction.ImageChoice -> live?.let { reviewImages = ImageSteerRequest.capture(session, it) }
+                                                ComposerAction.ImageChoice ->
+                                                    live?.let {
+                                                        reviewImages =
+                                                            ImageSteerRequest.capture(session, it)
+                                                    }
                                                 ComposerAction.AttachmentsQueue -> {
                                                     actions.enqueue(input)
                                                     dock.close()

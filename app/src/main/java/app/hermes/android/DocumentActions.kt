@@ -84,8 +84,10 @@ internal fun ExportDocument(text: String, table: AssistantTable? = null) {
     }
 }
 
-
-private fun OfficeFile.available(api: Api, actions: LibraryActions): Boolean {
+private fun OfficeFile.available(
+    api: Api,
+    actions: LibraryActions,
+): Boolean {
     val instance = api.phone?.identity?.userId ?: return false
     if (!actions.current()) return false
     return origin == null || origin.account == phoneTextDigest(instance) && actions.privateAllowed(origin.profile, origin.session)
@@ -112,34 +114,48 @@ internal fun phoneOfficeLibrary(actions: LibraryActions): List<OfficeFile> {
 }
 
 @Composable
-internal fun OfficeAttachment(source: PrivateFileSource, id: String) {
+internal fun OfficeAttachment(
+    source: PrivateFileSource,
+    id: String,
+) {
     val api = LocalPhoneApi.current?.takeIf { it === source.account.api } ?: return
-    val owner = api.phone?.identity?.userId?.let(::phoneTextDigest) ?: return
+    val owner =
+        api.phone
+            ?.identity
+            ?.userId
+            ?.let(::phoneTextDigest) ?: return
     val context = LocalContext.current
     val file by produceState<OfficeFile?>(null, api, id) {
         value = withContext(Dispatchers.IO) { officeFile(context.noBackupFilesDir, id) }
     }
-    file?.takeIf {
-        it.file.nameWithoutExtension == id && it.origin?.matches(owner, source.profile, source.sessions) == true
-    }?.let { OfficeFileRow(it, source.actions) }
+    file
+        ?.takeIf {
+            it.file.nameWithoutExtension == id && it.origin?.matches(owner, source.profile, source.sessions) == true
+        }?.let { OfficeFileRow(it, source.actions) }
 }
 
 @Composable
-internal fun OfficeFileRow(file: OfficeFile, actions: LibraryActions) {
+internal fun OfficeFileRow(
+    file: OfficeFile,
+    actions: LibraryActions,
+) {
     val api = LocalPhoneApi.current ?: return
+
     fun allowed() = file.available(api, actions)
     if (!allowed()) return
     val context = LocalContext.current
-    val save = rememberDeliverySaver(
-        "${actions.owner}:office:${file.saveIdentity}", ::allowed,
-        capture = {
-            val origin = file.origin
-            if (origin == null) actions.current else actions.capture(origin.profile, origin.session)
-        },
-        recheck = file::recheck,
-    ) { message ->
-        if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    }
+    val save =
+        rememberDeliverySaver(
+            "${actions.owner}:office:${file.saveIdentity}",
+            ::allowed,
+            capture = {
+                val origin = file.origin
+                if (origin == null) actions.current else actions.capture(origin.profile, origin.session)
+            },
+            recheck = file::recheck,
+        ) { message ->
+            if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
     val label = file.origin?.let { "${file.name} · ${it.profile}" } ?: file.name
     DocumentCard(label, "office-file") {
         save(file.name, file.format.mime) {
@@ -150,11 +166,17 @@ internal fun OfficeFileRow(file: OfficeFile, actions: LibraryActions) {
 }
 
 @Composable
-internal fun GeneratedFileRow(file: SafeLibraryArtifact, source: PrivateFileSource) {
+internal fun GeneratedFileRow(
+    file: SafeLibraryArtifact,
+    source: PrivateFileSource,
+) {
     val actions = source.actions
     val reference = file.deliveryReference() ?: return
-    fun allowed() = file.profile == source.profile && file.sessionId in source.sessions &&
-        actions.privateAllowed(file.profile, file.sessionId)
+
+    fun allowed() =
+        file.profile == source.profile &&
+            file.sessionId in source.sessions &&
+            actions.privateAllowed(file.profile, file.sessionId)
     if (!allowed()) return
     if (reference.large) {
         ManagedSaveCard(file, actions, ::allowed, showTitle = true)
@@ -162,25 +184,34 @@ internal fun GeneratedFileRow(file: SafeLibraryArtifact, source: PrivateFileSour
     }
     val client = actions.deliveries ?: return
     val context = LocalContext.current
-    val save = rememberDeliverySaver(
-        "${actions.owner}:delivery:${file.id}:${file.messageId}", ::allowed,
-        capture = { actions.capture(file.profile, file.sessionId) },
-        recheck = { client.source(file, client.lease(file, ::allowed)) },
-    ) { message ->
-        if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    }
+    val save =
+        rememberDeliverySaver(
+            "${actions.owner}:delivery:${file.id}:${file.messageId}",
+            ::allowed,
+            capture = { actions.capture(file.profile, file.sessionId) },
+            recheck = { client.source(file, client.lease(file, ::allowed)) },
+        ) { message ->
+            if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
     DocumentCard("${file.title} · 取回当前路径的文件", "generated-file", image = reference.mime.startsWith("image/")) {
         save(file.title, reference.mime) { client.download(file, ::allowed) }
     }
 }
 
 @Composable
-private fun DocumentCard(label: String, tag: String, image: Boolean = false, save: () -> Unit) {
+private fun DocumentCard(
+    label: String,
+    tag: String,
+    image: Boolean = false,
+    save: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().hermesSegmentedCard(0, 1)
             .clickable(onClickLabel = "保存文件", onClick = save)
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp).testTag(tag),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

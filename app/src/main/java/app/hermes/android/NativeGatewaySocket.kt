@@ -86,6 +86,7 @@ internal class NativeGatewaySocket(
     internal val hello = NativeHello(accountIdentity, profile)
     private var supportsActivity = false
     private var currentReader: MobileReader? = null
+
     @Volatile private var supportsSessionIdentity = false
     private val ready = CompletableDeferred<Unit>()
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -177,7 +178,10 @@ internal class NativeGatewaySocket(
             PhoneCallScope(sid, route.epoch, execution)
         }
 
-    internal fun stopPhoneWork(handle: NativeGatewayConnection, target: RunningTarget) {
+    internal fun stopPhoneWork(
+        handle: NativeGatewayConnection,
+        target: RunningTarget,
+    ) {
         synchronized(lock) {
             if (!ownsExecution(handle, target)) return
             stoppedPhoneWork.removeAll { it.sessionId == target.sessionId }
@@ -187,42 +191,83 @@ internal class NativeGatewaySocket(
     }
 
     /** Consult the physical socket as well as the screen. A completion may already be waiting in the UI inbox. */
-    internal fun ownsExecution(handle: NativeGatewayConnection, target: RunningTarget): Boolean = synchronized(lock) {
-        val route = sessions[target.sessionId] ?: return false
-        failure == null && handle in handles && handle.receivePrompts && !route.replayGap &&
-            profile == target.profile && route.epoch == target.epoch && route.execution == target.admission &&
-            handle.subscription == NativeGatewaySubscription(target.sessionId, target.epoch)
-    }
+    internal fun ownsExecution(
+        handle: NativeGatewayConnection,
+        target: RunningTarget,
+    ): Boolean =
+        synchronized(lock) {
+            val route = sessions[target.sessionId] ?: return false
+            failure == null &&
+                handle in handles &&
+                handle.receivePrompts &&
+                !route.replayGap &&
+                profile == target.profile &&
+                route.epoch == target.epoch &&
+                route.execution == target.admission &&
+                handle.subscription == NativeGatewaySubscription(target.sessionId, target.epoch)
+        }
 
     // Invoked under the final socket write lock as well as before any slow upload.
-    internal fun allowsFirstInput(handle: NativeGatewayConnection, sessionId: String, epoch: String): Boolean = synchronized(lock) {
-        val route = sessions[sessionId] ?: return false
-        failure == null && handle in handles && handle.receivePrompts && !route.replayGap &&
-            route.epoch == epoch && route.execution == null && !route.inputSeen &&
-            handle.subscription == NativeGatewaySubscription(sessionId, epoch)
-    }
+    internal fun allowsFirstInput(
+        handle: NativeGatewayConnection,
+        sessionId: String,
+        epoch: String,
+    ): Boolean =
+        synchronized(lock) {
+            val route = sessions[sessionId] ?: return false
+            failure == null &&
+                handle in handles &&
+                handle.receivePrompts &&
+                !route.replayGap &&
+                route.epoch == epoch &&
+                route.execution == null &&
+                !route.inputSeen &&
+                handle.subscription == NativeGatewaySubscription(sessionId, epoch)
+        }
 
-    internal fun suggestionLease(handle: NativeGatewayConnection, target: RunningTarget): SuggestionLease? = synchronized(lock) {
-        val binding = NativeGatewaySubscription(target.sessionId, target.epoch)
-        val route = sessions[target.sessionId] ?: return null
-        val anchor = route.suggestions.current ?: return null
-        if (failure != null || handle !in handles || !handle.receivePrompts || profile != target.profile ||
-            handle.contract != NativeChatContract.SessionAuthority || handle.subscription != binding ||
-            route.epoch != target.epoch || route.replayGap || route.execution != null ||
-            !anchor.completed || anchor.admission != target.admission
-        ) return null
-        val viewer = acquire(receivePrompts = false).also { it.subscription = binding }
-        SuggestionLease(viewer) {
-            synchronized(lock) {
-                val live = sessions[target.sessionId]
-                if (viewer !in handles || failure != null || live == null || live.suggestions !== route.suggestions ||
-                    live.replayGap || live.epoch != target.epoch || live.execution != null
-                ) null else live.suggestions.current?.takeIf {
-                    it.completed && it.id == anchor.id && it.admission == target.admission
+    internal fun suggestionLease(
+        handle: NativeGatewayConnection,
+        target: RunningTarget,
+    ): SuggestionLease? =
+        synchronized(lock) {
+            val binding = NativeGatewaySubscription(target.sessionId, target.epoch)
+            val route = sessions[target.sessionId] ?: return null
+            val anchor = route.suggestions.current ?: return null
+            if (failure != null ||
+                handle !in handles ||
+                !handle.receivePrompts ||
+                profile != target.profile ||
+                handle.contract != NativeChatContract.SessionAuthority ||
+                handle.subscription != binding ||
+                route.epoch != target.epoch ||
+                route.replayGap ||
+                route.execution != null ||
+                !anchor.completed ||
+                anchor.admission != target.admission
+            ) {
+                return null
+            }
+            val viewer = acquire(receivePrompts = false).also { it.subscription = binding }
+            SuggestionLease(viewer) {
+                synchronized(lock) {
+                    val live = sessions[target.sessionId]
+                    if (viewer !in handles ||
+                        failure != null ||
+                        live == null ||
+                        live.suggestions !== route.suggestions ||
+                        live.replayGap ||
+                        live.epoch != target.epoch ||
+                        live.execution != null
+                    ) {
+                        null
+                    } else {
+                        live.suggestions.current?.takeIf {
+                            it.completed && it.id == anchor.id && it.admission == target.admission
+                        }
+                    }
                 }
             }
         }
-    }
 
     /** Only this internal channel may advertise device support. Regular RPC callers cannot change it. */
     suspend fun syncPhoneAccess(probe: Boolean = false): GuideRouteStatus {
@@ -236,7 +281,9 @@ internal class NativeGatewaySocket(
                     val access = endpoint.access()
                     if (access != null && activePhoneAccess == access && bridge != null &&
                         (protocol?.profiles == true || endpoint.onlyProfile())
-                    ) return@withLock GuideRouteStatus.Ready
+                    ) {
+                        return@withLock GuideRouteStatus.Ready
+                    }
                     if (access == null && lastDeclaration == null && !probe) return@withLock GuideRouteStatus.Checking
                     revokePhoneAccess()
                     withTimeoutOrNull(4500L) {
@@ -260,17 +307,24 @@ internal class NativeGatewaySocket(
                         if (!access.profileAccess.current || endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
                         val descriptor = contract.describe(access)
                         lastDeclaration = access.deviceId
-                        val result = request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", descriptor)) {
-                            if (!access.profileAccess.current) throw permissionDenied()
-                        }
+                        val result =
+                            request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", descriptor)) {
+                                if (!access.profileAccess.current) throw permissionDenied()
+                            }
                         if (isClosed || PhoneProtocol.read(result) != contract) return@withTimeoutOrNull GuideRouteStatus.Offline
                         if (endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
                         if (!contract.profiles && !endpoint.onlyProfile()) return@withTimeoutOrNull GuideRouteStatus.Ambiguous
-                        val instance = endpoint.connect(access, contract, lifetime, ::executionScope) { response ->
-                            synchronized(lock) {
-                                if (!isClosed && access.profileAccess.current && activePhoneAccess == access) socket?.send(response.toString())
+                        val instance =
+                            endpoint.connect(access, contract, lifetime, ::executionScope) { response ->
+                                synchronized(lock) {
+                                    if (!isClosed &&
+                                        access.profileAccess.current &&
+                                        activePhoneAccess == access
+                                    ) {
+                                        socket?.send(response.toString())
+                                    }
+                                }
                             }
-                        }
                         synchronized(lock) {
                             if (isClosed || !access.profileAccess.current) {
                                 instance.close()
@@ -314,9 +368,10 @@ internal class NativeGatewaySocket(
     /** The pooled dial owns the first frame. An optional negotiation failure must not
      * prevent ordinary session.resume and per-session replay on older servers. */
     internal suspend fun sendHello() {
-        val payload = synchronized(lock) {
-            if (failure != null || nextId != 0L) JSONObject() else readyEvent?.optJSONObject("payload") ?: JSONObject()
-        }
+        val payload =
+            synchronized(lock) {
+                if (failure != null || nextId != 0L) JSONObject() else readyEvent?.optJSONObject("payload") ?: JSONObject()
+            }
         val params = hello.begin(payload) ?: return
         try {
             val answer = withTimeoutOrNull(4_500L) { request(null, "client.hello", params) } ?: return
@@ -336,7 +391,12 @@ internal class NativeGatewaySocket(
         }
     }
 
-    internal fun showReading(reader: MobileReader, now: Long, inputAt: Long, alerts: Boolean): Boolean =
+    internal fun showReading(
+        reader: MobileReader,
+        now: Long,
+        inputAt: Long,
+        alerts: Boolean,
+    ): Boolean =
         synchronized(lock) {
             if (!reader.matches(accountIdentity, profile) || !supportsActivity || failure != null) return false
             if (!sendActivity(reader.report(now, inputAt, alerts))) return false
@@ -358,8 +418,14 @@ internal class NativeGatewaySocket(
         if (failure != null || !supportsActivity) return false
         val wire = socket ?: return false
         if (wire.queueSize() >= 15L * 1024 * 1024) return false
-        return wire.send(JSONObject().put("jsonrpc", "2.0").put("id", ++nextId)
-            .put("method", "client.activity").put("params", params).toString())
+        return wire.send(
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", ++nextId)
+                .put("method", "client.activity")
+                .put("params", params)
+                .toString(),
+        )
     }
 
     fun hasConsumers(): Boolean = consumers != 0
@@ -425,10 +491,14 @@ internal class NativeGatewaySocket(
         params: JSONObject,
         beforeSend: () -> Unit,
         onWritten: () -> Unit,
-    ): JSONObject = request(
-        handle, "groups.send", boundRpcInput("groups.send", params, profile),
-        onWritten = onWritten, beforeSend = beforeSend,
-    )
+    ): JSONObject =
+        request(
+            handle,
+            "groups.send",
+            boundRpcInput("groups.send", params, profile),
+            onWritten = onWritten,
+            beforeSend = beforeSend,
+        )
 
     private suspend fun request(
         handle: NativeGatewayConnection?,
@@ -482,11 +552,12 @@ internal class NativeGatewaySocket(
                 }
             }
         }
-        val wireParams = if (handle == null && method in setOf("client.capabilities", "client.hello")) {
-            params
-        } else {
-            nativeRoutedParams(method, params, profile)
-        }
+        val wireParams =
+            if (handle == null && method in setOf("client.capabilities", "client.hello")) {
+                params
+            } else {
+                nativeRoutedParams(method, params, profile)
+            }
         if (method == "session.create" && handle?.contract == NativeChatContract.SessionAuthority && supportsSessionIdentity) {
             wireParams.put("client", mobileIdentity())
         }
@@ -876,8 +947,12 @@ internal class NativeGatewaySocket(
                         code == -32601 -> "method_not_found"
                         else -> ""
                     }
-                val refused = rpc.method == "groups.send" && data?.opt("admitted") == false &&
-                    matchesProfile(data) && matchesProfile(error) && matchesProfile(frame)
+                val refused =
+                    rpc.method == "groups.send" &&
+                        data?.opt("admitted") == false &&
+                        matchesProfile(data) &&
+                        matchesProfile(error) &&
+                        matchesProfile(frame)
                 rpc.response.completeExceptionally(NativeGatewayRpcException(code, reason, groupNotAdmitted = refused))
             }
             else -> rpc.response.completeExceptionally(invalidReply())
@@ -1154,14 +1229,18 @@ internal class NativeGatewaySocket(
                 snapshot.activeAdmission(sessionId),
                 sequence,
                 oldEpochs,
-                suggestions = previous?.takeIf { it.epoch == epoch && !it.replayGap && it.sequence >= sequence }
-                    ?.suggestions ?: SuggestionTrack(),
+                suggestions =
+                    previous
+                        ?.takeIf { it.epoch == epoch && !it.replayGap && it.sequence >= sequence }
+                        ?.suggestions ?: SuggestionTrack(),
                 inputSeen = snapshot.hasInputActivity() || previous?.epoch == epoch && previous.inputSeen,
             )
         if (previous?.epoch == epoch && previous.sequence > sequence) {
             route.sequence = previous.sequence
             route.execution = previous.execution
-        } else route.suggestions.observeQueue(snapshot)
+        } else {
+            route.suggestions.observeQueue(snapshot)
+        }
         sessions[sessionId] = route
         if (binding.handle !in handles) {
             detachWhenUnused(sessionId)
@@ -1217,8 +1296,14 @@ internal class NativeGatewaySocket(
                                 flushedSignals.add(
                                     EventOutcome(
                                         backgroundSignal =
-                                            BackgroundCompleteSignal(profile, connectionGeneration, sessionId, payload,
-                                                heldEpoch, held.frame.nativeInteger("seq")),
+                                            BackgroundCompleteSignal(
+                                                profile,
+                                                connectionGeneration,
+                                                sessionId,
+                                                payload,
+                                                heldEpoch,
+                                                held.frame.nativeInteger("seq"),
+                                            ),
                                     ),
                                 )
                             frameType != null && frameType in moaEventTypes ->
@@ -1272,8 +1357,17 @@ internal class NativeGatewaySocket(
                 }
             val recipients = subscribers(sessionId, route.epoch)
             recipients.forEach { offer(it, safeFrame.copyJson()) }
-            return EventOutcome(btwSignal = BtwCompleteSignal(profile, connectionGeneration, sessionId,
-                safePayload.copyJson(), epoch, frame.nativeInteger("seq")))
+            return EventOutcome(
+                btwSignal =
+                    BtwCompleteSignal(
+                        profile,
+                        connectionGeneration,
+                        sessionId,
+                        safePayload.copyJson(),
+                        epoch,
+                        frame.nativeInteger("seq"),
+                    ),
+            )
         }
         if (type == "background.complete") {
             if (readyEvent?.authorityReady() != true) return EventOutcome()
@@ -1297,8 +1391,15 @@ internal class NativeGatewaySocket(
             val recipients = subscribers(sessionId, route.epoch)
             recipients.forEach { offer(it, safeFrame.copyJson()) }
             return EventOutcome(
-                backgroundSignal = BackgroundCompleteSignal(profile, connectionGeneration, sessionId,
-                    safePayload.copyJson(), epoch, frame.nativeInteger("seq")),
+                backgroundSignal =
+                    BackgroundCompleteSignal(
+                        profile,
+                        connectionGeneration,
+                        sessionId,
+                        safePayload.copyJson(),
+                        epoch,
+                        frame.nativeInteger("seq"),
+                    ),
             )
         }
         if (type in moaEventTypes) {

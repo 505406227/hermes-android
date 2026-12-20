@@ -110,10 +110,11 @@ internal class SessionOrganization(
         if (entry == null && !row.key.startsWith("group:")) return false
         val id = entry?.let { "session:${it.lineageRootId}" } ?: row.key
         val next = shelf?.let { ShelvedSession(id, row.title, it, entry) }
-        val fields = buildMap<String, Any?> {
-            previous.forEach { put(it.id, null) }
-            if (next != null) put(id, next.encode())
-        }
+        val fields =
+            buildMap<String, Any?> {
+                previous.forEach { put(it.id, null) }
+                if (next != null) put(id, next.encode())
+            }
         if (fields.isNotEmpty() && !prefs.commitOrRestore(fields)) return false
         entries = entries - previous.toSet() + listOfNotNull(next)
         return true

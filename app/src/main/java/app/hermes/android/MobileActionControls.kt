@@ -27,19 +27,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 
 internal class MobileActionConsent {
     private class Request(
         val review: MobileActionReview,
-        val decision: CompletableDeferred<Boolean> = CompletableDeferred()
+        val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
     )
+
     private var pending by mutableStateOf<Request?>(null)
 
     fun stop() {
@@ -59,7 +60,10 @@ internal class MobileActionConsent {
     }
 
     @Composable
-    fun Dialog(host: String, profile: String) {
+    fun Dialog(
+        host: String,
+        profile: String,
+    ) {
         val request = pending ?: return
         val seconds = secondsRemaining(request.review.deadline)
         AlertDialog(
@@ -77,7 +81,7 @@ internal class MobileActionConsent {
                 TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) {
                     Text("仅允许这次 · $seconds 秒")
                 }
-            }
+            },
         )
     }
 }
@@ -86,7 +90,7 @@ internal class MobileActionConsent {
 internal fun MobileActionControls(
     enabled: Boolean,
     checking: Boolean = false,
-    select: (MobileActionScope) -> Unit
+    select: (MobileActionScope) -> Unit,
 ) {
     val context = LocalContext.current
     val resume = rememberProfileResumeRevision()
@@ -136,10 +140,11 @@ internal fun MobileActionControls(
             if (enabled && context.canWriteMobileCalendar()) load()
         }
     }
-    val notificationRequest = rememberNotificationRequest(MOBILE_REMINDER_CHANNEL) {
-        permissionsChanged++
-        message = if (it) "已允许通知，请再核对定时权限。" else "没有通知权限，不能接收应用计时请求。"
-    }
+    val notificationRequest =
+        rememberNotificationRequest(MOBILE_REMINDER_CHANNEL) {
+            permissionsChanged++
+            message = if (it) "已允许通知，请再核对定时权限。" else "没有通知权限，不能接收应用计时请求。"
+        }
     SettingsSectionHeader("逐次确认的手机操作")
     if (enabled) {
         Text("选择范围后前往此 Bot 的私聊，限时接收 5 分钟。每次操作再单独确认。", style = MaterialTheme.typography.bodySmall)
@@ -149,7 +154,7 @@ internal fun MobileActionControls(
             load()
         } else {
             calendarRequest.launch(
-                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
             )
         }
     }) { Text("选择可写日历 · 仅新增日程") }
@@ -160,11 +165,11 @@ internal fun MobileActionControls(
     }
     Text(
         "单次提醒与倒计时使用本应用的通知，不更改系统闹钟。静音、关机、重启或撤销权限可能影响提醒。",
-        style = MaterialTheme.typography.bodySmall
+        style = MaterialTheme.typography.bodySmall,
     )
     Text(
         "切换或退出账号会收起已显示的提醒。到期时若原账号未在使用，手机不发通知。返回原账号核对 Bot 后可查看最近 24 小时的记录。",
-        style = MaterialTheme.typography.bodySmall
+        style = MaterialTheme.typography.bodySmall,
     )
     if (enabled && !notifications) {
         TextButton(onClick = {
@@ -177,8 +182,8 @@ internal fun MobileActionControls(
                 context.startActivity(
                     Intent(
                         Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                        Uri.parse("package:${context.packageName}")
-                    )
+                        Uri.parse("package:${context.packageName}"),
+                    ),
                 )
             } catch (_: Exception) {
                 message = "无法打开系统定时授权页，请在系统设置中检查闹钟和提醒。"
@@ -206,7 +211,7 @@ internal fun MobileActionControls(
 internal fun MobileReminderList(
     account: DashboardAccount,
     profile: String,
-    verified: PhoneProfileAccess?
+    verified: PhoneProfileAccess?,
 ) {
     val context = LocalContext.current
     val owner = remember(account, profile) { mobileReminderOwner(account, profile) }
@@ -221,13 +226,15 @@ internal fun MobileReminderList(
     var selected by remember(owner, resume) { mutableStateOf<String?>(null) }
     var revision by remember(owner) { mutableIntStateOf(0) }
     var problem by remember(owner) { mutableStateOf<String?>(null) }
+
     fun current() = dashboard.account === account && account.signedInForReminders()
     DisposableEffect(reminders) {
         val observer = reminders.observe { revision++ }
-        val lock = phone.observe {
-            access = null
-            selected = null
-        }
+        val lock =
+            phone.observe {
+                access = null
+                selected = null
+            }
         onDispose {
             observer.close()
             lock.close()
@@ -254,10 +261,11 @@ internal fun MobileReminderList(
             }
             val now = System.currentTimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
-            val next = listOfNotNull(
-                snapshot.active.minOfOrNull { it.atMillis(now, elapsed) },
-                snapshot.recent.minOfOrNull { it.closedAt + MOBILE_REMINDER_RETENTION }
-            ).minOrNull() ?: break
+            val next =
+                listOfNotNull(
+                    snapshot.active.minOfOrNull { it.atMillis(now, elapsed) },
+                    snapshot.recent.minOfOrNull { it.closedAt + MOBILE_REMINDER_RETENTION },
+                ).minOrNull() ?: break
             delay((next - now).coerceIn(1_000L, 60_000L))
         }
     }
@@ -289,15 +297,16 @@ internal fun MobileReminderList(
         }) { Text(if (checking) "正在核对…" else "核对原账号和 Bot") }
     }
     for (item in snapshot.active) {
-        val description = if (reveal) {
-            item.summary(
-                ZoneId.systemDefault(),
-                System.currentTimeMillis(),
-                SystemClock.elapsedRealtime()
-            )
-        } else {
-            "待提醒 · ${item.id}"
-        }
+        val description =
+            if (reveal) {
+                item.summary(
+                    ZoneId.systemDefault(),
+                    System.currentTimeMillis(),
+                    SystemClock.elapsedRealtime(),
+                )
+            } else {
+                "待提醒 · ${item.id}"
+            }
         Text(description)
         TextButton(onClick = { selected = item.id }) { Text("取消这条提醒") }
         if (selected == item.id) {
@@ -310,24 +319,25 @@ internal fun MobileReminderList(
                     TextButton(onClick = {
                         selected = null
                         scope.launch {
-                            val cancelled = try {
-                                withContext(Dispatchers.IO) {
-                                    reminders.cancel(owner, item.id) {
-                                        check(
-                                            current() && phone.unlocked()
-                                        )
+                            val cancelled =
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        reminders.cancel(owner, item.id) {
+                                            check(
+                                                current() && phone.unlocked(),
+                                            )
+                                        }
                                     }
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    false
                                 }
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (_: Exception) {
-                                false
-                            }
                             problem = if (cancelled) null else "未能确认取消，该提醒可能已经到期。"
                             revision++
                         }
                     }) { Text("确认取消") }
-                }
+                },
             )
         }
     }

@@ -26,7 +26,7 @@ internal data class ComposerViewport(
     val height: Dp,
     val inline: Boolean,
     val lines: Int,
-    val dockLimit: Dp
+    val dockLimit: Dp,
 )
 
 /** The available height already excludes the keyboard, system insets and any toolbar. */
@@ -36,7 +36,7 @@ internal fun composerViewport(
     dock: Dp,
     needsAnswer: Boolean,
     compact: Boolean,
-    recording: Boolean
+    recording: Boolean,
 ): ComposerViewport {
     val height = if (available == Dp.Infinity) 800.dp else available.coerceAtLeast(0.dp)
     val inline =
@@ -50,12 +50,13 @@ internal fun composerViewport(
     val picker = minOf(dockLimit, dock)
     val minimum = field + 48.dp + picker
     val limit = maxOf(minimum, height - reserved).coerceAtMost(height)
-    val maxLines = when {
-        height < 220.dp -> 1
-        inline -> 2
-        isShortLandscapeWindow(height.value) -> 3
-        else -> 6
-    }
+    val maxLines =
+        when {
+            height < 220.dp -> 1
+            inline -> 2
+            isShortLandscapeWindow(height.value) -> 3
+            else -> 6
+        }
     val lines = ((limit - picker - 48.dp - bar) / line).toInt().coerceIn(1, maxLines)
     return ComposerViewport(limit, inline, lines, dockLimit)
 }
@@ -68,7 +69,7 @@ internal fun ComposerViewportLayout(
     lastFile: String?,
     overlay: @Composable BoxScope.() -> Unit = {},
     details: @Composable (Dp) -> Unit,
-    editor: @Composable () -> Unit
+    editor: @Composable () -> Unit,
 ) {
     Box(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().heightIn(max = viewport.height)) {
@@ -84,32 +85,35 @@ internal fun ComposerViewportLayout(
                     }
                 }
                 Column(
-                    Modifier.fillMaxWidth()
+                    Modifier
+                        .fillMaxWidth()
                         .testTag("composer-details")
                         .drawWithContent {
                             drawContent()
                             val extent = scroll.maxValue
                             if (extent in 1 until Int.MAX_VALUE && size.height > 0f) {
                                 val width = 2.dp.toPx()
-                                val x = if (layoutDirection ==
-                                    LayoutDirection.Ltr
-                                ) {
-                                    size.width - width
-                                } else {
-                                    0f
-                                }
-                                val bar = (size.height * size.height / (size.height + extent))
-                                    .coerceAtLeast(14.dp.toPx()).coerceAtMost(size.height)
+                                val x =
+                                    if (layoutDirection ==
+                                        LayoutDirection.Ltr
+                                    ) {
+                                        size.width - width
+                                    } else {
+                                        0f
+                                    }
+                                val bar =
+                                    (size.height * size.height / (size.height + extent))
+                                        .coerceAtLeast(14.dp.toPx())
+                                        .coerceAtMost(size.height)
                                 val y = (size.height - bar) * scroll.value / extent
                                 drawRoundRect(
                                     ink,
                                     Offset(x, y),
                                     Size(width, bar),
-                                    CornerRadius(width)
+                                    CornerRadius(width),
                                 )
                             }
-                        }
-                        .verticalScroll(scroll)
+                        }.verticalScroll(scroll),
                 ) { details(limit) }
             }
             editor()

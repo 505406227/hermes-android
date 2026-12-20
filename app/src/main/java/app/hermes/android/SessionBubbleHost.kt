@@ -112,26 +112,43 @@ internal class SessionBubbleHost(
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 
-    fun send(id: String?, expected: ComposerAction?, turn: LiveTurn?) {
-        if (editing(id) !== this || !available() || draft.sending || expected == null ||
-            expected != action || session.live !== turn
-        ) return
+    fun send(
+        id: String?,
+        expected: ComposerAction?,
+        turn: LiveTurn?,
+    ) {
+        if (editing(id) !== this ||
+            !available() ||
+            draft.sending ||
+            expected == null ||
+            expected != action ||
+            session.live !== turn
+        ) {
+            return
+        }
         state.appScope.launch {
-            val accepted = draft.send { text ->
-                try {
-                    editing(id) === this@SessionBubbleHost && available() && expected == action &&
-                        session.live === turn && deliver(session, text)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    false
+            val accepted =
+                draft.send { text ->
+                    try {
+                        editing(id) === this@SessionBubbleHost &&
+                            available() &&
+                            expected == action &&
+                            session.live === turn &&
+                            deliver(session, text)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
-            }
             if (accepted) {
                 if (available()) {
                     val problem = draft.failure
-                    if (problem == null) session.feedback.resolve(SessionIssue.DraftStore, "bubble")
-                    else session.feedback.report(SessionIssue.DraftStore, problem, "bubble")
+                    if (problem == null) {
+                        session.feedback.resolve(SessionIssue.DraftStore, "bubble")
+                    } else {
+                        session.feedback.report(SessionIssue.DraftStore, problem, "bubble")
+                    }
                 }
                 dismiss(id)
             }
@@ -177,7 +194,13 @@ internal fun rememberBubbleAction(
     fun show() {
         if (!captured.matches(session) || !authorized(session)) return
         SessionBubbleHost(
-            activity, state, captured, { authorized(it) }, { s, text -> deliver(s, text) }, { navigate(it) }, { policy() },
+            activity,
+            state,
+            captured,
+            { authorized(it) },
+            { s, text -> deliver(s, text) },
+            { navigate(it) },
+            { policy() },
         ).attach()
     }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {

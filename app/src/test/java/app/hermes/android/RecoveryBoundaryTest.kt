@@ -20,24 +20,38 @@ class RecoveryBoundaryTest {
     @Before fun setMain() = Dispatchers.setMain(Dispatchers.Unconfined)
 
     @After fun resetMain() = Dispatchers.resetMain()
+
     private val context = OfflineComposerFixture()
     private val prefs = context.getSharedPreferences("test-chat", 0)
     private val store = ComposerDraftStore(prefs)
     private val image = ComposerAttachment("photo", "image.png", "image/png", 80)
+
     private fun waiting(id: String) = ComposerQueue(listOf(QueuedPrompt(id, "同一句")))
 
     @Test fun revokedDraftsAreHiddenUntilTheSameBotAndPhysicalSessionAreAuthorized() {
-        val s = SessionState("local").apply {
-            botProfile = "a"
-            sessionId = "same"
-        }
-        val rec = PendingRewindResend(
-            "test", "a", "same", 7, "request", "submit", 0, 1, "rewrite", listOf(image.id),
-            RewindResendPhase.REWIND_CONFIRMED,
-            localFiles = listOf(
-                image.copy(sourceUri = "content://original")
+        val s =
+            SessionState("local").apply {
+                botProfile = "a"
+                sessionId = "same"
+            }
+        val rec =
+            PendingRewindResend(
+                "test",
+                "a",
+                "same",
+                7,
+                "request",
+                "submit",
+                0,
+                1,
+                "rewrite",
+                listOf(image.id),
+                RewindResendPhase.REWIND_CONFIRMED,
+                localFiles =
+                    listOf(
+                        image.copy(sourceUri = "content://original"),
+                    ),
             )
-        )
         val backing = SharedPreferencesRewindRecoveryStore(context)
         assertTrue(backing.save(rec))
         val c = context.controller()
@@ -79,19 +93,31 @@ class RecoveryBoundaryTest {
             val coordinator = SessionWriteCoordinator(backing)
             for (phase in listOf(
                 RewindResendPhase.REWIND_UNCONFIRMED,
-                RewindResendPhase.SUBMIT_UNCONFIRMED
+                RewindResendPhase.SUBMIT_UNCONFIRMED,
             )) {
-                val rec = PendingRewindResend(
-                    "test", "a", "same", 5, "request", "submit", 1, 2, "pending", emptyList(), phase
-                )
-                backing.save(rec)
-                val failure = runCatching {
-                    coordinator.inspectPendingRewindProgress(
-                        rec.key,
-                        verifyRewindApplied = { throw ApiException("forbidden", 403) },
-                        verifySubmittedTurn = { throw ApiException("forbidden", 403) }
+                val rec =
+                    PendingRewindResend(
+                        "test",
+                        "a",
+                        "same",
+                        5,
+                        "request",
+                        "submit",
+                        1,
+                        2,
+                        "pending",
+                        emptyList(),
+                        phase,
                     )
-                }.exceptionOrNull()
+                backing.save(rec)
+                val failure =
+                    runCatching {
+                        coordinator.inspectPendingRewindProgress(
+                            rec.key,
+                            verifyRewindApplied = { throw ApiException("forbidden", 403) },
+                            verifySubmittedTurn = { throw ApiException("forbidden", 403) },
+                        )
+                    }.exceptionOrNull()
                 assertEquals(403, (failure as ApiException).httpCode)
                 assertEquals(rec, backing.get(rec.key))
                 assertNull(resolvePendingRewindPrimaryAction(rec.toUiRecovery(), { fail() }))
@@ -133,7 +159,9 @@ class RecoveryBoundaryTest {
         assertFalse(fresh.trackSession("same", "beta").queue.paused)
         assertTrue(
             ChatState(ComposerDraftStore(context.getSharedPreferences("second-account", 0)))
-                .trackSession("same", "alpha").queue.entries.isEmpty()
+                .trackSession("same", "alpha")
+                .queue.entries
+                .isEmpty(),
         )
     }
 
@@ -159,7 +187,7 @@ class RecoveryBoundaryTest {
             writeSavedSessionIndex(
                 editor,
                 sessionRowsForPersist(state.order, state.sessions),
-                snapshot
+                snapshot,
             )
             assertTrue(editor.commit())
             val disk = readSavedSessionIndex(prefs).entries.single()
@@ -171,17 +199,18 @@ class RecoveryBoundaryTest {
     }
 
     @Test fun sixOldFirstMessagesSurviveAndOnlyTheTransferredEntryIsRemoved() {
-        val drafts = List(6) { i ->
-            PendingDraft(
-                "同一句",
-                "key$i",
-                1L + i,
-                "key$i",
-                true,
-                listOf(image.copy(id = "file$i")),
-                "alpha"
-            )
-        }
+        val drafts =
+            List(6) { i ->
+                PendingDraft(
+                    "同一句",
+                    "key$i",
+                    1L + i,
+                    "key$i",
+                    true,
+                    listOf(image.copy(id = "file$i")),
+                    "alpha",
+                )
+            }
         prefs.edit().putString(KEY_DRAFT, encodeDraftTable(drafts).toString()).commit()
         val now = 5L * 24 * 60 * 60 * 1000
         assertEquals(drafts.reversed(), readDraftTableWithout(prefs, "", now))
@@ -192,16 +221,28 @@ class RecoveryBoundaryTest {
         val newest = drafts.last()
         assertTrue(
             state.returnUnsubmittedNewSession(
-                s, newest.createKey, s.queue, s.input, s.draftAttachments, "核对", prefs, now,
-                QueuedPrompt(newest.createKey, newest.text, newest.attachments)
-            )
+                s,
+                newest.createKey,
+                s.queue,
+                s.input,
+                s.draftAttachments,
+                "核对",
+                prefs,
+                now,
+                QueuedPrompt(newest.createKey, newest.text, newest.attachments),
+            ),
         )
         assertEquals(drafts.dropLast(1).reversed(), readDraftTableWithout(prefs, "", now))
         val cold = ChatState(ComposerDraftStore(prefs)).newChatFor("alpha")
         assertEquals("another draft", cold.input)
         assertTrue(cold.draftAttachments.isEmpty())
         assertTrue(cold.queue.paused)
-        assertEquals(newest.attachments, cold.queue.entries.single().attachments)
+        assertEquals(
+            newest.attachments,
+            cold.queue.entries
+                .single()
+                .attachments,
+        )
         assertEquals(6, retainedComposerAttachmentIds(prefs.all).count { it.startsWith("file") })
     }
 
@@ -214,21 +255,31 @@ class RecoveryBoundaryTest {
                 "follow-up",
                 ComposerQueue(),
                 "main",
-                listOf(image)
+                listOf(image),
             )
         assertEquals("main", recovered.draft)
         assertEquals(listOf(image), recovered.files)
         assertTrue(recovered.queue.paused)
-        assertEquals("follow-up", recovered.queue.entries.single().text)
+        assertEquals(
+            "follow-up",
+            recovered.queue.entries
+                .single()
+                .text,
+        )
         val staged =
             ComposerQueue(
-                steering = SteeringPrompt(QueuedPrompt("bubble", "follow-up", fromBubble = true), 0)
+                steering = SteeringPrompt(QueuedPrompt("bubble", "follow-up", fromBubble = true), 0),
             )
         for (status in listOf(SteerDelivery.Unknown, SteerDelivery.Rejected)) {
             val result = ComposerQueue.decode(staged.encode()).settleSteer(status, "main")
             assertEquals("main", result.draft)
             assertTrue(result.queue.paused)
-            assertEquals("bubble", result.queue.entries.single().id)
+            assertEquals(
+                "bubble",
+                result.queue.entries
+                    .single()
+                    .id,
+            )
             assertEquals(status == SteerDelivery.Unknown, result.queue.awaitingReview)
         }
     }
@@ -271,20 +322,32 @@ class RecoveryBoundaryTest {
                 "追问",
                 ComposerQueue(),
                 "草稿",
-                listOf(image)
+                listOf(image),
             )
         val staged =
             ComposerQueue(
-                steering = SteeringPrompt(QueuedPrompt("bubble", "追问", fromBubble = true), 0)
+                steering = SteeringPrompt(QueuedPrompt("bubble", "追问", fromBubble = true), 0),
             )
-        val unknown = ComposerQueue.decode(
-            staged.encode()
-        ).settleSteer(SteerDelivery.Unknown, "").queue.reviewed("bubble")
+        val unknown =
+            ComposerQueue
+                .decode(
+                    staged.encode(),
+                ).settleSteer(SteerDelivery.Unknown, "")
+                .queue
+                .reviewed("bubble")
         for (queue in listOf(refused.queue, unknown)) {
             assertTrue(store.save("new", queue, "", listOf(image)))
             val chat = ChatState(ComposerDraftStore(prefs)).composer
-            assertFalse(chat.queue.entries.single().fromBubble)
-            assertTrue(chat.queue.entries.single().separateDraft)
+            assertFalse(
+                chat.queue.entries
+                    .single()
+                    .fromBubble,
+            )
+            assertTrue(
+                chat.queue.entries
+                    .single()
+                    .separateDraft,
+            )
             chat.returnPrompt("bubble")
             assertEquals("", chat.input)
             assertEquals(listOf(image), chat.draftAttachments)
@@ -367,8 +430,8 @@ class RecoveryBoundaryTest {
                 "",
                 emptyList(),
                 "",
-                prefs
-            )
+                prefs,
+            ),
         )
         val cold = ChatState(ComposerDraftStore(prefs))
         val chat = cold.newChatFor("iris")

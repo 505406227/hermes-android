@@ -32,11 +32,12 @@ internal fun SessionState.messageRequests(): List<MessageRequest> {
     val source = resultWatch(turn)
     return turn.parts.filter { it.pendingQuestionOrApproval() }.mapNotNull { part ->
         val section = part.promptSection()?.takeIf { it.substringAfter(':').isNotBlank() } ?: return@mapNotNull null
-        val key = if (source != null) {
-            noticeKey("private", profile, owner, source.task, section)
-        } else {
-            noticeKey("live", profile, owner, turn.createKey.ifBlank { turn.startedAt.toString() }, section)
-        }
+        val key =
+            if (source != null) {
+                noticeKey("private", profile, owner, source.task, section)
+            } else {
+                noticeKey("live", profile, owner, turn.createKey.ifBlank { turn.startedAt.toString() }, section)
+            }
         MessageRequest(key, section, turn.startedAt)
     }
 }
@@ -84,8 +85,9 @@ private fun composeSummary(
     val approval = distinct.any { it.section.startsWith("approval:") }
     val recent = deliveries.maxByOrNull { it.occurred }
     val storage = recent?.takeIf { it.storageIssue != null && (it.unread || it.occurred >= time) }
-    val failed = storage?.storageIssue?.let { it != ReplyStorageIssue.Settlement }
-        ?: (recent?.label == "任务失败" && recent.occurred >= time)
+    val failed =
+        storage?.storageIssue?.let { it != ReplyStorageIssue.Settlement }
+            ?: (recent?.label == "任务失败" && recent.occurred >= time)
     val state =
         when {
             distinct.isNotEmpty() || status in setOf("待输入", "等待审批", "等待回答") -> MessageStatus.Waiting

@@ -192,11 +192,12 @@ internal class ChatReadingLayout {
         return position.copy(candidates = listOf(first.copy(line = line)) + position.candidates.drop(1))
     }
 
-    fun restore(position: ChatReadingPosition): Int? =
-        position.restore(marks.values) { mark, line -> sections[mark]?.resolve(line) }
+    fun restore(position: ChatReadingPosition): Int? = position.restore(marks.values) { mark, line -> sections[mark]?.resolve(line) }
 
-    fun source(id: Long, role: String? = null): Int? =
-        marks.values.firstOrNull { it.row.server == id && it.part == null && (role == null || role == it.row.role) }?.top
+    fun source(
+        id: Long,
+        role: String? = null,
+    ): Int? = marks.values.firstOrNull { it.row.server == id && it.part == null && (role == null || role == it.row.role) }?.top
 
     fun source(row: ReadingRow): Int? = marks.values.firstOrNull { it.part == null && it.row.matches(row) }?.top
 
@@ -285,8 +286,11 @@ internal fun ReadingSection(
     val token = remember(anchor.layout, trackText) { if (trackText) anchor.layout.textSection() else Any() }
     DisposableEffect(anchor.layout, token) { onDispose { anchor.layout.remove(token) } }
     Box(Modifier.fillMaxWidth().onGloballyPositioned { anchor.layout.placed(token, anchor.row, part, it) }) {
-        if (token is ReadingTextSection) CompositionLocalProvider(LocalReadingText provides token, content = content)
-        else content()
+        if (token is ReadingTextSection) {
+            CompositionLocalProvider(LocalReadingText provides token, content = content)
+        } else {
+            content()
+        }
     }
 }
 
@@ -505,7 +509,14 @@ internal class ChatReadingPositionStore(
             val part = mark.part?.takeIf { it.isNotEmpty() }
             if (part != null) row.put("part", part)
             mark.line?.let {
-                row.put("line", JSONArray().put(it.block).put(it.character).put(it.top).put(it.height))
+                row.put(
+                    "line",
+                    JSONArray()
+                        .put(it.block)
+                        .put(it.character)
+                        .put(it.top)
+                        .put(it.height),
+                )
             }
             marks.put(row)
         }
@@ -537,14 +548,18 @@ internal class ChatReadingPositionStore(
                         val part = (obj.opt("part") as? String)?.takeIf { it.isNotEmpty() }
                         val top = obj.getInt("top")
                         val height = obj.getInt("height")
-                        val line = obj.optJSONArray("line")?.let { parts ->
-                            val block = parts.optInt(0, -1)
-                            val character = parts.optInt(1, -1)
-                            val offset = parts.optInt(2, -1)
-                            val size = parts.optInt(3, 0)
-                            if (block < 0 || character < 0 || offset !in 0 until height || size !in 1..height) null
-                            else ReadingLine(block, character, offset, size)
-                        }
+                        val line =
+                            obj.optJSONArray("line")?.let { parts ->
+                                val block = parts.optInt(0, -1)
+                                val character = parts.optInt(1, -1)
+                                val offset = parts.optInt(2, -1)
+                                val size = parts.optInt(3, 0)
+                                if (block < 0 || character < 0 || offset !in 0 until height || size !in 1..height) {
+                                    null
+                                } else {
+                                    ReadingLine(block, character, offset, size)
+                                }
+                            }
                         add(ReadingMark(ReadingRow(role, server, admission, time), part, top, height, line))
                     }
                 }

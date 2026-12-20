@@ -62,7 +62,8 @@ class PhoneComputerTest {
     }
 
     @Test fun openingAnotherGrantDoesNotReviveAnEarlierRequest() = runBlocking {
-        fun access() = PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, _, _ -> error("stale call reached the screen") }
+        fun access() =
+            PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, _, _ -> error("stale call reached the screen") }
         val issuer = access()
         val replacement = access()
         val scope = PhoneCallScope("session", "epoch", NativeAdmission("run", 1))
@@ -83,33 +84,34 @@ class PhoneComputerTest {
         }
     }
 
-    @Test fun removalAndImmediateReturnCannotReannounceOrExecuteTheOldGrant() = runBlocking {
-        val grants = PhoneProfileGrants()
-        grants.retain(listOf("iris", "lily"))
-        val access = grants.capture("iris")
-        val other = grants.capture("lily")
-        var stops = 0
-        val subscription = access.onRevoked { stops++ }
-        val issuer = PhoneComputerAccess("account", "iris", "phone", access) { _, _, _ -> error("revoked read") }
-        val scope = PhoneCallScope("s", "e", NativeAdmission("r", 1))
-        val detail = """{"action":"capture"}"""
-        try {
-            issuer.register()
-            val request = requireNotNull(issuer.execution(scope, detail) { true })
-            grants.retain(listOf("lily"))
-            grants.retain(listOf("lily", "iris"))
-            assertEquals(1, stops)
-            assertFalse(access.current)
-            assertNotSame(access, grants.capture("iris"))
-            assertSame(other, grants.capture("lily"))
-            assertNull(PhoneComputerAccess.lookup("account", "iris"))
-            assertNull(issuer.execution(scope, detail) { true })
-            assertTrue(runCatching { request.run(get) }.exceptionOrNull() is SecurityException)
-        } finally {
-            subscription.dispose()
-            issuer.close()
+    @Test fun removalAndImmediateReturnCannotReannounceOrExecuteTheOldGrant() =
+        runBlocking {
+            val grants = PhoneProfileGrants()
+            grants.retain(listOf("iris", "lily"))
+            val access = grants.capture("iris")
+            val other = grants.capture("lily")
+            var stops = 0
+            val subscription = access.onRevoked { stops++ }
+            val issuer = PhoneComputerAccess("account", "iris", "phone", access) { _, _, _ -> error("revoked read") }
+            val scope = PhoneCallScope("s", "e", NativeAdmission("r", 1))
+            val detail = """{"action":"capture"}"""
+            try {
+                issuer.register()
+                val request = requireNotNull(issuer.execution(scope, detail) { true })
+                grants.retain(listOf("lily"))
+                grants.retain(listOf("lily", "iris"))
+                assertEquals(1, stops)
+                assertFalse(access.current)
+                assertNotSame(access, grants.capture("iris"))
+                assertSame(other, grants.capture("lily"))
+                assertNull(PhoneComputerAccess.lookup("account", "iris"))
+                assertNull(issuer.execution(scope, detail) { true })
+                assertTrue(runCatching { request.run(get) }.exceptionOrNull() is SecurityException)
+            } finally {
+                subscription.dispose()
+                issuer.close()
+            }
         }
-    }
 
     @Test fun numbersBelongToTheExactScreenAndCoordinatesUseTheSentImage() {
         val button = PhoneElement("0.1", PhoneRole.Button, "规格", "20 140 180 240")

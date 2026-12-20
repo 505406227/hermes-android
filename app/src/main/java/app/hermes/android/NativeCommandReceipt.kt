@@ -3,7 +3,10 @@ package app.hermes.android
 import org.json.JSONObject
 
 /** Check optional owner echoes without requiring fields that the pinned gateways do not send. */
-internal fun JSONObject.matchesActionOwner(profile: String, sessionId: String): Boolean {
+internal fun JSONObject.matchesActionOwner(
+    profile: String,
+    sessionId: String,
+): Boolean {
     if (has("ref") && optJSONObject("ref") == null) return false
     return listOfNotNull(this, optJSONObject("ref")).all {
         !it.hasReceiptError() &&
@@ -13,23 +16,24 @@ internal fun JSONObject.matchesActionOwner(profile: String, sessionId: String): 
 }
 
 /** A write may have taken effect even when the returned object contradicts itself. */
-private fun JSONObject.unambiguousAction(): Boolean = !has("error") &&
-    !hasReceiptError() &&
-    !has("status") &&
-    !has("outcome") &&
-    listOf("success", "accepted", "delivered").all { !has(it) || opt(it) == true }
+private fun JSONObject.unambiguousAction(): Boolean =
+    !has("error") &&
+        !hasReceiptError() &&
+        !has("status") &&
+        !has("outcome") &&
+        listOf("success", "accepted", "delivered").all { !has(it) || opt(it) == true }
 
-internal fun JSONObject.isCommandOutput(): Boolean = unambiguousAction() &&
-    opt("type") == "exec" &&
-    opt("output") is String &&
-    !has("message") &&
-    !has("text") &&
-    !has("goal_resume") &&
-    !has("task_id") &&
-    (!has("attachments_used") || opt("attachments_used") is Boolean)
+internal fun JSONObject.isCommandOutput(): Boolean =
+    unambiguousAction() &&
+        opt("type") == "exec" &&
+        opt("output") is String &&
+        !has("message") &&
+        !has("text") &&
+        !has("goal_resume") &&
+        !has("task_id") &&
+        (!has("attachments_used") || opt("attachments_used") is Boolean)
 
-internal fun SideDestination.validTaskId(value: String): Boolean =
-    !slash && value.matches(Regex(prefix.drop(1) + "_[a-f0-9]{6}"))
+internal fun SideDestination.validTaskId(value: String): Boolean = !slash && value.matches(Regex(prefix.drop(1) + "_[a-f0-9]{6}"))
 
 internal fun JSONObject.sideTaskId(destination: SideDestination): String? {
     if (!unambiguousAction() ||
@@ -46,14 +50,14 @@ internal fun JSONObject.sideTaskId(destination: SideDestination): String? {
 internal fun JSONObject.workflowReceipt(
     profile: String,
     sessionId: String,
-    command: String
+    command: String,
 ): SafeWorkflowDispatchResult {
     val unknown = SafeWorkflowDispatchResult.Unconfirmed
     if (!matchesActionOwner(profile, sessionId) || !unambiguousAction()) return unknown
     if (isCommandOutput() && opt("attachments_used") != true) {
         // Both 1.0.0 and 1.0.8 return an explicit string, including "" for a silent exec.
         return SafeWorkflowDispatchResult.OutputNotice(
-            sanitizeFreeTextHostPaths(getString("output"))
+            sanitizeFreeTextHostPaths(getString("output")),
         )
     }
     if (opt("type") != "send" ||

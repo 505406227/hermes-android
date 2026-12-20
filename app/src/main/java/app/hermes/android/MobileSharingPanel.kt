@@ -89,16 +89,17 @@ internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
     }
 
 internal suspend fun probeMobileSharing(read: suspend () -> String): SharingAvailability {
-    val state = try {
-        when (val version = read()) {
-            "2.0.2" -> SharingAvailability.ReadOnly
-            else -> if (supportsMobileActions(version)) SharingAvailability.Ready else SharingAvailability.UnverifiedVersion
+    val state =
+        try {
+            when (val version = read()) {
+                "2.0.2" -> SharingAvailability.ReadOnly
+                else -> if (supportsMobileActions(version)) SharingAvailability.Ready else SharingAvailability.UnverifiedVersion
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            sharingAvailabilityFailure(error)
         }
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (error: Exception) {
-        sharingAvailabilityFailure(error)
-    }
     currentCoroutineContext().ensureActive()
     return state
 }
@@ -124,7 +125,10 @@ private class SharingScope(
         ).joinToString("、")
 }
 
-private class ChatSelection(val plans: List<MobileChatPlan>, val scope: MobileActionScope)
+private class ChatSelection(
+    val plans: List<MobileChatPlan>,
+    val scope: MobileActionScope,
+)
 
 @Composable
 internal fun MobileSharingControls(
@@ -186,13 +190,14 @@ internal fun MobileSharingControls(
     DisposableEffect(lifecycle, account) {
         val detach = account.attachView(::stop)
         val lock = AndroidPhoneLock(context).observe(::stop)
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                availability = null
-                verifiedProfile = null
-                stop()
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) {
+                    availability = null
+                    verifiedProfile = null
+                    stop()
+                }
             }
-        }
         lifecycle.addObserver(observer)
         onDispose {
             detach()
@@ -395,14 +400,18 @@ internal fun MobileSharingControls(
             if (availability == null) SettingsProgress()
             availability?.problem?.let { Text(it) }
             if (availability != null) {
-                TextButton(onClick = { availability = null; attempt++ }) { Text("重新检查连接器") }
+                TextButton(onClick = {
+                    availability = null
+                    attempt++
+                }) { Text("重新检查连接器") }
             }
             if (unconfirmedAction == null) {
                 MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) {
-                    val plans = listOfNotNull(
-                        chat?.prepare(account, profile),
-                        chat?.prepare(account, profile, newChat = true),
-                    )
+                    val plans =
+                        listOfNotNull(
+                            chat?.prepare(account, profile),
+                            chat?.prepare(account, profile, newChat = true),
+                        )
                     if (availability == SharingAvailability.Ready && plans.isNotEmpty()) {
                         selection = ChatSelection(plans, it)
                         actionStatus = null
@@ -432,7 +441,10 @@ internal fun MobileSharingControls(
         var selected by remember(choice) { mutableStateOf(choice.plans.singleOrNull()) }
         val plan = selected
         LaunchedEffect(choice) {
-            choice.plans.first().access.awaitRevocation()
+            choice.plans
+                .first()
+                .access
+                .awaitRevocation()
             if (selection === choice) {
                 selection = null
                 actionStatus = "Bot 权限已变化，请重新选择。"
@@ -460,7 +472,7 @@ internal fun MobileSharingControls(
                             "从同意起仅在所选私聊前台接收 5 分钟。此 Bot 的其他会话也可能申请，每次操作都要单独确认。" +
                             "结果会返回发起申请的会话，可能发给模型服务。\n\n" +
                             "将替换原共享范围，原请求和结果可能失效。离开私聊、锁屏、停止或到期后尝试撤销临时登记，" +
-                            "服务器会清除本次请求结果。已设置的日程和提醒保留。"
+                            "服务器会清除本次请求结果。已设置的日程和提醒保留。",
                     )
                 }
             },
@@ -469,9 +481,15 @@ internal fun MobileSharingControls(
                     enabled = chat != null && plan?.available() == true && availability == SharingAvailability.Ready,
                     onClick = {
                         selection = null
-                        if (plan == null || availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending ||
-                            ledger.unconfirmed != null || chat?.start(plan, choice.scope) != true
-                        ) actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
+                        if (plan == null ||
+                            availability != SharingAvailability.Ready ||
+                            registration.withdrawalPending ||
+                            receipts.hasPending ||
+                            ledger.unconfirmed != null ||
+                            chat?.start(plan, choice.scope) != true
+                        ) {
+                            actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
+                        }
                     },
                 ) { Text("前往私聊，接收 5 分钟") }
             },

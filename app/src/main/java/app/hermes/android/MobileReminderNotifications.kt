@@ -17,7 +17,10 @@ internal object MobileReminderNotifications {
     private const val ID = 1
     private val posted = linkedSetOf<String>()
 
-    fun intent(context: Context, id: String) = Intent(context, MobileReminderActivity::class.java)
+    fun intent(
+        context: Context,
+        id: String,
+    ) = Intent(context, MobileReminderActivity::class.java)
         .setAction(ACTION)
         .setData(Uri.fromParts(SCHEME, id, null))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
@@ -32,14 +35,19 @@ internal object MobileReminderNotifications {
         }
     }
 
-    fun notification(context: Context, id: String): Notification {
-        val review = PendingIntent.getActivity(
-            context,
-            0,
-            intent(context, id),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
-        )
-        return Notification.Builder(context, MOBILE_REMINDER_CHANNEL)
+    fun notification(
+        context: Context,
+        id: String,
+    ): Notification {
+        val review =
+            PendingIntent.getActivity(
+                context,
+                0,
+                intent(context, id),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
+            )
+        return Notification
+            .Builder(context, MOBILE_REMINDER_CHANNEL)
             .setSmallIcon(R.drawable.ic_comment)
             .setContentTitle("应用提醒已到时间")
             .setContentText("点按后在原账号中核对事项")
@@ -55,7 +63,7 @@ internal object MobileReminderNotifications {
     fun submit(
         context: Context,
         dashboard: DashboardSessions,
-        entry: MobileReminder
+        entry: MobileReminder,
     ): MobileReminderOutcome {
         val profile = entry.profile ?: return MobileReminderOutcome.Unknown
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -72,7 +80,7 @@ internal object MobileReminderNotifications {
                             account,
                             owner,
                             account.api.nativeGateway.phoneProfileAccess(profile),
-                            MobileReminderRoster(context, account.storage.identity).permits(owner)
+                            MobileReminderRoster(context, account.storage.identity).permits(owner),
                         )
                     }
                 }
@@ -90,7 +98,7 @@ internal object MobileReminderNotifications {
             retract = {
                 manager.cancel(tag, ID)
                 posted.remove(tag)
-            }
+            },
         )
     }
 
@@ -116,8 +124,7 @@ internal object MobileReminderNotifications {
     }
 }
 
-internal fun DashboardAccount.signedInForReminders() =
-    api.hasSession() && api.reminderOwner(storage.key) == reminderOwner
+internal fun DashboardAccount.signedInForReminders() = api.hasSession() && api.reminderOwner(storage.key) == reminderOwner
 
 internal suspend fun DashboardAccount.verifyReminderBot(profile: String): PhoneProfileAccess {
     check(signedInForReminders())

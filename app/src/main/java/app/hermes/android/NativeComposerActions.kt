@@ -14,24 +14,29 @@ internal data class ImageSteerRequest(
     val target: RunningTarget?,
     val input: String,
     val files: List<ComposerAttachment>,
-    val connection: NativeGatewayConnection?
+    val connection: NativeGatewayConnection?,
 ) {
-    fun sameDraft(session: SessionState): Boolean = session.live === turn &&
-        !turn.finished &&
-        session.input == input &&
-        files == session.draftAttachments &&
-        files.onlyImages() &&
-        !session.queue.hasSources &&
-        session.hostedRoomKey == null
+    fun sameDraft(session: SessionState): Boolean =
+        session.live === turn &&
+            !turn.finished &&
+            session.input == input &&
+            files == session.draftAttachments &&
+            files.onlyImages() &&
+            !session.queue.hasSources &&
+            session.hostedRoomKey == null
 
     companion object {
-        fun capture(session: SessionState, turn: LiveTurn): ImageSteerRequest = ImageSteerRequest(
-            turn,
-            RunningTarget.capture(session),
-            session.input,
-            session.draftAttachments,
-            turn.native?.connection
-        )
+        fun capture(
+            session: SessionState,
+            turn: LiveTurn,
+        ): ImageSteerRequest =
+            ImageSteerRequest(
+                turn,
+                RunningTarget.capture(session),
+                session.input,
+                session.draftAttachments,
+                turn.native?.connection,
+            )
     }
 }
 
@@ -45,7 +50,7 @@ internal class NativeComposerActions(
     val onUnauthorized: (Int) -> Unit,
     val reviewAvailable: () -> Boolean,
     val followReplacement: () -> Unit,
-    private val features: () -> HermesFeatures
+    private val features: () -> HermesFeatures,
 ) {
     val session get() = owner.session
     val supported get() = features()
@@ -84,41 +89,45 @@ internal class NativeComposerActions(
             var uploadIdentity: String? = null
             var hint: String? = null
             try {
-                val staged = connection.stageExplicitImages(
-                    uploadOwner,
-                    target.sessionId,
-                    item.attachments,
-                    store::read,
-                    ::valid
-                )
+                val staged =
+                    connection.stageExplicitImages(
+                        uploadOwner,
+                        target.sessionId,
+                        item.attachments,
+                        store::read,
+                        ::valid,
+                    )
                 uploadIdentity = staged.uploadDigest()
-                val response = connection.steerImages(uploadOwner, target, text, staged) {
-                    if (!valid()) throw NativeAttachmentInvalid("当前任务或草稿已变化，图片未发送")
-                    if (!session.saveComposer(
-                            session.queue.copy(steering = dispatched),
-                            "",
-                            emptyList()
-                        )
-                    ) {
-                        throw NativeAttachmentInvalid("无法保留插话记录，图片未发送")
+                val response =
+                    connection.steerImages(uploadOwner, target, text, staged) {
+                        if (!valid()) throw NativeAttachmentInvalid("当前任务或草稿已变化，图片未发送")
+                        if (!session.saveComposer(
+                                session.queue.copy(steering = dispatched),
+                                "",
+                                emptyList(),
+                            )
+                        ) {
+                            throw NativeAttachmentInvalid("无法保留插话记录，图片未发送")
+                        }
+                        submitted = true
                     }
-                    submitted = true
-                }
                 status = response.steerDelivery(target.sessionId, target.admission.generation, text)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 status = if (submitted) error.steerResult() else SteerDelivery.Rejected
-                hint = when {
-                    error is NativeAttachmentInvalid -> error.message
-                    error is ApiException && error.httpCode == 401 -> owner.errorMessage(
-                        error,
-                        submitted
-                    )
-                    !submitted -> "未能完成上传或原任务已结束，图片未作为插话发送"
-                    status == SteerDelivery.Rejected -> "当前任务不接受图片插话，可核对后选择排队"
-                    else -> "插话结果未确认，请先核对原任务"
-                }
+                hint =
+                    when {
+                        error is NativeAttachmentInvalid -> error.message
+                        error is ApiException && error.httpCode == 401 ->
+                            owner.errorMessage(
+                                error,
+                                submitted,
+                            )
+                        !submitted -> "未能完成上传或原任务已结束，图片未作为插话发送"
+                        status == SteerDelivery.Rejected -> "当前任务不接受图片插话，可核对后选择排队"
+                        else -> "插话结果未确认，请先核对原任务"
+                    }
             } finally {
                 native.steering = false
                 if (state.logged &&
@@ -133,20 +142,23 @@ internal class NativeComposerActions(
                             !session.queue.hasSources
                     val restore = submitted && status == SteerDelivery.Rejected && unchanged
                     val cleared = session.queue.copy(steering = null)
-                    val resolved = when {
-                        !submitted || delivered || restore -> cleared
-                        else -> cleared.holdForReview(
-                            item.copy(
-                                uncertain =
-                                status == SteerDelivery.Unknown
-                            )
+                    val resolved =
+                        when {
+                            !submitted || delivered || restore -> cleared
+                            else ->
+                                cleared.holdForReview(
+                                    item.copy(
+                                        uncertain =
+                                            status == SteerDelivery.Unknown,
+                                    ),
+                                )
+                        }
+                    val saved =
+                        session.saveComposer(
+                            resolved,
+                            if (restore) item.text else session.input,
+                            if (restore) item.attachments else session.draftAttachments,
                         )
-                    }
-                    val saved = session.saveComposer(
-                        resolved,
-                        if (restore) item.text else session.input,
-                        if (restore) item.attachments else session.draftAttachments
-                    )
                     if (!saved) {
                         session.queueNotice =
                             if (delivered) "插话已接收，草稿未能清除，请勿重发" else "无法保存状态，请先核对原任务"
@@ -154,7 +166,7 @@ internal class NativeComposerActions(
                         session.feedback.report(
                             SessionIssue.Interjection,
                             "图片插话可能已送达，请点待核对卡片查看原稿",
-                            item.id
+                            item.id,
                         )
                     } else if (!delivered) {
                         session.queueNotice = hint ?: if (status == SteerDelivery.Rejected) {
@@ -167,26 +179,28 @@ internal class NativeComposerActions(
                             session.key,
                             item.attachments,
                             store,
-                            target.profile
+                            target.profile,
                         )
                         val now = System.currentTimeMillis()
                         session.localMessageActivityAt = now
-                        session.messages = session.messages + ChatMsg(
-                            "user",
-                            listOfNotNull(
-                                text.takeIf {
-                                    it.isNotEmpty()
-                                }?.let { Part.Text(it) },
-                                Part.Note(INTERJECT_LABEL)
-                            ),
-                            sentAt = now,
-                            localInterjectionOf = target.admission.id,
-                            interjectionAfterRow = afterRow,
-                            inputFilesDigest = uploadIdentity,
-                            hasHiddenOriginalAttachments = true,
-                            attachmentIds = item.attachments.map { it.id },
-                            attachmentNames = item.attachments.map { it.name }
-                        )
+                        session.messages = session.messages +
+                            ChatMsg(
+                                "user",
+                                listOfNotNull(
+                                    text
+                                        .takeIf {
+                                            it.isNotEmpty()
+                                        }?.let { Part.Text(it) },
+                                    Part.Note(INTERJECT_LABEL),
+                                ),
+                                sentAt = now,
+                                localInterjectionOf = target.admission.id,
+                                interjectionAfterRow = afterRow,
+                                inputFilesDigest = uploadIdentity,
+                                hasHiddenOriginalAttachments = true,
+                                attachmentIds = item.attachments.map { it.id },
+                                attachmentNames = item.attachments.map { it.name },
+                            )
                         if (session.live === turn) session.reconcileLiveInput()
                         session.queueNotice = if (unchanged) "本轮已接收图片插话" else "本轮已接收图片插话，修改过的草稿已保留"
                     }
@@ -211,23 +225,38 @@ internal fun rememberComposerActions(
     features: () -> HermesFeatures,
     canReview: () -> Boolean,
     follow: () -> Unit,
-    current: () -> Boolean
+    current: () -> Boolean,
 ): NativeComposerActions {
     val isCurrent by rememberUpdatedState(current)
     val latestFeatures by rememberUpdatedState(features)
     val canUseReview by rememberUpdatedState(canReview)
     val followUp by rememberUpdatedState(follow)
     return remember(
-        controller, wave, session, profile, state, auth, session.sessionId, identity,
-        controller.captureSessionEpoch(session.key), controller.captureProfileEpoch(profile)
+        controller,
+        wave,
+        session,
+        profile,
+        state,
+        auth,
+        session.sessionId,
+        identity,
+        controller.captureSessionEpoch(session.key),
+        controller.captureProfileEpoch(profile),
     ) {
         val owner =
             SessionActionOwner(controller, session, profile, auth, prefs, onUnauthorized) {
                 isCurrent()
             }
         NativeComposerActions(
-            owner, state, NativeUploadOwner(identity, profile), store, controller, wave,
-            onUnauthorized, { canUseReview() }, { followUp() }
+            owner,
+            state,
+            NativeUploadOwner(identity, profile),
+            store,
+            controller,
+            wave,
+            onUnauthorized,
+            { canUseReview() },
+            { followUp() },
         ) { latestFeatures() }
     }
 }

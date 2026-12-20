@@ -20,7 +20,7 @@ internal fun WorkflowReviewPanel(
     actions: NativeComposerActions,
     request: WorkflowReview?,
     cancel: () -> Unit,
-    start: (suspend (WorkflowReview) -> Boolean)?
+    start: (suspend (WorkflowReview) -> Boolean)?,
 ) {
     val owner = actions.owner
     val ui = actions.session.workflow
@@ -35,12 +35,13 @@ internal fun WorkflowReviewPanel(
     }
     if (ui.writing) Text("正在核对指令…")
     if (request != null && !ui.writing) {
-        val action = when {
-            request.resume -> "将恢复目标。收到继续提示后，仍需单独确认发送。"
-            request.name == "refine" -> SideDestination.Refine.effect
-            request.name == "goal" -> "这条指令可能改变当前目标或执行条件。若生成新消息，会另行确认。"
-            else -> "将执行这条指令。若生成新消息，会另行确认。"
-        }
+        val action =
+            when {
+                request.resume -> "将恢复目标。收到继续提示后，仍需单独确认发送。"
+                request.name == "refine" -> SideDestination.Refine.effect
+                request.name == "goal" -> "这条指令可能改变当前目标或执行条件。若生成新消息，会另行确认。"
+                else -> "将执行这条指令。若生成新消息，会另行确认。"
+            }
         AlertDialog(
             onDismissRequest = cancel,
             title = { Text("确认在 ${owner.profile} 执行指令？") },
@@ -53,16 +54,17 @@ internal fun WorkflowReviewPanel(
                     actions.executeShortcut(request)
                 }) { Text("执行指令") }
             },
-            dismissButton = { TextButton(onClick = cancel) { Text("取消") } }
+            dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
         )
     }
     if (raw == null || ui.writing || !owner.allowed()) return
-    val label = when {
-        record == null -> "上次指令记录不完整，请核对原会话"
-        record.attempted -> "指令或提示的提交结果未确认，不会自动重发"
-        record.copyOnly -> "无法核实目标轮次，提示仅供复制"
-        else -> "指令生成了新消息，尚未发送"
-    }
+    val label =
+        when {
+            record == null -> "上次指令记录不完整，请核对原会话"
+            record.attempted -> "指令或提示的提交结果未确认，不会自动重发"
+            record.copyOnly -> "无法核实目标轮次，提示仅供复制"
+            else -> "指令生成了新消息，尚未发送"
+        }
     FlowRow {
         Text(label)
         TextButton(onClick = { review = true }) { Text("核对指令") }
@@ -96,7 +98,7 @@ internal fun WorkflowReviewPanel(
             dismissButton = {
                 TextButton(onClick = { discard = true }) { Text("清除记录") }
                 TextButton(onClick = { review = false }) { Text("返回") }
-            }
+            },
         )
     }
     if (discard) {
@@ -110,7 +112,7 @@ internal fun WorkflowReviewPanel(
                     discard = false
                 }) { Text("已核对并清除") }
             },
-            dismissButton = { TextButton(onClick = { discard = false }) { Text("保留") } }
+            dismissButton = { TextButton(onClick = { discard = false }) { Text("保留") } },
         )
     }
 }

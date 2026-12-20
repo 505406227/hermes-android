@@ -11,8 +11,7 @@ internal fun RunningInput.delivery(
     canSteer: Boolean,
     hasFiles: Boolean,
     queue: ComposerQueue,
-): RunningInput =
-    if (canSteer && !hasFiles && !queue.hasSources && !queue.paused && queue.steering == null) this else RunningInput.Queue
+): RunningInput = if (canSteer && !hasFiles && !queue.hasSources && !queue.paused && queue.steering == null) this else RunningInput.Queue
 
 internal enum class ComposerAction(
     val label: String,

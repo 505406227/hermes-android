@@ -165,12 +165,15 @@ internal fun SessionDeliveryHost(
         val profile = room?.profile ?: session.botProfile
         val source = room?.key ?: session.historySessionId
         DeliveryDocumentHost(profile, source, allowed = {
-            session.accessRevision == revision && !session.previewUnavailable &&
+            session.accessRevision == revision &&
+                !session.previewUnavailable &&
                 if (room != null) {
                     session.hostedRoomKey == source && room.created
                 } else {
-                    session.hostedRoomKey == null && session.botProfile == profile &&
-                        session.historySessionId == source && !session.showingPreview
+                    session.hostedRoomKey == null &&
+                        session.botProfile == profile &&
+                        session.historySessionId == source &&
+                        !session.showingPreview
                 }
         }, content)
     }

@@ -197,9 +197,10 @@ internal fun ChatScreen(
 ) {
     val fillReply = PhoneAssist.rememberReplyFiller(phoneAssistAccount.takeUnless { minimal || !allowHistory || !allowChat })
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
-    val savedRewrite = session.rewriteText?.takeIf {
-        allowHistory && !session.previewUnavailable && editing == null && pendingRewindRecovery == null
-    }
+    val savedRewrite =
+        session.rewriteText?.takeIf {
+            allowHistory && !session.previewUnavailable && editing == null && pendingRewindRecovery == null
+        }
     if (editing != null) {
         LaunchedEffect(session, editing) {
             snapshotFlow { editing.editor.text.toString() }.collect { session.saveRewrite(editing) }
@@ -207,9 +208,19 @@ internal fun ChatScreen(
         DisposableEffect(session, editing) { onDispose { session.saveRewrite(editing) } }
     }
     val canBeginRewrite =
-        editing == null && savedRewrite == null && allowHistory && allowChat && !minimal && !session.directoryViewOnly &&
-            !session.previewUnavailable && !session.groupSending && !session.running && !session.preparingPhonePrompt &&
-            voiceState == VoiceDictationState.Idle && pendingRewindRecovery == null && transcriptRequest == null
+        editing == null &&
+            savedRewrite == null &&
+            allowHistory &&
+            allowChat &&
+            !minimal &&
+            !session.directoryViewOnly &&
+            !session.previewUnavailable &&
+            !session.groupSending &&
+            !session.running &&
+            !session.preparingPhonePrompt &&
+            voiceState == VoiceDictationState.Idle &&
+            pendingRewindRecovery == null &&
+            transcriptRequest == null
     val messages = if (allowHistory) session.displayHistory else emptyList()
     val live = if (allowHistory && !session.previewUnavailable) session.live else null
     val forkPreview = if (allowHistory) session.forkPreview else emptyList()
@@ -274,8 +285,10 @@ internal fun ChatScreen(
 
     var localContextSheetOpen by remember(session.key) { mutableStateOf(false) }
     // Persist the destination in the original composer so a restart never turns a side question into a normal send.
-    val btwModeActive = nativeActions != null && SideDestination.parse(session.input) == SideDestination.Question &&
-        session.input.trimStart().length > SideDestination.Question.prefix.length
+    val btwModeActive =
+        nativeActions != null &&
+            SideDestination.parse(session.input) == SideDestination.Question &&
+            session.input.trimStart().length > SideDestination.Question.prefix.length
     var undoDialogOpen by remember(session.key) { mutableStateOf(false) }
     var rewindSheetOpen by remember(session.key) { mutableStateOf(false) }
     var handoffDialogOpen by remember(session.key) { mutableStateOf(false) }
@@ -622,7 +635,9 @@ internal fun ChatScreen(
     }
     LaunchedEffect(session, sourceToReveal, allowHistory) {
         val request = sourceToReveal ?: return@LaunchedEffect
+
         fun current() = requestedSource === request && allowHistory && request.belongsTo(session)
+
         fun loaded() =
             (request.reply == null && request.rowId != null && currentCachedMatch?.serverId == request.rowId) ||
                 request.hasCandidate(session)
@@ -651,17 +666,23 @@ internal fun ChatScreen(
         // A cached search hit cannot substantiate a different quote. Check the page we actually
         // loaded, wait for it to replace any old layout, then check again before scrolling.
         val id = request.resolvedRow(session)
-        val top = if (current() && loaded() && id != null) {
-            withTimeoutOrNull(3_000L) {
-                withFrameNanos { }
-                withFrameNanos { }
-                snapshotFlow {
-                    reading.revision
-                    if (scrollState.maxValue == Int.MAX_VALUE || scrollState.viewportSize <= 0) null
-                    else reading.source(id, request.reply?.message?.author)
-                }.filterNotNull().first()
+        val top =
+            if (current() && loaded() && id != null) {
+                withTimeoutOrNull(3_000L) {
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    snapshotFlow {
+                        reading.revision
+                        if (scrollState.maxValue == Int.MAX_VALUE || scrollState.viewportSize <= 0) {
+                            null
+                        } else {
+                            reading.source(id, request.reply?.message?.author)
+                        }
+                    }.filterNotNull().first()
+                }
+            } else {
+                null
             }
-        } else null
         if (current()) {
             if (top != null && id != null && loaded() && request.resolvedRow(session) == id) {
                 scrollState.dispatchRawDelta((top.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
@@ -719,13 +740,19 @@ internal fun ChatScreen(
     var replacement by remember(session, session.historySessionId, allowHistory, allowChat, pendingRewindRecovery) {
         mutableStateOf<DraftReplacement?>(null)
     }
+
     fun applyReplacement(request: DraftReplacement) {
         replacement = null
         if (!allowHistory || !allowChat || session.previewUnavailable) return
-        val applied = if (request.recovery == null) session.replaceDraft(request)
-            else onBringBackPendingRewindDraft?.invoke(request) == true
+        val applied =
+            if (request.recovery == null) {
+                session.replaceDraft(request)
+            } else {
+                onBringBackPendingRewindDraft?.invoke(request) == true
+            }
         if (applied) focusAfterQuote++
     }
+
     fun requestReplacement(request: DraftReplacement) {
         if (request.needsConfirmation) replacement = request else applyReplacement(request)
     }
@@ -735,18 +762,31 @@ internal fun ChatScreen(
     LaunchedEffect(focusAfterQuote) {
         if (focusAfterQuote > 0 && editorFocus.requestFocus()) keyboard?.show()
     }
-    val replySelection = remember(session, session.botProfile, session.sessionId, allowHistory, session.previewUnavailable) { ReplySelection() }
-    val canReply = canSend && allowChat && !minimal && editing == null && transcriptRequest == null &&
-        locationSharingRoom == null && session.hostedRoomKey == null && !session.directoryLegacy &&
-        !session.showingPreview && !session.previewUnavailable && session.forkPreview.isEmpty()
+    val replySelection =
+        remember(session, session.botProfile, session.sessionId, allowHistory, session.previewUnavailable) { ReplySelection() }
+    val canReply =
+        canSend &&
+            allowChat &&
+            !minimal &&
+            editing == null &&
+            transcriptRequest == null &&
+            locationSharingRoom == null &&
+            session.hostedRoomKey == null &&
+            !session.directoryLegacy &&
+            !session.showingPreview &&
+            !session.previewUnavailable &&
+            session.forkPreview.isEmpty()
     replySelection.proposal?.takeIf { allowHistory }?.let {
         ReplyChoiceDialog(it, session, features, canReply, onQuote, { focusAfterQuote++ }) { replySelection.proposal = null }
     }
     val quote: ((String) -> Boolean)? =
         if (canSend && editing == null && transcriptRequest == null) {
             { selected ->
-                if (canReply && replySelection.propose(session, selected)) true
-                else onQuote(quotedPassage(selected)).also { if (it) focusAfterQuote++ }
+                if (canReply && replySelection.propose(session, selected)) {
+                    true
+                } else {
+                    onQuote(quotedPassage(selected)).also { if (it) focusAfterQuote++ }
+                }
             }
         } else {
             null
@@ -761,13 +801,14 @@ internal fun ChatScreen(
             }
         }
 
-    val rewindById = remember(timeline, messages, allowHistory, session.showingPreview, session.forkPreview, visibleCachedMatch) {
-        if (!allowHistory || session.showingPreview || session.forkPreview.isNotEmpty()) {
-            emptyMap()
-        } else {
-            rewindCandidatesById(session.messages, timeline, visibleCachedMatch)
+    val rewindById =
+        remember(timeline, messages, allowHistory, session.showingPreview, session.forkPreview, visibleCachedMatch) {
+            if (!allowHistory || session.showingPreview || session.forkPreview.isNotEmpty()) {
+                emptyMap()
+            } else {
+                rewindCandidatesById(session.messages, timeline, visibleCachedMatch)
+            }
         }
-    }
     val rewindCandidates = remember(rewindById) { rewindById.values.toList().asReversed() }
     val followingMessages = remember(timeline) { timeline.followingConversation() }
 
@@ -987,10 +1028,14 @@ internal fun ChatScreen(
                             CardActions(canSend && !session.running) { onSend(it) }
                         }
                     TranscriptSelection("追问这段", quote) {
-                        val replyFiles = rememberPrivateReplyFiles(
-                            toolAccount.takeIf { allowHistory && locationSharingRoom == null && forkPreview.isEmpty() },
-                            libraryActions, session, timeline, projection.parts.takeIf { live?.finished == true },
-                        )
+                        val replyFiles =
+                            rememberPrivateReplyFiles(
+                                toolAccount.takeIf { allowHistory && locationSharingRoom == null && forkPreview.isEmpty() },
+                                libraryActions,
+                                session,
+                                timeline,
+                                projection.parts.takeIf { live?.finished == true },
+                            )
                         ReadingTranscript(
                             scrollState,
                             connection,
@@ -1063,8 +1108,12 @@ internal fun ChatScreen(
                                     null
                                 }
                                 ReadingMessage(reading, position, document) {
-                                    Column(Modifier.fillMaxWidth().hermesEnter(local != null && m.role == "user")
-                                        .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier)) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .hermesEnter(local != null && m.role == "user")
+                                            .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier),
+                                    ) {
                                         m.replyTo?.let { ReplyHeader(it, session, onReplyJump) }
                                         val next = followingMessages[idx]
                                         val branchable =
@@ -1092,7 +1141,12 @@ internal fun ChatScreen(
                                                 locationSharingRoom == null &&
                                                 m !== visibleCachedMatch &&
                                                 editTarget?.message == m &&
-                                                (canEditResend || m.attachmentIds.isEmpty() && m.attachmentNames.isEmpty() && m.replyTo == null)
+                                                (
+                                                    canEditResend ||
+                                                        m.attachmentIds.isEmpty() &&
+                                                        m.attachmentNames.isEmpty() &&
+                                                        m.replyTo == null
+                                                )
                                         val rowId = m.serverId
                                         val rowReactions = rowId?.let(reactionsByRowId::get).orEmpty()
                                         val rowPendingReaction = rowId?.let(pendingReactionByRowId::get)
@@ -1268,10 +1322,19 @@ internal fun ChatScreen(
                 }
             }
         }
-        val canShowFeedback = readState != null && editing == null && replacement == null && replySelection.proposal == null &&
-            !handoffDialogOpen && !localContextSheetOpen &&
-            !undoDialogOpen && !rewindSheetOpen && moaSheetTarget == null && previewTurn == null &&
-            sessionChoices?.menu == null && sessionChoices?.confirmation == null
+        val canShowFeedback =
+            readState != null &&
+                editing == null &&
+                replacement == null &&
+                replySelection.proposal == null &&
+                !handoffDialogOpen &&
+                !localContextSheetOpen &&
+                !undoDialogOpen &&
+                !rewindSheetOpen &&
+                moaSheetTarget == null &&
+                previewTurn == null &&
+                sessionChoices?.menu == null &&
+                sessionChoices?.confirmation == null
         val pendingNotice = session.queueFeedback.takeIf { canShowFeedback && !session.previewUnavailable }
         val choice = sessionChoices?.takeIf {
             canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
@@ -1296,8 +1359,10 @@ internal fun ChatScreen(
                                 Modifier.clickable {
                                     val pending = choice.pending
                                     if (pending.review == ChoiceReview.Unverified ||
-                                        pending.review == ChoiceReview.Waiting && !session.running ||
-                                        pending.menu == SessionMenu.Reasoning && choice.state.supportedReasoningEfforts.isEmpty()
+                                        pending.review == ChoiceReview.Waiting &&
+                                        !session.running ||
+                                        pending.menu == SessionMenu.Reasoning &&
+                                        choice.state.supportedReasoningEfforts.isEmpty()
                                     ) {
                                         choice.checkChoice?.invoke()
                                     } else {
@@ -1307,15 +1372,19 @@ internal fun ChatScreen(
                             } else {
                                 Modifier
                             },
-                        )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ).padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     if (pendingNotice?.issue != null) {
                         val stopReview = if (pendingNotice.issue == SessionIssue.Stop && live != null) session.stopAction(live) else null
                         SessionIssueRow(session.feedback, pendingNotice, stopReview) {
-                            if (live != null && session.live === live && session.feedback.pendingStop() === pendingNotice &&
-                                stopReview != null && session.stopAction(live) == stopReview
-                            ) onStop(live)
+                            if (live != null &&
+                                session.live === live &&
+                                session.feedback.pendingStop() === pendingNotice &&
+                                stopReview != null &&
+                                session.stopAction(live) == stopReview
+                            ) {
+                                onStop(live)
+                            }
                         }
                     } else {
                         Text(visibleHint, color = scheme.primary, style = typography.labelMedium)
@@ -1341,102 +1410,104 @@ internal fun ChatScreen(
                     val unavailable = slashCapabilities.issueFor(spec.id) ?: spec.issue
                     if (unavailable != null) {
                         session.queueNotice = unavailable.reason
-                    } else when (spec.id) {
-                        SlashCommandId.Btw -> {
-                            session.input = "/btw "
-                            focusAfterQuote++
-                        }
-                        SlashCommandId.Bg -> {
-                            session.input = "/bg "
-                            focusAfterQuote++
-                        }
-                        SlashCommandId.Moa -> {
-                            session.input = "/moa "
-                            focusAfterQuote++
-                        }
-                        SlashCommandId.Goal -> {
-                            session.input = "/goal "
-                            focusAfterQuote++
-                        }
-                        SlashCommandId.Loop -> {
-                            session.input = "/loop "
-                            focusAfterQuote++
-                        }
-                        SlashCommandId.Plan -> {
-                            session.input = "/plan "
-                            focusAfterQuote++
-                        }
-                        SlashCommandId.Refine -> {
-                            session.input = "/refine "
-                            focusAfterQuote++
-                        }
-                        SlashCommandId.Handoff -> {
-                            session.input = ""
-                            val validPlatforms =
-                                (handoffPlatforms.ifEmpty { slashCapabilities.handoffPlatforms })
-                                    .map { it.trim() }
-                                    .filter { it.isNotEmpty() }
-                            if (validPlatforms.isNotEmpty() && onConfirmHandoff != null) {
-                                handoffDialogOpen = true
-                            } else {
-                                onSlashCommand?.invoke(spec)
+                    } else {
+                        when (spec.id) {
+                            SlashCommandId.Btw -> {
+                                session.input = "/btw "
+                                focusAfterQuote++
                             }
-                        }
-                        SlashCommandId.Undo -> {
-                            session.input = ""
-                            if (onUndoLastTurn != null) {
-                                undoDialogOpen = true
-                            } else {
-                                onSlashCommand?.invoke(spec)
+                            SlashCommandId.Bg -> {
+                                session.input = "/bg "
+                                focusAfterQuote++
                             }
-                        }
-                        SlashCommandId.Rewind -> {
-                            if (rewindCandidates.isNotEmpty() && onEditResend != null) {
+                            SlashCommandId.Moa -> {
+                                session.input = "/moa "
+                                focusAfterQuote++
+                            }
+                            SlashCommandId.Goal -> {
+                                session.input = "/goal "
+                                focusAfterQuote++
+                            }
+                            SlashCommandId.Loop -> {
+                                session.input = "/loop "
+                                focusAfterQuote++
+                            }
+                            SlashCommandId.Plan -> {
+                                session.input = "/plan "
+                                focusAfterQuote++
+                            }
+                            SlashCommandId.Refine -> {
+                                session.input = "/refine "
+                                focusAfterQuote++
+                            }
+                            SlashCommandId.Handoff -> {
                                 session.input = ""
-                                rewindSheetOpen = true
-                            } else {
-                                session.queueNotice = "当前没有可回退的用户消息"
+                                val validPlatforms =
+                                    (handoffPlatforms.ifEmpty { slashCapabilities.handoffPlatforms })
+                                        .map { it.trim() }
+                                        .filter { it.isNotEmpty() }
+                                if (validPlatforms.isNotEmpty() && onConfirmHandoff != null) {
+                                    handoffDialogOpen = true
+                                } else {
+                                    onSlashCommand?.invoke(spec)
+                                }
                             }
-                        }
-                        SlashCommandId.Context -> {
-                            session.input = ""
-                            if (openContextSheet != null) {
-                                openContextSheet()
-                            } else {
+                            SlashCommandId.Undo -> {
+                                session.input = ""
+                                if (onUndoLastTurn != null) {
+                                    undoDialogOpen = true
+                                } else {
+                                    onSlashCommand?.invoke(spec)
+                                }
+                            }
+                            SlashCommandId.Rewind -> {
+                                if (rewindCandidates.isNotEmpty() && onEditResend != null) {
+                                    session.input = ""
+                                    rewindSheetOpen = true
+                                } else {
+                                    session.queueNotice = "当前没有可回退的用户消息"
+                                }
+                            }
+                            SlashCommandId.Context -> {
+                                session.input = ""
+                                if (openContextSheet != null) {
+                                    openContextSheet()
+                                } else {
+                                    onSlashCommand?.invoke(spec)
+                                }
+                            }
+                            SlashCommandId.Model -> {
+                                session.input = ""
+                                if (onOpenModelParameters != null) {
+                                    onOpenModelParameters()
+                                } else {
+                                    onSlashCommand?.invoke(spec)
+                                }
+                            }
+                            SlashCommandId.Fast -> {
+                                session.input = ""
+                                if (onToggleFastMode != null) {
+                                    onToggleFastMode()
+                                } else {
+                                    onSlashCommand?.invoke(spec)
+                                }
+                            }
+                            SlashCommandId.Compact -> {
+                                session.input = ""
+                                if (live != null && !live.finished) {
+                                    session.queueNotice = "请等当前回答完成后再压缩"
+                                } else {
+                                    onSlashCommand?.invoke(spec)
+                                }
+                            }
+                            SlashCommandId.Stop -> {
+                                session.input = ""
+                                live?.let(onStop)
+                            }
+                            SlashCommandId.New -> {
+                                session.input = ""
                                 onSlashCommand?.invoke(spec)
                             }
-                        }
-                        SlashCommandId.Model -> {
-                            session.input = ""
-                            if (onOpenModelParameters != null) {
-                                onOpenModelParameters()
-                            } else {
-                                onSlashCommand?.invoke(spec)
-                            }
-                        }
-                        SlashCommandId.Fast -> {
-                            session.input = ""
-                            if (onToggleFastMode != null) {
-                                onToggleFastMode()
-                            } else {
-                                onSlashCommand?.invoke(spec)
-                            }
-                        }
-                        SlashCommandId.Compact -> {
-                            session.input = ""
-                            if (live != null && !live.finished) {
-                                session.queueNotice = "请等当前回答完成后再压缩"
-                            } else {
-                                onSlashCommand?.invoke(spec)
-                            }
-                        }
-                        SlashCommandId.Stop -> {
-                            session.input = ""
-                            live?.let(onStop)
-                        }
-                        SlashCommandId.New -> {
-                            session.input = ""
-                            onSlashCommand?.invoke(spec)
                         }
                     }
                 }
@@ -1472,7 +1543,11 @@ internal fun ChatScreen(
                     btwModeActive = btwModeActive,
                     onCancelBtwMode = {
                         if (SideDestination.parse(session.input) == SideDestination.Question) {
-                            session.input = session.input.trimStart().drop(SideDestination.Question.prefix.length).trimStart()
+                            session.input =
+                                session.input
+                                    .trimStart()
+                                    .drop(SideDestination.Question.prefix.length)
+                                    .trimStart()
                         }
                     },
                     pendingRewindRecovery = pendingRewindRecovery,
@@ -1523,7 +1598,8 @@ internal fun ChatScreen(
                             editing.message != null &&
                                 session.appliedHistory == editing.revision &&
                                 editing.originalReply?.matches(session.botProfile, session.sessionId) != false &&
-                                session.messages.singleOrNull { it.serverId == editing.message.serverId }
+                                session.messages
+                                    .singleOrNull { it.serverId == editing.message.serverId }
                                     ?.sameRewriteSource(editing.message) == true &&
                                 (if (editing.rewind) canEditResend && onEditResend != null else onRewriteAsNew != null)
                     }

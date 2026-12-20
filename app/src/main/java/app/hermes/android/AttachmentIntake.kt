@@ -96,8 +96,7 @@ internal class AttachmentIntake(
 
     private fun ownerFor(session: SessionState) = AttachmentOwner(session, state.authGeneration, scope = roomScope(session))
 
-    fun owns(owner: AttachmentOwner) =
-        owner.valid(state) && canEdit(owner.session) && owner == ownerFor(owner.session)
+    fun owns(owner: AttachmentOwner) = owner.valid(state) && canEdit(owner.session) && owner == ownerFor(owner.session)
 
     fun dropOwner(session: SessionState) = ownerFor(session).takeIf(::owns)
 
@@ -214,19 +213,20 @@ internal class AttachmentIntake(
         state.appScope.launch {
             var privateCopy: ComposerAttachment? = null
             try {
-                val attachment = order.withLock {
-                    if (!owns(owner)) return@launch
-                    val existing = session.draftAttachments.firstOrNull { it.isImage && it.sourceUri == uri.toString() }
-                    if (existing == null) {
-                        val error = readSelected(uri, photoOnly = true, captured = false) { privateCopy = it }
+                val attachment =
+                    order.withLock {
                         if (!owns(owner)) return@launch
-                        if (error != null) {
-                            session.feedback.report(SessionIssue.Attachments, "图片未发送，$error")
-                            return@launch
+                        val existing = session.draftAttachments.firstOrNull { it.isImage && it.sourceUri == uri.toString() }
+                        if (existing == null) {
+                            val error = readSelected(uri, photoOnly = true, captured = false) { privateCopy = it }
+                            if (!owns(owner)) return@launch
+                            if (error != null) {
+                                session.feedback.report(SessionIssue.Attachments, "图片未发送，$error")
+                                return@launch
+                            }
                         }
+                        existing ?: checkNotNull(privateCopy)
                     }
-                    existing ?: checkNotNull(privateCopy)
-                }
                 // Never block another conversation's imports while the user reads the preview.
                 val action = review.confirm(attachment) ?: return@launch
                 if (!owns(owner) || !review.current || action != session.photoDropDelivery()) return@launch

@@ -17,21 +17,25 @@ import java.nio.ByteBuffer
 /** Device-granted images and already-authorized library bytes only. */
 internal class PhotoPixels private constructor(
     private val stream: () -> InputStream,
-    private val source: () -> ImageDecoder.Source
+    private val source: () -> ImageDecoder.Source,
 ) {
     companion object {
-        fun local(context: Context, uri: Uri): PhotoPixels {
+        fun local(
+            context: Context,
+            uri: Uri,
+        ): PhotoPixels {
             require(isLocalOnlyAttachmentUri(uri))
             return PhotoPixels(
                 { requireNotNull(context.contentResolver.openInputStream(uri)) },
-                { ImageDecoder.createSource(context.contentResolver, uri) }
+                { ImageDecoder.createSource(context.contentResolver, uri) },
             )
         }
 
-        fun fromLibrary(bytes: ByteArray) = PhotoPixels(
-            { bytes.inputStream() },
-            { ImageDecoder.createSource(ByteBuffer.wrap(bytes)) }
-        )
+        fun fromLibrary(bytes: ByteArray) =
+            PhotoPixels(
+                { bytes.inputStream() },
+                { ImageDecoder.createSource(ByteBuffer.wrap(bytes)) },
+            )
     }
 
     fun open(): PhotoStrips {
@@ -45,10 +49,10 @@ internal class PhotoPixels private constructor(
                 try {
                     stream().use {
                         ExifInterface(
-                            it
+                            it,
                         ).getAttributeInt(
                             ExifInterface.TAG_ORIENTATION,
-                            ExifInterface.ORIENTATION_NORMAL
+                            ExifInterface.ORIENTATION_NORMAL,
                         )
                     }
                 } catch (_: java.io.IOException) {
@@ -72,12 +76,13 @@ internal class PhotoPixels private constructor(
                 }
             }
         }
-        val bitmap = ImageDecoder.decodeBitmap(source()) { decoder, info, _ ->
-            val (w, h) = photoTargetDimensions(info.size.width, info.size.height, 4_000_000, 4096)
-            decoder.setTargetSize(w, h)
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.setOnPartialImageListener { false }
-        }
+        val bitmap =
+            ImageDecoder.decodeBitmap(source()) { decoder, info, _ ->
+                val (w, h) = photoTargetDimensions(info.size.width, info.size.height, 4_000_000, 4096)
+                decoder.setTargetSize(w, h)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setOnPartialImageListener { false }
+            }
         return PhotoStrips(IntSize(bitmap.width, bitmap.height), still = bitmap)
     }
 }
@@ -87,7 +92,7 @@ internal class PhotoStrips(
     val size: IntSize,
     private val decoder: BitmapRegionDecoder? = null,
     private val orientation: Int = 1,
-    private val still: Bitmap? = null
+    private val still: Bitmap? = null,
 ) : Closeable {
     private val sample = generateSequence(1) { it * 2 }.first { size.width / it <= 2048 }
     val stripHeight = if (decoder == null) size.height else minOf(size.height, 768 * sample)
@@ -98,12 +103,13 @@ internal class PhotoStrips(
         val reader = requireNotNull(decoder)
         val start = index * stripHeight
         val end = minOf(start + stripHeight, size.height)
-        val bounds = when (orientation) {
-            3, 4 -> Rect(0, size.height - end, size.width, size.height - start)
-            5, 6 -> Rect(start, 0, end, size.width)
-            7, 8 -> Rect(size.height - end, 0, size.height - start, size.width)
-            else -> Rect(0, start, size.width, end)
-        }
+        val bounds =
+            when (orientation) {
+                3, 4 -> Rect(0, size.height - end, size.width, size.height - start)
+                5, 6 -> Rect(start, 0, end, size.width)
+                7, 8 -> Rect(size.height - end, 0, size.height - start, size.width)
+                else -> Rect(0, start, size.width, end)
+            }
         val image =
             requireNotNull(
                 reader.decodeRegion(
@@ -111,24 +117,25 @@ internal class PhotoStrips(
                     BitmapFactory.Options().apply {
                         inSampleSize =
                             sample
-                    }
-                )
+                    },
+                ),
             )
         if (orientation !in 2..8) return image
-        val transform = Matrix().apply {
-            when (orientation) {
-                3, 4 -> setRotate(180f)
-                5, 6 -> setRotate(90f)
-                7, 8 -> setRotate(-90f)
+        val transform =
+            Matrix().apply {
+                when (orientation) {
+                    3, 4 -> setRotate(180f)
+                    5, 6 -> setRotate(90f)
+                    7, 8 -> setRotate(-90f)
+                }
+                if (orientation == 2 ||
+                    orientation == 4 ||
+                    orientation == 5 ||
+                    orientation == 7
+                ) {
+                    postScale(-1f, 1f)
+                }
             }
-            if (orientation == 2 ||
-                orientation == 4 ||
-                orientation == 5 ||
-                orientation == 7
-            ) {
-                postScale(-1f, 1f)
-            }
-        }
         return Bitmap.createBitmap(image, 0, 0, image.width, image.height, transform, true).also {
             if (it !== image) image.recycle()
         }

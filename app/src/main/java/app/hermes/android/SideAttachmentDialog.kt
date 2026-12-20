@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 internal fun SideAttachmentPanel(
     actions: NativeComposerActions,
     enabled: Boolean,
-    choose: () -> Unit
+    choose: () -> Unit,
 ) {
     val owner = actions.owner
     val session = owner.session
@@ -53,7 +53,7 @@ internal fun SideAttachmentPanel(
                     message,
                     Modifier.weight(1f),
                     maxLines = 4,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
                 )
                 TextButton(onClick = { session.sideImageOutcome = null }) { Text("知道了") }
             }
@@ -63,8 +63,8 @@ internal fun SideAttachmentPanel(
         val supported = actions.supported.mediaInput
         TextButton(
             enabled =
-            supported && enabled && !session.queue.hasSources && session.queue.steering == null,
-            onClick = choose
+                supported && enabled && !session.queue.hasSources && session.queue.steering == null,
+            onClick = choose,
         ) {
             Text(if (supported) "选择附件用于后台、提问或审阅" else "快捷操作附件 · ${actions.supported.unavailable}")
         }
@@ -80,13 +80,16 @@ internal fun SideAttachmentPanel(
                         !active &&
                         owner.prefs.getString(owner.sideReceiptKey, null) == receipt
                     ) {
-                        owner.prefs.edit().remove(owner.sideReceiptKey).apply()
+                        owner.prefs
+                            .edit()
+                            .remove(owner.sideReceiptKey)
+                            .apply()
                         session.sideImageOutcome = null
                     }
                     confirm = false
                 }) { Text("清除提醒") }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("返回") } }
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("返回") } },
         )
     }
 }
@@ -95,20 +98,28 @@ internal fun SideAttachmentPanel(
 internal fun SideAttachmentDialog(
     actions: NativeComposerActions,
     draft: SideAttachmentDraft,
-    dismiss: () -> Unit
+    dismiss: () -> Unit,
 ) {
-    val previous = remember(draft, actions.owner) {
-        draft.restoreEditing(actions.owner.prefs.getString(actions.owner.key("side-note"), null))
-    }
+    val previous =
+        remember(draft, actions.owner) {
+            draft.restoreEditing(actions.owner.prefs.getString(actions.owner.key("side-note"), null))
+        }
     var destination by remember(draft) {
         mutableStateOf(
-            previous?.destination ?: draft.initial ?: SideDestination.Background
+            previous?.destination ?: draft.initial ?: SideDestination.Background,
         )
     }
     var text by remember(draft) { mutableStateOf(previous?.text ?: draft.prompt) }
     var selected by remember(draft) {
-        mutableStateOf(previous?.chosen.orEmpty().map { it.id }.toSet())
+        mutableStateOf(
+            previous
+                ?.chosen
+                .orEmpty()
+                .map { it.id }
+                .toSet(),
+        )
     }
+
     fun saveNote() {
         if (!actions.owner.allowed() ||
             !draft.sameEditor(actions.session) ||
@@ -117,31 +128,39 @@ internal fun SideAttachmentDialog(
             return
         }
         val note = SelectedSideFiles(destination, text, draft.files.filter { it.id in selected })
-        actions.owner.prefs.edit().putString(
-            actions.owner.key("side-note"),
-            draft.remember(note)
-        ).apply()
+        actions.owner.prefs
+            .edit()
+            .putString(
+                actions.owner.key("side-note"),
+                draft.remember(note),
+            ).apply()
     }
     val files = draft.files.filter { it.id in selected }
     val choice = SelectedSideFiles(destination, text.trim(), files)
     val checkRoute = !destination.slash && choice.includesMedia
     var routeAccepted by remember(destination, selected) { mutableStateOf(false) }
     val firstIssue = files.firstNotNullOfOrNull(destination::unavailableFor)
-    val blocked = when {
-        !actions.supported.mediaInput -> "${actions.supported.unavailable}，附件与草稿已保留"
-        !draft.matches(actions.session) -> "任务或草稿已有变化，请重新选择"
-        actions.owner.prefs.contains(actions.owner.sideReceiptKey) -> "请先核对上一次附件任务"
-        destination.slash && !actions.reviewAvailable() -> "当前连接不支持命令附件"
-        destination.slash && (draft.turn != null || actions.session.queue.entries.isNotEmpty()) ->
-            "等本会话空闲后再审阅"
-        firstIssue != null -> "$firstIssue，请取消勾选或更换操作"
-        !choice.text.validSideText() -> "请输入 1 至 4000 字的任务说明"
-        choice.text.hasSideContext() -> "请移除说明里的 @ 引用，只使用此处勾选的附件"
-        files.isEmpty() -> "请勾选本次使用的附件"
-        files.size > MAX_COMPOSER_IMAGES -> "本次最多选择 $MAX_COMPOSER_IMAGES 项"
-        checkRoute && !routeAccepted -> "请确认媒体处理方式"
-        else -> null
-    }
+    val blocked =
+        when {
+            !actions.supported.mediaInput -> "${actions.supported.unavailable}，附件与草稿已保留"
+            !draft.matches(actions.session) -> "任务或草稿已有变化，请重新选择"
+            actions.owner.prefs.contains(actions.owner.sideReceiptKey) -> "请先核对上一次附件任务"
+            destination.slash && !actions.reviewAvailable() -> "当前连接不支持命令附件"
+            destination.slash &&
+                (
+                    draft.turn != null ||
+                        actions.session.queue.entries
+                            .isNotEmpty()
+                ) ->
+                "等本会话空闲后再审阅"
+            firstIssue != null -> "$firstIssue，请取消勾选或更换操作"
+            !choice.text.validSideText() -> "请输入 1 至 4000 字的任务说明"
+            choice.text.hasSideContext() -> "请移除说明里的 @ 引用，只使用此处勾选的附件"
+            files.isEmpty() -> "请勾选本次使用的附件"
+            files.size > MAX_COMPOSER_IMAGES -> "本次最多选择 $MAX_COMPOSER_IMAGES 项"
+            checkRoute && !routeAccepted -> "请确认媒体处理方式"
+            else -> null
+        }
 
     AlertDialog(
         onDismissRequest = dismiss,
@@ -149,7 +168,7 @@ internal fun SideAttachmentDialog(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (draft.initial == null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -162,7 +181,7 @@ internal fun SideAttachmentDialog(
                                 onClick = {
                                     destination = option
                                     saveNote()
-                                }
+                                },
                             )
                         }
                     }
@@ -176,11 +195,11 @@ internal fun SideAttachmentDialog(
                     },
                     label = { Text(destination.label) },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 6
+                    maxLines = 6,
                 )
                 Text(
                     "发给 " + actions.session.attachmentRecipient,
-                    style = MaterialTheme.typography.titleSmall
+                    style = MaterialTheme.typography.titleSmall,
                 )
                 Text("仅上传勾选项，原文字和未取用的附件保留在输入框。", style = MaterialTheme.typography.bodySmall)
                 for (file in draft.files) {
@@ -188,16 +207,18 @@ internal fun SideAttachmentDialog(
                     val issue = destination.unavailableFor(file)
                     val enabled = checked || issue == null
                     Row(
-                        Modifier.fillMaxWidth().toggleable(
-                            checked,
-                            enabled = enabled,
-                            role = Role.Checkbox
-                        ) { use ->
-                            selected = if (use) selected + file.id else selected - file.id
-                            saveNote()
-                        }.padding(vertical = 6.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                checked,
+                                enabled = enabled,
+                                role = Role.Checkbox,
+                            ) { use ->
+                                selected = if (use) selected + file.id else selected - file.id
+                                saveNote()
+                            }.padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(checked, enabled = enabled, onCheckedChange = null)
                         if (file.isImage) {
@@ -207,7 +228,7 @@ internal fun SideAttachmentDialog(
                                 LocalPalette.current,
                                 Modifier.size(44.dp),
                                 ContentScale.Crop,
-                                file.name
+                                file.name,
                             )
                         }
                         Column(Modifier.weight(1f)) {
@@ -215,16 +236,17 @@ internal fun SideAttachmentDialog(
                             if (file.processedCopy && file.isImage) {
                                 Text(
                                     PROCESSED_PHOTO_NOTICE,
-                                    style = MaterialTheme.typography.bodySmall
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            val size = android.text.format.Formatter.formatShortFileSize(
-                                LocalContext.current,
-                                file.size
-                            )
+                            val size =
+                                android.text.format.Formatter.formatShortFileSize(
+                                    LocalContext.current,
+                                    file.size,
+                                )
                             Text(
                                 issue ?: "${file.sideKind()?.label} · $size",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
                             )
                         }
                     }
@@ -241,7 +263,7 @@ internal fun SideAttachmentDialog(
                             routeAccepted =
                                 it
                         },
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(routeAccepted, onCheckedChange = null)
                         Text("我了解部分模型只能看到媒体路径，仍将所选附件交给服务，保留草稿。", Modifier.weight(1f))
@@ -253,16 +275,16 @@ internal fun SideAttachmentDialog(
         confirmButton = {
             TextButton(
                 enabled =
-                blocked == null &&
-                    actions.permits(draft, choice) &&
-                    actions.session.sideImageDispatch == null,
+                    blocked == null &&
+                        actions.permits(draft, choice) &&
+                        actions.session.sideImageDispatch == null,
                 onClick = {
                     if (SideAttachmentDelivery(actions, draft, choice).start()) {
                         dismiss()
                     }
-                }
+                },
             ) { Text("确认${destination.label} · ${files.size} 项") }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("返回") } }
+        dismissButton = { TextButton(onClick = dismiss) { Text("返回") } },
     )
 }

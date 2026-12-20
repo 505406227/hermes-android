@@ -17,7 +17,7 @@ class SavedFirstPhoneInputTest {
                 firstPhoneInput = marker,
                 createKey = "one",
                 pendingText = "说明",
-                nativePending = NativeCheckpoint(phonePrompt = "先前手机快照")
+                nativePending = NativeCheckpoint(phonePrompt = "先前手机快照"),
             )
         val cold = decodeSavedSession(JSONObject(encodeSavedSession(stored).toString()))!!
         val original = cold.nativePending!!
@@ -28,12 +28,12 @@ class SavedFirstPhoneInputTest {
                 cold.pendingText!!,
                 ComposerQueue(),
                 "",
-                emptyList()
+                emptyList(),
             )
         assertEquals("说明", restored.draft)
         val ready =
             encodeSavedSession(
-                cold.copy(nativePending = null, createKey = null, pendingText = null)
+                cold.copy(nativePending = null, createKey = null, pendingText = null),
             )
         assertFalse(ready.toString().contains("先前手机快照"))
         assertEquals(marker, decodeSavedSession(ready)!!.firstPhoneInput)

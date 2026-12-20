@@ -1,12 +1,5 @@
 package app.hermes.android
 
-import java.io.IOException
-import java.io.ByteArrayOutputStream
-import java.io.OutputStream
-import java.nio.channels.FileChannel
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -29,19 +22,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.channels.FileChannel
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class ManagedSaveTest {
     @get:Rule val cache = TemporaryFolder()
     private val path = "/reports/month.txt"
     private val expected = MAX_COMPOSER_ATTACHMENT_BYTES + 65537L
-    private fun row(size: Long) = Part.Tool(
-        "op", "write_file", "completed", "",
-        """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":$size,"verified":true}""",
-        1L, false, serverMessageId = 21L,
-    )
 
-    private fun item(size: Long = expected) =
-        requireNotNull(ServerDelivery.from(row(size))?.artifact("rose", "s1", "整理", 11))
+    private fun row(size: Long) =
+        Part.Tool(
+            "op",
+            "write_file",
+            "completed",
+            "",
+            """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":$size,"verified":true}""",
+            1L,
+            false,
+            serverMessageId = 21L,
+        )
+
+    private fun item(size: Long = expected) = requireNotNull(ServerDelivery.from(row(size))?.artifact("rose", "s1", "整理", 11))
 
     @Test fun fullReceiptSurvivesReloadEvenWhenBytesCannotBeStagedOrForwarded() {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
@@ -88,63 +94,92 @@ class ManagedSaveTest {
     private var calls = 0
 
     /** Unknown length models the native SSH StreamingResponse. Never build a whole file in memory. */
-    private fun stream(): ResponseBody = object : ResponseBody() {
-        override fun contentType() = mime.toMediaType()
-        override fun contentLength() = declared
-        private val bytes = ByteArray(8192) { content.toByte() }
-        private val input = object : Source {
-            override fun read(sink: Buffer, byteCount: Long): Long {
-                if (disconnect && wired > 0) throw IOException("disconnected")
-                if (wired == actualSize) return -1L
-                val count = minOf(actualSize - wired, byteCount, bytes.size.toLong()).toInt()
-                sink.write(bytes, 0, count)
-                wired += count
-                afterRead()
-                return count.toLong()
-            }
-            override fun close() = Unit
-            override fun timeout() = Timeout.NONE
-        }.buffer()
-        override fun source() = input
-    }
+    private fun stream(): ResponseBody =
+        object : ResponseBody() {
+            override fun contentType() = mime.toMediaType()
 
-    private val transport = OkHttpClient.Builder().addInterceptor { chain ->
-        val request = chain.request()
-        verifyNativeWriteGuard(request)
-        calls++
-        val url = request.url
-        assertEquals("rose", url.queryParameter("profile"))
-        if (url.encodedPath != "/api/files") {
-            assertEquals("s1", url.queryParameter("session_id"))
-            assertEquals(path, url.queryParameter("path"))
+            override fun contentLength() = declared
+
+            private val bytes = ByteArray(8192) { content.toByte() }
+            private val input =
+                object : Source {
+                    override fun read(
+                        sink: Buffer,
+                        byteCount: Long,
+                    ): Long {
+                        if (disconnect && wired > 0) throw IOException("disconnected")
+                        if (wired == actualSize) return -1L
+                        val count = minOf(actualSize - wired, byteCount, bytes.size.toLong()).toInt()
+                        sink.write(bytes, 0, count)
+                        wired += count
+                        afterRead()
+                        return count.toLong()
+                    }
+
+                    override fun close() = Unit
+
+                    override fun timeout() = Timeout.NONE
+                }.buffer()
+
+            override fun source() = input
         }
-        val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
-        val json = "application/json".toMediaType()
-        val body = when (url.encodedPath) {
-            "/api/files" -> """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}""".toResponseBody(json)
-            "/api/fs/stat" -> """{"path":"$observedPath","size":$expected,"stamp":"$stamp"}""".toResponseBody(json)
-            "/api/fs/download" -> {
-                response.code(code).header("Content-Disposition", "attachment; filename=\"$fileName\"")
-                stream()
-            }
-            else -> error("unexpected endpoint")
-        }
-        response.body(body).build()
-    }.build()
-    private val client = ServerDeliveryClient(
-        "https://fixture.invalid/".toHttpUrl(), transport,
-        expand = { bot, session, id, verify ->
-            verify()
-            expanded++
-            assertEquals("rose", bot)
-            assertEquals("s1", session)
-            assertEquals(21L, id)
-            ExpandedMessageResult.Loaded(SessionMessage("tool", row(expected).result, toolName = "write_file", serverId = id))
-        },
-        permission = { _, _ -> allowed::get },
-        versions = DeliveryVersions(versions::get) { key, value -> versions[key] = value; true },
-        currentReceipt = { latest.get() },
-    )
+
+    private val transport =
+        OkHttpClient
+            .Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                verifyNativeWriteGuard(request)
+                calls++
+                val url = request.url
+                assertEquals("rose", url.queryParameter("profile"))
+                if (url.encodedPath != "/api/files") {
+                    assertEquals("s1", url.queryParameter("session_id"))
+                    assertEquals(path, url.queryParameter("path"))
+                }
+                val response =
+                    Response
+                        .Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("fixture")
+                val json = "application/json".toMediaType()
+                val body =
+                    when (url.encodedPath) {
+                        "/api/files" ->
+                            """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}""".toResponseBody(
+                                json,
+                            )
+                        "/api/fs/stat" -> """{"path":"$observedPath","size":$expected,"stamp":"$stamp"}""".toResponseBody(json)
+                        "/api/fs/download" -> {
+                            response.code(code).header("Content-Disposition", "attachment; filename=\"$fileName\"")
+                            stream()
+                        }
+                        else -> error("unexpected endpoint")
+                    }
+                response.body(body).build()
+            }.build()
+    private val client =
+        ServerDeliveryClient(
+            "https://fixture.invalid/".toHttpUrl(),
+            transport,
+            expand = { bot, session, id, verify ->
+                verify()
+                expanded++
+                assertEquals("rose", bot)
+                assertEquals("s1", session)
+                assertEquals(21L, id)
+                ExpandedMessageResult.Loaded(SessionMessage("tool", row(expected).result, toolName = "write_file", serverId = id))
+            },
+            permission = { _, _ -> allowed::get },
+            versions =
+                DeliveryVersions(versions::get) { key, value ->
+                    versions[key] = value
+                    true
+                },
+            currentReceipt = { latest.get() },
+        )
 
     private suspend fun prepare() = client.prepareManagedSave(item(), cache.root) { true }
 
@@ -152,7 +187,12 @@ class ManagedSaveTest {
         opened++
         return object : OutputStream() {
             override fun write(b: Int) = error("unexpected single-byte write")
-            override fun write(b: ByteArray, off: Int, len: Int) {
+
+            override fun write(
+                b: ByteArray,
+                off: Int,
+                len: Int,
+            ) {
                 assertTrue(len in 1..32768)
                 assertEquals(content.toByte(), b[off])
                 written += len
@@ -161,133 +201,155 @@ class ManagedSaveTest {
         }
     }
 
-    private fun clean() = assertTrue(cache.root.listFiles().orEmpty().isEmpty())
+    private fun clean() =
+        assertTrue(
+            cache.root
+                .listFiles()
+                .orEmpty()
+                .isEmpty(),
+        )
 
-    @Test fun chunkedResponseIsCheckedBeforeAnyDestinationWriteAndUsesTheExistingVersionPin() = runBlocking {
-        val prepared = prepare()
-        assertEquals(0L, wired)
-        prepared.write({}, {
-            assertEquals(expected, wired)
-            assertEquals(3, expanded)
-            assertEquals(1, versions.size)
-            destination()
-        })
-        assertEquals(expected, written)
-        assertTrue(runCatching { prepared.write({}, { destination() }) }.isFailure)
-        wired = 0
-        content++
-        assertTrue(runCatching { prepare().write({}, { destination() }) }.isFailure)
-        assertEquals(1, opened)
-        clean()
-    }
-
-    @Test fun uploadBudgetDoesNotBecomeAnInMemoryDownloadOrAnUnboundedDiskRequest() = runBlocking {
-        assertTrue(runCatching { client.download(item()) { true } }.isFailure)
-        assertTrue(runCatching { client.prepareManagedSave(item(Long.MAX_VALUE), cache.root) { true } }.isFailure)
-        assertEquals(0, calls)
-        assertEquals(0, expanded)
-        clean()
-    }
-
-    @Test fun changedStampOrPathAfterPickerDoesNotReachTheDestination() = runBlocking {
-        val original = prepare()
-        stamp = "v2"
-        assertTrue(runCatching { original.write({}, { destination() }) }.isFailure)
-        observedPath = "/other/month.txt"
-        assertTrue(runCatching { prepare() }.isFailure)
-        assertEquals(0L, wired)
-        assertEquals(0, opened)
-        clean()
-    }
-
-    @Test fun lostPermissionOrNewerReceiptStopsTheNextChunkAndCannotResume() = runBlocking {
-        for (guard in listOf(allowed, latest)) {
+    @Test fun chunkedResponseIsCheckedBeforeAnyDestinationWriteAndUsesTheExistingVersionPin() =
+        runBlocking {
+            val prepared = prepare()
+            assertEquals(0L, wired)
+            prepared.write({}, {
+                assertEquals(expected, wired)
+                assertEquals(3, expanded)
+                assertEquals(1, versions.size)
+                destination()
+            })
+            assertEquals(expected, written)
+            assertTrue(runCatching { prepared.write({}, { destination() }) }.isFailure)
             wired = 0
-            afterRead = { guard.set(false) }
-            val plan = prepare()
-            assertTrue(runCatching { plan.write({}, { destination() }) }.isFailure)
-            assertTrue(wired in 1..32768L)
-            guard.set(true)
-            assertTrue(runCatching { plan.write({}, { destination() }) }.isFailure)
-            assertEquals(0, opened)
-            clean()
-        }
-    }
-
-    @Test fun invalidBodiesNeverOpenTheProviderOrLeaveAScratchCopy() = runBlocking {
-        suspend fun reject() {
-            wired = 0
+            content++
             assertTrue(runCatching { prepare().write({}, { destination() }) }.isFailure)
-            assertEquals(0, opened)
-            assertTrue(versions.isEmpty())
+            assertEquals(1, opened)
             clean()
         }
-        actualSize = expected - 1
-        reject()
-        actualSize = expected + 1
-        reject()
-        actualSize = expected
-        declared = expected + 1
-        reject()
-        declared = expected
-        code = 206
-        reject()
-        code = 200
-        mime = "text/html"
-        reject()
-        mime = "text/plain"
-        fileName = "other.txt"
-        reject()
-        fileName = "month.txt"
-        content = 0
-        reject()
-        content = 65
-        disconnect = true
-        reject()
-        disconnect = false
-        afterRead = { stamp = "changed" }
-        reject()
-    }
 
-    @Test fun cancellationAndLossDuringWriteDoNotPublishAnyFurtherBytes() = runBlocking {
-        val pending = prepare()
-        val worker = async {
-            val running = this
-            pending.write({}, { destination() }) { stage, count ->
-                if (stage == "下载" && count > 0L) running.cancel()
+    @Test fun uploadBudgetDoesNotBecomeAnInMemoryDownloadOrAnUnboundedDiskRequest() =
+        runBlocking {
+            assertTrue(runCatching { client.download(item()) { true } }.isFailure)
+            assertTrue(runCatching { client.prepareManagedSave(item(Long.MAX_VALUE), cache.root) { true } }.isFailure)
+            assertEquals(0, calls)
+            assertEquals(0, expanded)
+            clean()
+        }
+
+    @Test fun changedStampOrPathAfterPickerDoesNotReachTheDestination() =
+        runBlocking {
+            val original = prepare()
+            stamp = "v2"
+            assertTrue(runCatching { original.write({}, { destination() }) }.isFailure)
+            observedPath = "/other/month.txt"
+            assertTrue(runCatching { prepare() }.isFailure)
+            assertEquals(0L, wired)
+            assertEquals(0, opened)
+            clean()
+        }
+
+    @Test fun lostPermissionOrNewerReceiptStopsTheNextChunkAndCannotResume() =
+        runBlocking {
+            for (guard in listOf(allowed, latest)) {
+                wired = 0
+                afterRead = { guard.set(false) }
+                val plan = prepare()
+                assertTrue(runCatching { plan.write({}, { destination() }) }.isFailure)
+                assertTrue(wired in 1..32768L)
+                guard.set(true)
+                assertTrue(runCatching { plan.write({}, { destination() }) }.isFailure)
+                assertEquals(0, opened)
+                clean()
             }
         }
-        assertTrue(runCatching { worker.await() }.exceptionOrNull() is CancellationException)
-        assertEquals(0, opened)
-        clean()
-        wired = 0
-        assertTrue(runCatching {
-            prepare().write({}, { destination { allowed.set(false) } })
-        }.isFailure)
-        assertTrue(written in 1..32768L)
-        assertEquals(1, opened)
-        clean()
-    }
 
-    @Test fun regrantWhilePickerIsOpenAndFailedDestinationWritesPreserveTheOriginal() = runBlocking {
-        val grants = DeliveryRevocations()
-        val before = grants.capture("rose", setOf("s1", "older"))
-        val picked = PendingDelivery("account", prepare(), before) { _, _ -> }
-        grants.revoke("rose", "older")
-        assertTrue(grants.capture("rose", setOf("s1", "older"))())
-        assertTrue(runCatching { picked.write({ "account" }) { destination() } }.isFailure)
-        assertEquals(0L, wired)
-        assertEquals(0, opened)
-        assertTrue(runCatching {
-            prepare().write({}, { destination { throw IOException("no space") } })
-        }.isFailure)
-        assertTrue(written in 1..32768L)
-        clean()
-    }
+    @Test fun invalidBodiesNeverOpenTheProviderOrLeaveAScratchCopy() =
+        runBlocking {
+            suspend fun reject() {
+                wired = 0
+                assertTrue(runCatching { prepare().write({}, { destination() }) }.isFailure)
+                assertEquals(0, opened)
+                assertTrue(versions.isEmpty())
+                clean()
+            }
+            actualSize = expected - 1
+            reject()
+            actualSize = expected + 1
+            reject()
+            actualSize = expected
+            declared = expected + 1
+            reject()
+            declared = expected
+            code = 206
+            reject()
+            code = 200
+            mime = "text/html"
+            reject()
+            mime = "text/plain"
+            fileName = "other.txt"
+            reject()
+            fileName = "month.txt"
+            content = 0
+            reject()
+            content = 65
+            disconnect = true
+            reject()
+            disconnect = false
+            afterRead = { stamp = "changed" }
+            reject()
+        }
+
+    @Test fun cancellationAndLossDuringWriteDoNotPublishAnyFurtherBytes() =
+        runBlocking {
+            val pending = prepare()
+            val worker =
+                async {
+                    val running = this
+                    pending.write({}, { destination() }) { stage, count ->
+                        if (stage == "下载" && count > 0L) running.cancel()
+                    }
+                }
+            assertTrue(runCatching { worker.await() }.exceptionOrNull() is CancellationException)
+            assertEquals(0, opened)
+            clean()
+            wired = 0
+            assertTrue(
+                runCatching {
+                    prepare().write({}, { destination { allowed.set(false) } })
+                }.isFailure,
+            )
+            assertTrue(written in 1..32768L)
+            assertEquals(1, opened)
+            clean()
+        }
+
+    @Test fun regrantWhilePickerIsOpenAndFailedDestinationWritesPreserveTheOriginal() =
+        runBlocking {
+            val grants = DeliveryRevocations()
+            val before = grants.capture("rose", setOf("s1", "older"))
+            val picked = PendingDelivery("account", prepare(), before) { _, _ -> }
+            grants.revoke("rose", "older")
+            assertTrue(grants.capture("rose", setOf("s1", "older"))())
+            assertTrue(runCatching { picked.write({ "account" }) { destination() } }.isFailure)
+            assertEquals(0L, wired)
+            assertEquals(0, opened)
+            assertTrue(
+                runCatching {
+                    prepare().write({}, { destination { throw IOException("no space") } })
+                }.isFailure,
+            )
+            assertTrue(written in 1..32768L)
+            clean()
+        }
 
     @Test fun fileValidationRejectsFalseImageSignaturesDamagedDocumentsAndBinaryText() {
         val file = cache.newFile()
-        fun valid(name: String, content: ByteArray): Boolean {
+
+        fun valid(
+            name: String,
+            content: ByteArray,
+        ): Boolean {
             file.writeBytes(content)
             return runCatching {
                 FileChannel.open(file.toPath()).use {

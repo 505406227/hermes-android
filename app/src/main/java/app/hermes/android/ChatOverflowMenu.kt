@@ -90,7 +90,8 @@ internal fun ChatOverflowMenu(
             if (item != null && (policy.canArchive || policy.shelfIssue != null)) {
                 ContextActionItem(
                     (if (archived) "恢复会话" else "归档会话") + restriction,
-                    R.drawable.ic_archive, enabled = policy.canArchive,
+                    R.drawable.ic_archive,
+                    enabled = policy.canArchive,
                 ) {
                     expanded = false
                     mutations.onCloudArchive?.invoke(item, !archived)

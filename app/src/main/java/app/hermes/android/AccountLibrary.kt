@@ -238,7 +238,10 @@ internal class AccountLibrary(
 
     val owner get() = controller.accountKey
 
-    fun capture(profile: String, session: String): DeliveryPermission? {
+    fun capture(
+        profile: String,
+        session: String,
+    ): DeliveryPermission? {
         val permitted = controller.captureDelivery(profile, session)
         if (session.startsWith("group:")) {
             val room = rooms.singleOrNull { it.key == session && it.profile == profile } ?: return null
@@ -246,7 +249,9 @@ internal class AccountLibrary(
             return { permitted() && group() && current() }
         }
         return {
-            permitted() && current() && canDisplay(profile) &&
+            permitted() &&
+                current() &&
+                canDisplay(profile) &&
                 privateLibrarySourceAllowed(profile, session, denied, aliases)
         }
     }

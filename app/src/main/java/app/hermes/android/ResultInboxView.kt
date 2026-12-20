@@ -119,7 +119,11 @@ internal fun ResultDialog(
                             onClick = {
                                 checking = true
                                 scope.launch {
-                                    try { unconfirmed = !onCheckStorage() } finally { checking = false }
+                                    try {
+                                        unconfirmed = !onCheckStorage()
+                                    } finally {
+                                        checking = false
+                                    }
                                 }
                             },
                         ) { Text(if (checking) "正在核对…" else "核对保存状态") }

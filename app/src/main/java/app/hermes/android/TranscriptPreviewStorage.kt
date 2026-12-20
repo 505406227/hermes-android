@@ -346,8 +346,10 @@ internal fun SessionSearchDb.readTranscriptPreview(id: String): HistoryPage? =
                         } else {
                             message.hasHiddenOriginalAttachments
                         }
-                    val hiddenSteer = message.role == "user" && message.displayKind == "steer" &&
-                        (message.hasHiddenOriginalAttachments || restoredHidden)
+                    val hiddenSteer =
+                        message.role == "user" &&
+                            message.displayKind == "steer" &&
+                            (message.hasHiddenOriginalAttachments || restoredHidden)
                     message.copy(
                         structuredSearchText = if (hiddenSteer) message.structuredSearchText else text ?: message.structuredSearchText,
                         attachmentNames = restoredNames,

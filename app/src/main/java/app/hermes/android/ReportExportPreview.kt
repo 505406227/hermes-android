@@ -26,7 +26,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActions) {
+internal fun ReportExportPreview(
+    item: SafeLibraryArtifact,
+    actions: LibraryActions,
+) {
     val exports = actions.reportExports ?: return
     if (!actions.canRead(item)) return
     key(actions.owner, item.id, item.messageId, item.payloadText) {
@@ -49,7 +52,7 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
         val palette = MaterialTheme.colorScheme
         Column(
             Modifier.fillMaxWidth().testTag("report-preview"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (report != null) {
                 Text(
@@ -57,7 +60,7 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                     Modifier.hermesSegmentedCard(0, 1).padding(12.dp),
                     maxLines = 12,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium
+                    style = MaterialTheme.typography.bodyMedium,
                 )
                 Text("导出完整报告", style = MaterialTheme.typography.titleSmall)
                 Text("预览的是当前路径中的内容。首次取回前被覆盖的历史版本无法还原。", style = MaterialTheme.typography.bodySmall)
@@ -82,28 +85,29 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                 if (uncertain) {
                     Text(
                         "上次${format.label}导出尚未确认，请先核对原工作区。再次导出可能生成第二份。",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 } else if (existing != null && confirm) {
                     Text(
                         "请先检查原工作区。重新生成会另建导出文件夹，之前的文件会保留。",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 HermesButton(
-                    text = when {
-                        working == format -> "正在导出 ${format.label}…"
-                        confirm -> "已核对，再次导出 ${format.label}"
-                        existing != null -> "重新生成 ${format.label}"
-                        uncertain -> "重新导出 ${format.label}"
-                        else -> "导出 ${format.label}"
-                    },
+                    text =
+                        when {
+                            working == format -> "正在导出 ${format.label}…"
+                            confirm -> "已核对，再次导出 ${format.label}"
+                            existing != null -> "重新生成 ${format.label}"
+                            uncertain -> "重新导出 ${format.label}"
+                            else -> "导出 ${format.label}"
+                        },
                     style = HermesButtonStyle.Tonal,
                     enabled =
-                    report != null &&
-                        unavailable == null &&
-                        working == null &&
-                        actions.canRead(item),
+                        report != null &&
+                            unavailable == null &&
+                            working == null &&
+                            actions.canRead(item),
                     modifier = Modifier.fillMaxWidth().testTag("report-export-${format.extension}"),
                     onClick = {
                         if (report != null && working == null && actions.canRead(item)) {
@@ -126,7 +130,7 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                                 }
                             }
                         }
-                    }
+                    },
                 )
                 if (unavailable !=
                     null
@@ -134,7 +138,7 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                     Text(
                         unavailable,
                         color = palette.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 if (confirm) TextButton(onClick = { confirmRetry = null }) { Text("取消") }
@@ -151,31 +155,33 @@ private fun PublishedFileRow(
     actions: LibraryActions,
     exports: ReportExports,
     report: ReportPreview,
-    published: PublishedReport
+    published: PublishedReport,
 ) {
     val context = LocalContext.current
     val item = report.item
     val client = actions.deliveries ?: return
     var saveFailure by remember(published.marker) { mutableStateOf<String?>(null) }
-    val save = rememberDeliverySaver(
-        owner = "${actions.owner}:${item.id}:${report.digest}:" +
-            "${published.name}:${published.marker}",
-        allowed = { actions.canRead(item) },
-        capture = { actions.capture(item.profile, item.sessionId) },
-        recheck = { client.source(item, report.lease) }
-    ) {
-        saveFailure = it?.takeUnless { message -> message == "文件已保存" }
-        if (it != null) Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
-    }
+    val save =
+        rememberDeliverySaver(
+            owner =
+                "${actions.owner}:${item.id}:${report.digest}:" +
+                    "${published.name}:${published.marker}",
+            allowed = { actions.canRead(item) },
+            capture = { actions.capture(item.profile, item.sessionId) },
+            recheck = { client.source(item, report.lease) },
+        ) {
+            saveFailure = it?.takeUnless { message -> message == "文件已保存" }
+            if (it != null) Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+        }
     Text(
         "上次导出位置 · ${published.folder} / ${published.name}",
-        style = MaterialTheme.typography.bodyMedium
+        style = MaterialTheme.typography.bodyMedium,
     )
     saveFailure?.let {
         Text(
             it,
             color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall
+            style = MaterialTheme.typography.bodySmall,
         )
     }
     if (published.images > 0) {
@@ -186,6 +192,6 @@ private fun PublishedFileRow(
         style = HermesButtonStyle.Tonal,
         leadingIcon = AppIconName.Download,
         modifier = Modifier.fillMaxWidth(),
-        onClick = { save(published.name, published.mime) { exports.retrieve(report, published) } }
+        onClick = { save(published.name, published.mime) { exports.retrieve(report, published) } },
     )
 }

@@ -7,7 +7,7 @@ import kotlinx.coroutines.ensureActive
 /** No cached title, message text or server id is shown by the retry entry. */
 internal class HeldConversation(
     val target: SessionState,
-    val profile: String
+    val profile: String,
 ) {
     private val access = target.accessRevision
     private val owner = target.sessionId
@@ -17,12 +17,18 @@ internal class HeldConversation(
     val keys = target.knownSessionKeys()
 
     fun current(state: ChatState): Boolean =
-        state.sessions[target.key] === target && target.botProfile == profile &&
-            target.accessRevision == access && target.sessionId == owner &&
-            target.historySessionId == history && target.confirmedRealSid == confirmed &&
-            !target.placeholderSid && target.hostedRoomKey == null && target.live?.finished != false &&
+        state.sessions[target.key] === target &&
+            target.botProfile == profile &&
+            target.accessRevision == access &&
+            target.sessionId == owner &&
+            target.historySessionId == history &&
+            target.confirmedRealSid == confirmed &&
+            !target.placeholderSid &&
+            target.hostedRoomKey == null &&
+            target.live?.finished != false &&
             !isExternalChannelSource(target.sourceChannel) &&
-            !target.preparingPhonePrompt && target.runJob?.isActive != true
+            !target.preparingPhonePrompt &&
+            target.runJob?.isActive != true
 
     fun candidates(rows: List<DirectorySession>): List<DirectorySession> =
         rows.filter { row ->
@@ -31,26 +37,29 @@ internal class HeldConversation(
 
     fun matching(rows: List<DirectorySession>): DirectorySession? =
         candidates(rows).singleOrNull()?.takeIf { row ->
-            isVerifiedDirectSource(row.source) && row.allKnownKeys().all { it.sessionProfile() == profile } &&
+            isVerifiedDirectSource(row.source) &&
+                row.allKnownKeys().all { it.sessionProfile() == profile } &&
                 (row.sessionId in destinations || row.storedSessionId in destinations || row.lineageRootId in destinations)
         }
 
-    val emptyCandidate: String? get() = history?.takeIf {
-        keys.size == 1 && (target.hasComposerDraft || target.nativePending != null || target.pendingText.isNotBlank())
-    }
+    val emptyCandidate: String? get() =
+        history?.takeIf {
+            keys.size == 1 && (target.hasComposerDraft || target.nativePending != null || target.pendingText.isNotBlank())
+        }
 }
 
 internal fun heldConversations(
     state: ChatState,
     listed: (String) -> Boolean,
-    denied: (String, String) -> Boolean
+    denied: (String, String) -> Boolean,
 ): List<HeldConversation> {
     if (!state.logged) return emptyList()
     val directory = state.directory.sessions()
-    val indirect = directory.flatMapTo(mutableSetOf()) { row ->
-        val bot = row.sessionId.sessionProfile()
-        if (bot != null && row.allKnownKeys().any { denied(bot, it) }) row.allKnownKeys() else emptySet()
-    }
+    val indirect =
+        directory.flatMapTo(mutableSetOf()) { row ->
+            val bot = row.sessionId.sessionProfile()
+            if (bot != null && row.allKnownKeys().any { denied(bot, it) }) row.allKnownKeys() else emptySet()
+        }
     return state.sessions.values.mapNotNull { target ->
         val profile = target.botProfile ?: return@mapNotNull null
         if (target.sessionId.isNullOrBlank() || !listed(profile) || isExternalChannelSource(target.sourceChannel)) {
@@ -62,9 +71,14 @@ internal fun heldConversations(
         val request = HeldConversation(target, profile)
         if (!request.current(state)) return@mapNotNull null
         val entry = request.matching(directory)
-        if (entry == null && !target.hasComposerDraft && target.nativePending == null &&
-            target.pendingText.isBlank() && !target.desktopUnconfirmed
-        ) return@mapNotNull null
+        if (entry == null &&
+            !target.hasComposerDraft &&
+            target.nativePending == null &&
+            target.pendingText.isBlank() &&
+            !target.desktopUnconfirmed
+        ) {
+            return@mapNotNull null
+        }
         request
     }
 }
@@ -73,12 +87,12 @@ internal class CheckedConversation(
     val request: HeldConversation,
     val entry: DirectorySession,
     val verified: Set<String>,
-    val page: HistoryPage
+    val page: HistoryPage,
 ) {
     fun restore(
         state: ChatState,
         available: (String) -> Unit,
-        apply: (SessionState, TranscriptFingerprint, HistoryPage) -> Unit
+        apply: (SessionState, TranscriptFingerprint, HistoryPage) -> Unit,
     ): HeldConversation? {
         if (!request.current(state)) return null
         val local = request.target
@@ -103,7 +117,7 @@ internal suspend fun checkConversationRows(
     entry: DirectorySession,
     denied: (String) -> Boolean,
     current: () -> Boolean,
-    read: suspend (String, Int) -> SessionMessagesOutcome
+    read: suspend (String, Int) -> SessionMessagesOutcome,
 ): CheckedConversation? {
     if (request.matching(listOf(entry)) == null || !current()) return null
     val ids = request.keys + entry.allKnownKeys().filter(denied) + entry.sessionId + entry.storedSessionId
@@ -138,11 +152,12 @@ internal suspend fun recheckConversations(
     available: (String) -> Unit,
     unavailable: (String) -> Unit,
     deniedDirectory: (String) -> Unit,
-    unauthorized: (Int) -> Unit
+    unauthorized: (Int) -> Unit,
 ): List<HeldConversation> {
     val auth = state.authGeneration
     val gateway = api.nativeGateway
     val login = gateway.authenticationGeneration
+
     fun signedIn() = state.logged && auth == state.authGeneration && login == gateway.authenticationGeneration
     if (!signedIn()) return emptyList()
     val groups = held.groupBy { it.profile }
@@ -154,56 +169,67 @@ internal suspend fun recheckConversations(
         for ((bot, requests) in groups) {
             val grant = grants[bot] ?: continue
             val listed = sprint.captureSessionRecheck(bot, emptySet())
-            fun authorized() = signedIn() && profiles.directoryVerified && profiles.avatarGrant(bot) == grant &&
-                !sprint.isDirectoryDenied(bot) && listed()
+
+            fun authorized() =
+                signedIn() &&
+                    profiles.directoryVerified &&
+                    profiles.avatarGrant(bot) == grant &&
+                    !sprint.isDirectoryDenied(bot) &&
+                    listed()
             if (!authorized()) continue
             val snapshots = requests.associateWith { it.candidates(state.directory.sessions()) }
             val response = api.loadHistoryDirectory(bot, DirectoryArchivedMode.INCLUDE)
             if (!authorized()) continue
-            val rows = response.page.getOrElse { error ->
-                if (error is ApiException && error.httpCode == 401) throw error
-                if (error is ApiException && error.httpCode == 403) deniedDirectory(bot)
-                return@getOrElse emptyList()
-            }
+            val rows =
+                response.page.getOrElse { error ->
+                    if (error is ApiException && error.httpCode == 401) throw error
+                    if (error is ApiException && error.httpCode == 403) deniedDirectory(bot)
+                    return@getOrElse emptyList()
+                }
             if (response.page.isFailure || response.missingStore) continue
             for (request in requests) {
                 val stillOwned = revisions.getValue(request)
                 if (!authorized() || !stillOwned() || !request.current(state)) continue
-                val entry = request.matching(rows) ?: request.emptyCandidate?.takeIf {
-                    rows.none { row -> row.allKnownKeys().any(request.keys::contains) }
-                }?.let { id ->
-                    try {
-                        api.emptySessionForRecheck(bot, id)
-                    } catch (failure: ApiException) {
-                        if (failure.httpCode == 401) throw failure
-                        if (authorized() && stillOwned() && request.current(state) && failure.httpCode in setOf(403, 404)) {
-                            unavailable(profileSessionKey(bot, id))
-                        }
-                        null
-                    }
-                } ?: continue
+                val entry =
+                    request.matching(rows) ?: request.emptyCandidate
+                        ?.takeIf {
+                            rows.none { row -> row.allKnownKeys().any(request.keys::contains) }
+                        }?.let { id ->
+                            try {
+                                api.emptySessionForRecheck(bot, id)
+                            } catch (failure: ApiException) {
+                                if (failure.httpCode == 401) throw failure
+                                if (authorized() && stillOwned() && request.current(state) && failure.httpCode in setOf(403, 404)) {
+                                    unavailable(profileSessionKey(bot, id))
+                                }
+                                null
+                            }
+                        } ?: continue
                 val fence = sprint.captureSessionRecheck(bot, request.keys + entry.allKnownKeys())
+
                 fun valid(): Boolean {
                     if (!authorized() || !stillOwned() || !fence() || !request.current(state)) return false
                     val latest = request.candidates(state.directory.sessions())
                     return latest == snapshots[request] || latest.singleOrNull() == entry
                 }
-                val checked = checkConversationRows(
-                    request,
-                    entry,
-                    { sprint.isPhysicalSessionDenied(bot, it) },
-                    ::valid
-                ) { id, limit ->
-                    val result = api.getSessionMessagesOutcome(id, bot, limit)
-                    if (valid() && result is SessionMessagesOutcome.Failure && result.httpCode in setOf(403, 404)) {
-                        unavailable(profileSessionKey(bot, id))
-                    }
-                    result
-                } ?: continue
+                val checked =
+                    checkConversationRows(
+                        request,
+                        entry,
+                        { sprint.isPhysicalSessionDenied(bot, it) },
+                        ::valid,
+                    ) { id, limit ->
+                        val result = api.getSessionMessagesOutcome(id, bot, limit)
+                        if (valid() && result is SessionMessagesOutcome.Failure && result.httpCode in setOf(403, 404)) {
+                            unavailable(profileSessionKey(bot, id))
+                        }
+                        result
+                    } ?: continue
                 if (!valid()) continue
-                checked.restore(state, available) { local, version, page ->
-                    history.applyHistory(local, version, page, replaceExisting = true)
-                }?.let(recovered::add)
+                checked
+                    .restore(state, available) { local, version, page ->
+                        history.applyHistory(local, version, page, replaceExisting = true)
+                    }?.let(recovered::add)
             }
         }
     } catch (cancel: CancellationException) {

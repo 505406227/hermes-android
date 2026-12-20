@@ -8,15 +8,16 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
-import java.time.Instant
-import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
 
-internal fun Context.canWriteMobileCalendar() = canReadMobileCalendar() &&
-    checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+internal fun Context.canWriteMobileCalendar() =
+    canReadMobileCalendar() &&
+        checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
 /** Display names stay on the device. Revalidate even a reused provider id against its original account. */
 internal fun Context.writableMobileCalendars(): List<WritableCalendar> {
@@ -28,12 +29,12 @@ internal fun Context.writableMobileCalendars(): List<WritableCalendar> {
                 Calendars._ID,
                 Calendars.CALENDAR_DISPLAY_NAME,
                 Calendars.ACCOUNT_NAME,
-                Calendars.ACCOUNT_TYPE
+                Calendars.ACCOUNT_TYPE,
             ),
             "${Calendars.VISIBLE} = 1 AND ${Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
             arrayOf(Calendars.CAL_ACCESS_CONTRIBUTOR.toString()),
-            Calendars.CALENDAR_DISPLAY_NAME
-        )
+            Calendars.CALENDAR_DISPLAY_NAME,
+        ),
     ).use { rows ->
         buildList {
             while (rows.moveToNext()) {
@@ -54,19 +55,20 @@ private fun Context.addMobileEvent(
     calendar: WritableCalendar,
     event: MobileAction.Event,
     zone: ZoneId,
-    verify: () -> Unit
+    verify: () -> Unit,
 ): JSONObject {
     verify()
     val active = writableMobileCalendars().singleOrNull { it.id == calendar.id }
     check(active?.fingerprint == calendar.fingerprint && event.end > Instant.now())
-    val values = ContentValues().apply {
-        put(Events.CALENDAR_ID, calendar.id)
-        put(Events.TITLE, event.title)
-        event.notes?.let { put(Events.DESCRIPTION, it) }
-        put(Events.DTSTART, event.start.toEpochMilli())
-        put(Events.DTEND, event.end.toEpochMilli())
-        put(Events.EVENT_TIMEZONE, zone.id)
-    }
+    val values =
+        ContentValues().apply {
+            put(Events.CALENDAR_ID, calendar.id)
+            put(Events.TITLE, event.title)
+            event.notes?.let { put(Events.DESCRIPTION, it) }
+            put(Events.DTSTART, event.start.toEpochMilli())
+            put(Events.DTEND, event.end.toEpochMilli())
+            put(Events.EVENT_TIMEZONE, zone.id)
+        }
     verify()
     val uri = checkNotNull(contentResolver.insert(Events.CONTENT_URI, values))
     verify()
@@ -79,7 +81,7 @@ private fun Context.addMobileEvent(
             Events.DTEND,
             Events.TITLE,
             Events.DESCRIPTION,
-            Events.DELETED
+            Events.DELETED,
         )
     checkNotNull(contentResolver.query(uri, columns, null, null, null)).use { rows ->
         check(
@@ -90,28 +92,35 @@ private fun Context.addMobileEvent(
                 rows.getLong(2) == event.end.toEpochMilli() &&
                 rows.getString(3) == event.title &&
                 rows.getString(4).orEmpty() == event.notes.orEmpty() &&
-                rows.getInt(5) == 0
+                rows.getInt(5) == 0,
         )
     }
     verify()
-    return JSONObject().put("created", true).put("start", event.start.toString())
-        .put("end", event.end.toString()).put("zone", zone.id)
+    return JSONObject()
+        .put("created", true)
+        .put("start", event.start.toString())
+        .put("end", event.end.toString())
+        .put("zone", zone.id)
 }
 
 /** Separate from server receipts. An interrupted operation is never automatically attempted again. */
 internal class MobileEffectLedger(
     context: Context,
     scope: AccountStorageScope,
-    private val profile: String
+    private val profile: String,
 ) {
-    private val prefs = context.applicationContext.accountPreferences(
-        "mobile_effects",
-        scope.identity
-    )
+    private val prefs =
+        context.applicationContext.accountPreferences(
+            "mobile_effects",
+            scope.identity,
+        )
     private val pending = "pending:$profile"
     val unconfirmed: String? get() = prefs.getString(pending, null)
 
-    fun reserve(binding: MobileBinding, task: MobileTask) = synchronized(prefs) {
+    fun reserve(
+        binding: MobileBinding,
+        task: MobileTask,
+    ) = synchronized(prefs) {
         val key = binding.effectKey(profile, task)
         if (unconfirmed != null || prefs.contains(key)) return@synchronized false
         val now = System.currentTimeMillis()
@@ -128,9 +137,10 @@ internal class MobileEffectLedger(
         prefs.commitOrRestore(updates)
     }
 
-    fun settle(expected: String) = synchronized(prefs) {
-        expected == unconfirmed && prefs.commitOrRestore(mapOf(pending to null))
-    }
+    fun settle(expected: String) =
+        synchronized(prefs) {
+            expected == unconfirmed && prefs.commitOrRestore(mapOf(pending to null))
+        }
 }
 
 internal class LocalMobileActionDevice(
@@ -138,67 +148,79 @@ internal class LocalMobileActionDevice(
     account: DashboardAccount,
     private val profile: String,
     private val binding: MobileBinding,
-    private val selection: MobileActionScope
+    private val selection: MobileActionScope,
 ) : MobileActionDevice {
     private val app = context.applicationContext
     private val ledger = MobileEffectLedger(app, account.storage, profile)
     private val reminders = MobileReminders(app)
     private val owner = mobileReminderOwner(account, profile)
 
-    override fun permitted() = when (selection.grant) {
-        MobileActionGrant.Calendar -> app.canWriteMobileCalendar()
-        MobileActionGrant.Reminders -> reminders.permitted()
-    }
+    override fun permitted() =
+        when (selection.grant) {
+            MobileActionGrant.Calendar -> app.canWriteMobileCalendar()
+            MobileActionGrant.Reminders -> reminders.permitted()
+        }
 
-    override suspend fun reserve(task: MobileTask) = withContext(Dispatchers.IO) {
-        ledger.reserve(binding, task)
-    }
+    override suspend fun reserve(task: MobileTask) =
+        withContext(Dispatchers.IO) {
+            ledger.reserve(binding, task)
+        }
 
-    private fun entries(action: MobileAction) = reminders.current(owner)
-        .filter { action !is MobileAction.Cancel || it.id == action.id }
+    private fun entries(action: MobileAction) =
+        reminders
+            .current(owner)
+            .filter { action !is MobileAction.Cancel || it.id == action.id }
 
-    private fun description(items: List<MobileReminder>, zone: ZoneId): String? {
+    private fun description(
+        items: List<MobileReminder>,
+        zone: ZoneId,
+    ): String? {
         if (items.isEmpty()) return null
         val now = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         return items.joinToString("\n") { it.summary(zone, now, elapsed) }
     }
 
-    override suspend fun describe(action: MobileAction, zone: ZoneId) =
-        withContext(Dispatchers.IO) {
-            when (action) {
-                is MobileAction.Cancel, MobileAction.ListReminders -> description(
+    override suspend fun describe(
+        action: MobileAction,
+        zone: ZoneId,
+    ) = withContext(Dispatchers.IO) {
+        when (action) {
+            is MobileAction.Cancel, MobileAction.ListReminders ->
+                description(
                     entries(action),
-                    zone
+                    zone,
                 )
-                else -> null
-            }
+            else -> null
         }
+    }
 
     override suspend fun execute(
         action: MobileAction,
         zone: ZoneId,
         shown: String?,
-        verify: () -> Unit
+        verify: () -> Unit,
     ) = withContext(Dispatchers.IO) {
         verify()
         check(
             permitted() &&
-                (selection.grant == MobileActionGrant.Calendar) == (action is MobileAction.Event)
+                (selection.grant == MobileActionGrant.Calendar) == (action is MobileAction.Event),
         )
         when (action) {
-            is MobileAction.Event -> app.addMobileEvent(
-                requireNotNull(selection.calendar),
-                action,
-                zone,
-                verify
-            )
-            is MobileAction.Timer, is MobileAction.Alarm -> reminders.schedule(
-                owner,
-                profile,
-                action,
-                verify
-            )
+            is MobileAction.Event ->
+                app.addMobileEvent(
+                    requireNotNull(selection.calendar),
+                    action,
+                    zone,
+                    verify,
+                )
+            is MobileAction.Timer, is MobileAction.Alarm ->
+                reminders.schedule(
+                    owner,
+                    profile,
+                    action,
+                    verify,
+                )
             is MobileAction.Cancel -> {
                 check(shown != null && description(entries(action), zone) == shown)
                 check(reminders.cancel(owner, action.id, verify))

@@ -10,16 +10,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkflowReviewTest {
-    private val current = JSONObject().put(
-        "control",
+    private val current =
         JSONObject()
-            .put("revision", "r1").put("loop", JSONObject.NULL).put("heartbeat", JSONObject.NULL)
-            .put("goal", JSONObject().put("title", "目标一").put("status", "active"))
-    ).sessionGoal("epoch")!!
+            .put(
+                "control",
+                JSONObject()
+                    .put("revision", "r1")
+                    .put("loop", JSONObject.NULL)
+                    .put("heartbeat", JSONObject.NULL)
+                    .put("goal", JSONObject().put("title", "目标一").put("status", "active")),
+            ).sessionGoal("epoch")!!
     private val prompt = "继续处理🌲"
     private val token = "12.0:17:${prompt.codePointCount(
         0,
-        prompt.length
+        prompt.length,
     )}:${phoneTextDigest(prompt)}"
     private val response = SafeWorkflowDispatchResult.SendTurn(prompt, "/goal resume", token)
 
@@ -47,36 +51,37 @@ class WorkflowReviewTest {
         }
     }
 
-    @Test fun deferredGoalOnlyUsesTokenNotTheNewEditor() = runBlocking {
-        val request = WorkflowReview("goal", "/goal RESUME", "epoch", "operation")
-        val session = SessionState("a").apply { input = request.input }
-        assertTrue(request.sameEditor(session))
-        session.saveComposer(
-            session.queue,
-            attachments = listOf(ComposerAttachment("new", "new.png", "image/png", 10))
-        )
-        assertFalse(request.sameEditor(session))
-        session.input = "另一条消息"
-        assertFalse(request.sameEditor(session))
-        val next = request.continuation(response, current)!!
-        val gateway = AuthoritySocketFixture()
-        val socket = gateway.attach(receivePrompts = false, control = true)
-        assertFalse(gateway.methods.contains("prompt.submit"))
-        try {
-            socket.startGoalContinuation("a", current, next) {}
-            val frames = gateway.frames.filter { it.opt("method") == "prompt.submit" }
-            val params = frames.single().getJSONObject("params")
-            assertEquals(token, params.getString("goal_resume"))
-            assertEquals(prompt, params.getString("text"))
-            assertEquals("operation", params.getString("submission_id"))
-            assertFalse(params.has("attachments"))
-            assertFalse(params.has("reply_to"))
-            assertEquals("另一条消息", session.input)
-            assertEquals("new", session.draftAttachments.single().id)
-        } finally {
-            socket.close()
+    @Test fun deferredGoalOnlyUsesTokenNotTheNewEditor() =
+        runBlocking {
+            val request = WorkflowReview("goal", "/goal RESUME", "epoch", "operation")
+            val session = SessionState("a").apply { input = request.input }
+            assertTrue(request.sameEditor(session))
+            session.saveComposer(
+                session.queue,
+                attachments = listOf(ComposerAttachment("new", "new.png", "image/png", 10)),
+            )
+            assertFalse(request.sameEditor(session))
+            session.input = "另一条消息"
+            assertFalse(request.sameEditor(session))
+            val next = request.continuation(response, current)!!
+            val gateway = AuthoritySocketFixture()
+            val socket = gateway.attach(receivePrompts = false, control = true)
+            assertFalse(gateway.methods.contains("prompt.submit"))
+            try {
+                socket.startGoalContinuation("a", current, next) {}
+                val frames = gateway.frames.filter { it.opt("method") == "prompt.submit" }
+                val params = frames.single().getJSONObject("params")
+                assertEquals(token, params.getString("goal_resume"))
+                assertEquals(prompt, params.getString("text"))
+                assertEquals("operation", params.getString("submission_id"))
+                assertFalse(params.has("attachments"))
+                assertFalse(params.has("reply_to"))
+                assertEquals("另一条消息", session.input)
+                assertEquals("new", session.draftAttachments.single().id)
+            } finally {
+                socket.close()
+            }
         }
-    }
 
     @Test fun generatedPromptsAreBoundToTheOriginalEpochAndStayLockedAfterAnUncertainWrite() {
         val request = WorkflowReview("plan", "/plan 检查", "epoch", "operation")
@@ -84,15 +89,19 @@ class WorkflowReviewTest {
         assertTrue(next.acceptsGenerated("epoch", null))
         assertFalse(next.acceptsGenerated("other", null))
         assertFalse(
-            WorkflowReview.decode(
-                next.copy(attempted = true).encode()
-            )!!.acceptsGenerated("epoch", null)
+            WorkflowReview
+                .decode(
+                    next.copy(attempted = true).encode(),
+                )!!
+                .acceptsGenerated("epoch", null),
         )
         assertFalse(request.generated(response, null).acceptsGenerated("epoch", null))
-        val kickoff = request.copy(
-            name = "goal",
-            input = "/goal -- 新任务"
-        ).generated(response.copy(goalResume = null), current)
+        val kickoff =
+            request
+                .copy(
+                    name = "goal",
+                    input = "/goal -- 新任务",
+                ).generated(response.copy(goalResume = null), current)
         assertTrue(kickoff.acceptsGenerated("epoch", current))
         assertFalse(kickoff.acceptsGenerated("epoch", current.copy(revision = "changed")))
         assertNotNull(request.copy(input = "/plan " + "🌲".repeat(2001)).unavailable())

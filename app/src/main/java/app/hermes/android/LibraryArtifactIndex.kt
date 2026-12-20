@@ -569,12 +569,14 @@ internal class LibraryArtifactIndex internal constructor(
 
     // A hidden receipt is still evidence that the server path was reused. The key is
     // a digest scoped to this profile, physical session and path, never the path itself.
-    private fun savedReceipt(pathKey: String): Long =
-        runCatching { prefs.getLong(latestPrefix + pathKey, 0L) }.getOrDefault(Long.MAX_VALUE)
+    private fun savedReceipt(pathKey: String): Long = runCatching { prefs.getLong(latestPrefix + pathKey, 0L) }.getOrDefault(Long.MAX_VALUE)
 
     private fun latestKnown(pathKey: String): Long = maxOf(savedReceipt(pathKey), pendingReceipts[pathKey] ?: 0L)
 
-    private fun rememberReceipt(pathKey: String, row: Long): Boolean {
+    private fun rememberReceipt(
+        pathKey: String,
+        row: Long,
+    ): Boolean {
         if (row <= latestKnown(pathKey)) return false
         pendingReceipts[pathKey] = row
         return true
@@ -596,7 +598,9 @@ internal class LibraryArtifactIndex internal constructor(
                 // Preserve the old pinned receipt. A new write at the same path must not inherit its star.
                 if (!latest.kept) items.remove(latest.id)
             }
-        } else if (delivery.id in dismissed) return false
+        } else if (delivery.id in dismissed) {
+            return false
+        }
         val updated =
             if (previous != null) delivery.copy(timestampMs = previous.timestampMs, kept = previous.kept) else delivery
         if (previous == updated) return false
@@ -604,16 +608,21 @@ internal class LibraryArtifactIndex internal constructor(
         return true
     }
 
-    private fun latestReceipt(item: SafeLibraryArtifact, pathKey: String): SafeLibraryArtifact? =
-        items.values.asSequence()
+    private fun latestReceipt(
+        item: SafeLibraryArtifact,
+        pathKey: String,
+    ): SafeLibraryArtifact? =
+        items.values
+            .asSequence()
             .filter { it.profile == item.profile && it.sessionId == item.sessionId && it.title == item.title }
             .filter { it.deliveryReference()?.pathKey == pathKey }
             .maxByOrNull { it.messageId ?: 0L }
 
-    fun currentReceipt(item: SafeLibraryArtifact): Boolean = synchronized(lock) {
-        val ref = item.deliveryReference() ?: return false
-        latestKnown(ref.pathKey) <= requireNotNull(item.messageId)
-    }
+    fun currentReceipt(item: SafeLibraryArtifact): Boolean =
+        synchronized(lock) {
+            val ref = item.deliveryReference() ?: return false
+            latestKnown(ref.pathKey) <= requireNotNull(item.messageId)
+        }
 
     init {
         loadFromPrefs()
@@ -893,7 +902,8 @@ internal class LibraryArtifactIndex internal constructor(
             )
         }
         val edit =
-            prefs.edit()
+            prefs
+                .edit()
                 .putString(storageKey, arr.toString())
                 .putString(dismissalKey, JSONArray(dismissed.toList()).toString())
         synchronized(prefs) {
@@ -947,8 +957,11 @@ internal class LibraryArtifactIndex internal constructor(
                     LibraryArtifactKind.ATTACHMENT -> {
                         val trimmedPayload = rawPayload.trim()
                         val validAttachmentRef =
-                            (trimmedPayload.startsWith("local:") || trimmedPayload.startsWith("group:") ||
-                                trimmedPayload.startsWith("delivery:")) &&
+                            (
+                                trimmedPayload.startsWith("local:") ||
+                                    trimmedPayload.startsWith("group:") ||
+                                    trimmedPayload.startsWith("delivery:")
+                            ) &&
                                 '/' !in trimmedPayload &&
                                 '\\' !in trimmedPayload &&
                                 ".." !in trimmedPayload &&

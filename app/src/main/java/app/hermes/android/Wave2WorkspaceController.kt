@@ -138,29 +138,38 @@ internal class Wave2WorkspaceController(
     val cloudDiscovery: MultiServerAndCloudClient = api.cloudDiscovery()
     val libraryIndex: LibraryArtifactIndex = LibraryArtifactIndex(appContext, accountKey)
     val confirmedDeliveries = ConfirmedDeliveries()
-    val serverDeliveries = ServerDeliveryClient(
-        api.origin,
-        api.authenticatedHttpClient,
-        expand = { profile, session, row, guard ->
-            sprint.sessionControl.expandMessage(profile, session, row, inlineImages = false, beforeSend = guard)
-        },
-        permission = ::captureDelivery,
-        versions = DeliveryVersions(appContext.accountPreferences("delivery_versions", accountKey)),
-        currentReceipt = libraryIndex::currentReceipt,
-        pdfReadable = { readableReportPdf(appContext.cacheDir, it) },
-    )
+    val serverDeliveries =
+        ServerDeliveryClient(
+            api.origin,
+            api.authenticatedHttpClient,
+            expand = { profile, session, row, guard ->
+                sprint.sessionControl.expandMessage(profile, session, row, inlineImages = false, beforeSend = guard)
+            },
+            permission = ::captureDelivery,
+            versions = DeliveryVersions(appContext.accountPreferences("delivery_versions", accountKey)),
+            currentReceipt = libraryIndex::currentReceipt,
+            pdfReadable = { readableReportPdf(appContext.cacheDir, it) },
+        )
 
-    fun captureDelivery(profile: String, session: String): DeliveryPermission {
+    fun captureDelivery(
+        profile: String,
+        session: String,
+    ): DeliveryPermission {
         val generation = currentAuthGeneration()
         val epoch = boundaryEpoch
         val grant = directoryGrant(profile)
         val access = api.nativeGateway.phoneProfileAccess(profile)
         val physical = if (session.startsWith("group:")) null else sprint.captureDeliveryAccess(profile, session)
         return {
-            access.current && grant != null && isCurrent(generation, epoch) && isProfileAllowed(profile) &&
-                directoryGrant(profile) == grant && physical?.invoke() != false
+            access.current &&
+                grant != null &&
+                isCurrent(generation, epoch) &&
+                isProfileAllowed(profile) &&
+                directoryGrant(profile) == grant &&
+                physical?.invoke() != false
         }
     }
+
     val backgroundCorrelator: BackgroundTaskCorrelator = BackgroundTaskCorrelator()
     val reportExports = ReportExports(serverDeliveries, ReportLedger(appContext.accountPreferences("library_reports", accountKey)))
 
@@ -888,7 +897,10 @@ internal class Wave2WorkspaceController(
         force: Boolean = false,
     ) = serverReads.health(servers, authGen, force)
 
-    fun reconnectServer(server: DashboardServer, authGen: Int) = serverReads.reconnect(server, authGen)
+    fun reconnectServer(
+        server: DashboardServer,
+        authGen: Int,
+    ) = serverReads.reconnect(server, authGen)
 
     fun probeAuthProviders(
         server: DashboardServer,
@@ -1584,13 +1596,22 @@ internal class Wave2WorkspaceController(
             }
             if (libraryIndex.recordDeliveries(deliveries)) refreshLibraryArtifacts()
             val grant = directoryGrant(profile) ?: return@launch
+
             fun verify() {
-                if (!isCurrent(generation, epoch) || !isProfileAllowed(profile) || directoryGrant(profile) != grant ||
+                if (!isCurrent(generation, epoch) ||
+                    !isProfileAllowed(profile) ||
+                    directoryGrant(profile) != grant ||
                     sprint.isPhysicalSessionDenied(profile, rawId)
-                ) throw ApiException("文件来源已不可访问", 403)
+                ) {
+                    throw ApiException("文件来源已不可访问", 403)
+                }
             }
             confirmedDeliveries.resolve(
-                committed, profile, rawId, sessionTitle, ::verify,
+                committed,
+                profile,
+                rawId,
+                sessionTitle,
+                ::verify,
                 latest = {
                     val page = api.getSessionMessagesOutcome(rawId, profile, limit = 100, toolPreviewChars = 10_000)
                     if (page is SessionMessagesOutcome.Success) mapHistory(page.messages) else emptyList()

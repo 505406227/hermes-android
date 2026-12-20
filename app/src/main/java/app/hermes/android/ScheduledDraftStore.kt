@@ -71,9 +71,10 @@ internal class ScheduledDraftStore(
         private val localId = UUID.randomUUID()
         val draftId get() = entry?.draftId ?: localId
 
-        fun stillPending(id: UUID): Boolean = synchronized(store.lock) {
-            !closed && submitted && draftId == id && store.read(key) == raw
-        }
+        fun stillPending(id: UUID): Boolean =
+            synchronized(store.lock) {
+                !closed && submitted && draftId == id && store.read(key) == raw
+            }
 
         fun edit(form: ScheduledDraft): Boolean =
             !invalid &&
@@ -88,37 +89,42 @@ internal class ScheduledDraftStore(
             pausedTarget: PausedCronTarget? = null,
             payload: JSONObject? = null,
             install: String? = pausedTarget?.installId,
-        ): Boolean = synchronized(store.lock) {
-            val form = draft ?: return@synchronized false
-            if (submitted || owner != form.target || install != null && !validCronInstall.matches(install)) return@synchronized false
-            if (form.pausedInstall != pausedTarget?.installId ||
-                pausedTarget != null && (pausedTarget.profile != owner || pausedTarget.draftId != draftId || pausedTarget.installId != install)
-            ) return@synchronized false
-            val fields = payload ?: runCatching { form.creationFields() }.getOrNull() ?: return@synchronized false
-            val effective = runCatching { ScheduledCreation.from(fields) }.getOrNull() ?: return@synchronized false
-            if (effective != request || pendingMatch(effective, install) != null) return@synchronized false
-            update(Entry(form, draftId, submitted = true, install = install, fields = fields.toString()))
-        }
+        ): Boolean =
+            synchronized(store.lock) {
+                val form = draft ?: return@synchronized false
+                if (submitted || owner != form.target || install != null && !validCronInstall.matches(install)) return@synchronized false
+                if (form.pausedInstall != pausedTarget?.installId ||
+                    pausedTarget != null &&
+                    (pausedTarget.profile != owner || pausedTarget.draftId != draftId || pausedTarget.installId != install)
+                ) {
+                    return@synchronized false
+                }
+                val fields = payload ?: runCatching { form.creationFields() }.getOrNull() ?: return@synchronized false
+                val effective = runCatching { ScheduledCreation.from(fields) }.getOrNull() ?: return@synchronized false
+                if (effective != request || pendingMatch(effective, install) != null) return@synchronized false
+                update(Entry(form, draftId, submitted = true, install = install, fields = fields.toString()))
+            }
 
         // "All Bots", a single Bot and a seeded editor have separate drafts. They can still
         // submit the same job, so a pending receipt must outlive the surface that created it.
         fun pendingMatch(
             effective: ScheduledCreation? = request,
             install: String? = installation,
-        ): Slot? = synchronized(store.lock) {
-            val form = draft ?: return@synchronized null
-            if (effective == null) return@synchronized null
-            val records = store.prefs?.all ?: store.memory
-            for ((other, value) in records) {
-                if (other == key || !other.startsWith("draft:") || value !is String) continue
-                val saved = runCatching { store.readEntry(value) }.getOrNull() ?: continue
-                if (!saved.submitted || saved.draft.target != form.target) continue
-                val destination = saved.install ?: saved.draft.pausedInstall
-                if (destination != null && install != null && destination != install) continue
-                if (saved.request() == effective) return@synchronized Slot(store, other, value, form.target)
+        ): Slot? =
+            synchronized(store.lock) {
+                val form = draft ?: return@synchronized null
+                if (effective == null) return@synchronized null
+                val records = store.prefs?.all ?: store.memory
+                for ((other, value) in records) {
+                    if (other == key || !other.startsWith("draft:") || value !is String) continue
+                    val saved = runCatching { store.readEntry(value) }.getOrNull() ?: continue
+                    if (!saved.submitted || saved.draft.target != form.target) continue
+                    val destination = saved.install ?: saved.draft.pausedInstall
+                    if (destination != null && install != null && destination != install) continue
+                    if (saved.request() == effective) return@synchronized Slot(store, other, value, form.target)
+                }
+                null
             }
-            null
-        }
 
         fun recordId(id: String, partial: Boolean): Boolean =
             submitted && savedId == null && jobIdPattern.matches(id) && update(entry?.copy(savedId = id, partialSave = partial))
@@ -165,9 +171,10 @@ internal class ScheduledDraftStore(
         val install: String? = null,
         val fields: String? = null,
     ) {
-        fun request() = runCatching {
-            ScheduledCreation.from(fields?.let { JSONObject(it) } ?: draft.creationFields())
-        }.getOrNull()
+        fun request() =
+            runCatching {
+                ScheduledCreation.from(fields?.let { JSONObject(it) } ?: draft.creationFields())
+            }.getOrNull()
 
         fun encode(): String =
             JSONObject()
@@ -213,9 +220,10 @@ internal class ScheduledDraftStore(
         fun optional(key: String) = if (json.has(key)) string(key) else null
         require(json.get("version") == 1)
         UUID.fromString(string("revision"))
-        val draftId = optional("draftId")?.let { value ->
-            UUID.fromString(value).also { require(it.toString() == value) }
-        } ?: UUID.randomUUID()
+        val draftId =
+            optional("draftId")?.let { value ->
+                UUID.fromString(value).also { require(it.toString() == value) }
+            } ?: UUID.randomUUID()
         val submitted = json.get("submitted") as Boolean
         val id = optional("savedId")
         require(id == null || submitted && jobIdPattern.matches(id))

@@ -15,12 +15,13 @@ class ConversationRecheckDeviceTest {
     @get:Rule val ui = createComposeRule()
 
     @Test fun noCachedTitlesOrDraftsBeforeRecoveryAndRevokeHidesTheResult() {
-        val session = SessionState("private").apply {
-            botProfile = "alpha"
-            sessionId = "secret-id"
-            title = "private title"
-            input = "private draft"
-        }
+        val session =
+            SessionState("private").apply {
+                botProfile = "alpha"
+                sessionId = "secret-id"
+                title = "private title"
+                input = "private draft"
+            }
         val request = HeldConversation(session, "alpha")
         val granted = mutableStateOf(false)
         var checks = 0

@@ -1,25 +1,32 @@
 package app.hermes.android
 
-import java.util.UUID
 import org.json.JSONObject
+import java.util.UUID
 
 /** No arbitrary local paths: only generated labels from file.attach and staged clip receipts. */
 private val clipLabel = Regex("""clip_[a-z0-9_-]{4,96}[.][a-z0-9]+""")
 private val sideLabel =
     Regex(
-        """(?:side|mobile)_[0-9a-f]{32}_[\p{L}\p{N}_.-]{1,52}[.](?:txt|log|md|csv|tsv|json|docx|xlsx|pptx)"""
+        """(?:side|mobile)_[0-9a-f]{32}_[\p{L}\p{N}_.-]{1,52}[.](?:txt|log|md|csv|tsv|json|docx|xlsx|pptx)""",
     )
 private val drive = Regex("""[A-Za-z]:/.*""")
 
 private fun String.normalizedPath() = replace('\\', '/')
-private fun String.absolutePath() = startsWith('/') && !startsWith("//") || drive.matches(this)
-private fun String.validRefPath() = validPromptAttachmentPath(this) &&
-    !startsWith("//") &&
-    !contains("/./") &&
-    removePrefix("/").let { path -> if (drive.matches(path)) path.drop(3) else path }
-        .all { it.isLetterOrDigit() || it in " /_.-" }
 
-internal fun matchesSideClip(path: String, mime: Any?): Boolean {
+private fun String.absolutePath() = startsWith('/') && !startsWith("//") || drive.matches(this)
+
+private fun String.validRefPath() =
+    validPromptAttachmentPath(this) &&
+        !startsWith("//") &&
+        !contains("/./") &&
+        removePrefix("/")
+            .let { path -> if (drive.matches(path)) path.drop(3) else path }
+            .all { it.isLetterOrDigit() || it in " /_.-" }
+
+internal fun matchesSideClip(
+    path: String,
+    mime: Any?,
+): Boolean {
     val normalized = path.normalizedPath()
     val label = normalized.substringAfterLast('/')
     val expected = sideClipMime(label.substringAfterLast('.'), mime as? String) ?: return false
@@ -30,9 +37,14 @@ internal fun matchesSideClip(path: String, mime: Any?): Boolean {
 }
 
 internal fun ComposerAttachment.sideUploadName(phone: Boolean): String {
-    val stem = name.substringBeforeLast('.').take(52).map {
-        if (it.isLetterOrDigit() || it in "._-") it else '_'
-    }.joinToString("").ifBlank { "file" }
+    val stem =
+        name
+            .substringBeforeLast('.')
+            .take(52)
+            .map {
+                if (it.isLetterOrDigit() || it in "._-") it else '_'
+            }.joinToString("")
+            .ifBlank { "file" }
     val safe = "$stem.$sideExtension"
     if (phone && sideKind() == SideFileKind.Office) return localOfficeUploadName(safe)
     val unique = UUID.randomUUID().toString().replace("-", "")
@@ -62,7 +74,10 @@ internal fun String.withoutSideUploadTokens(): String {
     return sideLabel.replace(value, "[所选附件]")
 }
 
-internal fun JSONObject.requireSideOwner(sessionId: String, owner: NativeUploadOwner) {
+internal fun JSONObject.requireSideOwner(
+    sessionId: String,
+    owner: NativeUploadOwner,
+) {
     if (has("error") || !matchesActionOwner(owner.profile, sessionId)) {
         throw NativeAttachmentInvalid("无法确认当前会话的回执，请核对原会话，草稿已保留")
     }
@@ -112,7 +127,7 @@ internal fun JSONObject.supportsOffice(
     office: List<ComposerAttachment>,
     phone: Boolean,
     owner: NativeUploadOwner,
-    sessionId: String
+    sessionId: String,
 ): Boolean {
     if (office.isEmpty() ||
         office.any { it.sideKind() != SideFileKind.Office } ||

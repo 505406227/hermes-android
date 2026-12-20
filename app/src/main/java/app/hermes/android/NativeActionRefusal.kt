@@ -8,7 +8,7 @@ internal enum class NativeWrite {
     GoalPrompt,
     Replacement,
     Side,
-    Workflow
+    Workflow,
 }
 
 /** Interpret only the failed write itself. An unrelated read that fails after the ACK says nothing about delivery. */
@@ -17,12 +17,13 @@ internal fun Exception.definitelyDeclined(action: NativeWrite): Boolean {
     if (this !is NativeGatewayRpcException) return false
     if (code == -32601 ||
         code == -32602 ||
-        reason in setOf(
+        reason in
+        setOf(
             "unknown_method",
             "method_not_found",
             "invalid_params",
             "profile_mismatch",
-            "profile_not_found"
+            "profile_not_found",
         )
     ) {
         return true
@@ -40,7 +41,7 @@ internal fun Exception.definitelyDeclined(action: NativeWrite): Boolean {
                     "steer_unavailable",
                     "execution_not_ready",
                     "session_idle",
-                    "not_found"
+                    "not_found",
                 )
         NativeWrite.QueueSteer ->
             reason in
@@ -48,7 +49,7 @@ internal fun Exception.definitelyDeclined(action: NativeWrite): Boolean {
                     "unsupported_control",
                     "steer_unavailable",
                     "session_idle",
-                    "admission_started"
+                    "admission_started",
                 )
         NativeWrite.QueueEdit -> reason in setOf("unsupported_control", "admission_started")
         NativeWrite.Goal, NativeWrite.Side, NativeWrite.Workflow ->
@@ -58,5 +59,4 @@ internal fun Exception.definitelyDeclined(action: NativeWrite): Boolean {
     }
 }
 
-internal fun Exception.steerResult() =
-    if (definitelyDeclined(NativeWrite.Steer)) SteerDelivery.Rejected else SteerDelivery.Unknown
+internal fun Exception.steerResult() = if (definitelyDeclined(NativeWrite.Steer)) SteerDelivery.Rejected else SteerDelivery.Unknown

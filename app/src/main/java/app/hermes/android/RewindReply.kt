@@ -6,7 +6,10 @@ internal const val REWIND_REPLY_UNAVAILABLE = "无法核实原消息引用，未
 internal fun ChatMsg.rewriteReply(owner: SessionState): DraftReply? =
     replyTo?.let { DraftReply(owner.botProfile.orEmpty(), owner.sessionId.orEmpty(), it) }
 
-internal fun DraftReply.belongsToRewind(key: SessionWriteKey, targetId: Long): Boolean =
+internal fun DraftReply.belongsToRewind(
+    key: SessionWriteKey,
+    targetId: Long,
+): Boolean =
     matches(key.profile, key.physicalSessionId) &&
         targetId > 0L &&
         (message.rowId == null || message.rowId < targetId)
@@ -20,13 +23,14 @@ internal suspend fun DraftReply.verifyBeforeRewind(
     targetId: Long,
     rows: List<ChatMsg>,
     current: () -> Boolean,
-    expand: suspend (Long) -> SessionMessage?
+    expand: suspend (Long) -> SessionMessage?,
 ): Boolean {
     if (!belongsToRewind(key, targetId) || !current()) return false
     val quote = message
-    val candidates = rows.filter {
-        if (quote.rowId != null) it.serverId == quote.rowId else it.messageUid == quote.messageId
-    }
+    val candidates =
+        rows.filter {
+            if (quote.rowId != null) it.serverId == quote.rowId else it.messageUid == quote.messageId
+        }
     if (candidates.size > 1) return false
     val loaded = candidates.singleOrNull()
     val id = quote.rowId ?: loaded?.serverId ?: return false

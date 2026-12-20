@@ -137,9 +137,15 @@ internal class ComposerAttachmentStore(
             }
         try {
             val (name, staged) = write(target)
-            val item = ComposerAttachment(
-                UUID.randomUUID().toString(), name, staged.mime, target.length(), sourceUri, staged.processedCopy,
-            )
+            val item =
+                ComposerAttachment(
+                    UUID.randomUUID().toString(),
+                    name,
+                    staged.mime,
+                    target.length(),
+                    sourceUri,
+                    staged.processedCopy,
+                )
             synchronized(guard) {
                 if (epoch != revision) throw IOException("登录状态已变化，请重新选择附件")
                 blobs.mkdirs()

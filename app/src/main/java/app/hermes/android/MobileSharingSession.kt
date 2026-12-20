@@ -118,7 +118,10 @@ internal class MobileSharingSession(
         val version = account.api.mobileConnector(profile, ::checkAccess).setup()
         checkProfile()
         checkAccess()
-        verifiedProfile = account.api.nativeGateway.phoneProfileAccess(profile).also { check(it.current) }
+        verifiedProfile =
+            account.api.nativeGateway
+                .phoneProfileAccess(profile)
+                .also { check(it.current) }
         return version
     }
 
@@ -200,9 +203,10 @@ internal class MobileSharingSession(
             val window = requireNotNull(actionWindow)
             val flow = MobileActionFlow(actionScope, device, requireNotNull(confirmAction), clock, expires = window.expires)
             // Allow only revocation in cleanup, even if the screen is already locked.
-            val revoker = account.api.mobileConnector(profile) {
-                check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
-            }
+            val revoker =
+                account.api.mobileConnector(profile) {
+                    check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
+                }
             try {
                 withContext(Dispatchers.IO) { enrollment.temporary(binding.id) }
                 checkAccess()
@@ -259,20 +263,28 @@ internal class MobileSharingSession(
                     continue
                 }
                 try {
-                    val result = if (actions != null) {
-                        actions.process(task, alias, started, ::checkAccess) {
-                            checkProfile()
-                            client.verifyActive(binding, task)
+                    val result =
+                        if (actions != null) {
+                            actions.process(task, alias, started, ::checkAccess) {
+                                checkProfile()
+                                client.verifyActive(binding, task)
+                            }
+                        } else {
+                            processor.process(task, started, ::checkProfile)
                         }
-                    } else processor.process(task, started, ::checkProfile)
                     val succeeded = result.get("status") == "succeeded"
                     val writing = actions != null && task.operation != "alarms.list"
-                    val outcome = if (!succeeded) result.nativeText("error").ifBlank { "本次未执行" } else when (task.operation) {
-                        "calendar.create" -> "已在所选日历核对新增日程"
-                        "alarms.cancel" -> "已取消所选应用提醒"
-                        "alarms.list" -> "已共享本次提醒列表"
-                        else -> "已设置应用提醒，实际通知受系统设置影响"
-                    }
+                    val outcome =
+                        if (!succeeded) {
+                            result.nativeText("error").ifBlank { "本次未执行" }
+                        } else {
+                            when (task.operation) {
+                                "calendar.create" -> "已在所选日历核对新增日程"
+                                "alarms.cancel" -> "已取消所选应用提醒"
+                                "alarms.list" -> "已共享本次提醒列表"
+                                else -> "已设置应用提醒，实际通知受系统设置影响"
+                            }
+                        }
                     if (writing) actionStatus("$outcome。服务器回执待核对。")
                     checkAccess()
                     if (succeeded) checkProfile()
@@ -285,11 +297,13 @@ internal class MobileSharingSession(
                         if (writing && succeeded) check(requireNotNull(effects).settle(binding.effectKey(profile, task)))
                     }
                     if (actions != null) actionStatus(outcome)
-                    status(when {
-                        actions != null -> null
-                        result.get("status") == "failed" -> "未能读取所选日历"
-                        else -> null
-                    })
+                    status(
+                        when {
+                            actions != null -> null
+                            result.get("status") == "failed" -> "未能读取所选日历"
+                            else -> null
+                        },
+                    )
                     if (effects?.unconfirmed != null) return
                 } finally {
                     location?.finish()

@@ -1,8 +1,5 @@
 package app.hermes.android
 
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
-import java.io.IOException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -11,6 +8,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.IOException
 
 class PhotoIntakeTest {
     private val original =
@@ -29,31 +29,33 @@ class PhotoIntakeTest {
         assertEquals(ledger, SharedContentLedger.decode(ledger.encode()))
     }
 
-    @Test fun noSubmissionBeforeTheVisibleReviewAndTheFirstAnswerWins() = runBlocking {
-        val review = PhotoDropReview()
-        val choice = async(start = CoroutineStart.UNDISPATCHED) { review.confirm(copy) }
-        assertEquals(copy, review.file)
-        assertNull(review.confirm(original))
-        review.choose(original, PhotoDropDelivery.Send)
-        review.choose(copy, PhotoDropDelivery.Unavailable)
-        assertFalse(choice.isCompleted)
-        review.choose(copy, PhotoDropDelivery.Queue)
-        review.choose(copy, PhotoDropDelivery.Send)
-        assertEquals(PhotoDropDelivery.Queue, choice.await())
-        assertNull(review.file)
-    }
+    @Test fun noSubmissionBeforeTheVisibleReviewAndTheFirstAnswerWins() =
+        runBlocking {
+            val review = PhotoDropReview()
+            val choice = async(start = CoroutineStart.UNDISPATCHED) { review.confirm(copy) }
+            assertEquals(copy, review.file)
+            assertNull(review.confirm(original))
+            review.choose(original, PhotoDropDelivery.Send)
+            review.choose(copy, PhotoDropDelivery.Unavailable)
+            assertFalse(choice.isCompleted)
+            review.choose(copy, PhotoDropDelivery.Queue)
+            review.choose(copy, PhotoDropDelivery.Send)
+            assertEquals(PhotoDropDelivery.Queue, choice.await())
+            assertNull(review.file)
+        }
 
-    @Test fun cancellationOrChangingTheRecipientCannotSend() = runBlocking {
-        val review = PhotoDropReview()
-        val first = async(start = CoroutineStart.UNDISPATCHED) { review.confirm(copy) }
-        review.choose(copy, null)
-        assertNull(first.await())
-        val second = async(start = CoroutineStart.UNDISPATCHED) { review.confirm(original) }
-        review.dispose()
-        review.choose(original, PhotoDropDelivery.Send)
-        assertNull(second.await())
-        assertNull(review.confirm(copy))
-    }
+    @Test fun cancellationOrChangingTheRecipientCannotSend() =
+        runBlocking {
+            val review = PhotoDropReview()
+            val first = async(start = CoroutineStart.UNDISPATCHED) { review.confirm(copy) }
+            review.choose(copy, null)
+            assertNull(first.await())
+            val second = async(start = CoroutineStart.UNDISPATCHED) { review.confirm(original) }
+            review.dispose()
+            review.choose(original, PhotoDropDelivery.Send)
+            assertNull(second.await())
+            assertNull(review.confirm(copy))
+        }
 
     @Test fun pixelBudgetKeepsNarrowScreenshotsLegibleAndDoesNotGrowSmallImages() {
         assertEquals(73 to 98, photoTargetDimensions(73, 98, 7_000_000, 16_384))
@@ -80,7 +82,7 @@ class PhotoIntakeTest {
         assertTrue(
             runCatching {
                 hasPngAnimation(bytes("IDAT").copyOf(12).inputStream())
-            }.isFailure
+            }.isFailure,
         )
     }
 

@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 internal data class PickerQuotaPage(
     val generation: Long,
     val providers: Map<String, ProviderQuota> = emptyMap(),
-    val issue: String? = null
+    val issue: String? = null,
 )
 
 /** One collector per exact provider set and authorization scope, owned only by the open model menu. */
@@ -17,7 +17,7 @@ internal suspend fun collectPickerQuota(
     generations: StateFlow<Long>,
     permitted: () -> Boolean,
     read: suspend (Set<String>) -> PickerQuotaPage,
-    publish: (PickerQuotaPage?) -> Unit
+    publish: (PickerQuotaPage?) -> Unit,
 ) {
     if (requested.isEmpty()) return
     var readGeneration: Long? = null
@@ -33,18 +33,19 @@ internal suspend fun collectPickerQuota(
             return@collect
         }
         publish(null)
-        val result = try {
-            read(requested)
-        } catch (cancelled: CancellationException) {
-            currentCoroutineContext().ensureActive()
-            // A connection change during the RPC is not a picker dismissal. Read the new generation once.
-            if (generations.value == active &&
-                permitted()
-            ) {
-                publish(PickerQuotaPage(active, issue = "当前连接已变化"))
+        val result =
+            try {
+                read(requested)
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                // A connection change during the RPC is not a picker dismissal. Read the new generation once.
+                if (generations.value == active &&
+                    permitted()
+                ) {
+                    publish(PickerQuotaPage(active, issue = "当前连接已变化"))
+                }
+                return@collect
             }
-            return@collect
-        }
         currentCoroutineContext().ensureActive()
         if (!permitted()) {
             publish(PickerQuotaPage(active, issue = "登录或 Bot 权限已变化"))

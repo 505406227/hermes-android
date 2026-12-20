@@ -191,7 +191,8 @@ internal fun AssistantProseBlock(
                 Text(
                     text = text,
                     modifier =
-                        Modifier.weight(1f)
+                        Modifier
+                            .weight(1f)
                             .then(if (block.heading > 0) Modifier.semantics { heading() } else Modifier)
                             .then(readingText?.modifier ?: Modifier),
                     onTextLayout = readingText?.onLayout ?: {},

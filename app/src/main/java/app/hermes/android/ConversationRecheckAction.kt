@@ -27,7 +27,7 @@ internal fun ConversationRecheckAction(
     check: suspend (List<HeldConversation>) -> List<HeldConversation>,
     visible: (HeldConversation) -> Boolean,
     open: (SessionState) -> Unit,
-    currentOnly: Boolean = false
+    currentOnly: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -35,10 +35,13 @@ internal fun ConversationRecheckAction(
     var incomplete by remember { mutableStateOf(false) }
     if (currentOnly) {
         Text(
-            if (requests.isEmpty()) "暂时无法核实访问权限，请先刷新消息列表"
-            else "暂时无法打开此会话。本机草稿与发送记录会保留，核对权限不会重发消息。",
+            if (requests.isEmpty()) {
+                "暂时无法核实访问权限，请先刷新消息列表"
+            } else {
+                "暂时无法打开此会话。本机草稿与发送记录会保留，核对权限不会重发消息。"
+            },
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
     if (requests.isNotEmpty() || busy) {
@@ -56,7 +59,7 @@ internal fun ConversationRecheckAction(
                         busy = false
                     }
                 }
-            }
+            },
         ) {
             Text(if (busy) "正在核对会话权限…" else "重新核对会话权限")
         }
@@ -70,7 +73,7 @@ internal fun ConversationRecheckAction(
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.Start
+                horizontalAlignment = Alignment.Start,
             ) {
                 if (incomplete || readable.size < checked.size) {
                     Text("未能核实的会话仍会隐藏。请检查网络和访问权限后再试。")
@@ -88,6 +91,6 @@ internal fun ConversationRecheckAction(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { available = null }) { Text("关闭") } }
+        confirmButton = { TextButton(onClick = { available = null }) { Text("关闭") } },
     )
 }

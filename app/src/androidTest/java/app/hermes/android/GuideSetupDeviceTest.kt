@@ -129,8 +129,14 @@ class GuideSetupDeviceTest {
         ui.onNodeWithText("跟随我").performScrollTo().performClick()
         ui.onAllNodesWithText("读取页面").assertCountEquals(0)
         start().assertIsEnabled()
-        for (status in listOf(GuideRouteStatus.Checking, GuideRouteStatus.Unsupported, GuideRouteStatus.Reselect,
-            GuideRouteStatus.Denied, GuideRouteStatus.Ambiguous, GuideRouteStatus.Offline)) {
+        for (status in listOf(
+            GuideRouteStatus.Checking,
+            GuideRouteStatus.Unsupported,
+            GuideRouteStatus.Reselect,
+            GuideRouteStatus.Denied,
+            GuideRouteStatus.Ambiguous,
+            GuideRouteStatus.Offline,
+        )) {
             ui.runOnIdle { route.value = status }
             start().assertIsNotEnabled()
         }

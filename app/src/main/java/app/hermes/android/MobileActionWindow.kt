@@ -5,7 +5,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Hermes 1.0.8 can cache a negative check for 30 seconds. Expiry is not a discovery receipt. */
 internal const val MOBILE_TOOL_CHECK_WAIT = 30_000L
 
-internal fun mobileFirstSendHold(newChat: Boolean, registeredAt: Long?, now: Long): String? {
+internal fun mobileFirstSendHold(
+    newChat: Boolean,
+    registeredAt: Long?,
+    now: Long,
+): String? {
     if (!newChat) return null
     if (registeredAt == null) return "正在登记手机，草稿已保留。"
     val left = registeredAt + MOBILE_TOOL_CHECK_WAIT - now
@@ -13,7 +17,11 @@ internal fun mobileFirstSendHold(newChat: Boolean, registeredAt: Long?, now: Lon
     return "等待服务更新工具列表。请在 ${(left + 999) / 1_000} 秒后手动发送，草稿已保留。"
 }
 
-internal fun mobileDiscoveryNotice(newChat: Boolean, registeredAt: Long?, now: Long): String {
+internal fun mobileDiscoveryNotice(
+    newChat: Boolean,
+    registeredAt: Long?,
+    now: Long,
+): String {
     if (registeredAt == null) return "正在登记手机，尚未确认工具可用。"
     val hold = mobileFirstSendHold(newChat, registeredAt, now)
     return when {
@@ -27,7 +35,7 @@ internal fun mobileDiscoveryNotice(newChat: Boolean, registeredAt: Long?, now: L
 internal class MobileActionWindow(
     private val grant: PhoneProfileAccess,
     private val accepted: Long,
-    private val present: () -> Boolean
+    private val present: () -> Boolean,
 ) {
     val expires = accepted + 5 * 60_000L
     private val closed = AtomicBoolean()

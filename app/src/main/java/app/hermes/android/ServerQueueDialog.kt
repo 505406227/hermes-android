@@ -27,20 +27,23 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
-internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
+internal fun ServerQueueDialog(
+    owner: SessionActionOwner,
+    dismiss: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val key = owner.key("queue")
     val receiptKey = owner.key("queue-result")
     var last by remember(owner) {
         mutableStateOf(
             runCatching {
-                PromptActionReceipt.decode(
-                    JSONObject(
-                        owner.prefs.getString(receiptKey, null) ?: return@runCatching null
-                    )
-                )
-                    ?.takeIf { it.session == owner.id && it.original.isNotBlank() }
-            }.getOrNull()
+                PromptActionReceipt
+                    .decode(
+                        JSONObject(
+                            owner.prefs.getString(receiptKey, null) ?: return@runCatching null,
+                        ),
+                    )?.takeIf { it.session == owner.id && it.original.isNotBlank() }
+            }.getOrNull(),
         )
     }
     var draft by remember(owner) {
@@ -53,11 +56,17 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
     var notice by remember(owner) { mutableStateOf<String?>(null) }
 
     fun save(edit: ServerQueueEdit?) {
-        owner.prefs.edit().putString(key, edit?.encode()).apply()
+        owner.prefs
+            .edit()
+            .putString(key, edit?.encode())
+            .apply()
         draft = edit
     }
 
-    fun rememberResult(receipt: PromptActionReceipt, edited: ServerQueueEdit?) {
+    fun rememberResult(
+        receipt: PromptActionReceipt,
+        edited: ServerQueueEdit?,
+    ) {
         if (!owner.retainsAccess() ||
             receipt.session != owner.id ||
             receipt.status == ActionStatus.Unknown
@@ -91,75 +100,82 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
             var replied = false
             var prepared: ServerQueueEdit? = null
             try {
-                val result = owner.attached(write = change != null) { connection, attached ->
-                    val fresh = attached.serverQueue() ?: return@attached false
-                    snapshot = fresh
-                    if (change == null) {
-                        val previous = draft
-                        if (previous?.attempted == true) {
-                            if (previous.compatible(owner.id, fresh.epoch)) {
-                                val trace = previous.receipt
-                                if (trace != null) {
-                                    val recovered = trace.refresh(
-                                        connection,
-                                        attached,
-                                        owner::verify
-                                    )
-                                    rememberResult(recovered, previous)
+                val result =
+                    owner.attached(write = change != null) { connection, attached ->
+                        val fresh = attached.serverQueue() ?: return@attached false
+                        snapshot = fresh
+                        if (change == null) {
+                            val previous = draft
+                            if (previous?.attempted == true) {
+                                if (previous.compatible(owner.id, fresh.epoch)) {
+                                    val trace = previous.receipt
+                                    if (trace != null) {
+                                        val recovered =
+                                            trace.refresh(
+                                                connection,
+                                                attached,
+                                                owner::verify,
+                                            )
+                                        rememberResult(recovered, previous)
+                                    }
+                                } else {
+                                    notice = "会话记录已变化，不能重试上次修改"
                                 }
                             } else {
-                                notice = "会话记录已变化，不能重试上次修改"
+                                last?.let { receipt ->
+                                    val updated = receipt.refresh(connection, attached, owner::verify)
+                                    if (updated != receipt) rememberResult(updated, null)
+                                }
                             }
-                        } else {
-                            last?.let { receipt ->
-                                val updated = receipt.refresh(connection, attached, owner::verify)
-                                if (updated != receipt) rememberResult(updated, null)
-                            }
-                        }
-                        return@attached true
-                    }
-                    if (!fresh.accepts(change) || change.edit != null && change.edit != draft) {
-                        notice = "原消息或正在执行的任务有变化，未提交操作"
-                        return@attached true
-                    }
-                    change.edit?.let { edit ->
-                        val receipt =
-                            edit.receipt
-                                ?: PromptActionReceipt.start(
-                                    attached,
-                                    edit.submissionId,
-                                    edit.admissionId
-                                )
-                                ?: return@attached false
-                        val pending = edit.copy(attempted = true, receipt = receipt)
-                        if (!owner.prefs.edit().putString(key, pending.encode()).commit()) {
-                            notice = "无法保存修改草稿，尚未提交"
                             return@attached true
                         }
-                        draft = pending
-                        prepared = pending
-                    }
-                    val reply = connection.call(change.method, change.params()) {
-                        owner.verify()
-                        if (connection.subscription !=
-                            NativeGatewaySubscription(owner.id, change.epoch)
-                        ) {
-                            throw ApiException("会话已变化", 403)
+                        if (!fresh.accepts(change) || change.edit != null && change.edit != draft) {
+                            notice = "原消息或正在执行的任务有变化，未提交操作"
+                            return@attached true
                         }
-                        submitted = true
+                        change.edit?.let { edit ->
+                            val receipt =
+                                edit.receipt
+                                    ?: PromptActionReceipt.start(
+                                        attached,
+                                        edit.submissionId,
+                                        edit.admissionId,
+                                    )
+                                    ?: return@attached false
+                            val pending = edit.copy(attempted = true, receipt = receipt)
+                            if (!owner.prefs
+                                    .edit()
+                                    .putString(key, pending.encode())
+                                    .commit()
+                            ) {
+                                notice = "无法保存修改草稿，尚未提交"
+                                return@attached true
+                            }
+                            draft = pending
+                            prepared = pending
+                        }
+                        val reply =
+                            connection.call(change.method, change.params()) {
+                                owner.verify()
+                                if (connection.subscription !=
+                                    NativeGatewaySubscription(owner.id, change.epoch)
+                                ) {
+                                    throw ApiException("会话已变化", 403)
+                                }
+                                submitted = true
+                            }
+                        replied = true
+                        if (!change.acknowledged(reply)) {
+                            notice = "结果未确认，请刷新队列并核对原消息"
+                        } else {
+                            val receipt = prepared?.receipt?.withReceipt(reply)
+                            if (receipt != null) rememberResult(receipt, prepared)
+                            snapshot =
+                                fresh.copy(rows = fresh.rows.filterNot { it.id == change.row.id })
+                            if (change.edit == null) notice = "已转入执行中的任务，实际采用情况请看结果"
+                        }
+                        true
                     }
-                    replied = true
-                    if (!change.acknowledged(reply)) {
-                        notice = "结果未确认，请刷新队列并核对原消息"
-                    } else {
-                        val receipt = prepared?.receipt?.withReceipt(reply)
-                        if (receipt != null) rememberResult(receipt, prepared)
-                        snapshot =
-                            fresh.copy(rows = fresh.rows.filterNot { it.id == change.row.id })
-                        if (change.edit == null) notice = "已转入执行中的任务，实际采用情况请看结果"
-                    }
-                    true
-                }
                 if (result != true) notice = "当前服务未提供服务器队列"
                 if (submitted && owner.allowed()) {
                     // A read after the ACK must never retry a write, even when the refresh fails.
@@ -178,7 +194,7 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                             NativeWrite.QueueEdit
                         } else {
                             NativeWrite.QueueSteer
-                        }
+                        },
                     )
                 ) {
                     submitted = false
@@ -209,7 +225,7 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val local = owner.session.queue.entries.size
                 Text("仅在手机 $local 条" + if (queue?.held == true) " · 服务器已暂停后续消息" else "")
@@ -226,31 +242,31 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                                     queue == null ||
                                         !edit.compatible(
                                             owner.id,
-                                            queue.epoch
+                                            queue.epoch,
                                         )
-                                    ) ->
+                                ) ->
                                 "无法核实上次修改的会话周期，请核对原消息"
                             edit.attempted -> "上次修改结果待核对，重试将沿用原编号"
                             else -> "修改草稿"
-                        }
+                        },
                     )
                     OutlinedTextField(
                         value = edit.text,
                         onValueChange = { save(edit.copy(text = it)) },
                         readOnly = busy || edit.attempted || editing == null,
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 6
+                        maxLines = 6,
                     )
                     if (queue != null && editing == null) Text("原消息已离开队列或暂不可改，草稿仍可复制")
                     FlowRow {
                         TextButton(enabled = !busy, onClick = { discard = true }) { Text("丢弃草稿") }
                         TextButton(
                             enabled =
-                            !busy &&
-                                editing != null &&
-                                edit.text.isNotBlank() &&
-                                edit.text != editing.text &&
-                                edit.compatible(owner.id, queue.epoch),
+                                !busy &&
+                                    editing != null &&
+                                    edit.text.isNotBlank() &&
+                                    edit.text != editing.text &&
+                                    edit.compatible(owner.id, queue.epoch),
                             onClick = {
                                 if (queue != null && editing != null) {
                                     confirmed =
@@ -259,10 +275,10 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                                             queue.epoch,
                                             editing,
                                             queue.running,
-                                            edit
+                                            edit,
                                         )
                                 }
-                            }
+                            },
                         ) { Text(if (edit.attempted) "重试同一修改" else "修改并移至队尾") }
                     }
                 }
@@ -284,11 +300,11 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                                                 row.id,
                                                 row.text,
                                                 Api.newIdempotencyKey(),
-                                                epoch = queue.epoch
-                                            )
+                                                epoch = queue.epoch,
+                                            ),
                                         )
                                     }
-                                }
+                                },
                             ) { Text("修改") }
                             TextButton(
                                 enabled = !busy && row.canSteer && edit?.admissionId != row.id,
@@ -302,10 +318,10 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                                                 queue.epoch,
                                                 row,
                                                 queue.running,
-                                                null
+                                                null,
                                             )
                                     }
-                                }
+                                },
                             ) { Text("转为插话") }
                         }
                         if (!row.canEdit && !row.canSteer) Text("当前服务未允许操作此消息")
@@ -314,7 +330,7 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = dismiss, enabled = !busy) { Text("关闭") } },
-        dismissButton = { TextButton(onClick = { refresh() }, enabled = !busy) { Text("刷新") } }
+        dismissButton = { TextButton(onClick = { refresh() }, enabled = !busy) { Text("刷新") } },
     )
     if (action != null || discard) {
         AlertDialog(
@@ -328,7 +344,7 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                         discard -> "丢弃本机修改草稿？"
                         action?.edit != null -> "用新文字替换并排到队尾？"
                         else -> "把这条排队消息转为插话？"
-                    }
+                    },
                 )
             },
             text = {
@@ -359,7 +375,7 @@ internal fun ServerQueueDialog(owner: SessionActionOwner, dismiss: () -> Unit) {
                     confirmed = null
                     discard = false
                 }) { Text("取消") }
-            }
+            },
         )
     }
 }

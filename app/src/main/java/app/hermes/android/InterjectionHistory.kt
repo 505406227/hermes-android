@@ -27,37 +27,59 @@ private fun Part.Tool.matchesCall(other: Part.Tool): Boolean = callId.isNotBlank
  * A physical row can cover multiple accepted steers from the same tool batch. Consume only an
  * exact ordered partition of the echoes. Matching one prefix must never retire a later echo.
  */
-private fun List<ChatMsg>.coversSteers(waiting: List<ChatMsg>, admission: String, floor: Long): Boolean {
+private fun List<ChatMsg>.coversSteers(
+    waiting: List<ChatMsg>,
+    admission: String,
+    floor: Long,
+): Boolean {
     if (size > waiting.size) return false
     var next = 0
     var previous = floor
     for (row in this) {
         val id = row.serverId ?: return false
-        if (id <= previous || row.role != "user" || row.interjectionLabel != INTERJECT_LABEL ||
-            row.nativeAdmissionId?.let { it != admission } == true || row.partialUserInput
-        ) return false
+        if (id <= previous ||
+            row.role != "user" ||
+            row.interjectionLabel != INTERJECT_LABEL ||
+            row.nativeAdmissionId?.let { it != admission } == true ||
+            row.partialUserInput
+        ) {
+            return false
+        }
         previous = id
         val expected = row.plainText.trim()
         val batch = SteerBatch()
         var matched = false
         while (next < waiting.size) {
             val echo = waiting[next++]
-            if (id <= (echo.interjectionAfterRow ?: 0L) || echo.interjectionLabel != INTERJECT_LABEL ||
-                echo.replyTo != row.replyTo || echo.partialUserInput
-            ) return false
+            if (id <= (echo.interjectionAfterRow ?: 0L) ||
+                echo.interjectionLabel != INTERJECT_LABEL ||
+                echo.replyTo != row.replyTo ||
+                echo.partialUserInput
+            ) {
+                return false
+            }
             val text = echo.plainText.trim()
             if (echo.inputFilesDigest != null) {
                 val digest = echo.inputFilesDigest.verifiedSteerDigest() ?: return false
                 batch.addImages(digest, text.isNotEmpty())
-            } else if (text.isEmpty() || echo.hasHiddenOriginalAttachments ||
-                echo.attachmentIds.isNotEmpty() || echo.attachmentNames.isNotEmpty()
-            ) return false
+            } else if (text.isEmpty() ||
+                echo.hasHiddenOriginalAttachments ||
+                echo.attachmentIds.isNotEmpty() ||
+                echo.attachmentNames.isNotEmpty()
+            ) {
+                return false
+            }
             batch.addText(text)
             if (batch.text.length > expected.length) return false
             if (batch.text.length == expected.length && expected.contentEquals(batch.text)) {
                 val digest = batch.digest()
-                if (digest == row.inputFilesDigest && (digest != null || !row.hasHiddenOriginalAttachments &&
-                        row.attachmentNames.isEmpty() && row.attachmentIds.isEmpty())
+                if (digest == row.inputFilesDigest &&
+                    (
+                        digest != null ||
+                            !row.hasHiddenOriginalAttachments &&
+                            row.attachmentNames.isEmpty() &&
+                            row.attachmentIds.isEmpty()
+                    )
                 ) {
                     matched = true
                     break

@@ -65,6 +65,7 @@ internal data class PhoneProtocol(val supported: Boolean, val profiles: Boolean,
 }
 
 internal data class PhoneCallScope(val session: String, val epoch: String, val run: NativeAdmission)
+
 internal data class PhoneBridgeAccess(
     val folder: PhoneFolder?,
     val computer: PhoneComputerAccess?,
@@ -156,8 +157,17 @@ internal class PhoneBridge(
     private val seen = ConcurrentHashMap.newKeySet<String>()
     private val started = ConcurrentHashMap.newKeySet<String>()
     private val generation = AtomicLong()
-    private class Pending(val session: String, val job: Job, val generation: Long)
-    private class Running(val grant: Grant, val job: Job)
+
+    private class Pending(
+        val session: String,
+        val job: Job,
+        val generation: Long,
+    )
+
+    private class Running(
+        val grant: Grant,
+        val job: Job,
+    )
 
     init {
         val watcher = phoneLock.observe(::locked)
@@ -196,8 +206,16 @@ internal class PhoneBridge(
         val deadline = clock() + 180_000L
         lateinit var execution: PhoneExecution
         val executions = ConcurrentHashMap.newKeySet<String>()
-        fun valid() = period.current && supervisor.isActive && grants[key] === this && clock() < deadline &&
-            scope(owner.session) == owner && live(generation) && (protocol.profiles || onlyProfile())
+
+        fun valid() =
+            period.current &&
+                supervisor.isActive &&
+                grants[key] === this &&
+                clock() < deadline &&
+                scope(owner.session) == owner &&
+                live(generation) &&
+                (protocol.profiles || onlyProfile())
+
         fun revoke() {
             if (!grants.remove(key, this)) return
             running.values.filter { it.grant === this }.forEach { it.job.cancel() }
@@ -282,7 +300,11 @@ internal class PhoneBridge(
         job.start()
     }
 
-    private suspend fun authorize(owner: PhoneCallScope, p: JSONObject, ticket: Long): JSONObject {
+    private suspend fun authorize(
+        owner: PhoneCallScope,
+        p: JSONObject,
+        ticket: Long,
+    ): JSONObject {
         val tool = p.opt("tool") as? String ?: throw SecurityException()
         val callId = (p.opt("tool_call_id") as? String).orEmpty()
         val summary = p.opt("summary") as? String ?: throw SecurityException()

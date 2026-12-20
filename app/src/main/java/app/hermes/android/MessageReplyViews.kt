@@ -33,7 +33,10 @@ internal class ReplySelection {
     var touched: ChatMsg? = null
     var proposal by mutableStateOf<ReplyProposal?>(null)
 
-    fun propose(session: SessionState, selected: String): Boolean {
+    fun propose(
+        session: SessionState,
+        selected: String,
+    ): Boolean {
         val message = touched ?: return false
         val reply = message.selectedReply(selected) ?: return false
         if (session.messages.none {
@@ -54,10 +57,13 @@ internal class ReplySelection {
 internal data class ReplyProposal(
     val draft: DraftReply,
     val selected: String,
-    val previous: DraftReply?
+    val previous: DraftReply?,
 )
 
-internal fun Modifier.trackReplySelection(selection: ReplySelection, message: ChatMsg): Modifier =
+internal fun Modifier.trackReplySelection(
+    selection: ReplySelection,
+    message: ChatMsg,
+): Modifier =
     pointerInput(selection, message) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -73,7 +79,7 @@ internal fun ReplyChoiceDialog(
     sendable: Boolean,
     onPlain: (String) -> Boolean,
     onSaved: () -> Unit,
-    dismiss: () -> Unit
+    dismiss: () -> Unit,
 ) {
     val reply = proposal.draft
     val canUse =
@@ -93,11 +99,11 @@ internal fun ReplyChoiceDialog(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     if (reply.message.author == "user") "我的消息" else "助手回复",
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
                 )
                 Text(reply.excerpt, maxLines = 7, overflow = TextOverflow.Ellipsis)
                 if (proposal.selected.trim().length > reply.excerpt.length) {
@@ -120,7 +126,7 @@ internal fun ReplyChoiceDialog(
                             dismiss()
                             onSaved()
                         }
-                    }
+                    },
                 ) { Text("文字引用") }
                 TextButton(
                     enabled = canUse && features.structuredReply,
@@ -132,20 +138,25 @@ internal fun ReplyChoiceDialog(
                             dismiss()
                             onSaved()
                         }
-                    }
+                    },
                 ) { Text(if (proposal.previous == null) "引用原消息" else "替换原文引用") }
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } }
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
     )
 }
 
-internal fun MessageReply.resolveRow(session: SessionState, requireLoaded: Boolean = false): Long? {
+internal fun MessageReply.resolveRow(
+    session: SessionState,
+    requireLoaded: Boolean = false,
+): Long? {
     if (session.previewUnavailable || !valid) return null
     val target =
         rowId
-            ?: session.messages.singleOrNull { it.messageUid == messageId }
-                ?.serverId?.takeIf { it > 0 }
+            ?: session.messages
+                .singleOrNull { it.messageUid == messageId }
+                ?.serverId
+                ?.takeIf { it > 0 }
             ?: return null
     val rows = session.messages.filter { it.serverId == target }
     if (rows.isEmpty()) return target.takeUnless { requireLoaded }
@@ -156,7 +167,7 @@ internal fun MessageReply.resolveRow(session: SessionState, requireLoaded: Boole
         (
             messageId != loaded.messageUid ||
                 session.messages.count { it.messageUid == messageId } != 1
-            )
+        )
     ) {
         return null
     }
@@ -174,7 +185,7 @@ internal fun MessageReply.location(session: SessionState): TimelineLocation? {
                 session.messages.any {
                     it.messageUid == messageId
                 }
-            )
+        )
     ) {
         return null
     }
@@ -187,9 +198,8 @@ internal fun MessageReply.location(session: SessionState): TimelineLocation? {
         owner,
         history,
         session.historyEpoch,
-        session.accessRevision
-    )
-        .takeIf { it.belongsTo(session) }
+        session.accessRevision,
+    ).takeIf { it.belongsTo(session) }
 }
 
 @Composable
@@ -198,36 +208,42 @@ internal fun ReplyHeader(
     session: SessionState,
     jump: (TimelineLocation) -> Unit,
     draft: DraftReply? = null,
-    features: HermesFeatures = HermesFeatures()
+    features: HermesFeatures = HermesFeatures(),
 ) {
     val owner = draft?.matches(session.botProfile, session.sessionId) != false
     val colors = MaterialTheme.colorScheme
     DisableSelection {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp)
                 .background(colors.surfaceContainerHigh, MaterialTheme.shapes.small),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (!owner) {
-                    "原消息引用待核实，请移除重选"
-                } else {
-                    (if (message.author == "user") "引用我的消息 · " else "引用助手 · ") + message.excerpt
-                },
-                modifier = Modifier.weight(1f).clickable(enabled = owner, onClickLabel = "回到原消息") {
-                    val location = message.location(session)
-                    if (location ==
-                        null
-                    ) {
-                        session.queueNotice = "无法核实原消息，仍可查看引用内容"
+                text =
+                    if (!owner) {
+                        "原消息引用待核实，请移除重选"
                     } else {
-                        jump(location)
-                    }
-                }.padding(horizontal = 10.dp, vertical = 8.dp),
+                        (if (message.author == "user") "引用我的消息 · " else "引用助手 · ") + message.excerpt
+                    },
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .clickable(enabled = owner, onClickLabel = "回到原消息") {
+                            val location = message.location(session)
+                            if (location ==
+                                null
+                            ) {
+                                session.queueNotice = "无法核实原消息，仍可查看引用内容"
+                            } else {
+                                jump(location)
+                            }
+                        }.padding(horizontal = 10.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 maxLines = if (draft == null) 3 else 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
             )
             if (draft != null) {
                 if (owner && !features.structuredReply) {

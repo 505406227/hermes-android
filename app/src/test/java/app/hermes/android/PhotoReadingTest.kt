@@ -21,7 +21,7 @@ class PhotoReadingTest {
             PhotoFrame(
                 screenshot,
                 phone,
-                top.transform(Offset.Unspecified, 1f, Offset(0f, -50_000f))
+                top.transform(Offset.Unspecified, 1f, Offset(0f, -50_000f)),
             )
         assertEquals(1890f, last.y(18_000), .01f)
         assertEquals(23, last.visibleStrips(768).last)

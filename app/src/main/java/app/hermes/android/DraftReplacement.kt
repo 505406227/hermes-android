@@ -26,30 +26,33 @@ internal data class DraftReplacement(
     val fromEditor: Boolean = false,
     val access: Long = owner.accessRevision,
     val original: ChatMsg? = null,
-    val incomingReply: DraftReply? = when {
-        fromEditor -> owner.rewriteReply
-        recovery != null -> recovery.reply
-        else -> original?.rewriteReply(owner)
-    }
+    val incomingReply: DraftReply? =
+        when {
+            fromEditor -> owner.rewriteReply
+            recovery != null -> recovery.reply
+            else -> original?.rewriteReply(owner)
+        },
 ) {
-    val needsConfirmation get() = existing.isNotEmpty() ||
-        files.isNotEmpty() ||
-        references != null ||
-        reply != null
+    val needsConfirmation get() =
+        existing.isNotEmpty() ||
+            files.isNotEmpty() ||
+            references != null ||
+            reply != null
 }
 
 internal fun SessionState.replaceDraft(
     approved: DraftReplacement,
-    files: List<ComposerAttachment> = emptyList()
+    files: List<ComposerAttachment> = emptyList(),
 ): Boolean {
     if (previewUnavailable ||
         directoryViewOnly ||
-        approved != DraftReplacement(
+        approved !=
+        DraftReplacement(
             this,
             approved.incoming,
             approved.recovery,
             fromEditor = approved.fromEditor,
-            original = approved.original
+            original = approved.original,
         ) ||
         approved.original?.let { row ->
             !isRewindableUserRow(row) || row !in messages || row.plainText != approved.incoming
@@ -79,7 +82,7 @@ internal fun SessionState.replaceDraft(
 internal fun DraftReplacementDialog(
     request: DraftReplacement,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -87,7 +90,7 @@ internal fun DraftReplacementDialog(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("当前草稿", style = MaterialTheme.typography.titleSmall)
                 if (request.existing.isNotEmpty()) Text(request.existing)
@@ -100,16 +103,20 @@ internal fun DraftReplacementDialog(
                     Text(
                         if (it.matches(
                                 request.owner.botProfile,
-                                request.owner.sessionId
+                                request.owner.sessionId,
                             )
                         ) {
                             "引用 · ${it.excerpt}"
                         } else {
                             "引用待核实"
-                        }
+                        },
                     )
                 }
-                val count = request.recovery?.attachmentIds.orEmpty().size
+                val count =
+                    request.recovery
+                        ?.attachmentIds
+                        .orEmpty()
+                        .size
                 if (count > 0) {
                     Text("原消息的 $count 个附件")
                     for (file in request.recovery?.localFiles.orEmpty()) Text("附件 · ${file.name}")
@@ -118,6 +125,6 @@ internal fun DraftReplacementDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("替换草稿") } }
+        confirmButton = { TextButton(onClick = onConfirm) { Text("替换草稿") } },
     )
 }

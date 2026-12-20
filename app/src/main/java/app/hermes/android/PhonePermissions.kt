@@ -41,26 +41,40 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal object PhonePermissions {
     private class Choice(
-        val folder: PhoneFolder, val title: String, val detail: String, val action: String,
-        val deadline: Long, val whole: Boolean = false, val writing: Boolean = false,
+        val folder: PhoneFolder,
+        val title: String,
+        val detail: String,
+        val action: String,
+        val deadline: Long,
+        val whole: Boolean = false,
+        val writing: Boolean = false,
     ) {
         val answerBy = minOf(SystemClock.elapsedRealtime() + 120_000L, deadline)
         val decision = CompletableDeferred<Boolean>()
     }
     private val pending = mutableStateListOf<Choice>()
 
-    suspend fun ask(folder: PhoneFolder, access: PhoneFileRequest, deadline: Long): Boolean {
-        val title = when (access.tool) {
-            "terminal" -> "在这台手机上运行命令？"
-            "search_files" -> "搜索这台手机上的文件？"
-            "read_file" -> "读取这台手机上的文件？"
-            "write_file", "patch" -> "准备修改手机文件？"
-            else -> return false
-        }
+    suspend fun ask(
+        folder: PhoneFolder,
+        access: PhoneFileRequest,
+        deadline: Long,
+    ): Boolean {
+        val title =
+            when (access.tool) {
+                "terminal" -> "在这台手机上运行命令？"
+                "search_files" -> "搜索这台手机上的文件？"
+                "read_file" -> "读取这台手机上的文件？"
+                "write_file", "patch" -> "准备修改手机文件？"
+                else -> return false
+            }
         return request(Choice(folder, title, access.detail, "允许一次", deadline, access.path == null))
     }
 
-    suspend fun save(folder: PhoneFolder, write: PhoneWrite, deadline: Long): Boolean {
+    suspend fun save(
+        folder: PhoneFolder,
+        write: PhoneWrite,
+        deadline: Long,
+    ): Boolean {
         if (!folder.edit) return false
         val title = if (write.previous == null) "在手机上创建文件？" else "覆盖手机上的文件？"
         val text = runCatching { write.contents.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
@@ -121,11 +135,12 @@ internal object PhonePermissions {
                         Text("文件夹「${folder.label}」", color = MaterialTheme.colorScheme.primary)
                         val seconds = ((choice.deadline - now) / 1000L).coerceAtLeast(0)
                         val answerSeconds = ((choice.answerBy - now) / 1000L).coerceAtLeast(0)
-                        val scope = when {
-                            choice.writing -> "只保存下方这份文件"
-                            folder.edit -> "仅允许本次工具调用，可含多个步骤，保存前会再确认"
-                            else -> "本次工具调用可含多个步骤，只能读取"
-                        }
+                        val scope =
+                            when {
+                                choice.writing -> "只保存下方这份文件"
+                                folder.edit -> "仅允许本次工具调用，可含多个步骤，保存前会再确认"
+                                else -> "本次工具调用可含多个步骤，只能读取"
+                            }
                         Text("$scope。请在 $answerSeconds 秒内确认，本次权限还剩 $seconds 秒，锁屏即停止。", style = MaterialTheme.typography.bodyMedium)
                         if (choice.whole) Text("本次可读取整个文件夹及子文件夹。", style = MaterialTheme.typography.bodyMedium)
                         if (choice.detail.isNotBlank()) {
@@ -207,24 +222,27 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        val ticket = pending
-        pending = null
-        if (uri != null && (ticket == null || ticket.second !== source || !source.authorized())) {
-            issue = "授权已变更，请重新选择文件夹"
-            return@rememberLauncherForActivityResult
-        }
-        if (uri != null && ticket != null && unchanged(folder)) {
-            val edit = when (ticket.first) {
-                folderSelectionKey(owner, profile, folder?.revision, false) -> false
-                folderSelectionKey(owner, profile, folder?.revision, true) -> true
-                else -> return@rememberLauncherForActivityResult
+    val picker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val ticket = pending
+            pending = null
+            if (uri != null && (ticket == null || ticket.second !== source || !source.authorized())) {
+                issue = "授权已变更，请重新选择文件夹"
+                return@rememberLauncherForActivityResult
             }
-            update(granting = true) { old ->
-                store.choose(owner, profile, uri, edit, account.api.origin.toString()) { unchanged(old) && source.authorized() }
+            if (uri != null && ticket != null && unchanged(folder)) {
+                val edit =
+                    when (ticket.first) {
+                        folderSelectionKey(owner, profile, folder?.revision, false) -> false
+                        folderSelectionKey(owner, profile, folder?.revision, true) -> true
+                        else -> return@rememberLauncherForActivityResult
+                    }
+                update(granting = true) { old ->
+                    store.choose(owner, profile, uri, edit, account.api.origin.toString()) { unchanged(old) && source.authorized() }
+                }
             }
         }
-    }
+
     fun choose(editable: Boolean) {
         if (busy || route != GuideRouteStatus.Ready || !unchanged(folder) || !source.authorized()) return
         pending = folderSelectionKey(owner, profile, folder?.revision, editable) to source

@@ -34,12 +34,19 @@ private const val STEER_IMAGE_END = " instead of asking the user to describe it.
 
 /** Match the exact placement of each upload group, even when several have the same caption. */
 internal class SteerBatch {
-    private data class Upload(val at: Int, val digest: String, val captioned: Boolean)
+    private data class Upload(
+        val at: Int,
+        val digest: String,
+        val captioned: Boolean,
+    )
 
     private val uploads = mutableListOf<Upload>()
     val text = StringBuilder()
 
-    fun addImages(digest: String, captioned: Boolean) {
+    fun addImages(
+        digest: String,
+        captioned: Boolean,
+    ) {
         uploads.add(Upload(text.length, digest, captioned))
     }
 
@@ -54,16 +61,20 @@ internal class SteerBatch {
         // Keep the original single-send identity for existing previews and local upload receipts.
         val single = uploads.singleOrNull()
         if (single != null && single.at == 0 && (single.captioned || text.isEmpty())) return single.digest
-        return phoneTextDigest(buildString {
-            append("steer-batch\n")
-            for (upload in uploads) {
-                append(upload.at).append(if (upload.captioned) '+' else '-').append(upload.digest).append('\n')
-            }
-        })
+        return phoneTextDigest(
+            buildString {
+                append("steer-batch\n")
+                for (upload in uploads) {
+                    append(upload.at).append(if (upload.captioned) '+' else '-').append(upload.digest).append('\n')
+                }
+            },
+        )
     }
 }
 
-private data class ImageNote(val image: RetainedImage?)
+private data class ImageNote(
+    val image: RetainedImage?,
+)
 
 private fun String.steerNote(truncated: Boolean): ImageNote? {
     if (!startsWith(STEER_IMAGE_PREFIX)) return null
@@ -82,9 +93,13 @@ private fun String.steerNote(truncated: Boolean): ImageNote? {
  * an optional caption with two LFs. interrupt_control joins consecutive steers with one LF.
  * The whole batch becomes one physical history row. Never persist its paths or tool instructions.
  */
-internal fun steerImageHistory(text: String, truncated: Boolean = false): NativeImageHistory? {
+internal fun steerImageHistory(
+    text: String,
+    truncated: Boolean = false,
+): NativeImageHistory? {
     if (!text.contains(STEER_IMAGE_PREFIX)) return null
     val lines = text.split('\n')
+
     fun note(index: Int) = lines.getOrNull(index)?.steerNote(truncated && index == lines.lastIndex)
     val images = mutableListOf<RetainedImage>()
     val batch = SteerBatch()
@@ -117,8 +132,12 @@ internal fun steerImageHistory(text: String, truncated: Boolean = false): Native
     }
     if (from == 0) return null
     batch.addText(lines.subList(from, lines.size).joinToString("\n"))
-    return NativeImageHistory(batch.text.toString(), if (verified) images else emptyList(), native = false,
-        steerFilesDigest = if (verified) batch.digest() else null)
+    return NativeImageHistory(
+        batch.text.toString(),
+        if (verified) images else emptyList(),
+        native = false,
+        steerFilesDigest = if (verified) batch.digest() else null,
+    )
 }
 
 internal fun String?.verifiedSteerDigest() = this?.takeIf(retainedDigest::matches)

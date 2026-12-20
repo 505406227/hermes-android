@@ -16,10 +16,14 @@ internal fun ResultInboxStore.captureTurn(
                 ?.text
                 .orEmpty()
         }
-    task.finish(
-        completion.status, turn.streamedText, failure, completion.assistantRowId,
-        storageIssue = completion.storageIssue,
-    )?.let { publish(it) }
+    task
+        .finish(
+            completion.status,
+            turn.streamedText,
+            failure,
+            completion.assistantRowId,
+            storageIssue = completion.storageIssue,
+        )?.let { publish(it) }
 }
 
 internal fun ResultInboxStore.observeGroup(
