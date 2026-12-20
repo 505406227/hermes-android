@@ -93,6 +93,7 @@ internal object ResultReminders {
         owner: ResultReminderOwner,
         unread: List<TaskResult>,
         queue: ResultNoticeQueue,
+        links: ResultNoticeLinks,
     ) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val active = runCatching { manager.activeNotifications }.getOrNull() ?: return
@@ -100,7 +101,7 @@ internal object ResultReminders {
             if (notice.id != ID) continue
             val key = notice.notification.extras?.getString(RESULT_KEY)
             val candidate = unread.firstOrNull { it.key == key }?.noticeFor(owner)
-            if (candidate == null || candidate.tag != notice.tag) {
+            if (candidate == null || candidate.tag != notice.tag || !links.pending(candidate)) {
                 runCatching { manager.cancel(notice.tag, ID) }
             } else {
                 queue.published(candidate)
@@ -108,15 +109,18 @@ internal object ResultReminders {
         }
     }
 
-    fun intent(context: Context, item: ResultNotice): Intent =
+    private fun address(link: ResultNoticeLink): Uri = Uri.Builder().scheme("hermes-result").authority("inbox")
+        .appendPath(link.notice.tag).appendPath(link.notice.key).appendPath(link.token).build()
+
+    fun intent(context: Context, link: ResultNoticeLink): Intent =
         Intent(context, MainActivity::class.java)
             .setAction(ACTION)
-            .setData(Uri.Builder().scheme("hermes-result").authority("inbox").appendPath(item.tag).appendPath(item.key).build())
+            .setData(address(link))
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-    fun notification(context: Context, item: ResultNotice): Notification {
+    fun notification(context: Context, link: ResultNoticeLink): Notification {
         val open = PendingIntent.getActivity(
-            context, 0, intent(context, item), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            context, 0, intent(context, link), PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_comment)
@@ -126,11 +130,11 @@ internal object ResultReminders {
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .setExtras(Bundle().apply { putString(RESULT_KEY, item.key) })
+            .setExtras(Bundle().apply { putString(RESULT_KEY, link.notice.key) })
             .build()
     }
 
-    fun notify(context: Context, item: ResultNotice): Boolean {
+    fun notify(context: Context, link: ResultNoticeLink): Boolean {
         if (!notificationAvailable(context, CHANNEL)) return false
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         return runCatching {
@@ -139,7 +143,7 @@ internal object ResultReminders {
                     lockscreenVisibility = Notification.VISIBILITY_SECRET
                 },
             )
-            manager.notify(item.tag, ID, notification(context, item))
+            manager.notify(link.notice.tag, ID, notification(context, link))
         }.isSuccess
     }
 
@@ -149,7 +153,7 @@ internal object ResultReminders {
         tags.forEach { tag -> runCatching { manager.cancel(tag, ID) } }
     }
 
-    fun take(intent: Intent?, owner: ResultReminderOwner?): ResultNotice? {
+    fun take(intent: Intent?, owner: ResultReminderOwner?): ResultNoticeLink? {
         if (intent?.action != ACTION) return null
         val uri = intent.data
         intent.action = null
@@ -158,9 +162,10 @@ internal object ResultReminders {
         intent.removeExtra("dashboard_user")
         if (owner == null || uri?.scheme != "hermes-result" || uri.host != "inbox") return null
         val path = uri.pathSegments
-        if (path.size != 2 || !path[0].startsWith(owner.noticePrefix())) return null
-        val key = path[1]
-        if (runCatching { UUID.fromString(key).toString() }.getOrNull() != key) return null
-        return ResultNotice(path[0], key)
+        if (path.size != 3 || !path[0].startsWith(owner.noticePrefix())) return null
+        for (key in listOf(path[0].removePrefix(owner.noticePrefix()), path[1], path[2])) {
+            if (runCatching { UUID.fromString(key).toString() }.getOrNull() != key) return null
+        }
+        return ResultNoticeLink(ResultNotice(path[0], path[1]), path[2]).takeIf { address(it) == uri }
     }
 }

@@ -91,6 +91,7 @@ internal fun ResultDialog(
     onSource: (() -> Unit)?,
     onDismiss: () -> Unit,
     onCheckStorage: (suspend () -> Boolean)? = null,
+    cachedOnly: Boolean = false,
 ) {
     if (!item.source.visibleTo(profiles) || item.source.kind == ResultKind.Schedule) return
     val scheme = MaterialTheme.colorScheme
@@ -111,6 +112,7 @@ internal fun ResultDialog(
                     tone = HermesBadgeTone.Secondary,
                     tabular = true,
                 )
+                if (cachedOnly) Text("暂时无法联网核实，仅显示本机保存的结果。")
                 item.storageIssue?.let { issue ->
                     Text(issue.notice, color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                     if (onCheckStorage != null) {

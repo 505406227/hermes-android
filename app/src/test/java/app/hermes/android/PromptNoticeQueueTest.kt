@@ -13,13 +13,15 @@ class PromptNoticeQueueTest {
             "lab",
             "demo-session",
             InboxTarget.Prompt("open-session", 123L, section),
+            "request-$section",
+            0L,
         )
 
     private val approval = notice("approval:one")
     private val clarify = notice("clarify:two")
     private val published = mutableListOf<String>()
     private val removed = mutableListOf<String>()
-    private val queue = PromptNoticeQueue({ published.add(it) }, { removed.add(it) })
+    private val queue = PromptNoticeQueue({ token, _ -> published.add(token) }, { removed.add(it) })
 
     private fun awaiting(
         key: String,
@@ -80,31 +82,53 @@ class PromptNoticeQueueTest {
         assertTrue(published.isEmpty())
         queue.refresh(emptySet(), background = false)
         queue.refresh(setOf(approval, clarify), background = true)
-        queue.refresh(setOf(approval, clarify), background = true)
+        assertTrue(published.isEmpty())
+        val next = approval.copy(requestKey = "next")
+        val other = clarify.copy(requestKey = "other")
+        queue.refresh(setOf(next, other), background = true)
+        queue.refresh(setOf(next, other), background = true)
         assertEquals(2, published.size)
         assertEquals(2, published.toSet().size)
         for (token in published) assertEquals(UUID.fromString(token).toString(), token)
         assertNull(queue.take("open-session", setOf(approval)))
         val token = published.first()
-        assertEquals(approval, queue.take(token, setOf(approval)))
-        assertNull(queue.take(token, setOf(approval)))
+        assertEquals(next, queue.take(token, setOf(next)))
+        assertNull(queue.take(token, setOf(next)))
         queue.refresh(emptySet(), background = false)
         assertEquals(published, removed)
-        assertNull(queue.take(published.last(), setOf(clarify)))
+        assertNull(queue.take(published.last(), setOf(other)))
+    }
+
+    @Test fun replacingARequestOrLosingAndRegainingPermissionCancelsTheOriginalTap() {
+        queue.refresh(emptySet(), background = false)
+        queue.refresh(setOf(approval), background = true)
+        val replacement = approval.copy(requestKey = "new-admission")
+        queue.refresh(setOf(replacement), background = true)
+        assertEquals(2, published.size)
+        assertNull(queue.take(published.first(), setOf(approval)))
+        val regained = replacement.copy(accessRevision = 1)
+        queue.refresh(setOf(regained), background = true)
+        assertEquals(published, removed)
+        assertNull(queue.take(published.last(), setOf(regained)))
+        assertEquals(2, published.size)
     }
 
     @Test fun staleTokensDoNotCrossAccountsBotsSessionsOrChangedTurns() {
         for (wrong in listOf(
             approval.copy(profile = "different"),
             approval.copy(sessionId = "different"),
+            approval.copy(accessRevision = 1),
+            approval.copy(requestKey = "different"),
             approval.copy(target = approval.target.copy(startedAt = 124)),
             clarify,
         )) {
+            queue.clear()
             queue.refresh(emptySet(), background = false)
             queue.refresh(setOf(approval), background = true)
             val token = published.last()
             assertNull(queue.take(token, setOf(wrong)))
         }
+        queue.clear()
         queue.refresh(emptySet(), background = false)
         queue.refresh(setOf(approval), background = true)
         queue.clear()
@@ -114,10 +138,24 @@ class PromptNoticeQueueTest {
         assertFalse(approval.toString().contains("session"))
     }
 
+    @Test fun replacingTheLiveRouteBetweenSnapshotsCannotReopenAQuestion() {
+        val session = awaiting("a", false)
+        val routes = PhoneProfileGrants()
+        fun visible() = privatePromptNotices(listOf(session), { true }, { _, _ -> false }, route = routes::capture)
+        queue.refresh(emptySet(), background = false)
+        queue.refresh(visible(), background = true)
+        val old = published.single()
+        routes.retain(emptyList())
+        routes.retain(listOf("lab"))
+        assertNull(queue.take(old, visible()))
+        queue.refresh(visible(), background = true)
+        assertEquals(listOf(old), published)
+    }
+
     @Test fun disabledChannelNeverCreatesAnOpenableToken() {
         val disabled =
-            PromptNoticeQueue({
-                published += it
+            PromptNoticeQueue({ token, _ ->
+                published += token
                 false
             }, { error("not posted") })
         disabled.refresh(emptySet(), background = true)

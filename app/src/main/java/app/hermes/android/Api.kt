@@ -478,6 +478,9 @@ internal class RecentDirectoryClient(
         }
 }
 
+/** Distinguish a broken connection from an invalid or mismatched Dashboard response. */
+internal class DashboardTransportFailure(error: IOException) : ApiException(friendlyMessage(error), retryable = true)
+
 private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
     suspendCancellableCoroutine { continuation ->
         val call =
@@ -495,7 +498,7 @@ private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
                     call: Call,
                     e: IOException,
                 ) {
-                    continuation.resumeWith(Result.failure(ApiException(friendlyMessage(e), retryable = true)))
+                    continuation.resumeWith(Result.failure(DashboardTransportFailure(e)))
                 }
 
                 override fun onResponse(
@@ -515,7 +518,7 @@ private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
                         } catch (_: JSONException) {
                             Result.failure(ApiException("Dashboard 响应格式无效", retryable = true))
                         } catch (failure: IOException) {
-                            Result.failure(ApiException(friendlyMessage(failure), retryable = true))
+                            Result.failure(DashboardTransportFailure(failure))
                         }
                     continuation.resumeWith(result)
                 }

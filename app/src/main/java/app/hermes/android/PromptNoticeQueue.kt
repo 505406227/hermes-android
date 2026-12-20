@@ -2,11 +2,14 @@ package app.hermes.android
 
 import java.util.UUID
 
-/** No message, title, question, command, answer or grant is retained here. */
+/** Keep only the request identity and original permission revision, never the prompt body. */
 internal data class PrivatePromptNotice(
     val profile: String,
     val sessionId: String,
     val target: InboxTarget.Prompt,
+    val requestKey: String,
+    val accessRevision: Long,
+    val route: PhoneProfileAccess? = null,
 ) {
     override fun toString() = "PrivatePromptNotice(redacted)"
 }
@@ -16,6 +19,7 @@ internal fun privatePromptNotices(
     allowed: (String?) -> Boolean,
     denied: (String?, String?) -> Boolean,
     hasRead: (String) -> Boolean = { false },
+    route: (String) -> PhoneProfileAccess? = { null },
 ): Set<PrivatePromptNotice> =
     buildSet {
         for (session in sessions) {
@@ -26,18 +30,19 @@ internal fun privatePromptNotices(
             for (request in session.messageRequests()) {
                 if (hasRead(request.key)) continue
                 val target = InboxTarget.Prompt(session.key, turn.startedAt, request.section)
-                add(PrivatePromptNotice(profile, id, target))
+                add(PrivatePromptNotice(profile, id, target, request.key, session.accessRevision, route(profile)))
             }
         }
     }
 
 /** Tokens live only for the owning signed-in screen and only while the exact request is pending. */
 internal class PromptNoticeQueue(
-    private val publish: (String) -> Boolean,
+    private val publish: (String, PrivatePromptNotice) -> Boolean,
     private val cancel: (String) -> Unit,
 ) {
     private var observed: Set<PrivatePromptNotice>? = null
     private val posted = mutableMapOf<String, PrivatePromptNotice>()
+    private val seen = linkedSetOf<String>()
 
     fun refresh(
         now: Set<PrivatePromptNotice>,
@@ -49,10 +54,20 @@ internal class PromptNoticeQueue(
             (target !in now).also { if (it) cancel(token) }
         }
         // Enabling, re-opening or going into the background must not replay old requests.
-        if (previous == null || !background) return
-        for (item in now - previous) {
+        for (item in now) {
+            val first = seen.add(item.requestKey)
+            if (!first || previous == null || !background || item in previous) continue
             val token = UUID.randomUUID().toString()
-            if (publish(token)) posted[token] = item
+            if (publish(token, item)) posted[token] = item
+        }
+        // Bound the inactive history. Reconnecting, reading or regaining a grant must not
+        // turn a recently observed question into a new prompt.
+        if (seen.size > 1024) {
+            val current = now.mapTo(mutableSetOf()) { it.requestKey }
+            val iterator = seen.iterator()
+            while (seen.size > 1024 && iterator.hasNext()) {
+                if (iterator.next() !in current) iterator.remove()
+            }
         }
     }
 
@@ -68,6 +83,7 @@ internal class PromptNoticeQueue(
     fun clear() {
         posted.keys.forEach(cancel)
         posted.clear()
+        seen.clear()
         observed = null
     }
 }

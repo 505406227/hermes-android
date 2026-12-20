@@ -216,9 +216,12 @@ internal fun BindPromptNotifications(
         fun pending(): Set<PrivatePromptNotice> {
             if (!valid()) return emptySet()
             val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
-            return privatePromptNotices(sessions, currentAllowed, currentDenied, markers::hasRead)
+            return privatePromptNotices(sessions, currentAllowed, currentDenied, markers::hasRead, gateway::phoneProfileAccess)
         }
-        val queue = PromptNoticeQueue(system::publish, system::cancel)
+        val queue =
+            PromptNoticeQueue({ token, request ->
+                valid() && account.permitsNotice(activity, request.profile) && system.publish(token)
+            }, system::cancel)
         val observe =
             scope.launch {
                 snapshotFlow { pending() }.collect { active ->
@@ -231,7 +234,11 @@ internal fun BindPromptNotifications(
                 val token = system.consume(intent) ?: return@Consumer
                 val notice = queue.take(token, pending())
                 opening?.cancel()
-                if (notice == null || !valid()) {
+                if (notice == null ||
+                    !valid() ||
+                    !account.permitsNotice(activity, notice.profile) ||
+                    !notificationAvailable(activity, PROMPT_NOTICE_CHANNEL)
+                ) {
                     if (valid()) state.hint = "这项请求已处理或提醒已失效"
                     return@Consumer
                 }
@@ -239,6 +246,7 @@ internal fun BindPromptNotifications(
                 val key = notice.target.sessionKey
                 val session = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return@Consumer
                 val entry = ConversationReads.Entry(session, capture(session))
+                val grant = notice.route?.takeIf { it.current } ?: return@Consumer
                 opening =
                     scope.launch {
                         val permitted =
@@ -251,7 +259,13 @@ internal fun BindPromptNotifications(
                             }
                         ensureActive()
                         if (!valid()) return@launch
-                        if (!permitted || notice !in pending() || !AndroidPhoneLock(activity).unlocked()) {
+                        if (!permitted ||
+                            !grant.current ||
+                            !account.permitsNotice(activity, notice.profile) ||
+                            notice !in pending() ||
+                            !notificationAvailable(activity, PROMPT_NOTICE_CHANNEL) ||
+                            !AndroidPhoneLock(activity).unlocked()
+                        ) {
                             state.hint = "无法核实原请求，请回到消息列表查看"
                             return@launch
                         }
