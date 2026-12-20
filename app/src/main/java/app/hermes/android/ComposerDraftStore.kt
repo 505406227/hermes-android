@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,7 +21,13 @@ internal fun JSONObject.editableAttachments(): List<ComposerAttachment> =
 /** Unsent composer text belongs to a view slot independently of any submitted message. */
 internal class ComposerDraftStore(
     private val prefs: SharedPreferences,
+    private val delivery: DeliveryEvidence? = null,
 ) {
+    constructor(context: Context, account: AccountStorageScope) : this(
+        account.chatPreferences(context),
+        DeliveryEvidence(context, account.key, "waiting"),
+    )
+
     val initialProfile: String? get() = prefs.getString("mo_composer_initial_bot", null)
 
     fun assignInitialProfile(profile: String): Boolean = prefs.edit().putString("mo_composer_initial_bot", profile).commit()
@@ -156,13 +163,30 @@ internal class ComposerDraftStore(
         return true
     }
 
-    fun readQueue(slot: String): ComposerQueue = ComposerQueue.decode(prefs.getString(queueKey(slot), null))
+    private fun ComposerQueue.dispatchIdentity(): String =
+        entries.joinToString("") { "${it.id.length}:${it.id}" }
+
+    fun dispatchPermitted(slot: String, queue: ComposerQueue): Boolean =
+        queue.paused || queue.entries.isEmpty() || queue.awaitingReview ||
+            delivery?.matches(slot, queue.dispatchIdentity()) != false
+
+    fun readQueue(
+        slot: String,
+        onUnverified: () -> Unit = {},
+    ): ComposerQueue {
+        val queue = ComposerQueue.decode(prefs.getString(queueKey(slot), null))
+        if (dispatchPermitted(slot, queue)) return queue
+        // The private data survives an interrupted revocation or upgrade. Its old automatic
+        // dispatch permission does not survive without the matching evidence.
+        onUnverified()
+        return queue.pauseWaiting()
+    }
 
     /** Cover evicted sessions, Bot-specific new-chat slots and submissions waiting for their SID. */
-    fun pauseUnauthorizedQueues(allowed: Set<String>) {
+    fun pauseUnauthorizedQueues(allowed: Set<String>): Boolean = synchronized(prefs) {
         val prefix = queueKey("")
         val pending = readDraftTableWithout(prefs, "").associate { it.createKey to it.botProfile }
-        var editor: SharedPreferences.Editor? = null
+        val pauses = linkedMapOf<String, String>()
         for ((key, raw) in prefs.all) {
             if (!key.startsWith(prefix) || raw !is String) continue
             val slot = key.removePrefix(prefix)
@@ -174,12 +198,15 @@ internal class ComposerDraftStore(
                 }
             if (allowed.isNotEmpty() && (owner == null || owner in allowed)) continue
             val stored = runCatching { JSONObject(raw) }.getOrNull() ?: continue
-            if ((stored.optJSONArray("entries")?.length() ?: 0) == 0 || stored.optBoolean("paused")) continue
+            if ((stored.optJSONArray("entries")?.length() ?: 0) == 0) continue
+            delivery?.revoke(slot)
+            if (stored.optBoolean("paused")) continue
             stored.put("paused", true).remove("resumedTurn")
-            if (editor == null) editor = prefs.edit()
-            editor.putString(key, stored.toString())
+            pauses[key] = stored.toString()
         }
-        editor?.commit()
+        pauses.isEmpty() || prefs.commitRevocation {
+            for ((key, raw) in pauses) putString(key, raw)
+        }
     }
 
     fun readAttachments(slot: String): List<ComposerAttachment> =
@@ -192,6 +219,9 @@ internal class ComposerDraftStore(
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
     ): Boolean {
+        if (queue.paused && queue.entries.isNotEmpty()) {
+            return prefs.commitRevocation { writeTo(this, slot, queue, draft, attachments) }
+        }
         val editor = prefs.edit()
         writeTo(editor, slot, queue, draft, attachments)
         return editor.commit()
@@ -204,6 +234,13 @@ internal class ComposerDraftStore(
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
     ) {
+        if (delivery != null && (queue.entries.isNotEmpty() || prefs.contains(queueKey(slot)))) {
+            if (queue.paused || queue.entries.isEmpty() || queue.awaitingReview) {
+                delivery.revoke(slot)
+            } else {
+                delivery.grant(slot, queue.dispatchIdentity())
+            }
+        }
         if (draft.isEmpty()) editor.remove(key(slot)) else editor.putString(key(slot), draft)
         if (queue == ComposerQueue()) editor.remove(queueKey(slot)) else editor.putString(queueKey(slot), queue.encode())
         if (attachments.isEmpty()) {

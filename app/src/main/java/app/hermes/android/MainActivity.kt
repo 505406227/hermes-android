@@ -805,7 +805,7 @@ class SessionState(
             inputText = store.read(slot)
             savedInput = inputText
             draftAttachments = store.readAttachments(slot)
-            queue = store.readQueue(slot)
+            queue = store.readQueue(slot, ::unverifiedQueue)
             if (!moved) feedback.report(SessionIssue.DraftStore, "草稿转移未确认，请检查本机存储与原会话", "move")
             val transfer = queue.steering
             if (transfer != null && transfer.prompt.id != activeSteerId) {
@@ -835,8 +835,20 @@ class SessionState(
         inputText = store.read(slot)
         savedInput = inputText
         draftAttachments = store.readAttachments(slot)
-        queue = store.readQueue(slot)
+        queue = store.readQueue(slot, ::unverifiedQueue)
         unsavedQueueOrder = false
+    }
+
+    private fun unverifiedQueue() {
+        feedback.report(SessionIssue.DraftStore, "未能核实上次待发授权，已暂停。请核对后手动继续。", "queue")
+    }
+
+    internal fun verifyAutomaticQueue(): Boolean {
+        val slot = inputSlot ?: return true
+        if (inputDraftStore?.dispatchPermitted(slot, queue) != false) return true
+        queue = queue.pauseWaiting()
+        unverifiedQueue()
+        return false
     }
 
     /** 解除草稿槽绑定但不删磁盘数据，确保绝不会有两个会话对象同时写入同一槽位。 */
@@ -863,6 +875,7 @@ class SessionState(
         }
         feedback.resolve(SessionIssue.DraftStore, "queue")
         setSavedComposer(next, draft, attachments)
+        verifyAutomaticQueue()
         return true
     }
 
@@ -1017,7 +1030,7 @@ class SessionState(
 
 /** 跨配置变更存活的关键状态（§5.5b：提到 Activity 级） */
 class ChatState internal constructor(
-    private val drafts: ComposerDraftStore? = null,
+    internal val drafts: ComposerDraftStore? = null,
 ) {
     internal val photoPositions = PhotoPositions()
     var logged by mutableStateOf(false)
@@ -1101,7 +1114,9 @@ class ChatState internal constructor(
         for (session in sessions.values.toList() + composer) {
             if (allowed.isEmpty() || session.botProfile?.let { it !in allowed } == true) session.holdForAccessLoss()
         }
-        drafts?.pauseUnauthorizedQueues(allowed)
+        if (drafts?.pauseUnauthorizedQueues(allowed) == false) {
+            hint = "待发已在本机暂停，但未能完整保存。请检查手机存储，重开后核对队列。"
+        }
     }
 
     fun openComposer(): SessionState {
@@ -1792,7 +1807,7 @@ class MainActivity : ComponentActivity() {
     ) {
         val prefs = account.storage.chatPreferences(this@MainActivity)
         val preferences = BotProfilePreferences(prefs, account.storage.key)
-        val state = ChatState(ComposerDraftStore(prefs)).apply { logged = true }
+        val state = ChatState(ComposerDraftStore(this@MainActivity, account.storage)).apply { logged = true }
         val inbox = SharedContentInbox(this@MainActivity, prefs, state.appScope)
         val avatars = BotAvatarBook(this@MainActivity, account.storage)
     }
@@ -4265,7 +4280,7 @@ internal fun Root(
             return false
         }
         s.feedback.resolve(SessionIssue.Access)
-        if (!restoring && fromQueue && s.reviewedQueueHead()?.id != key) return false
+        if (!restoring && fromQueue && (!s.verifyAutomaticQueue() || s.reviewedQueueHead()?.id != key)) return false
         if (!restoring && consumeDraft && s.queue.steering?.keptDraft == true) {
             s.queueNotice = "图片插话还在核对中，请稍候"
             return false
@@ -4379,7 +4394,8 @@ internal fun Root(
                             currentHead.attachments == attachments &&
                             currentHead.references == sources &&
                             currentHead.reply == reply
-                    val queueInvalid = fromQueue && (!queueHeadValid || (!resumingPausedComposer && s.queue.paused))
+                    val queueInvalid =
+                        fromQueue && (!queueHeadValid || (!resumingPausedComposer && (s.queue.paused || !s.verifyAutomaticQueue())))
                     if (!state.logged ||
                         state.authGeneration != auth ||
                         s.accessRevision != startAccess ||

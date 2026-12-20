@@ -128,7 +128,7 @@ internal fun ChatState.admitProject(
     val start = ready.start
     val attachment = ready.attached
     val slot = localSessionSlot(start.project.profile, attachment.resumeSessionId, false)
-    val store = ComposerDraftStore(prefs)
+    val store = drafts ?: ComposerDraftStore(prefs)
     val reservation = prefs.getString(start.reservation, null)
     if (reservation == null ||
         session.composerSlot != start.slot ||
