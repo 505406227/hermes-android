@@ -2635,6 +2635,10 @@ internal class SprintWorkspaceController(
                     finishEdit(false)
                     return
                 }
+        if (verifiedTarget.hasHiddenOriginalAttachments || targetMsg.hasHiddenOriginalAttachments) {
+            onHint("原消息的附件不完整，已取消回退，修改仍在输入框")
+            return finishEdit(false)
+        }
         val originalReply = targetMsg.rewriteReply(session)
         if (verifiedTarget.replyTo != targetMsg.replyTo || verifiedTarget.plainText != targetMsg.plainText ||
             originalReply != null && (!supportsReply() || !originalReply.matches(profile, session.sessionId))
@@ -2659,8 +2663,12 @@ internal class SprintWorkspaceController(
             }
         val effectiveAttachmentsReady =
             resolvedReady &&
-                !verifiedTarget.hasHiddenOriginalAttachments &&
+                verifiedTarget.sameRewriteSource(targetMsg) &&
                 explicitIdsValid
+        if (!effectiveAttachmentsReady) {
+            onHint("无法完整恢复原消息及附件，已取消回退")
+            return finishEdit(false)
+        }
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(session.key)
         if (isRegenerate) {
@@ -2696,7 +2704,7 @@ internal class SprintWorkspaceController(
                         !isPhysicalSessionDenied(profile, canonicalSid) && !session.previewUnavailable && !session.directoryViewOnly
                     fun targetCurrent() = replyCurrent() && session.messages.singleOrNull {
                         it.serverId == targetId && it.role == "user"
-                    }?.let { it.replyTo == targetMsg.replyTo && it.plainText == verifiedTarget.plainText } == true
+                    }?.sameRewriteSource(verifiedTarget) == true
                     if (!verifyRewriteReply(session, key, targetId, originalReply, ::targetCurrent)) {
                         onHint(REWIND_REPLY_UNAVAILABLE)
                         return@withAttachedAuthoritySession
@@ -2706,7 +2714,7 @@ internal class SprintWorkspaceController(
                         writeCoordinator.executeRewindAndResend(
                             key = key,
                             targetMessageId = targetId,
-                            targetIsVisibleUserRow = isRealUserTurnRow(verifiedTarget),
+                            targetIsVisibleUserRow = isRewindableUserRow(verifiedTarget),
                             userVisibleDraft = newText.trim(),
                             attachmentIds = attachmentIds,
                             attachmentsReady = effectiveAttachmentsReady,
@@ -2944,6 +2952,7 @@ internal class SprintWorkspaceController(
                                             if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                                 session.previewUnavailable ||
                                                 !stillVerifiedHistory ||
+                                                session.messages.singleOrNull { it.serverId == targetId }?.sameRewriteSource(target) != true ||
                                                 isPhysicalSessionDenied(profile, canonicalSid)
                                             ) {
                                                 throw ApiException("当前会话已不可访问", 403)

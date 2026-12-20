@@ -347,12 +347,15 @@ private fun SubagentTimelineMessage.isBackgroundUpdate(): Boolean {
     return message.role == "assistant" && message.parts.isNotEmpty() && message.parts.all { it is Part.Subagent }
 }
 
-internal fun List<SubagentTimelineMessage>.nextConversationMessage(index: Int): ChatMsg? {
-    for (next in index + 1 until size) {
-        val row = this[next]
-        if (row.message.role != DELEGATION_NOTICE_ROLE && !row.isBackgroundUpdate()) return row.message
+internal fun List<SubagentTimelineMessage>.followingConversation(): List<ChatMsg?> {
+    val result = MutableList<ChatMsg?>(size) { null }
+    var next: ChatMsg? = null
+    for (index in indices.reversed()) {
+        result[index] = next
+        val row = this[index]
+        if (row.message.role != DELEGATION_NOTICE_ROLE && !row.isBackgroundUpdate()) next = row.message
     }
-    return null
+    return result
 }
 
 internal sealed interface ReopenedTranscriptEnd {

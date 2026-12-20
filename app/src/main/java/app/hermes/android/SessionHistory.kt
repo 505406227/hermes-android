@@ -173,6 +173,7 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                     inputFilesDigest = m.inputFilesDigest,
                     messageUid = m.messageUid,
                     replyTo = m.replyTo,
+                    partialUserInput = m.truncated,
                 )
             }
         "assistant" -> {
