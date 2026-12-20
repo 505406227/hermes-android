@@ -41,6 +41,7 @@ internal data class PendingRewindResend(
     val lastError: String = "",
     val confirmedAdmissionId: String = "",
     val localFiles: List<ComposerAttachment> = emptyList(),
+    val reply: DraftReply? = null,
 ) {
     val key: SessionWriteKey get() = SessionWriteKey(accountKey, profile, sessionId)
 
@@ -67,6 +68,7 @@ internal data class PendingRewindResend(
             submitSubmissionId = submitSubmissionId,
             confirmedAdmissionId = confirmedAdmissionId,
             localFiles = localFiles,
+            reply = reply,
         )
 
     fun encode(): JSONObject =
@@ -83,6 +85,7 @@ internal data class PendingRewindResend(
             .put("attachment_ids", JSONArray(attachmentIds))
             .put("phase", phase.name)
             .apply {
+                writeReply(reply)
                 rewoundRevision?.let { put("rewound_revision", it) }
                 rewoundGeneration?.let { put("rewound_generation", it) }
                 rewoundNewHeadId?.let { put("rewound_new_head_id", it) }
@@ -151,6 +154,9 @@ internal data class PendingRewindResend(
                     rewoundNewHeadId = rewoundNewHeadId,
                     lastError = raw.optString("last_error", ""),
                     confirmedAdmissionId = (raw.opt("confirmed_admission_id") as? String)?.trim().orEmpty(),
+                    reply = raw.readReply()?.let {
+                        if (it.belongsToRewind(SessionWriteKey(accountKey, profile, sessionId), targetId)) it else invalidDraftReply
+                    },
                     localFiles = runCatching { decodeComposerAttachments(raw.optJSONArray("local_files")) }
                         .getOrNull()?.takeIf { files -> files.map { it.id } == attachments }.orEmpty(),
                 )
@@ -881,17 +887,21 @@ internal class SessionWriteCoordinator(
         attachmentsReady: Boolean,
         sendRewind: suspend (requestId: String, rev: Long, gen: Long, targetId: Long) -> JSONObject,
         checkExternalMessageSinceRewind: suspend (rewoundRevision: Long?, newHeadId: Long?) -> Boolean = { _, _ -> false },
-        sendSubmit: suspend (submissionId: String, draft: String, attachmentIds: List<String>) -> Unit,
+        sendSubmit: suspend (submissionId: String, draft: String, attachmentIds: List<String>, reply: DraftReply?) -> Unit,
         refreshOnce: suspend () -> Unit = {},
         checkExternalActivity: (
             suspend (rewoundRevision: Long?, rewoundGeneration: Long?, rewoundNewHeadId: Long?) -> Boolean
         )? = null,
         fetchSnapshot: (suspend () -> Pair<Long, Long>?)? = null,
         localFiles: List<ComposerAttachment> = emptyList(),
+        reply: DraftReply? = null,
     ): SessionMutationOutcome<RewindAndResendResult> {
         val revocation = captureRevocationSnapshot(key)
         if (targetMessageId <= 0L || !targetIsVisibleUserRow) {
             return SessionMutationOutcome.Rejected("只能回退到已核实的可见用户消息")
+        }
+        if (reply?.belongsToRewind(key, targetMessageId) == false) {
+            return SessionMutationOutcome.Rejected(REWIND_REPLY_UNAVAILABLE)
         }
         if (userVisibleDraft.isBlank() && attachmentIds.isEmpty()) {
             return SessionMutationOutcome.Rejected("重发内容不能为空，请补充原稿或附件")
@@ -946,6 +956,7 @@ internal class SessionWriteCoordinator(
                     attachmentIds = attachmentIds,
                     phase = RewindResendPhase.PREPARED,
                     localFiles = localFiles,
+                    reply = reply,
                 )
             when (saveRecoveryIfCurrent(key, revocation, prepared)) {
                 SaveIfCurrentResult.SAVED -> Unit
@@ -1086,7 +1097,7 @@ internal class SessionWriteCoordinator(
         key: SessionWriteKey,
         sendRewind: suspend (requestId: String, rev: Long, gen: Long, targetId: Long) -> JSONObject,
         checkExternalMessageSinceRewind: suspend (rewoundRevision: Long?, newHeadId: Long?) -> Boolean = { _, _ -> false },
-        sendSubmit: suspend (submissionId: String, draft: String, attachmentIds: List<String>) -> Unit,
+        sendSubmit: suspend (submissionId: String, draft: String, attachmentIds: List<String>, reply: DraftReply?) -> Unit,
         recoverSubmittedTurn: suspend (submissionId: String) -> Boolean = { false },
         refreshOnce: suspend () -> Unit = {},
         checkExternalActivity: (
@@ -1094,6 +1105,7 @@ internal class SessionWriteCoordinator(
         )? = null,
         verifyAttachmentsReady: (List<String>) -> Boolean = { true },
         recoverSubmittedTurnWithContext: (suspend (PendingRewindRecovery) -> Boolean)? = null,
+        expected: PendingRewindRecovery? = null,
     ): SessionMutationOutcome<RewindAndResendResult> {
         val revocation = captureRevocationSnapshot(key)
         return mutexFor(key).withLock {
@@ -1103,6 +1115,12 @@ internal class SessionWriteCoordinator(
             val saved =
                 synchronized(lock) { recoveryStore.get(key) }
                     ?: return@withLock SessionMutationOutcome.Rejected("没有待恢复的回退重发记录")
+            if (expected != null && saved.toUiRecovery() != expected) {
+                return@withLock SessionMutationOutcome.Rejected("待恢复内容已变化，请重新核对")
+            }
+            if (saved.reply?.belongsToRewind(key, saved.targetMessageId) == false) {
+                return@withLock SessionMutationOutcome.Rejected(REWIND_REPLY_UNAVAILABLE)
+            }
             runRewindThenSubmit(
                 key = key,
                 revocation = revocation,
@@ -1128,7 +1146,7 @@ internal class SessionWriteCoordinator(
         checkExternalActivity: (
             suspend (rewoundRevision: Long?, rewoundGeneration: Long?, rewoundNewHeadId: Long?) -> Boolean
         )?,
-        sendSubmit: suspend (submissionId: String, draft: String, attachmentIds: List<String>) -> Unit,
+        sendSubmit: suspend (submissionId: String, draft: String, attachmentIds: List<String>, reply: DraftReply?) -> Unit,
         recoverSubmittedTurn: (suspend (submissionId: String) -> Boolean)?,
         recoverSubmittedTurnWithContext: (suspend (PendingRewindRecovery) -> Boolean)? = null,
         refreshOnce: suspend () -> Unit,
@@ -1278,6 +1296,11 @@ internal class SessionWriteCoordinator(
         if (!isRevocationCurrent(key, revocation)) {
             return SessionMutationOutcome.Rejected(REVOKED_MUTATION_MESSAGE)
         }
+        val replyRow = current.reply?.message?.rowId
+        val head = current.rewoundNewHeadId
+        if (replyRow != null && head != null && replyRow > head) {
+            return SessionMutationOutcome.Rejected("原消息引用不在本次回退保留的记录中，草稿已保留")
+        }
         if (current.attachmentIds.isNotEmpty() && !verifyAttachmentsReady(current.attachmentIds)) {
             return SessionMutationOutcome.Rejected("部分原附件已不可读取，请重新选择后再发送")
         }
@@ -1319,7 +1342,7 @@ internal class SessionWriteCoordinator(
             return SessionMutationOutcome.Rejected(REVOKED_MUTATION_MESSAGE)
         }
         return try {
-            sendSubmit(submitting.submitSubmissionId, submitting.userVisibleDraft, submitting.attachmentIds)
+            sendSubmit(submitting.submitSubmissionId, submitting.userVisibleDraft, submitting.attachmentIds, submitting.reply)
             if (!removeRecoveryIfCurrent(key, revocation)) {
                 SessionMutationOutcome.Rejected(REVOKED_MUTATION_MESSAGE)
             } else {

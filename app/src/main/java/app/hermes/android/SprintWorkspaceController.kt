@@ -2573,6 +2573,23 @@ internal class SprintWorkspaceController(
             expectedGeneration = expectedGeneration,
         )
 
+    private suspend fun verifyRewriteReply(
+        session: SessionState,
+        key: SessionWriteKey,
+        targetId: Long,
+        reply: DraftReply?,
+        current: () -> Boolean,
+    ): Boolean {
+        if (reply == null) return true
+        return reply.verifyBeforeRewind(key, targetId, session.messages, current) { row ->
+            val result = sessionControl.expandMessage(
+                key.profile, key.physicalSessionId, row,
+                beforeSend = { if (!current()) throw ApiException(REWIND_REPLY_UNAVAILABLE) },
+            )
+            (result as? ExpandedMessageResult.Loaded)?.message
+        }
+    }
+
     fun editResend(
         session: SessionState,
         profile: String,
@@ -2581,7 +2598,8 @@ internal class SprintWorkspaceController(
         authGen: Int,
         onRewindConfirmed: (targetMessageId: Long, newHeadId: Long?) -> Unit = { _, _ -> },
         onReloadHistory: () -> Unit,
-        onSubmitRewound: suspend (submissionId: String, draft: String, attachments: List<ComposerAttachment>) -> Unit,
+        onSubmitRewound: suspend (String, String, List<ComposerAttachment>, DraftReply?) -> Unit,
+        supportsReply: () -> Boolean = { false },
         onHint: (String) -> Unit,
         onUnauthorized: (Int) -> Unit,
         isRegenerate: Boolean = false,
@@ -2617,6 +2635,13 @@ internal class SprintWorkspaceController(
                     finishEdit(false)
                     return
                 }
+        val originalReply = targetMsg.rewriteReply(session)
+        if (verifiedTarget.replyTo != targetMsg.replyTo || verifiedTarget.plainText != targetMsg.plainText ||
+            originalReply != null && (!supportsReply() || !originalReply.matches(profile, session.sessionId))
+        ) {
+            onHint(REWIND_REPLY_UNAVAILABLE)
+            return finishEdit(false)
+        }
         val (resolvedFiles, resolvedReady) =
             if (resolveAttachments != null) {
                 resolveAttachments(verifiedTarget)
@@ -2664,6 +2689,18 @@ internal class SprintWorkspaceController(
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
                     val key = SessionWriteKey(accountKey, profile, canonicalSid)
+                    fun replyCurrent() = originalReply == null ||
+                        supportsReply() && originalReply.matches(session.botProfile, session.sessionId) &&
+                        originalReply.belongsToRewind(key, targetId) &&
+                        isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
+                        !isPhysicalSessionDenied(profile, canonicalSid) && !session.previewUnavailable && !session.directoryViewOnly
+                    fun targetCurrent() = replyCurrent() && session.messages.singleOrNull {
+                        it.serverId == targetId && it.role == "user"
+                    }?.let { it.replyTo == targetMsg.replyTo && it.plainText == verifiedTarget.plainText } == true
+                    if (!verifyRewriteReply(session, key, targetId, originalReply, ::targetCurrent)) {
+                        onHint(REWIND_REPLY_UNAVAILABLE)
+                        return@withAttachedAuthoritySession
+                    }
                     var confirmedNewHeadId: Long? = null
                     val outcome =
                         writeCoordinator.executeRewindAndResend(
@@ -2674,6 +2711,7 @@ internal class SprintWorkspaceController(
                             attachmentIds = attachmentIds,
                             attachmentsReady = effectiveAttachmentsReady,
                             localFiles = resolvedFiles,
+                            reply = originalReply,
                             fetchSnapshot = {
                                 val snap = sessionControl.fetchMutationSnapshot(profile, canonicalSid)
                                 if (!snap.exists) null else snap.runtimeRevision to snap.runtimeGeneration
@@ -2702,6 +2740,7 @@ internal class SprintWorkspaceController(
                                             if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                                 session.previewUnavailable ||
                                                 !stillVerifiedHistory ||
+                                                !targetCurrent() ||
                                                 isPhysicalSessionDenied(profile, canonicalSid)
                                             ) {
                                                 throw ApiException("当前会话已不可访问", 403)
@@ -2722,7 +2761,8 @@ internal class SprintWorkspaceController(
                                     expectedGeneration = rewoundGen,
                                 )
                             },
-                            sendSubmit = { submissionId, draft, _ ->
+                            sendSubmit = { submissionId, draft, _, savedReply ->
+                                if (savedReply != originalReply || !replyCurrent()) throw ApiException(REWIND_REPLY_UNAVAILABLE)
                                 if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                     session.previewUnavailable ||
                                     isPhysicalSessionDenied(profile, canonicalSid)
@@ -2730,7 +2770,7 @@ internal class SprintWorkspaceController(
                                     throw ApiException("当前会话已不可访问", 403)
                                 }
                                 onRewindConfirmed(targetId, confirmedNewHeadId)
-                                onSubmitRewound(submissionId, draft, resolvedFiles)
+                                onSubmitRewound(submissionId, draft, resolvedFiles, savedReply)
                                 transferred = true
                             },
                             refreshOnce = onReloadHistory,
@@ -2759,7 +2799,9 @@ internal class SprintWorkspaceController(
                 if (isAllowedFor(authGen, profile, epoch)) onHint("编辑重发失败，原稿已保留")
             } finally {
                 val saved = if (isRegenerate) null else pendingRecoveryFor(session)
-                finishEdit(transferred || saved?.let { it.targetMessageId == targetId && it.draftText == newText.trim() } == true)
+                finishEdit(transferred || saved?.let {
+                    it.targetMessageId == targetId && it.draftText == newText.trim() && it.reply == originalReply
+                } == true)
                 if (isRegenerate && regeneratingSessionKey == session.key) {
                     regeneratingSessionKey = null
                 }
@@ -2774,7 +2816,8 @@ internal class SprintWorkspaceController(
         authGen: Int,
         onRewindConfirmed: (targetMessageId: Long, newHeadId: Long?) -> Unit = { _, _ -> },
         onReloadHistory: () -> Unit,
-        onSubmitRewound: suspend (submissionId: String, draft: String, attachments: List<ComposerAttachment>) -> Unit,
+        onSubmitRewound: suspend (String, String, List<ComposerAttachment>, DraftReply?) -> Unit,
+        supportsReply: () -> Boolean = { false },
         onHint: (String) -> Unit,
         onUnauthorized: (Int) -> Unit,
         resolveAttachments: (ChatMsg) -> Pair<List<ComposerAttachment>, Boolean> = { msg ->
@@ -2813,6 +2856,7 @@ internal class SprintWorkspaceController(
             onRewindConfirmed = onRewindConfirmed,
             onReloadHistory = onReloadHistory,
             onSubmitRewound = onSubmitRewound,
+            supportsReply = supportsReply,
             onHint = onHint,
             onUnauthorized = onUnauthorized,
             isRegenerate = true,
@@ -2956,7 +3000,8 @@ internal class SprintWorkspaceController(
         authGen: Int,
         onRewindConfirmed: (targetMessageId: Long, newHeadId: Long?) -> Unit = { _, _ -> },
         onReloadHistory: () -> Unit,
-        onSubmitRewound: suspend (submissionId: String, draft: String, attachments: List<ComposerAttachment>) -> Unit,
+        onSubmitRewound: suspend (String, String, List<ComposerAttachment>, DraftReply?) -> Unit,
+        supportsReply: () -> Boolean = { false },
         onHint: (String) -> Unit,
         onUnauthorized: (Int) -> Unit,
         resolveAttachmentsByIds: (List<String>) -> Pair<List<ComposerAttachment>, Boolean> = { ids ->
@@ -2997,10 +3042,20 @@ internal class SprintWorkspaceController(
                     val initialRecovery = writeCoordinator.pendingRecovery(key)
                     if (initialRecovery != preflight || pendingRecoveryFor(session) != preflight) return@withAttachedAuthoritySession
                     val initialTargetId = preflight.targetMessageId
+                    fun replyCurrent() = preflight.reply == null ||
+                        supportsReply() && preflight.reply.matches(session.botProfile, session.sessionId) &&
+                        preflight.reply.belongsToRewind(key, initialTargetId) &&
+                        isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
+                        !isPhysicalSessionDenied(profile, canonicalSid) && !session.previewUnavailable && !session.directoryViewOnly
+                    if (!verifyRewriteReply(session, key, initialTargetId, preflight.reply, ::replyCurrent)) {
+                        onHint(REWIND_REPLY_UNAVAILABLE)
+                        return@withAttachedAuthoritySession
+                    }
                     var confirmedNewHeadId: Long? = null
                     val outcome =
                         writeCoordinator.recoverPendingRewindResend(
                             key = key,
+                            expected = preflight,
                             sendRewind = { reqId, rev, gen, msgId ->
                                 val reply =
                                     handle.connection.call(
@@ -3013,7 +3068,8 @@ internal class SprintWorkspaceController(
                                             .put("operation", "rewind")
                                             .put("payload", JSONObject().put("target_message_id", msgId)),
                                         beforeSend = {
-                                            if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
+                                            if (!replyCurrent() ||
+                                                !isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                                 session.previewUnavailable ||
                                                 isPhysicalSessionDenied(profile, canonicalSid)
                                             ) {
@@ -3035,7 +3091,8 @@ internal class SprintWorkspaceController(
                                     expectedGeneration = rewoundGen,
                                 )
                             },
-                            sendSubmit = { submissionId, draft, savedAttachmentIds ->
+                            sendSubmit = { submissionId, draft, savedAttachmentIds, savedReply ->
+                                if (savedReply != preflight.reply || !replyCurrent()) throw ApiException(REWIND_REPLY_UNAVAILABLE)
                                 if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                     session.previewUnavailable ||
                                     isPhysicalSessionDenied(profile, canonicalSid)
@@ -3047,7 +3104,7 @@ internal class SprintWorkspaceController(
                                     throw IllegalStateException("部分原附件已不可读取，请重新选择后再发送")
                                 }
                                 if (initialTargetId > 0L) onRewindConfirmed(initialTargetId, confirmedNewHeadId)
-                                onSubmitRewound(submissionId, draft, files)
+                                onSubmitRewound(submissionId, draft, files, savedReply)
                             },
                             verifyAttachmentsReady = { savedAttachmentIds ->
                                 resolveAttachmentsByIds(savedAttachmentIds).second
