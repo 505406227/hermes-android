@@ -1525,6 +1525,7 @@ internal class SessionControlClient(
         return writeCoordinator.runSerializedMutation(
             key = key,
             allowIdempotentSatisfaction = true,
+            missingReason = "暂时找不到目标会话，请刷新后核对",
             execute = {
                 val snapshot = fetchPreMutationSnapshotLocked(profile, physicalSessionId, beforeSend = beforeSend)
                 if (!snapshot.exists) {

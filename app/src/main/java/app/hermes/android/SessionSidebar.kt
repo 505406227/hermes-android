@@ -420,6 +420,7 @@ internal data class SidebarRowActionPolicy(
     val canDelete: Boolean,
     val showDeleteMenuItem: Boolean,
     val deleteAssessment: SessionDeleteAssessment?,
+    val shelfIssue: ControlIssue? = null,
 )
 
 internal fun resolveSidebarRowActionPolicy(
@@ -467,19 +468,21 @@ internal fun resolveSidebarRowActionPolicy(
             deleteAssessment = null,
         )
     }
-    val canPin = (!isGroupRow && mutations.onCloudPin != null) || hasOrganization
-    val canRename = !isGroupRow && !isLocalUnsent && mutations.onRename != null
-    val canArchive = (!isGroupRow && mutations.onCloudArchive != null) || hasOrganization
+    val issue = if (isLocalUnsent) null else mutations.shelfIssue?.invoke(item)
+    val canPin = issue == null && ((!isGroupRow && mutations.onCloudPin != null) || hasOrganization)
+    val canRename = issue == null && !isGroupRow && !isLocalUnsent && mutations.onRename != null
+    val canArchive = issue == null && ((!isGroupRow && mutations.onCloudArchive != null) || hasOrganization)
     val showDelete = !isGroupRow && !isLocalUnsent && mutations.onDelete != null
     val deleteAssess = if (showDelete) assessSessionDelete(item, localShelf) else null
-    val canDelete = deleteAssess?.canDelete == true
-    val canOrganize = canPin || canRename || canArchive || showDelete
+    val canDelete = deleteAssess?.canDelete == true && (issue == null || issue == ControlIssue.Unsupported)
+    val canOrganize = canPin || canRename || canArchive || showDelete || issue != null
     return SidebarRowActionPolicy(
         isExternalChannel = false,
         canOrganize = canOrganize,
         canPin = canPin,
         canRename = canRename,
         canArchive = canArchive,
+        shelfIssue = issue,
         canDelete = canDelete,
         showDeleteMenuItem = showDelete,
         deleteAssessment = deleteAssess,
@@ -508,7 +511,10 @@ internal data class SidebarRowSwipePolicy(
     val showDelete: Boolean,
     val canPin: Boolean,
     val deleteAssessment: SessionDeleteAssessment?,
-)
+    val shelfIssue: ControlIssue? = null,
+) {
+    val canArchive get() = showArchive && shelfIssue == null
+}
 
 internal enum class SidebarSwipeStage {
     CLOSED,
@@ -553,17 +559,17 @@ internal fun resolveSidebarRowSwipePolicy(
     val isArchived = item.cloudArchived || localShelf == SessionShelf.Archived
     val showArchive = (!isGroupRow && mutations.onCloudArchive != null) || hasOrganization
     val archiveLabel = if (isArchived) "取消归档" else "归档"
-    val canPin = (!isGroupRow && mutations.onCloudPin != null) || hasOrganization
-    val deleteAssessment = if (!isGroupRow && mutations.onDelete != null) assessSessionDelete(item, localShelf) else null
+    val policy = resolveSidebarRowActionPolicy(item, hasOrganization, mutations, localShelf)
     // Running, pending approval, external channel, unknown source, and hosted groups NEVER reveal Delete.
-    val showDelete = !isGroupRow && mutations.onDelete != null && deleteAssessment?.canDelete == true
+    val showDelete = !isGroupRow && mutations.onDelete != null && policy.canDelete
     return SidebarRowSwipePolicy(
         canSwipe = showArchive || showDelete,
         showArchive = showArchive,
         archiveLabel = archiveLabel,
         showDelete = showDelete,
-        canPin = canPin,
-        deleteAssessment = deleteAssessment,
+        canPin = policy.canPin,
+        deleteAssessment = policy.deleteAssessment,
+        shelfIssue = policy.shelfIssue,
     )
 }
 
@@ -621,7 +627,7 @@ internal fun sidebarSwipeAccessibilityActionLabels(
     isArchived: Boolean,
 ): List<String> =
     buildList {
-        if (policy.showArchive) add(if (isArchived) "取消归档" else "归档会话")
+        if (policy.canArchive) add(if (isArchived) "取消归档" else "归档会话")
         if (policy.showDelete) add("删除会话")
         if (policy.canPin) add(if (isPinned) "取消置顶" else "置顶")
     }
@@ -657,6 +663,7 @@ internal data class SidebarMutationCallbacks(
     val onCloudPin: ((SessionSidebarItem, Boolean) -> Unit)? = null,
     val onCloudArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
     val onGroupArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
+    val shelfIssue: ((SessionSidebarItem) -> ControlIssue?)? = null,
 )
 
 private val LocalSessionOrganization = staticCompositionLocalOf<SessionOrganization?> { null }
@@ -2278,6 +2285,7 @@ internal fun SidebarSessionRow(
 
     fun performArchiveAction() {
         val targetItem = effectiveItem ?: return
+        if (!swipePolicy.canArchive || mutations.shelfIssue?.invoke(targetItem) != null) return
         animateSwipeTo(0f)
         latestOnRevealChanged(false)
         if (!isGroupRow && mutations.onCloudArchive != null) {
@@ -2291,6 +2299,7 @@ internal fun SidebarSessionRow(
 
     fun performPinAction() {
         val targetItem = effectiveItem ?: return
+        if (!swipePolicy.canPin || mutations.shelfIssue?.invoke(targetItem) != null) return
         if (!isGroupRow && mutations.onCloudPin != null) {
             mutations.onCloudPin.invoke(targetItem, !isPinned)
         } else {
@@ -2301,7 +2310,7 @@ internal fun SidebarSessionRow(
     val accessibilityActions =
         if (!multiSelectMode && effectiveItem != null) {
             buildList {
-                if (swipePolicy.showArchive) {
+                if (swipePolicy.canArchive) {
                     add(
                         CustomAccessibilityAction(if (isArchived) "取消归档" else "归档会话") {
                             performArchiveAction()
@@ -2477,8 +2486,11 @@ internal fun SidebarSessionRow(
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(scheme.surfaceContainerHigh, RoundedCornerShape(14.dp))
-                                .clickable(role = Role.Button) { performArchiveAction() }
-                                .semantics { contentDescription = swipePolicy.archiveLabel },
+                                .clickable(enabled = swipePolicy.canArchive, role = Role.Button) { performArchiveAction() }
+                                .semantics {
+                                    contentDescription = listOfNotNull(swipePolicy.archiveLabel, swipePolicy.shelfIssue?.reason)
+                                        .joinToString("，")
+                                },
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
@@ -2488,10 +2500,10 @@ internal fun SidebarSessionRow(
                             AppIcon(
                                 name = AppIconName.Archive,
                                 size = 16.dp,
-                                tint = scheme.onSurface,
+                                tint = if (swipePolicy.canArchive) scheme.onSurface else scheme.onSurfaceVariant,
                             )
                             Text(
-                                text = if (isArchived) "还原" else "归档",
+                                text = swipePolicy.shelfIssue?.label ?: if (isArchived) "还原" else "归档",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = scheme.onSurface,

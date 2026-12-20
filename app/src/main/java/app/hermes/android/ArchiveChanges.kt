@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -52,6 +53,25 @@ internal class ArchiveChanges {
     var items by mutableStateOf(emptyList<ShelfChange>())
         private set
     private var sequence = 0L
+    private val restrictions = mutableStateMapOf<ArchiveTarget, Pair<Long, ControlIssue>>()
+    private val routes = mutableStateMapOf<String, Long>()
+
+    fun route(profile: String) = routes[profile] ?: 0L
+
+    fun reconnected(profile: String) {
+        routes[profile] = route(profile) + 1L
+        restrictions.keys.removeAll { it.profile == profile }
+    }
+
+    fun restrict(change: ShelfChange, route: Long, issue: ControlIssue) {
+        if (!change.target.group && current(change) && this.route(change.target.profile) == route) {
+            restrictions[change.target] = change.grant to issue
+        }
+    }
+
+    fun restriction(target: ArchiveTarget, grant: Long): ControlIssue? =
+        restrictions[target]?.takeIf { it.first == grant }?.second
+
     val notices get() = items.filterNot { it.saving }
 
     fun current(change: ShelfChange) = items.any { it === change }
@@ -93,6 +113,7 @@ internal class ArchiveChanges {
     }
 
     fun forget(profile: String, id: String? = null) {
+        restrictions.keys.removeAll { it.profile == profile && (id == null || it.id == id) }
         items = items.filterNot { change ->
             val target = change.target
             !target.group && target.profile == profile && (id == null || target.id == id ||
@@ -135,9 +156,23 @@ internal class ShelfActions(
     private val auth: Int,
     private val grant: (String) -> Long?,
     private val allowed: (ArchiveTarget) -> Boolean,
+    private val directoryIssue: () -> ControlIssue?,
     private val changed: (String) -> Unit,
     private val onUnauthorized: (Int) -> Unit,
 ) {
+    /** All menus, gestures and delayed undo callbacks use the same current authority. */
+    fun issue(row: SessionSidebarItem): ControlIssue? {
+        val target = ArchiveTarget.from(row) ?: return ControlIssue.Missing
+        val currentGrant = grant(target.profile) ?: return ControlIssue.Denied
+        if (!allowed(target)) return ControlIssue.Denied
+        if (target.group) return null
+        if (sprint.isDirectoryDenied(target.profile) || sprint.isPhysicalSessionDenied(target.profile, target.id) ||
+            (row.sessionIds + row.directoryEntry?.allKnownKeys().orEmpty())
+                .any { sprint.isPhysicalSessionDenied(target.profile, it) }
+        ) return ControlIssue.Denied
+        return directoryIssue() ?: history.restriction(target, currentGrant)
+    }
+
     fun retained(change: ShelfChange): Boolean {
         val target = change.target
         if (grant(target.profile) != change.grant || !allowed(target)) return false
@@ -157,6 +192,7 @@ internal class ShelfActions(
         begin(item, if (pinned) ShelfAction.Pin else ShelfAction.Unpin)
 
     private fun begin(item: SessionSidebarItem, action: ShelfAction) {
+        if (issue(item) != null) return
         val owner = item.resolvedProfileName() ?: return
         val previous = organization.entries.firstOrNull { it.matches(item) }?.shelf
         val change = history.begin(item, action, grant(owner) ?: return, previous) ?: return
@@ -165,6 +201,7 @@ internal class ShelfActions(
 
     fun review(shown: ShelfChange) {
         if (!retained(shown)) return history.remove(shown)
+        if (!shown.serverApplied && issue(shown.row) != null) return
         val task = history.retry(shown) ?: return
         apply(task)
     }
@@ -182,6 +219,7 @@ internal class ShelfActions(
             else history.failed(change, "本机整理记录未保存，请检查手机存储")
             return
         }
+        val route = history.route(change.target.profile)
         fun current() = history.current(change) && retained(change)
         fun complete() {
             if (!current()) return history.remove(change)
@@ -193,6 +231,8 @@ internal class ShelfActions(
         sprint.patchRemoteShelf(
             change.row, change.action.pinned, change.action.archived, auth,
             onUpdated = ::complete,
+            onRestriction = { issue -> if (current()) history.restrict(change, route, issue) },
+            writable = { history.route(change.target.profile) == route && issue(change.row) == null },
             onHint = { reason ->
                 if (current()) {
                     history.failed(change, reason)

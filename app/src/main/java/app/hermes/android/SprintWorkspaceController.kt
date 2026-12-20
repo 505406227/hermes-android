@@ -3728,6 +3728,8 @@ internal class SprintWorkspaceController(
         onUnauthorized: (Int) -> Unit,
         current: () -> Boolean,
         invalidate: () -> Unit,
+        writable: () -> Boolean,
+        onRestriction: (ControlIssue) -> Unit,
     ) {
         val (profile, physicalId) = resolveSidebarPhysicalSessionId(item) ?: return invalidate()
         if (!isAllowedFor(authGen, profile) || isPhysicalSessionDenied(profile, physicalId) ||
@@ -3745,6 +3747,7 @@ internal class SprintWorkspaceController(
                 matchingSessionEpochs.all { (key, expected) -> isSessionEpochCurrent(key, expected) }
         val ensureCanWrite: () -> Unit = {
             if (!allowed()) throw ApiException("当前会话已不可访问", 403)
+            if (!writable()) throw ApiException("连接或权限已变化，请重新核对")
         }
         scope.launch {
             try {
@@ -3765,7 +3768,10 @@ internal class SprintWorkspaceController(
                     is SessionMutationOutcome.Rejected -> onHint(outcome.reason)
                     is SessionMutationOutcome.UnknownOutcome -> onHint(outcome.reason)
                     is SessionMutationOutcome.ConfirmationRequired -> onHint(outcome.summary)
-                    SessionMutationOutcome.Unavailable -> onHint("当前服务端暂不支持此操作")
+                    SessionMutationOutcome.Unavailable -> {
+                        onRestriction(ControlIssue.Unsupported)
+                        onHint(ControlIssue.Unsupported.reason)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 invalidate()
@@ -3775,7 +3781,9 @@ internal class SprintWorkspaceController(
                     invalidate()
                     onUnauthorized(authGen)
                 } else if (allowed()) {
-                    onHint("更新会话状态失败")
+                    val issue = error.controlIssue()
+                    if (issue == ControlIssue.Denied) onRestriction(issue)
+                    onHint(issue.reason)
                 } else invalidate()
             } catch (error: Exception) {
                 if (allowed()) onHint("更新会话状态失败") else invalidate()

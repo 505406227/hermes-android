@@ -54,6 +54,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -170,6 +172,7 @@ internal fun MessageList(
                 val physical = resolveSidebarPhysicalSessionId(item)
                 val policy = resolveSidebarRowActionPolicy(item, isGroup, callbacks, row.shelf)
                 val editable = !minimal && (isGroup || physical != null && profiles.directoryVerified)
+                val shelfIssue = policy.shelfIssue?.takeUnless { minimal }
                 val pin: (() -> Unit)? =
                     if (editable && policy.canPin && !row.archived) {
                         {
@@ -216,6 +219,7 @@ internal fun MessageList(
                     delete = delete,
                     pin = pin,
                     archive = archive,
+                    shelfIssue = shelfIssue,
                     open = {
                         if (!swiped.dismiss(row.key)) actions.open(row)
                     },
@@ -272,6 +276,11 @@ internal fun MessageList(
                         HorizontalDivider()
                     }
                     if (pin != null) action(if (row.pinned) "取消置顶" else "置顶", R.drawable.ic_pin, pin)
+                    if (shelfIssue != null && !row.archived) {
+                        ContextActionItem(
+                            (if (row.pinned) "取消置顶" else "置顶") + " · ${shelfIssue.label}", R.drawable.ic_pin, enabled = false,
+                        ) {}
+                    }
                     if (marked || row.summary.unread > 0) {
                         action("标为已读", R.drawable.ic_check) { actions.reads.mark(row.unreadSnapshot(marked)) }
                     } else {
@@ -289,6 +298,11 @@ internal fun MessageList(
                         action("创建分支", R.drawable.ic_branch) { actions.chooseBranch(row) }
                     }
                     if (archive != null) action(if (row.archived) "恢复" else "归档", R.drawable.ic_archive, archive)
+                    if (shelfIssue != null) {
+                        ContextActionItem(
+                            (if (row.archived) "恢复" else "归档") + " · ${shelfIssue.label}", R.drawable.ic_archive, enabled = false,
+                        ) {}
+                    }
                     if (delete != null) {
                         HorizontalDivider()
                         ContextActionItem("删除会话", R.drawable.ic_delete, destructive = true) { choose(delete) }
@@ -322,6 +336,7 @@ private fun SwipeConversation(
     delete: (() -> Unit)?,
     pin: (() -> Unit)?,
     archive: (() -> Unit)?,
+    shelfIssue: ControlIssue?,
     open: () -> Unit,
     menu: @Composable (() -> Unit) -> Unit,
 ) {
@@ -332,7 +347,7 @@ private fun SwipeConversation(
     val isGroup = row.room != null
     val reduced = rememberReducedMotion()
     val side = if (isGroup) -1f else 1f
-    val count = listOfNotNull(pin, archive, delete).size
+    val count = listOfNotNull(pin, archive, delete).size + if (shelfIssue == null) 0 else 1
     val pressSide = remember(row.key) { MenuPressSide() }
     var openMenu by remember(row.key, showMenu) { mutableStateOf(false) }
     val revealLatest by rememberUpdatedState(reveal)
@@ -362,6 +377,20 @@ private fun SwipeConversation(
                     SwipeAction(archiveLabel, R.drawable.ic_archive, width, height, colors.primaryContainer, colors.onPrimaryContainer) {
                         reveal(false)
                         archive()
+                    }
+                } else if (shelfIssue != null) {
+                    Column(
+                        Modifier.size(width, height).padding(3.dp).clip(MaterialTheme.shapes.medium)
+                            .background(colors.surfaceContainerHigh)
+                            .semantics {
+                                disabled()
+                                contentDescription = "$archiveLabel，${shelfIssue.reason}"
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(archiveLabel, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        Text(shelfIssue.label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
                 }
                 if (delete != null) {
