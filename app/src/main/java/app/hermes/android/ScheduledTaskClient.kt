@@ -268,6 +268,36 @@ internal class ScheduledTaskClient(
     }
 
     suspend fun create(fields: JSONObject): ScheduledTask {
+        return submitCreation(fields, null)
+    }
+
+    private fun pausedRoute(id: java.util.UUID) =
+        jobs.newBuilder().addPathSegment("paused").addPathSegment(id.toString()).build()
+
+    suspend fun pausedTarget(draftId: java.util.UUID): PausedCronTarget {
+        checkProfile()
+        checkRequestOwner()
+        val target = request(pausedRoute(draftId), guardRead = true) { raw ->
+            val result = StrictJsonReader(raw, maxDepth = 3, maxKeys = 8).read() as JSONObject
+            val install = result.nativeText("install_id")
+            if (result.nativeText("profile") != profile || !validCronInstall.matches(install) ||
+                result.has("error") || result.opt("ok") == false || result.opt("success") == false
+            ) throw ApiException("无法核实目标服务器与 Bot", 403)
+            PausedCronTarget(this, draftId, profile, install)
+        }
+        checkRequestOwner()
+        return target
+    }
+
+    suspend fun createPaused(fields: JSONObject, target: PausedCronTarget): ScheduledTask {
+        checkRequestOwner()
+        if (target.issuedBy !== this || target.profile != profile || !validCronInstall.matches(target.installId)) {
+            throw taskOwnerChanged()
+        }
+        return submitCreation(fields, target)
+    }
+
+    private suspend fun submitCreation(fields: JSONObject, paused: PausedCronTarget?): ScheduledTask {
         checkProfile()
         val validated = validateWriteFields(fields, creating = true)
         val requestedDeliver =
@@ -279,7 +309,27 @@ internal class ScheduledTaskClient(
         if (requestedDeliver != null && !requestedDeliver.equals(CRON_DELIVER_LOCAL, ignoreCase = true)) {
             ensureDeliverTargetAllowed(requestedDeliver)
         }
-        val created = request(jobs, "POST", validated) { checkedJob(JSONObject(it)) }
+        val created = if (paused == null) {
+            request(jobs, "POST", validated) { checkedJob(JSONObject(it)) }
+        } else {
+            // The legacy create route can silently discard unknown fields and schedule immediately.
+            val url = pausedRoute(paused.draftId).newBuilder()
+                .addQueryParameter("expected_profile", paused.profile)
+                .addQueryParameter("expected_install", paused.installId)
+                .build()
+            val result = request(url, "POST", validated.put("paused", true), creating = true) { raw ->
+                val row = StrictJsonReader(raw, maxDepth = 16, maxKeys = 256).read() as JSONObject
+                val task = checkedJob(row)
+                paused.verifyReceipt(row, task, validated)
+                task
+            }
+            try {
+                checkRequestOwner()
+            } catch (_: ApiException) {
+                throw ApiException("保存后账号或 Bot 已变化，请先核对任务", 403, maybeAccepted = true)
+            }
+            result
+        }
         verifyReturnedDeliver(requestedDeliver, created)
         return created
     }
@@ -695,6 +745,8 @@ internal class ScheduledTaskClient(
         url: HttpUrl,
         method: String = "GET",
         fields: JSONObject? = null,
+        guardRead: Boolean = false,
+        creating: Boolean = method == "POST" && url == jobs,
         decode: (String) -> T,
     ): T {
         checkProfile()
@@ -715,7 +767,7 @@ internal class ScheduledTaskClient(
                 .url(url.newBuilder().addQueryParameter("profile", profile).build())
                 .header("Accept", "application/json")
                 .method(method, body)
-                .apply { if (write && writeGuard != null) tag(NativeWriteGuard::class.java, writeGuard) }
+                .apply { if ((write || guardRead) && writeGuard != null) tag(NativeWriteGuard::class.java, writeGuard) }
                 .build()
         return suspendCancellableCoroutine { continuation ->
             val call = newCall(req)
@@ -738,7 +790,7 @@ internal class ScheduledTaskClient(
                         val result =
                             runCatching {
                                 response.use {
-                                    if (!it.isSuccessful) throw responseError(it, write, creating = method == "POST" && url == jobs)
+                                    if (!it.isSuccessful) throw responseError(it, write, creating = creating)
                                     val source = it.body.source()
                                     require(!source.request(8L * 1024 * 1024 + 1))
                                     val raw = source.readUtf8()

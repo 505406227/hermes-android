@@ -674,6 +674,7 @@ internal fun ScheduledTasksScreen(
         run: Boolean = false,
         expectedEnabled: Boolean? = null,
         targetOwnerProfile: String? = null,
+        pausedTarget: PausedCronTarget? = null,
         action: suspend () -> ScheduledTask,
     ) {
         if (!verified || !canLeave() || reading || pendingOperation != null || missing || (selected != null && !itemWritesAllowed)) return
@@ -689,7 +690,7 @@ internal fun ScheduledTasksScreen(
                 expectedEnabled == true -> ScheduledOperation.RESUME
                 else -> ScheduledOperation.EDIT
             }
-        if (creation != null && !creation.reserve(effectiveOwner)) {
+        if (creation != null && !creation.reserve(effectiveOwner, pausedTarget)) {
             notice = if (creation.matchingReceipt()) "请先核对上次的创建结果" else "草稿未保存，请返回后重新打开。"
             return
         }
@@ -963,6 +964,7 @@ internal fun ScheduledTasksScreen(
                         }
                     val canCreate = createClient != null
                     val options = rememberScheduledEditorOptions(createClient, true, onLoadCatalog, onUnauthorized)
+                    val pausedOption = rememberPausedCronOption(createClient, slot, onUnauthorized)
                     if (!canCreate && chosenCreateProfile != null) {
                         SettingsNoticeCard("目标 Bot 暂不可用，请确认权限或重新选择。", tone = HermesBadgeTone.Warning)
                     }
@@ -980,6 +982,14 @@ internal fun ScheduledTasksScreen(
                         targetBotOptions = if (showTargetBotPicker) authorizedBots else emptyList(),
                         selectedTargetBot = chosenCreateProfile,
                         draftSlot = slot,
+                        pausedOption = pausedOption,
+                        onSavePaused = { payload, route ->
+                            if (enabled && createClient != null && route === pausedOption.target && route.issuedBy === createClient) {
+                                change(expectedEnabled = false, targetOwnerProfile = createClient.profile, pausedTarget = route) {
+                                    createClient.createPaused(payload, route)
+                                }
+                            }
+                        },
                         onSelectTargetBot =
                             if (showTargetBotPicker) {
                                 { picked -> if (picked in owners) createTargetProfile = picked }

@@ -28,6 +28,7 @@ internal data class ScheduledDraft(
     val model: String? = null,
     val provider: String? = null,
     val reasoningEffort: String? = null,
+    val pausedInstall: String? = null,
 ) {
     override fun toString() = "ScheduledDraft(redacted)"
 }
@@ -65,18 +66,23 @@ internal class ScheduledDraftStore(
         val submitted get() = entry?.submitted == true
         val savedId get() = entry?.savedId
         val partialSave get() = entry?.partialSave == true
+        val draftId = entry?.draftId ?: UUID.randomUUID()
 
         fun edit(form: ScheduledDraft): Boolean =
             !invalid &&
                 !submitted &&
                 (fixedTarget == null || form.target == fixedTarget) &&
-                update(Entry(form), durable = false)
+                (form.pausedInstall == null || validCronInstall.matches(form.pausedInstall)) &&
+                update(Entry(form, draftId), durable = false)
 
         // Commit before POST. A cancelled coroutine cannot make the same draft editable again.
-        fun reserve(owner: String): Boolean = synchronized(store.lock) {
+        fun reserve(owner: String, pausedTarget: PausedCronTarget? = null): Boolean = synchronized(store.lock) {
             val form = draft ?: return@synchronized false
             if (submitted || owner != form.target || matchingReceipt()) return@synchronized false
-            update(Entry(form, submitted = true))
+            if (form.pausedInstall != pausedTarget?.installId ||
+                pausedTarget != null && (pausedTarget.profile != owner || pausedTarget.draftId != draftId)
+            ) return@synchronized false
+            update(Entry(form, draftId, submitted = true))
         }
 
         // "All Bots", a single Bot and a seeded editor have separate drafts. They can still
@@ -87,7 +93,7 @@ internal class ScheduledDraftStore(
             records.any { (other, value) ->
                 if (other == key || !other.startsWith("draft:") || value !is String) return@any false
                 val saved = runCatching { store.readEntry(value) }.getOrNull()
-                saved?.submitted == true && saved.draft == form
+                saved?.submitted == true && saved.draft.copy(pausedInstall = null) == form.copy(pausedInstall = null)
             }
         }
 
@@ -123,6 +129,7 @@ internal class ScheduledDraftStore(
 
     private data class Entry(
         val draft: ScheduledDraft,
+        val draftId: UUID,
         val submitted: Boolean = false,
         val savedId: String? = null,
         val partialSave: Boolean = false,
@@ -132,6 +139,7 @@ internal class ScheduledDraftStore(
                 .apply {
                     put("version", 1)
                     put("revision", UUID.randomUUID().toString())
+                    put("draftId", draftId.toString())
                     put("submitted", submitted)
                     put("savedId", savedId)
                     if (savedId != null) put("partialSave", partialSave)
@@ -155,6 +163,7 @@ internal class ScheduledDraftStore(
                         put("model", model)
                         put("provider", provider)
                         put("reasoningEffort", reasoningEffort)
+                        put("pausedInstall", pausedInstall)
                     }
                 }.toString()
     }
@@ -167,6 +176,9 @@ internal class ScheduledDraftStore(
         fun optional(key: String) = if (json.has(key)) string(key) else null
         require(json.get("version") == 1)
         UUID.fromString(string("revision"))
+        val draftId = optional("draftId")?.let { value ->
+            UUID.fromString(value).also { require(it.toString() == value) }
+        } ?: UUID.randomUUID()
         val submitted = json.get("submitted") as Boolean
         val id = optional("savedId")
         require(id == null || submitted && jobIdPattern.matches(id))
@@ -193,9 +205,10 @@ internal class ScheduledDraftStore(
                 model = optional("model"),
                 provider = optional("provider"),
                 reasoningEffort = optional("reasoningEffort"),
+                pausedInstall = optional("pausedInstall")?.also { require(json.has("draftId") && validCronInstall.matches(it)) },
             )
         require(form.day in 1..31 && form.interval in cronIntervalRange(form.unit))
         // Earlier versions only recorded an id after a partially completed create.
-        return Entry(form, submitted, id, partialSave = id != null && json.optBoolean("partialSave", true))
+        return Entry(form, draftId, submitted, id, partialSave = id != null && json.optBoolean("partialSave", true))
     }
 }

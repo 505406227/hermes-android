@@ -101,6 +101,8 @@ internal fun ScheduledTaskEditor(
     onSelectTargetBot: ((String) -> Unit)? = null,
     draftSlot: ScheduledDraftStore.Slot? = null,
     avatars: Map<String, Bitmap> = emptyMap(),
+    pausedOption: PausedCronOption? = null,
+    onSavePaused: ((JSONObject, PausedCronTarget) -> Unit)? = null,
     onSave: (JSONObject) -> Unit,
 ) {
     val deviceZone = ZoneId.systemDefault()
@@ -136,6 +138,12 @@ internal fun ScheduledTaskEditor(
         }
 
     val restored = remember(draftSlot) { draftSlot?.draft }
+    var pausedInstall by rememberEditorValue(draftSlot, original?.id) {
+        mutableStateOf(restored?.pausedInstall?.takeIf { original == null })
+    }
+    val pausedTarget = pausedOption?.target?.takeIf {
+        it.installId == pausedInstall && it.profile == selectedTargetBot && it.draftId == draftSlot?.draftId
+    }
     val restoredZone =
         restored?.phoneZone?.takeIf {
             restored.kind == CronScheduleKind.ONCE && it != deviceZone.id && isValidIanaTimezone(it)
@@ -260,6 +268,7 @@ internal fun ScheduledTaskEditor(
             model = selectedModel,
             provider = selectedProvider,
             reasoningEffort = selectedReasoningEffort.takeIf { showReasoningEffort },
+            pausedInstall = pausedInstall,
         )
     var stale by remember(draftSlot) { mutableStateOf(false) }
     if (draftSlot != null) {
@@ -794,12 +803,19 @@ internal fun ScheduledTaskEditor(
             }
         }
 
+        if (original == null && pausedOption != null) {
+            PausedCronPicker(pausedOption, pausedInstall, effectiveEditable && !stale) { pausedInstall = it }
+        }
         if (stale) {
             SettingsNoticeCard("草稿已变化，当前内容未保存。请返回后重新打开核对。", tone = HermesBadgeTone.Danger)
         }
         if (error.isNotBlank()) SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
         HermesButton(
-            text = if (original == null) "创建任务" else "保存修改",
+            text = when {
+                original != null -> "保存修改"
+                pausedInstall != null -> "保存为暂停"
+                else -> "创建任务"
+            },
             onClick = {
                 if (draftSlot != null && !draftSlot.edit(form)) {
                     stale = true
@@ -863,10 +879,14 @@ internal fun ScheduledTaskEditor(
                 error = ""
                 onSaveInput?.invoke(writeInput)
                 onSaveAdvanced?.invoke(advanced)
-                onSave(payload)
+                if (pausedInstall != null) {
+                    if (pausedTarget != null && onSavePaused != null) onSavePaused(payload, pausedTarget)
+                } else {
+                    onSave(payload)
+                }
             },
             style = HermesButtonStyle.Primary,
-            enabled = effectiveSaveEnabled && !stale,
+            enabled = effectiveSaveEnabled && !stale && (pausedInstall == null || pausedTarget != null && onSavePaused != null),
             modifier = Modifier.fillMaxWidth(),
         )
     }
