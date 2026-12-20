@@ -16,7 +16,7 @@ class MobileReminderHistoryTest {
     private val timer = item("开会")
     private val grant = PhoneProfileAccess()
     private val account = Any()
-    private var current: MobileReminderRecipient? = MobileReminderRecipient(account, owner, grant)
+    private var current: MobileReminderRecipient? = MobileReminderRecipient(account, owner, grant, true)
     private var allowed = true
     private var sent = 0
     private var removed = 0
@@ -34,11 +34,11 @@ class MobileReminderHistoryTest {
 
     @Test fun notificationRequiresTheExactLoginOwnerGrantAndNotificationPermission() {
         assertEquals(MobileReminderOutcome.Submitted, send())
-        current = MobileReminderRecipient(Any(), other, PhoneProfileAccess())
+        current = MobileReminderRecipient(Any(), other, PhoneProfileAccess(), true)
         assertEquals(MobileReminderOutcome.Inactive, send())
         current = null
         assertEquals(MobileReminderOutcome.Inactive, send())
-        current = MobileReminderRecipient(account, owner, grant)
+        current = MobileReminderRecipient(account, owner, grant, true)
         allowed = false
         assertEquals(MobileReminderOutcome.Blocked, send())
         allowed = true
@@ -49,16 +49,70 @@ class MobileReminderHistoryTest {
     }
 
     @Test fun accountSwitchOrRapidRegrantDuringSubmissionRetractsTheNotice() {
-        assertEquals(MobileReminderOutcome.Inactive, send { current = MobileReminderRecipient(Any(), owner, grant) })
-        current = MobileReminderRecipient(account, owner, grant)
+        assertEquals(MobileReminderOutcome.Inactive, send { current = MobileReminderRecipient(Any(), owner, grant, true) })
+        current = MobileReminderRecipient(account, owner, grant, true)
         assertEquals(MobileReminderOutcome.Revoked, send {
             grant.revoke()
-            current = MobileReminderRecipient(account, owner, PhoneProfileAccess())
+            current = MobileReminderRecipient(account, owner, PhoneProfileAccess(), true)
         })
         assertEquals(MobileReminderOutcome.Blocked, send { allowed = false })
         allowed = true
         assertEquals(MobileReminderOutcome.Unknown, send { error("unknown delivery") })
         assertEquals(4, removed)
+    }
+
+    @Test fun offlineProcessCannotReviveARemovedBotOrRestoreItOnAPartialDirectory() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val identity = "test-account"
+        val rose = mobileReminderOwner(identity, "rose")
+        val lily = mobileReminderOwner(identity, "lily")
+        val reminder = item("开会", rose)
+        val roster = MobileReminderRoster(prefs, identity)
+        fun coldStart(onPost: () -> Unit = {}): MobileReminderOutcome {
+            val reopened = MobileReminderRoster(prefs, identity)
+            val freshGrants = PhoneProfileGrants()
+            return deliverMobileReminder(
+                reminder,
+                current = { MobileReminderRecipient(account, rose, freshGrants.capture("rose"), reopened.permits(rose)) },
+                notificationsAllowed = { true },
+                post = { sent++; onPost() },
+                retract = { removed++ },
+            )
+        }
+
+        assertEquals(MobileReminderOutcome.Unverified, coldStart())
+        roster.record(listOf("rose", "lily"), complete = true)
+        assertEquals(MobileReminderOutcome.Submitted, coldStart())
+        assertFalse(prefs.all.toString().contains("rose"))
+        assertFalse(prefs.all.toString().contains("test-account"))
+        assertEquals(false, roster.permits(mobileReminderOwner("another-account", "rose")))
+        roster.record(listOf("lily"), complete = false)
+        assertEquals(MobileReminderOutcome.Revoked, coldStart())
+        assertEquals(true, MobileReminderRoster(prefs, identity).permits(lily))
+        roster.record(listOf("rose", "lily"), complete = false)
+        assertEquals(MobileReminderOutcome.Revoked, coldStart())
+        roster.record(listOf("rose", "lily"), complete = true)
+        assertEquals(MobileReminderOutcome.Submitted, coldStart())
+        assertEquals(MobileReminderOutcome.Revoked, coldStart { roster.record(emptyList(), complete = true) })
+        assertEquals(false, MobileReminderRoster(prefs, identity).permits(lily))
+        assertEquals(MobileReminderOutcome.Revoked, coldStart())
+        assertEquals(3, sent)
+        assertEquals(1, removed)
+    }
+
+    @Test fun storageFailureNeverRestoresThePreviousPermissionInMemory() {
+        var writable = true
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs { writable }
+        val roster = MobileReminderRoster(prefs, "test")
+        val owner = mobileReminderOwner("test", "rose")
+        roster.record(listOf("rose"), complete = true)
+        writable = false
+        roster.record(emptyList(), complete = false)
+        assertNull(MobileReminderRoster(prefs, "test").permits(owner))
+        assertEquals(MobileReminderOutcome.Unverified, send {
+            current = MobileReminderRecipient(account, timer.owner, grant, null)
+        })
+        assertEquals(1, removed)
     }
 
     @Test fun recentRowsRetainDistinctLabelsAndOutcomesOnlyForTheirOwner() {
