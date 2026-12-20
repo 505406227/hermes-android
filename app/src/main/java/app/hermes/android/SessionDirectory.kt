@@ -275,6 +275,7 @@ internal fun JSONObject.directorySession(
     profile: String,
     archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
     includeExternalSources: Boolean = false,
+    allowEmpty: Boolean = false,
 ): DirectorySession? {
     // The dashboard preview is the first eligible user message, not the latest reply.
     val title = nativeText("title").trim().withoutUploadTitle().ifBlank { nativeOpeningTitle(nativeText("preview")).ifBlank { "新会话" } }
@@ -291,7 +292,7 @@ internal fun JSONObject.directorySession(
         }
     if (!sourceAllowed ||
         !archivedAllowed ||
-        messageCount <= 0 ||
+        (messageCount <= 0 && !(allowEmpty && pageInt("message_count") == 0)) ||
         directoryFlag("hidden") ||
         directoryFlag("is_internal_child")
     ) {

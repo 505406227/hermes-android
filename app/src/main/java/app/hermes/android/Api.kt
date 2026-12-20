@@ -282,6 +282,13 @@ class Api internal constructor(
         }
     }
 
+    /** The normal recent directory deliberately omits an interrupted first message with zero rows. */
+    internal suspend fun emptySessionForRecheck(profile: String, id: String): DirectorySession? {
+        val metadata = recentDirectory.metadata(profile, id)
+        if (metadata.pageInt("message_count") != 0) return null
+        return metadata.directorySession(profile, DirectoryArchivedMode.INCLUDE, allowEmpty = true)
+    }
+
     suspend fun getSessionMessagesOutcome(
         sessionId: String,
         profile: String,

@@ -18,9 +18,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.text.input.TextFieldState
@@ -5902,7 +5904,7 @@ internal fun Root(
     // ------------------------------------------------------------ 布局
 
     val session = state.current
-    val showSessionHistory = canDisplayProfile(session.botProfile)
+    val showSessionHistory = canDisplayProfile(session.botProfile) && !isSessionDenied(session)
     val interjection =
         if (showSessionHistory && session.live == null && session.queue.steering == null && !session.previewUnavailable) {
             remember(session.messages) { session.messages.lastOrNull { it.localInterjectionOf != null }?.localInterjectionOf }
@@ -6116,6 +6118,47 @@ internal fun Root(
         revealDestinationChat()
         reads.entering(entry)
         return true
+    }
+    @Composable
+    fun RecheckConversations(current: SessionState? = null) {
+        val generation = state.authGeneration
+        fun canReview(bot: String) = profiles.directoryVerified && !profiles.directoryDenied && canListSessions(bot)
+        val held = if (current == null) {
+            heldConversations(state, ::canReview, sprint::isPhysicalSessionDenied)
+        } else {
+            listOfNotNull(current.botProfile?.takeIf(::canReview)?.let { HeldConversation(current, it) })
+        }
+        key(accountKey, generation, current) {
+            ConversationRecheckAction(
+                requests = held,
+                check = { requests ->
+                    if (!state.logged || generation != state.authGeneration) return@ConversationRecheckAction emptyList()
+                    val found = recheckConversations(
+                        requests, state, api, profiles, sprint, historyLoader,
+                        available = { latestOnSessionAvailable(it) },
+                        unavailable = ::evictUnavailablePhysicalSession,
+                        deniedDirectory = { bot ->
+                            sprint.setDirectoryDenied(bot, true)
+                            resultInbox.invalidateDeniedNotifications()
+                            sprint.archivedEntries.remove(bot)
+                            archives.forget(bot)
+                        },
+                        unauthorized = ::handle401,
+                    )
+                    if (found.isNotEmpty() && state.logged && generation == state.authGeneration) {
+                        persist(sync = true)
+                        directoryPolling.pull()
+                    }
+                    found
+                },
+                visible = { item ->
+                    state.logged && generation == state.authGeneration && item.current(state) &&
+                        canReview(item.profile) && !isSessionDenied(item.target)
+                },
+                open = { target -> openLocalEntry(ConversationReads.Entry(target, localSnapshot(target))) },
+                currentOnly = current != null,
+            )
+        }
     }
     BindPromptNotifications(
         activity, dashboardAccount, state, markers,
@@ -6940,6 +6983,7 @@ internal fun Root(
                         settings = { workspace = HermesWorkspace.Settings(nextRoute()) },
                         sites = switcher,
                         pending = pendingGroupBanner,
+                        recheck = { RecheckConversations() },
                     )
                 val route = navigation.page
                 val pageKey = "home:$accountKey:${route.name}"
@@ -7808,7 +7852,7 @@ internal fun Root(
                                     if (transcriptRequest?.tool != TranscriptTool.Share) {
                                         TopBar(
                                             p = p,
-                                            title = currentRoom?.name ?: session.displayTitle,
+                                            title = currentRoom?.name ?: if (showSessionHistory) session.displayTitle else "会话暂不可用",
                                             cutoutTopDp = 0.dp,
                                             onNewChat = { newChat() },
                                             botIdentity = {
@@ -7970,6 +8014,14 @@ internal fun Root(
                                     }
                                     // key 保证切换会话时滚动位置、打字机、跟随状态整套重建
                                     SessionDeliveryHost(session, currentRoom) {
+                                        if (currentRoom == null && !session.placeholderSid &&
+                                            session.sessionId != null && isSessionDenied(session)
+                                        ) {
+                                            Column(weighted.fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                                                RecheckConversations(session)
+                                            }
+                                            return@SessionDeliveryHost
+                                        }
                                         val mayRead =
                                             workspace == null &&
                                                 requestedRooms == null &&
