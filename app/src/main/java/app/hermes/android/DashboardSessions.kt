@@ -25,6 +25,10 @@ internal class DashboardAccount(
     userId: String,
 ) {
     val reminderOwner = ResultReminderOwner(storage.key, api.origin.toString(), userId)
+    init {
+        api.nativeGateway.bindStorage(storage)
+    }
+
     private val views = mutableSetOf<() -> Unit>()
 
     fun attachView(onLeave: () -> Unit): () -> Unit {
@@ -541,6 +545,7 @@ internal class DashboardSessions(
         val previous = account ?: return
         previous.api.nativeGateway.activatePhoneAccess(false)
         previous.lockViews()
+        ComposerDraftStore(context, previous.storage).pauseUnauthorizedQueues(emptySet())
         account = null
         MobileReminderNotifications.hide(context)
         PhoneAssist.stop()

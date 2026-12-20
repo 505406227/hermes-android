@@ -199,6 +199,7 @@ internal fun ResultSource.finish(
 internal data class ResultInboxState(
     val entries: List<TaskResult>,
     val notificationsEnabled: Boolean = false,
+    val noticeWriteFailed: Boolean = false,
 )
 
 /** The notification opt-in and unread items belong to the signed-in account. */
@@ -225,6 +226,7 @@ internal class ResultInboxStore private constructor(
     private val activeOwner get() = activeAccount?.reminderOwner
     private var detached = false
     private var allowedProfiles: Set<String>? = null
+    private var stopObserving: (() -> Unit)? = null
     private val deniedDirectories = context.accountPreferences("sessionDirectoryAccess", storageKey)
     private val deniedSessions = context.accountPreferences("deniedPhysicalSessions", storageKey)
 
@@ -233,7 +235,7 @@ internal class ResultInboxStore private constructor(
         private set
 
     private val notices = ResultNoticeQueue()
-    private val links = ResultNoticeLinks(prefs)
+    private val links = ResultNoticeLinks(context, storageKey, prefs)
     private val handler = Handler(Looper.getMainLooper())
     private val sendNotices = Runnable { flushNotifications() }
 
@@ -267,20 +269,24 @@ internal class ResultInboxStore private constructor(
         if (enabled && !notificationAvailable(context, ResultReminders.CHANNEL)) return false
         if (data.value.notificationsEnabled == enabled) return true
         if (!links.saveSetting(NOTIFICATIONS, enabled)) return false
-        data.value = data.value.copy(notificationsEnabled = enabled)
+        data.value = data.value.copy(notificationsEnabled = enabled, noticeWriteFailed = false)
         if (!enabled) cancelNotifications()
         return true
     }
 
+    private fun recordLinkChange(saved: Boolean) {
+        if (!saved) data.value = data.value.copy(noticeWriteFailed = true)
+    }
+
     private fun cancelNotifications() {
         handler.removeCallbacks(sendNotices)
-        links.clear()
+        recordLinkChange(links.clear())
         ResultReminders.cancel(context, notices.clear())
     }
 
     private fun cancelNotifications(items: Collection<TaskResult>) {
         if (items.isEmpty() || !data.value.notificationsEnabled) return
-        activeOwner?.let { owner -> links.remove(items.mapNotNull { it.noticeFor(owner) }) }
+        activeOwner?.let { owner -> recordLinkChange(links.remove(items.mapNotNull { it.noticeFor(owner) })) }
         ResultReminders.cancel(context, notices.remove(items.mapTo(mutableSetOf()) { it.key }))
         if (!notices.hasPending) handler.removeCallbacks(sendNotices)
     }
@@ -300,11 +306,15 @@ internal class ResultInboxStore private constructor(
             ) {
                 continue
             }
-            val link = links.issue(notice) ?: continue
+            val link = links.issue(notice)
+            if (link == null) {
+                recordLinkChange(false)
+                continue
+            }
             if (ResultReminders.notify(context, link)) {
                 notices.published(notice)
             } else {
-                links.remove(listOf(notice))
+                recordLinkChange(links.remove(listOf(notice)))
                 ResultReminders.cancel(context, listOf(notice.tag))
             }
         }
@@ -419,6 +429,18 @@ internal class ResultInboxStore private constructor(
     }
 
     @Synchronized
+    private fun restrictProfiles(profiles: Set<String>) {
+        if (detached) return
+        val next = allowedProfiles?.intersect(profiles) ?: profiles
+        if (allowedProfiles == next) return
+        generation++
+        allowedProfiles = next
+        // Keep the original result and its read flag. Only a complete directory may
+        // republish its owner, and an old notification cannot follow that new grant.
+        cancelNotifications(data.value.entries.filterNot { it.source.visibleTo(next) })
+    }
+
+    @Synchronized
     fun retainProfiles(profiles: Set<String>) {
         if (detached) return
         if (allowedProfiles != profiles) {
@@ -484,6 +506,8 @@ internal class ResultInboxStore private constructor(
         require(owner.storageKey == storageKey)
         if (activeOwner != null) cancelNotifications()
         activeAccount = account
+        stopObserving?.invoke()
+        stopObserving = account.api.nativeGateway.observeRestrictions(::restrictProfiles)
         val visible =
             if (data.value.notificationsEnabled && notificationAvailable(context, ResultReminders.CHANNEL)) {
                 data.value.entries.filter {
@@ -494,12 +518,14 @@ internal class ResultInboxStore private constructor(
             } else {
                 emptyList()
             }
-        links.retain(visible.mapNotNull { it.noticeFor(owner) })
+        recordLinkChange(links.retain(visible.mapNotNull { it.noticeFor(owner) }))
         ResultReminders.restore(context, owner, visible, notices, links)
     }
 
     @Synchronized
     fun deactivate() {
+        stopObserving?.invoke()
+        stopObserving = null
         generation++
         detached = true
         activeAccount = null

@@ -69,6 +69,7 @@ private class GatewayFamily(
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
     var deviceContext: android.content.Context? = null
+    var storage: AccountStorageScope? = null
     @Volatile var phoneAccessActive = false
     var generation = 0L
     var connectionGeneration = 0L
@@ -77,6 +78,7 @@ private class GatewayFamily(
 
     // A roster can revoke access independently of the subsequent active-profile lookup.
     var observedProfiles: Set<String>? = null
+    val restrictions = mutableSetOf<(Set<String>) -> Unit>()
     val phoneGrants = PhoneProfileGrants()
     val discovery = Mutex()
     lateinit var primary: NativeGateway
@@ -175,9 +177,27 @@ internal class NativeGateway private constructor(
 
     internal fun phoneProfileAccess(profile: String) = family.phoneGrants.capture(profile)
 
+    internal fun bindStorage(storage: AccountStorageScope) {
+        synchronized(poolLock) {
+            if (family.accountIdentity() == storage.identity && storage.owns(storage.key)) family.storage = storage
+        }
+    }
+
     internal val activeChatConnections: StateFlow<Map<String, Long>> get() = family.activeChatConnections
 
     internal val knownDirectory: NativeProfileDirectory? get() = synchronized(poolLock) { family.directory }
+
+    /** A first directory response may revoke, but cannot add, a grant before /active succeeds.
+     * Observers belong to this login and run on the UI thread before the second request. */
+    internal fun observeRestrictions(restrict: (Set<String>) -> Unit): () -> Unit {
+        val known = synchronized(poolLock) {
+            family.restrictions.add(restrict)
+            family.observedProfiles
+        }
+        known?.let(restrict)
+        return { synchronized(poolLock) { family.restrictions.remove(restrict) } }
+    }
+
     internal val currentProfile: String?
         get() = synchronized(poolLock) { family.directory?.let { it.defaultProfile.takeIf(it.profiles::contains) } }
 
@@ -196,6 +216,8 @@ internal class NativeGateway private constructor(
                 family.phoneGrants.reset()
                 family.directory = null
                 family.observedProfiles = null
+                family.restrictions.clear()
+                family.storage = null
                 family.activeChatConnections.value = emptyMap()
                 (listOf(family.primary) + family.routes.values).mapNotNull { gateway ->
                     audio.addAll(gateway.liveAudio)
@@ -429,19 +451,7 @@ internal class NativeGateway private constructor(
                 }
                 family.observedProfiles = allowed
                 family.phoneGrants.restrict(names)
-                family.directory =
-                    family.directory?.let { old ->
-                        if (old.profiles.all { it in allowed }) {
-                            old
-                        } else {
-                            old.copy(
-                                defaultProfile = old.defaultProfile.takeIf { it in allowed }.orEmpty(),
-                                activeProfile = old.activeProfile.takeIf { it in allowed }.orEmpty(),
-                                profiles = old.profiles.filter { it in allowed },
-                                summaries = old.summaries.filterKeys { it in allowed },
-                            )
-                        }
-                    }
+                family.directory = family.directory?.restrictedTo(allowed)
                 family.activeChatConnections.value =
                     family.activeChatConnections.value.filterKeys { it in allowed }
                 family.routes.values.filter { it.routeProfile !in allowed }.mapNotNull { route ->
@@ -458,6 +468,14 @@ internal class NativeGateway private constructor(
             slot.dial.cancel()
         }
         refresh.forEach { it.invalidateLegacyPhoneAccess() }
+        if (synchronized(poolLock) { family.restrictions.isNotEmpty() }) {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                val observers = synchronized(poolLock) {
+                    if (family.generation == generation) family.restrictions.toList() else emptyList()
+                }
+                for (restrict in observers) restrict(allowed)
+            }
+        }
         if (owner != null) {
             family.deviceContext?.let { app ->
                 // The directory mutex prevents a later restore from overtaking this owner-scoped
@@ -467,6 +485,15 @@ internal class NativeGateway private constructor(
                         PhoneFolders(app).retainProfiles(owner, names)
                     } finally {
                         MobileReminderRoster(app, owner).record(names, complete = names.isEmpty())
+                        // A reminder service can discover the removal while no Activity or
+                        // profile store exists. Narrow the matching account's disk view as well.
+                        val storage = synchronized(poolLock) {
+                            family.storage?.takeIf { it.identity == owner && family.generation == generation }
+                        }
+                        if (storage != null) {
+                            BotProfileCache(app, storage.key).restrictDirectory(allowed)
+                            ComposerDraftStore(app, storage).pauseUnauthorizedQueues(allowed)
+                        }
                     }
                 }
             }
