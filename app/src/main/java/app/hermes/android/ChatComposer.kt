@@ -253,7 +253,7 @@ internal fun ChatComposer(
             running -> ComposerAction.Stop
             (hasAttachments || importing) && queue.entries.isNotEmpty() -> ComposerAction.AttachmentsQueue
             hasText && queue.entries.isNotEmpty() -> ComposerAction.Queue
-            paused -> ComposerAction.Clear
+            paused && queue.clearableCount > 0 -> ComposerAction.Clear
             canUseMic -> ComposerAction.Mic
             else -> ComposerAction.Send
         }
@@ -447,7 +447,10 @@ internal fun ChatComposer(
                 AlertDialog(
                     onDismissRequest = { clearQueue = null },
                     title = { Text("清空本机待发消息？") },
-                    text = { Text("将移除当前会话的 ${captured.entries.size} 条待发消息，保留输入框中的草稿。") },
+                    text = {
+                        val retained = if (captured.awaitingReview) "草稿和待核对消息" else "输入框中的草稿"
+                        Text("将移除当前会话的 ${captured.clearableCount} 条待发消息，保留${retained}。")
+                    },
                     confirmButton = {
                         TextButton(
                             onClick = {

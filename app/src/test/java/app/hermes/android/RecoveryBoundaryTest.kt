@@ -213,4 +213,50 @@ class RecoveryBoundaryTest {
             assertEquals(listOf(prompt), resumed)
         }
     }
+
+    @Test fun recoveredBubbleHasNoBackgroundAuthorityAndCannotBorrowAnExistingDraftOnManualRestore() {
+        val pending = NativeCheckpoint(separateDraft = true)
+        val refused = recoverUnsubmittedNativeTurn(pending, "bubble", "追问", ComposerQueue(), "草稿", listOf(image))
+        val staged = ComposerQueue(steering = SteeringPrompt(QueuedPrompt("bubble", "追问", fromBubble = true), 0))
+        val unknown = ComposerQueue.decode(staged.encode()).settleSteer(SteerDelivery.Unknown, "").queue.reviewed("bubble")
+        for (queue in listOf(refused.queue, unknown)) {
+            assertTrue(store.save("new", queue, "", listOf(image)))
+            val chat = ChatState(ComposerDraftStore(prefs)).composer
+            assertFalse(chat.queue.entries.single().fromBubble)
+            assertTrue(chat.queue.entries.single().separateDraft)
+            chat.returnPrompt("bubble")
+            assertEquals("", chat.input)
+            assertEquals(listOf(image), chat.draftAttachments)
+            assertEquals(1, chat.queue.entries.size)
+            chat.saveComposer(chat.queue, "", emptyList())
+            chat.returnPrompt("bubble")
+            assertEquals("追问", chat.input)
+            assertTrue(chat.queue.entries.isEmpty())
+        }
+    }
+
+    @Test fun rejectingASteerAfterSelectingNewFilesNeverAttachesTheOldTextToThoseFiles() {
+        val item = QueuedPrompt("text", "old message")
+        val queue = ComposerQueue(steering = SteeringPrompt(item, null))
+        val result = queue.settleSteer(SteerDelivery.Rejected, "", hasDraftFiles = true)
+        assertEquals("", result.draft)
+        assertTrue(result.queue.paused)
+        assertEquals(item.copy(separateDraft = true), result.queue.entries.single())
+    }
+
+    @Test fun clearingTheOrdinaryQueueCannotDeleteARecoveredDraftOrAnUnknownReceipt() {
+        val ordinary = QueuedPrompt("waiting", "排队")
+        val saved = ordinary.copy(id = "draft", draftOnly = true, attachments = listOf(image))
+        val unconfirmed = ordinary.copy(id = "hold", uncertain = true)
+        val queue = ComposerQueue(listOf(saved, ordinary, unconfirmed), paused = true)
+        assertTrue(store.save("new", queue, "输入"))
+        val chat = ChatState(store).composer
+        assertEquals(1, chat.queue.clearableCount)
+        assertTrue(chat.clearPausedQueue(chat.queue))
+        assertEquals("输入", chat.input)
+        assertEquals(listOf(saved, unconfirmed), chat.queue.entries)
+        assertTrue(chat.queue.paused)
+        assertFalse(chat.clearPausedQueue(chat.queue))
+        assertEquals(chat.queue, ChatState(ComposerDraftStore(prefs)).composer.queue)
+    }
 }
