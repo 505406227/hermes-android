@@ -56,19 +56,28 @@ internal fun ReplacementPanel(
                 }) { Text("收起记录") }
             }
         }
-    } else if (enabled && actions.supported.targetedReplacement && session.live?.finished == false &&
+    } else if (session.live?.finished == false &&
         session.input.canReplaceTurn() && session.draftAttachments.isEmpty() && !session.queue.hasSources &&
         session.queue.entries.isEmpty() && !session.queue.paused
     ) {
         val target = RunningTarget.capture(session)
-        if (target != null) TextButton(
-            enabled = !working && session.queue.steering == null && session.live?.native?.queueHeld != true,
+        val native = session.live?.native
+        val reason = actions.supported.replacementIssue(
+            permitted = owner.allowed(),
+            connected = native?.connection != null,
+            available = enabled && !working && target != null && session.queue.steering == null &&
+                native?.queueHeld == false && !native.replayIncomplete && session.sideImageDispatch == null &&
+                !session.preparingPhonePrompt,
+        )
+        TextButton(
+            enabled = reason == null && target != null,
             onClick = {
                 val captured = ReplacementReview.capture(actions)
-                if (captured?.request?.target == target) confirm = captured
+                if (target != null && captured?.request?.target == target) confirm = captured
                 else session.queueNotice = "原任务已变化，未提交"
             },
         ) { Text("停下这次，改做这条") }
+        if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall)
     }
 
     confirm?.let { review ->

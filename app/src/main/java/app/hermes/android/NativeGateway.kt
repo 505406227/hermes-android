@@ -106,7 +106,13 @@ internal class NativeGateway private constructor(
     private val socketUrl = requireNotNull(base.resolve("/api/ws"))
     private val poolLock = family
     private val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val modelConnection = MutableStateFlow(0L)
+    internal val modelConnectionGeneration: StateFlow<Long> get() = modelConnection
     private var pooled: SocketSlot? = null
+        set(value) {
+            field = value
+            modelConnection.value = value?.connection?.connectionGeneration ?: 0L
+        }
     private val liveAudio = mutableSetOf<NativeVoiceSocket>()
     private var reverseRequests = NativeGatewayReverseRequests()
     private var replayEpochs = NativeGatewayReplayEpochs()

@@ -18,6 +18,7 @@ internal class ModelCatalogWatch(
     val auth: Int,
     private val loading: () -> Boolean,
     val quota: PickerQuotaSource? = null,
+    val quotaUnavailable: String? = null,
     private val isCurrent: (Long) -> Boolean,
 ) {
     suspend fun collect(reload: () -> Unit) {

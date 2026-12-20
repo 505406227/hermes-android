@@ -16,10 +16,17 @@ internal class ProjectSessionAccess(
     private val profiles: BotProfileStore,
     private val sprint: SprintWorkspaceController,
     private val current: (String) -> Boolean,
-    val sharingSupported: () -> Boolean = { false },
+    private val sharingUnavailable: () -> String? = { "尚未核实共享权限" },
     val changed: (String) -> Unit,
 ) {
     fun canEdit(profile: String): Boolean = current(profile) && !sprint.isDirectoryDenied(profile)
+
+    fun sharingIssue(profile: String): String? = sharingUnavailable() ?: when {
+        profiles.directoryDenied || sprint.isDirectoryDenied(profile) -> "没有当前 Bot 的目录权限"
+        !profiles.directoryVerified -> "尚未核实当前 Bot 目录"
+        !canEdit(profile) || !profiles.canStartChat(profile) -> "当前无权调整该项目的共享成员"
+        else -> null
+    }
 
     // The pinned native Dashboard grants the signed-in owner management rights. Limit the operation
     // further to confirmed local ProjectWrite grants, never a cached or denied directory.
@@ -63,7 +70,7 @@ internal class ProjectSessionAccess(
         val sharing = attempt.change.sharing
         val guard: () -> Unit = {
             if (attempt.change.profile != owner ||
-                sharing != null && (!sharingSupported() || !sharing.permits(sharingGrants())) ||
+                sharing != null && (sharingIssue(owner) != null || !sharing.permits(sharingGrants())) ||
                 !canEdit(owner) ||
                 gateway.authenticationGeneration != draft.authentication ||
                 runCatching { profiles.profileGrant(owner) }.getOrNull() != draft.grant
