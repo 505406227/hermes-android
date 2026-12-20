@@ -85,6 +85,7 @@ class ServerQueueTest {
         assertFalse(change.acknowledged(row("q")))
         assertFalse(change.acknowledged(row("new")))
         assertTrue(change.acknowledged(row("new").put("input_id", edit.submissionId)))
+        assertFalse(change.acknowledged(row("new").put("input_id", edit.submissionId).put("ok", false)))
         assertFalse(
             change.acknowledged(row("new").put("ref", JSONObject().put("session_id", "foreign")))
         )
@@ -112,6 +113,7 @@ class ServerQueueTest {
         )
         val reply = row("q").put("status", "started").put("execution_generation", 3)
         assertTrue(change.acknowledged(reply))
+        assertFalse(change.acknowledged(JSONObject(reply.toString()).put("ok", false)))
         assertFalse(change.acknowledged(reply.put("execution_generation", 4)))
     }
 }

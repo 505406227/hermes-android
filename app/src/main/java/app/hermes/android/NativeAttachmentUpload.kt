@@ -96,7 +96,7 @@ internal suspend fun NativeCheckpoint.stageAttachments(
             } else {
                 NativeUploadReceipt(item.id, response.nativeText("ref_text"))
             }
-        if (response.opt("attached") != true || !receipt.matches(item)) throw uploadNotConfirmed(item)
+        if (response.hasReceiptError() || response.opt("attached") != true || !receipt.matches(item)) throw uploadNotConfirmed(item)
         current = current.copy(uploads = uploading.copy(receipts = uploading.receipts + receipt, inFlight = ""))
         if (!save(current)) throw ApiException("附件上传回执未能保存")
     }

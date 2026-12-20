@@ -44,7 +44,7 @@ internal data class SideTaskReceipt(
         count in 0..MAX_COMPOSER_IMAGES &&
         token.matches(Regex("[a-f0-9]{32}")) &&
         !destination.slash &&
-        taskId.matches(Regex(destination.prefix.drop(1) + "_[a-f0-9]{6}"))
+        destination.validTaskId(taskId)
 
     fun replay(owner: NativeUploadOwner, sessionId: String, reply: JSONObject): SideTaskResult? {
         if (!valid() ||
