@@ -44,23 +44,33 @@ internal class LibraryPhotos {
             .forEach(previews::remove)
     }
 
-    suspend fun read(
+    private suspend fun authorizedBytes(entry: SafeLibraryArtifact, actions: LibraryActions): ByteArray {
+        require(actions.canRead(entry) && actions.downloadable(entry))
+        val bytes = actions.download(entry)
+        val generated = entry.deliveryReference()
+        val expected = entry.picture?.size ?: entry.group?.file?.size ?: generated?.size
+        require(generated?.media == true || bytes.size.toLong() == expected)
+        require(actions.canRead(entry) && actions.downloadable(entry))
+        return bytes
+    }
+
+    suspend fun open(entry: SafeLibraryArtifact, actions: LibraryActions): PhotoPixels =
+        reads.withPermit { PhotoPixels.fromLibrary(authorizedBytes(entry, actions)) }
+
+    suspend fun thumbnail(
         entry: SafeLibraryArtifact,
-        full: Boolean,
         actions: LibraryActions,
     ): Bitmap? =
         reads.withPermit {
             if (!actions.canRead(entry) || !actions.downloadable(entry)) return@withPermit null
-            val edge = if (full) 1400 else 360
+            val edge = 360
             val key = "${entry.id}:$edge"
             val generated = entry.deliveryReference()
             // Reopen server results through the original message, even if this item was seen before.
             if (generated == null) previews.get(key)?.let { return@withPermit it }
-            val bytes = actions.download(entry)
+            val bytes = authorizedBytes(entry, actions)
             val picture =
                 withContext(Dispatchers.Default) {
-                    val expected = entry.picture?.size ?: entry.group?.file?.size ?: generated?.size
-                    require(generated?.media == true || bytes.size.toLong() == expected)
                     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                     val side = maxOf(options.outWidth, options.outHeight)
@@ -88,12 +98,25 @@ internal fun LibraryPicture(
     modifier: Modifier,
     full: Boolean = false,
 ) {
-    val available = actions.downloadable(entry)
-    val picture by produceState<PictureResult?>(null, entry, cache, full, available) {
+    val available = actions.downloadable(entry) && actions.canRead(entry)
+    if (full) {
+        if (available) {
+            androidx.compose.runtime.key(entry, cache) {
+                PhotoReader(
+                    "library:${entry.id}", entry.title,
+                    modifier.testTag("library-photo-preview"), MaterialTheme.colorScheme.onSurface,
+                ) { cache.open(entry, actions) }
+            }
+        } else {
+            Text("暂时无法预览原图，可回到原消息查看", modifier = modifier)
+        }
+        return
+    }
+    val picture by produceState<PictureResult?>(null, entry, cache, available) {
         value = null
         value =
             try {
-                PictureResult(cache.read(entry, full, actions))
+                PictureResult(cache.thumbnail(entry, actions))
             } catch (stop: CancellationException) {
                 throw stop
             } catch (_: Exception) {
@@ -107,13 +130,13 @@ internal fun LibraryPicture(
                 Image(
                     bitmap = image.asImageBitmap(),
                     contentDescription = null,
-                    modifier = if (full) Modifier.fillMaxSize().testTag("library-photo-preview") else Modifier.fillMaxSize(),
-                    contentScale = if (full) ContentScale.Fit else ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
                 )
             picture == null -> AppIcon(AppIconName.Photo, size = 22.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             else ->
                 Text(
-                    text = if (full) "暂时无法预览原图，可回到原消息查看" else "暂无预览",
+                    text = "暂无预览",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                 )

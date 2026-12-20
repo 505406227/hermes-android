@@ -4,9 +4,6 @@ import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -41,15 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -57,16 +49,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 /**
  * Local-only representation of an attachment inside a sent user bubble.
@@ -216,7 +205,6 @@ internal fun UserMessagePhotoGrid(
     val openIndex = viewerIndex
     if (openIndex != null && images.isNotEmpty()) {
         SentPhotoFullscreenViewer(
-            p = p,
             images = images,
             initialIndex = openIndex.coerceIn(0, images.lastIndex),
             onKeep = onKeep,
@@ -540,140 +528,40 @@ private fun SentDocumentChip(name: String) {
     }
 }
 
-// Center a fitted image on any axis where it is smaller than the screen, even at maximum zoom.
-internal fun limitPhotoPan(
-    pan: Offset,
-    viewport: IntSize,
-    ratio: Float,
-    scale: Float,
-): Offset {
-    if (scale <= 1f || !ratio.isFinite() || ratio <= 0f) return Offset.Zero
-    val width = viewport.width.toFloat()
-    val height = viewport.height.toFloat()
-    val dx = (minOf(width, height * ratio) * scale - width).coerceAtLeast(0f) / 2f
-    val dy = (minOf(height, width / ratio) * scale - height).coerceAtLeast(0f) / 2f
-    return Offset(
-        if (dx <= 0f) 0f else pan.x.coerceIn(-dx, dx),
-        if (dy <= 0f) 0f else pan.y.coerceIn(-dy, dy),
-    )
-}
-
-internal data class PhotoViewport(
-    val scale: Float = 1f,
-    val pan: Offset = Offset.Zero,
-) {
-    fun transform(
-        viewport: IntSize,
-        ratio: Float,
-        centroid: Offset,
-        zoom: Float,
-        translation: Offset = Offset.Zero,
-    ): PhotoViewport {
-        if (ratio <= 0f || !ratio.isFinite() || viewport.width <= 0 || viewport.height <= 0) return PhotoViewport()
-        if (!zoom.isFinite() || zoom <= 0f) return this
-        val next = (scale * zoom).coerceIn(1f, 4f)
-        if (next == 1f || zoom < 1f && next <= 1.02f) return PhotoViewport()
-        val centre = Offset(viewport.width / 2f, viewport.height / 2f)
-        val anchor = if (centroid.isSpecified) centroid - centre else Offset.Zero
-        // The gesture reports the previous centroid. Keep the same point under it, then add the finger motion once.
-        val offset = pan + (pan - anchor) * (next / scale - 1f) + translation
-        return PhotoViewport(next, limitPhotoPan(offset, viewport, ratio, next))
-    }
-}
-
 @Composable
 private fun SentPhotoFullscreenViewer(
-    p: Palette,
     images: List<UserBubbleAttachment>,
     initialIndex: Int,
     onDismiss: () -> Unit,
     onKeep: ((UserBubbleAttachment) -> Unit)?,
 ) {
     val pager = rememberPagerState(initialPage = initialIndex) { images.size }
-    var currentZoom by remember { mutableFloatStateOf(1f) }
     var keepItem by remember(images) { mutableStateOf<UserBubbleAttachment?>(null) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val current = images[pager.currentPage]
-        val canKeep = onKeep != null
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(
                 state = pager,
-                modifier =
-                    Modifier.fillMaxSize().testTag("sent-photo-pager").semantics {
-                        stateDescription = "缩放 ${(currentZoom * 100).roundToInt()}%"
-                    },
-                userScrollEnabled = currentZoom == 1f,
+                modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(top = 56.dp).testTag("sent-photo-pager"),
                 key = { images[it].id },
             ) { index ->
                 val item = images[index]
                 val uri = item.localUri?.takeIf(::isLocalOnlyAttachmentUri)
-                var view by remember(item.id) { mutableStateOf(PhotoViewport()) }
-                var viewport by remember { mutableStateOf(IntSize.Zero) }
-                var ratio by remember(item.id) { mutableFloatStateOf(0f) }
-                val transform =
-                    rememberTransformableState { centroid, zoomChange, panChange, _ ->
-                        view = view.transform(viewport, ratio, centroid, zoomChange, panChange)
-                        currentZoom = view.scale
-                    }
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .onSizeChanged {
-                                viewport = it
-                                view = view.copy(pan = limitPhotoPan(view.pan, it, ratio, view.scale))
-                            }.pointerInput(item, canKeep) {
-                                detectTapGestures(
-                                    onLongPress = if (canKeep && uri != null) ({ keepItem = item }) else null,
-                                    onDoubleTap = { point ->
-                                        if (ratio == 0f) return@detectTapGestures
-                                        view = if (view.scale > 1f) PhotoViewport() else view.transform(viewport, ratio, point, 2.5f)
-                                        currentZoom = view.scale
-                                    },
-                                )
-                            }.transformable(
-                                state = transform,
-                                canPan = { view.scale > 1f },
-                                enabled = ratio > 0f,
-                            ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (uri != null) {
-                        LocalOnlyThumbnailImage(
-                            uri = uri,
-                            limitPx = 1440,
-                            p = p,
-                            scale = ContentScale.Fit,
-                            onAspectRatio = { ratio = it },
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = view.scale
-                                        scaleY = view.scale
-                                        translationX = view.pan.x
-                                        translationY = view.pan.y
-                                    },
-                        )
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_attach_photo),
-                                contentDescription = null,
-                                modifier = Modifier.size(40.dp),
-                                tint = Color.White.copy(alpha = 0.7f),
-                            )
-                            Text("本机无缩略图", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
-                        }
+                if (uri != null) {
+                    LocalPhotoReader(
+                        uri, item.name, Modifier.fillMaxSize(),
+                        onLongPress = if (onKeep != null) ({ keepItem = item }) else null,
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("本机无缩略图", color = Color.White.copy(alpha = .8f))
                     }
                 }
             }
+
             val target = keepItem
             if (target != null && target == current && onKeep != null) {
                 Box(Modifier.align(Alignment.Center)) { TranscriptItemMenu(true, { onKeep(target) }, null) { keepItem = null } }
