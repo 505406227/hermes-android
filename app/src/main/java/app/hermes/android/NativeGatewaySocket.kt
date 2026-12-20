@@ -1384,6 +1384,8 @@ private fun isAllowedSessionControlCall(
         "prompt.btw",
         "prompt.background",
         "prompt.resume_queue",
+        "prompt.replace_queued",
+        "prompt.steer_queued",
         "command.dispatch",
         "handoff.request",
         "handoff.state",

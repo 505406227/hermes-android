@@ -7361,6 +7361,14 @@ internal fun Root(
                                             roster = splitSubagentRoster,
                                             worktrees = splitWorktrees,
                                             controller = sprint,
+                                            sessionActions = if (isPrivateAuthority && !minimal && !session.sessionId.isNullOrBlank()) {
+                                                {
+                                                    SessionActivityControls(
+                                                        sprint, session, profile, uiAuth, prefs, ::handle401,
+                                                        current = { stillCurrent() && canChat(profile) },
+                                                    )
+                                                }
+                                            } else null,
                                             load = { part ->
                                                 if (stillCurrent() && part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true) {
                                                     sprint.loadSubagentThread(profile, parent, part, uiAuth, ::handle401)

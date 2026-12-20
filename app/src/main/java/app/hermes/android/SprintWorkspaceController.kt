@@ -260,7 +260,7 @@ internal class SprintWorkspaceController(
         return if (matchesPhysical) confirm else null
     }
 
-    private fun isSessionAllowed(
+    internal fun isSessionAllowed(
         authGen: Int,
         profile: String,
         epoch: Pair<Long, Long>,
