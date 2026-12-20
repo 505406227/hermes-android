@@ -98,3 +98,18 @@ internal fun MessageFeedRow.namesDestination(session: SessionState): Boolean {
         )
     }
 }
+
+/** Reading a result itself doesn't count as entering the conversation that produced it. */
+internal fun ResultSource.discussionEntry(
+    target: SessionState,
+    snapshot: UnreadSnapshot,
+): ConversationReads.Entry? {
+    if (profile == null || profile != target.botProfile || target.previewUnavailable) return null
+    val matches =
+        when (kind) {
+            ResultKind.Native -> target.hostedRoomKey == null && target.knownSessionKeys().any(::belongsToSession)
+            ResultKind.Group -> target.hostedRoomKey == owner
+            ResultKind.Schedule, ResultKind.Legacy -> false
+        }
+    return if (matches) ConversationReads.Entry(target, snapshot) else null
+}
