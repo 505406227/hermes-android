@@ -53,6 +53,37 @@ class EditorIsolationTest {
         assertEquals("第二句", session.queue.entries.single().text)
     }
 
+    @Test fun anUnqueuedFirstMessageCannotBecomeAnOrdinaryQueueItemAfterRecovery() {
+        val occupied = NewChatDraft(ComposerQueue(), "新的正文", listOf(active))
+        val empty = NewChatDraft(ComposerQueue(), "", emptyList())
+        val first = QueuedPrompt("first", "同一句")
+        val result = occupied.recover(empty, "first", first, false)
+        assertTrue(result.queue.entries.single().draftOnly)
+        assertEquals(0, result.queue.clearableCount)
+        assertEquals("新的正文", result.text)
+        assertEquals(listOf(active), result.files)
+        val separate = empty.recover(empty, "first", first.copy(separateDraft = true), false)
+        assertTrue(separate.queue.entries.single().draftOnly)
+        assertEquals("", separate.text)
+        val queued = occupied.recover(empty, "first", first, true)
+        assertFalse(queued.queue.entries.single().draftOnly)
+        assertTrue(queued.queue.paused)
+    }
+
+    @Test fun twoDistinctInFlightSteersSurviveTheSameEditorPromotion() {
+        val first = SteeringPrompt(QueuedPrompt("first", "同一句"), 0)
+        val other = SteeringPrompt(QueuedPrompt("second", "同一句"), 0)
+        val result = ComposerQueue(steering = first).merge(ComposerQueue(steering = other))
+        assertEquals(first, result.steering)
+        assertTrue(result.entries.single().uncertain)
+        assertEquals("second", result.entries.single().id)
+        val cold = ComposerQueue.decode(result.encode()).settleSteer(SteerDelivery.Unknown, "")
+        assertEquals(listOf("first", "second"), cold.queue.entries.map { it.id })
+        assertTrue(cold.queue.entries.all { it.uncertain })
+        assertTrue(cold.queue.paused)
+        assertEquals("", cold.draft)
+    }
+
     @Test fun promotionNeverAppendsUnrelatedTextFilesOrRewritesEvenWhenTheTextMatches() {
         val first = "pending:submit"
         val second = localSessionSlot("one", "chat", false)

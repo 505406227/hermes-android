@@ -3330,8 +3330,11 @@ internal fun Root(
                     hadAttachment -> "消息已放回输入框，请检查附件后再发"
                     else -> "消息未发出，已放回输入框"
                 }
-            unsentTurnForNewSession = QueuedPrompt(submissionId, s.pendingText, returnedFiles, unsent.references, reply = unsent.reply)
-            unsentFromQueueForNewSession = unsent.fromQueue || unsent.separateDraft
+            unsentTurnForNewSession = QueuedPrompt(
+                submissionId, s.pendingText, returnedFiles, unsent.references,
+                reply = unsent.reply, separateDraft = unsent.separateDraft,
+            )
+            unsentFromQueueForNewSession = unsent.fromQueue
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
             native.userMessage = null
         } else if (hasUnsentContent) {
@@ -5129,8 +5132,11 @@ internal fun Root(
                 state.returnUnsubmittedNewSession(
                     s, key, s.queue.copy(firstTurn = pending.firstTurn), s.input, s.draftAttachments,
                     "上次发送中断，原稿已保留，请核对后再发", prefs,
-                    unsentTurn = QueuedPrompt(key, original, pending.returnedAttachments(), pending.references, reply = pending.reply),
-                    unsentFromQueue = pending.fromQueue || pending.separateDraft,
+                    unsentTurn = QueuedPrompt(
+                        key, original, pending.returnedAttachments(), pending.references,
+                        reply = pending.reply, separateDraft = pending.separateDraft,
+                    ),
+                    unsentFromQueue = pending.fromQueue,
                 )
             } else {
                 val keep = recoverUnsubmittedNativeTurn(pending, key, original, s.queue, s.input, s.draftAttachments)
@@ -5171,7 +5177,10 @@ internal fun Root(
                     s.draftAttachments,
                     notice,
                     prefs,
-                    unsentTurn = QueuedPrompt(key, original, pending?.attachments.orEmpty(), pending?.references, reply = pending?.reply),
+                    unsentTurn = QueuedPrompt(
+                        key, original, pending?.attachments.orEmpty(), pending?.references,
+                        reply = pending?.reply, separateDraft = pending?.separateDraft == true,
+                    ),
                     unsentFromQueue = pending?.fromQueue == true,
                 )
                 return
