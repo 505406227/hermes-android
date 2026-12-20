@@ -2127,6 +2127,7 @@ internal fun Root(
     val groups = remember(profiles) { HostedGroups(ctx.applicationContext, accountKey, api.nativeGateway::withProfile) }
     val workgroupStore = remember(profiles) { WorkgroupDraftStore(ctx.applicationContext, accountKey) }
     val organization = remember(api) { SessionOrganization(ctx.accountPreferences("shelves", accountKey)) }
+    val archives = remember(organization, state.authGeneration) { ArchiveChanges() }
     val templates = remember(api) { TaskTemplateStore(ctx.accountPreferences("templates", accountKey)) }
     val personalAccess = remember(api) { PersonalSessionAccess(ctx.accountPreferences("personalAccess", accountKey)) }
     val readingPositions = remember(api) { ChatReadingPositionStore(ctx.accountPreferences("readingPositions", accountKey), accountKey) }
@@ -2752,6 +2753,7 @@ internal fun Root(
             sprint.isPhysicalSessionDenied(s.botProfile, s.confirmedRealSid)
 
     fun evictUnavailableSessionArtifacts(sid: String) {
+        sid.sessionProfile()?.let { archives.forget(it, sid.rawSessionId()) }
         personalAccess.resolved(sid)
         organization.forget(sid)
         templates.forget(sid)
@@ -2839,6 +2841,7 @@ internal fun Root(
 
     suspend fun refreshSessionDirectory(request: DirectoryRead): Boolean {
         val auth = state.authGeneration
+        val archiveSnapshot = archives.notices
         if (!state.logged) return false
         val roster = profiles.directory?.takeIf { profiles.directoryVerified } ?: return false
         val includeExternal = includeExternalChannels
@@ -2923,6 +2926,7 @@ internal fun Root(
                     if (error != null || absent) failures += profile
                     if (error is ApiException && error.httpCode == 403) {
                         sprint.setDirectoryDenied(profile, true)
+                        archives.forget(profile)
                         resultInbox.invalidateDeniedNotifications()
                         sprint.archivedEntries.remove(profile)
                         applied = true
@@ -2936,6 +2940,11 @@ internal fun Root(
                 sprint.setDirectoryDenied(profile, false)
                 if (request.forProfile(profile)?.full == true) checkingBulkDeletes.remove(profile)
                 val (archived, active) = page.page.getOrThrow().partition { it.archived }
+                request.forProfile(profile)?.let { read ->
+                    archives.reconcile(profile, archiveSnapshot, page.page.getOrThrow().filter {
+                        read.full || it.storedSessionId.rawSessionId() in read.changed
+                    })
+                }
                 sprint.archivedEntries[profile] = archived
                 rows += active
                 deleted[profile]?.forEach(::evictUnavailablePhysicalSession)
@@ -6526,9 +6535,16 @@ internal fun Root(
                             selected = currentRoom?.created != true && local?.key == state.currentKey,
                             lastActiveAt = entry.lastActiveAt,
                             onSelect = {
-                                selectDirectorySession(entry, skipObserve = true)
-                                state.current.directoryViewOnly = true
-                                revealDestinationChat()
+                                val bot = entry.sessionId.sessionProfile()
+                                if (state.authGeneration == uiAuth && canListSessions(bot) &&
+                                    entry.allKnownKeys().none { sprint.isPhysicalSessionDenied(bot, it) }
+                                ) {
+                                    val snapshot = reads.snapshot(local, entry, ::canPresentResult)
+                                    selectDirectorySession(entry, skipObserve = true)
+                                    state.current.directoryViewOnly = true
+                                    revealDestinationChat()
+                                    if (entry.findLocal(listOf(state.current)) === state.current) reads.entering(state.current, snapshot)
+                                }
                             },
                             directoryEntry = entry,
                             sessionIds = entry.allKnownKeys(),
@@ -6571,6 +6587,7 @@ internal fun Root(
                     resultInbox.forget { it.belongsToSession(qualified) }
                 }
                 deletedIds.forEach { deletedId ->
+                    archives.forget(profile, deletedId)
                     readingPositions.save(profile, deletedId, null)
                 }
                 wave2.libraryIndex.removeSessions(profile, deletedIds)
@@ -6579,25 +6596,17 @@ internal fun Root(
                 persist()
             }
 
-            fun updateCloudShelf(
-                item: SessionSidebarItem,
-                pinned: Boolean? = null,
-                archived: Boolean? = null,
-            ) {
-                sprint.patchRemoteShelf(
-                    item = item,
-                    pinned = pinned,
-                    archived = archived,
-                    authGen = uiAuth,
-                    onUpdated = {
-                        organization.change(item, null)
-                        // Move both lists and the local read-only flag together on directory reconciliation.
-                        directoryPolling.changed(item.resolvedProfileName())
-                    },
-                    onHint = { state.hint = it },
-                    onUnauthorized = ::handle401,
-                )
-            }
+            val shelves = ShelfActions(
+                archives, organization, sprint, uiAuth, profiles::avatarGrant,
+                allowed = { target ->
+                    state.logged && state.authGeneration == uiAuth && canDisplayProfile(target.profile) &&
+                        (!target.group || groups.rooms.any {
+                            it.key == target.id && it.profile == target.profile && groups.canReadRoom(it)
+                        })
+                },
+                changed = { profile -> directoryPolling.changed(profile) },
+                onUnauthorized = ::handle401,
+            )
             val sidebarMutations =
                 SidebarMutationCallbacks(
                     onRename = { item, newTitle ->
@@ -6624,8 +6633,9 @@ internal fun Root(
                             onUnauthorized = ::handle401,
                         )
                     },
-                    onCloudPin = { item, pinned -> updateCloudShelf(item, pinned = pinned) },
-                    onCloudArchive = { item, archived -> updateCloudShelf(item, archived = archived) },
+                    onCloudPin = shelves::pin,
+                    onCloudArchive = shelves::archive,
+                    onGroupArchive = shelves::archive,
                 )
             val currentServerOriginKey = api.origin.toString()
             val savedSidebarServers =
@@ -8674,6 +8684,11 @@ internal fun Root(
                     }
                 }
             }
+            ArchiveUndoBar(
+                archives, shelves, session,
+                visible = !minimal && workspace == null && !showResults && openResult == null,
+                list = navigation.page != HomePage.Chat || drawer.currentValue == DrawerValue.Open,
+            )
         }
 
         val origin = meetingOrigin

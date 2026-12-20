@@ -185,7 +185,9 @@ internal fun MessageList(
                 val archive: (() -> Unit)? =
                     if (editable && policy.canArchive) {
                         {
-                            if (isGroup) {
+                            if (isGroup && callbacks.onGroupArchive != null) {
+                                callbacks.onGroupArchive.invoke(item, !row.archived)
+                            } else if (isGroup) {
                                 organization.change(item, if (row.archived) null else SessionShelf.Archived)
                             } else {
                                 callbacks.onCloudArchive?.invoke(item, !row.archived)

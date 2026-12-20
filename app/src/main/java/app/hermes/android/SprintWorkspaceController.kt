@@ -3600,22 +3600,25 @@ internal class SprintWorkspaceController(
         onUpdated: () -> Unit,
         onHint: (String) -> Unit,
         onUnauthorized: (Int) -> Unit,
+        current: () -> Boolean,
+        invalidate: () -> Unit,
     ) {
-        val (profile, physicalId) = resolveSidebarPhysicalSessionId(item) ?: return
-        if (!isAllowedFor(authGen, profile) || isPhysicalSessionDenied(profile, physicalId)) return
+        val (profile, physicalId) = resolveSidebarPhysicalSessionId(item) ?: return invalidate()
+        if (!isAllowedFor(authGen, profile) || isPhysicalSessionDenied(profile, physicalId) ||
+            isDirectoryDenied(profile) || !current()
+        ) return invalidate()
         val epoch = captureProfileEpoch(profile)
         val matchingSessionEpochs =
             sessionCanonicalIds
                 .filter { (key, sid) -> sessionProfiles[key] == profile && sid == physicalId }
                 .keys
                 .associateWith(::captureSessionEpoch)
+        fun allowed() =
+            current() && isAllowedFor(authGen, profile, epoch) && !isDirectoryDenied(profile) &&
+                !isPhysicalSessionDenied(profile, physicalId) &&
+                matchingSessionEpochs.all { (key, expected) -> isSessionEpochCurrent(key, expected) }
         val ensureCanWrite: () -> Unit = {
-            if (!isAllowedFor(authGen, profile, epoch) ||
-                isPhysicalSessionDenied(profile, physicalId) ||
-                matchingSessionEpochs.any { (key, expected) -> !isSessionEpochCurrent(key, expected) }
-            ) {
-                throw ApiException("当前会话已不可访问", 403)
-            }
+            if (!allowed()) throw ApiException("当前会话已不可访问", 403)
         }
         scope.launch {
             try {
@@ -3627,12 +3630,7 @@ internal class SprintWorkspaceController(
                         pinned = pinned,
                         beforeSend = ensureCanWrite,
                     )
-                if (!isAllowedFor(authGen, profile, epoch) ||
-                    isPhysicalSessionDenied(profile, physicalId) ||
-                    matchingSessionEpochs.any { (key, expected) -> !isSessionEpochCurrent(key, expected) }
-                ) {
-                    return@launch
-                }
+                if (!allowed()) return@launch invalidate()
                 when (outcome) {
                     is SessionMutationOutcome.Applied -> {
                         onUpdated()
@@ -3644,15 +3642,17 @@ internal class SprintWorkspaceController(
                     SessionMutationOutcome.Unavailable -> onHint("当前服务端暂不支持此操作")
                 }
             } catch (cancelled: CancellationException) {
+                invalidate()
                 throw cancelled
             } catch (error: ApiException) {
                 if (error.httpCode == 401) {
+                    invalidate()
                     onUnauthorized(authGen)
-                } else if (isAllowedFor(authGen, profile, epoch)) {
+                } else if (allowed()) {
                     onHint("更新会话状态失败")
-                }
+                } else invalidate()
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint("更新会话状态失败")
+                if (allowed()) onHint("更新会话状态失败") else invalidate()
             }
         }
     }
