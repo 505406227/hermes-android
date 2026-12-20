@@ -6424,7 +6424,7 @@ internal fun Root(
         }
         val generation = state.authGeneration
         val lock = AndroidPhoneLock(activity)
-        val access = reviewResultNotice(account, requestedSource, profiles, sprint, groups) {
+        val access = reviewResultNotice(account, requestedSource, profiles, sprint, groups, ::evictUnavailablePhysicalSession) {
             requestedResult === tap && state.logged && state.authGeneration == generation &&
                 activity.dashboard.account === account && resultInbox.validNotification(tap) && lock.unlocked()
         }

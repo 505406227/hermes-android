@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 internal enum class ResultNoticeAccess { Current, Cached, Denied }
 
@@ -64,6 +65,7 @@ internal suspend fun reviewResultNotice(
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
     groups: HostedGroups,
+    onDenied: (String) -> Unit,
     valid: () -> Boolean,
 ): ResultNoticeAccess {
     val profile = source.profile ?: return ResultNoticeAccess.Denied
@@ -71,14 +73,16 @@ internal suspend fun reviewResultNotice(
     val gateway = account.api.nativeGateway
     val auth = gateway.authenticationGeneration
     val route = gateway.phoneProfileAccess(profile)
+    val room = if (source.kind == ResultKind.Group) {
+        groups.rooms.singleOrNull {
+            it.key == source.owner && it.profile == profile && it.created && it.members.isNotEmpty()
+        } ?: return ResultNoticeAccess.Denied
+    } else {
+        null
+    }
     val permissions = when (source.kind) {
         ResultKind.Native -> listOf(source.owner, source.storedId).distinct().map { sprint.captureDeliveryAccess(profile, it) }
-        ResultKind.Group -> {
-            val room = groups.rooms.singleOrNull {
-                it.key == source.owner && it.profile == profile && it.members.isNotEmpty()
-            } ?: return ResultNoticeAccess.Denied
-            listOf(groups.captureDownload(room))
-        }
+        ResultKind.Group -> listOf(groups.captureDownload(requireNotNull(room)))
         else -> return ResultNoticeAccess.Denied
     }
     fun current() = route.current && gateway.authenticationGeneration == auth &&
@@ -86,7 +90,40 @@ internal suspend fun reviewResultNotice(
         account.signedInForReminders() && valid()
     return reviewResultPermission(::current) {
         if (profile !in gateway.profileDirectory().profiles || !current()) return@reviewResultPermission false
-        if (source.kind != ResultKind.Native) return@reviewResultPermission true
-        account.api.verifyNoticeSession(source, ::current, sprint::markPhysicalSessionDenied)
+        if (room != null) return@reviewResultPermission groups.verifyNoticeRoom(room, ::current)
+        account.api.verifyNoticeSession(source, ::current, onDenied)
     }
+}
+
+/** Check only the original room, without joining it or reading any log entries. */
+internal suspend fun checkNoticeRoom(
+    room: HostedGroupRoom,
+    current: () -> Boolean,
+    onDenied: (HostedGroupRoom) -> Unit,
+    call: GroupRpc,
+): Boolean {
+    if (!room.created || room.members.isEmpty() || !current()) return false
+    val state =
+        try {
+            call("groups.state", JSONObject().put("room_id", room.id))
+        } catch (failure: Exception) {
+            if (!failure.groupAccessLost(roomQuery = true)) throw failure
+            if (current()) onDenied(room)
+            return false
+        }
+    if (!current()) return false
+    val row = state.optJSONObject("room") ?: return false
+    if (row.nativeText("room_id") != room.id ||
+        listOf(state, row).any { it.has("profile") && it.nativeText("profile") != room.profile }
+    ) {
+        return false
+    }
+    val fresh = readGroupStateRoom(room.profile, state)
+    if (fresh.key != room.key || fresh.updatedAt < room.updatedAt || !current()) return false
+    if (!row.isNull("disbanded_at")) {
+        val ended = (row.opt("disbanded_at") as? Number)?.toDouble()
+        if (ended != null && ended.isFinite() && ended > 0) onDenied(room)
+        return false
+    }
+    return fresh.created && fresh.members.isNotEmpty()
 }

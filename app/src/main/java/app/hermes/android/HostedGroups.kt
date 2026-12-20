@@ -346,6 +346,19 @@ internal class HostedGroups(
         }
     }
 
+    suspend fun verifyNoticeRoom(
+        room: HostedGroupRoom,
+        current: () -> Boolean,
+    ): Boolean {
+        fun sameRoom() = current() && directory[room.profile]?.singleOrNull { it.key == room.key } == room
+        if (!sameRoom()) return false
+        return gatewayFor(room.profile).withGroupConnection(
+            beforeSend = { check(sameRoom()) },
+        ) { call ->
+            checkNoticeRoom(room, ::sameRoom, ::forgetRoom, call)
+        }
+    }
+
     fun draftKeyFor(room: HostedGroupRoom): String? = bindings.entries.firstOrNull { it.value.key == room.key }?.key
 
     fun attachmentIds(): Set<String> = intents.values.flatMapTo(mutableSetOf()) { it.files.map(ComposerAttachment::id) }
