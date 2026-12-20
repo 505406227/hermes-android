@@ -3518,7 +3518,10 @@ internal fun Root(
                         }
                         val first = offered
                         offered = null
-                        connection = first?.connection ?: gateway.open(gatewayAuth)
+                        connection = first?.connection ?: gateway.open(
+                            gatewayAuth,
+                            reconnect = s.reconnectCursor(dashboardAccount?.storage?.identity ?: accountKey, checkpoint, native),
+                        )
                         if (!readyToConnect()) return@launch
                         if (!canChat(target)) throw NativeReconnectNeeded()
                         chatContracts[target] = connection.contract
@@ -3945,7 +3948,10 @@ internal fun Root(
                     var connection: NativeGatewayConnection? = null
                     try {
                         val observed = s.observedNative
-                        connection = gateway.open(gatewayAuth)
+                        connection = gateway.open(
+                            gatewayAuth,
+                            reconnect = s.reconnectCursor(dashboardAccount?.storage?.identity ?: accountKey, observed, s.live?.native),
+                        )
                         if (state.sessions[s.key] !== s ||
                             auth != state.authGeneration ||
                             s.runJob !== coroutineContext[Job] ||

@@ -79,6 +79,7 @@ internal class NativeGatewaySocket(
     private val deviceEndpoint: PhoneEndpoint? = null,
 ) : WebSocketListener() {
     private val lock = Any()
+    internal val hello = NativeHello(accountIdentity, profile)
     private val ready = CompletableDeferred<Unit>()
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val subscriptionRpc = Mutex()
@@ -244,6 +245,27 @@ internal class NativeGatewaySocket(
 
     suspend fun awaitReady() = ready.await()
 
+    /** The pooled dial owns the first frame. An optional negotiation failure must not
+     * prevent ordinary session.resume and per-session replay on older servers. */
+    internal suspend fun sendHello() {
+        val payload = synchronized(lock) {
+            if (failure != null || nextId != 0L) JSONObject() else readyEvent?.optJSONObject("payload") ?: JSONObject()
+        }
+        val params = hello.begin(payload) ?: return
+        try {
+            val answer = withTimeoutOrNull(4_500L) { request(null, "client.hello", params) } ?: return
+            val capabilities = answer.optJSONObject("capabilities_result") ?: return
+            if (capabilities.optJSONArray("server_requests") == null) return
+            deviceRequests = true
+            if (deviceEndpoint != null) protocol = PhoneProtocol.read(capabilities)
+            hello.accept(answer)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: ApiException) {
+            // An advertised but unavailable hello is safe to skip. It never submits a prompt.
+        }
+    }
+
     fun hasConsumers(): Boolean = consumers != 0
 
     fun acquire(
@@ -336,7 +358,27 @@ internal class NativeGatewaySocket(
                 }
             if (!allowed) throw permissionDenied()
         }
-        val wireParams = if (handle == null && method == "client.capabilities") params else nativeRoutedParams(method, params, profile)
+        if (handle != null && workspace == null && method == "session.events.since") {
+            synchronized(lock) {
+                caller.ensureActive()
+                activeSocket(handle)
+                authorizeCall(handle, method, params, false)
+                val sid = handle.subscription?.sessionId
+                val route = sessions[sid]
+                if (route != null && !route.replayGap && handle.receivePrompts) {
+                    hello.take(params, route.epoch, route.sequence)?.let { result ->
+                        beforeSend()
+                        restrictReplay(result, sid)
+                        return result
+                    }
+                }
+            }
+        }
+        val wireParams = if (handle == null && method in setOf("client.capabilities", "client.hello")) {
+            params
+        } else {
+            nativeRoutedParams(method, params, profile)
+        }
         val json =
             JSONObject()
                 .put("jsonrpc", "2.0")

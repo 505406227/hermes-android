@@ -228,7 +228,8 @@ internal class NativeGateway private constructor(
         receivePrompts: Boolean = true,
         allowBranch: Boolean = false,
         allowSessionControl: Boolean = false,
-    ): NativeGatewayConnection = openScoped(expectedAuthentication, receivePrompts, allowBranch, null, allowSessionControl)
+        reconnect: NativeReplayCursor? = null,
+    ): NativeGatewayConnection = openScoped(expectedAuthentication, receivePrompts, allowBranch, null, allowSessionControl, reconnect)
 
     private suspend fun openScoped(
         expectedAuthentication: Long,
@@ -236,6 +237,7 @@ internal class NativeGateway private constructor(
         allowBranch: Boolean,
         workspace: NativeWorkspaceAccess?,
         allowSessionControl: Boolean = false,
+        reconnect: NativeReplayCursor? = null,
     ): NativeGatewayConnection {
         val gateway =
             if (routeProfile == null) {
@@ -244,7 +246,7 @@ internal class NativeGateway private constructor(
             } else {
                 this
             }
-        return gateway.openPooled(expectedAuthentication, receivePrompts, allowBranch, workspace, allowSessionControl)
+        return gateway.openPooled(expectedAuthentication, receivePrompts, allowBranch, workspace, allowSessionControl, reconnect)
     }
 
     private suspend fun openPooled(
@@ -253,6 +255,7 @@ internal class NativeGateway private constructor(
         allowBranch: Boolean,
         workspace: NativeWorkspaceAccess?,
         allowSessionControl: Boolean = false,
+        reconnect: NativeReplayCursor? = null,
     ): NativeGatewayConnection {
         val context = currentCoroutineContext()
         // The auth lock can revoke the pool. Read its identity before taking the pool lock and fence it by generation below.
@@ -262,6 +265,9 @@ internal class NativeGateway private constructor(
                 context.ensureActive()
                 requireAuthentication(expectedAuthentication)
                 val current = pooled?.takeUnless { it.connection.isClosed } ?: newSocketSlot(account).also { pooled = it }
+                if (receivePrompts && workspace == null && reconnect != null && !current.dial.isCompleted) {
+                    current.connection.hello.offer(reconnect) { context[kotlinx.coroutines.Job]?.isActive == true }
+                }
                 current.waiting++
                 current
             }
@@ -658,6 +664,7 @@ internal class NativeGateway private constructor(
             socket = family.upgradeClient.newWebSocket(request, connection)
             withTimeoutOrNull(openTimeoutMillis) { connection.awaitReady() }
                 ?: throw ApiException("暂时连不上服务", retryable = true)
+            connection.sendHello()
         } catch (failure: Exception) {
             connection.close()
             socket?.cancel()
