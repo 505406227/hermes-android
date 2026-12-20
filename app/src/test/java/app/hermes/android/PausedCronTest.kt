@@ -113,6 +113,7 @@ class PausedCronTest {
                 JSONObject(job).apply { getJSONObject("paused_draft").put("id", UUID.randomUUID().toString()) },
                 JSONObject(job).apply { getJSONObject("paused_draft").put("digest", "wrong") },
                 JSONObject(job).put("deliver", "email"), JSONObject(job).put("schedule", JSONObject()),
+                JSONObject(job).apply { getJSONObject("schedule").put("expr", "0 9 * * *") },
             )
             for (response in cases) {
                 server.enqueue(json(response.toString()))
@@ -124,6 +125,17 @@ class PausedCronTest {
             assertEquals(cases.size + 2, server.requestCount)
             repeat(server.requestCount) { assertTrue(server.takeRequest().path.orEmpty().startsWith("/api/cron/jobs/paused/")) }
         }
+    }
+
+    @Test fun verifyEquivalentNativeIntervalsAndOneShotOffsetsWithoutAcceptingDifferentSchedules() {
+        val interval = TaskSchedule("interval", "every 120m", "")
+        assertTrue(interval.matchesPausedRequest("every 2h"))
+        assertFalse(interval.matchesPausedRequest("every 2d"))
+        assertFalse(interval.matchesPausedRequest("0 2 * * *"))
+        val once = TaskSchedule("once", "2034-12-30T09:00:00+08:00", "")
+        assertTrue(once.matchesPausedRequest("2034-12-30T01:00:00Z"))
+        assertFalse(once.matchesPausedRequest("2034-12-30T09:00:00Z"))
+        assertFalse(once.matchesPausedRequest("invalid"))
     }
 
     @Test fun draftIdAndPausedChoicePersistAcrossReopenButCannotTransferOrBecomeAnOrdinaryWrite() {

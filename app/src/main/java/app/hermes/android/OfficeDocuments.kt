@@ -191,6 +191,15 @@ internal data class OfficeFile(
     val name: String, val format: OfficeFormat, val size: Long, val file: File,
     val origin: OfficeOrigin?, private val digest: String?,
 ) {
+    val saveIdentity = phoneTextDigest(listOf(file.name, name, size, origin?.account, origin?.profile, origin?.session, digest)
+        .joinToString("\u0000"))
+
+    suspend fun recheck() = withContext(Dispatchers.IO) {
+        check(readOfficeEntry(checkNotNull(file.parentFile), file.nameWithoutExtension) == this@OfficeFile) {
+            "文件已移除或来源已变化"
+        }
+    }
+
     suspend fun load(): ByteArray = withContext(Dispatchers.IO) {
         fun unchanged() = readOfficeEntry(checkNotNull(file.parentFile), file.nameWithoutExtension) == this@OfficeFile
         check(unchanged()) { "文件已移除或来源已变化" }
@@ -212,7 +221,7 @@ private fun readOfficeEntry(dir: File, id: String): OfficeFile? {
     return runCatching {
         val info = File(dir, "$id.json")
         require(info.canonicalFile == info && info.isFile && info.length() in 1..4096)
-        val meta = JSONObject(info.readText())
+        val meta = StrictJsonReader(info.readText(), maxDepth = 3, maxKeys = 12).read() as JSONObject
         val scope = meta.optJSONObject("scope")
         val origin = if (scope == null) {
             // A broken new record must never fall back to the legacy personal area.

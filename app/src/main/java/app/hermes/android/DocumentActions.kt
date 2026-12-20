@@ -130,7 +130,7 @@ internal fun OfficeFileRow(file: OfficeFile, actions: LibraryActions) {
     fun allowed() = file.available(api, actions)
     if (!allowed()) return
     val context = LocalContext.current
-    val save = rememberDeliverySaver("${actions.owner}:office:${file.file.name}", ::allowed) { message ->
+    val save = rememberDeliverySaver("${actions.owner}:office:${file.saveIdentity}", ::allowed, file::recheck) { message ->
         if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
     val label = file.origin?.let { "${file.name} · ${it.profile}" } ?: file.name

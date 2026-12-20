@@ -17,6 +17,13 @@ import org.junit.Test
 
 class ServerDeliveryTest {
     private val path = "/opt/data/reports/周报.md"
+
+    @Test fun windowsDevWorkspacesAreNotTheUnixDeviceTree() {
+        val windows = """C:\Dev\reports\demo.md"""
+        assertEquals(windows, ServerDelivery.from(receipt.copy(result = write(windows)))?.path)
+        assertNull(ServerDelivery.from(receipt.copy(result = write("/dev/shm/demo.md"))))
+        assertNull(ServerDelivery.from(receipt.copy(result = write("""C:\Windows\demo.md"""))))
+    }
     private val image = "/home/user/.hermes/cache/generated/images/test.png"
     private fun write(name: String = path, size: Int = 6): String = JSONObject()
         .put("resolved_path", name)
@@ -157,7 +164,7 @@ class ServerDeliveryTest {
             server.enqueue(content())
             server.enqueue(stat())
             assertEquals("report", client(server).download(item()) { true }.decodeToString())
-            assertEquals("/api/files", server.takeRequest().path)
+            assertEquals("/api/files?profile=rose", server.takeRequest().path)
             for (method in listOf("stat", "download", "stat")) {
                 val request = requireNotNull(server.takeRequest().requestUrl)
                 assertEquals("/api/fs/$method", request.encodedPath)
@@ -206,6 +213,7 @@ class ServerDeliveryTest {
             assertTrue(bytes.contentEquals(client.download(item(picture)) { true }))
             val request = requireNotNull(server.takeRequest().requestUrl)
             assertEquals("/api/media", request.encodedPath)
+            assertEquals("rose", request.queryParameter("profile"))
             assertEquals(image, request.queryParameter("path"))
             for (response in listOf(
                 json("""{"data_url":"data:image/gif;base64,$data"}"""),
