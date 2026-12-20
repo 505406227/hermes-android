@@ -110,6 +110,7 @@ internal fun ResultReminderSettings() {
             if (granted) save(true)
         }
         ResultReminderSwitch(state.notificationsEnabled, available, failed, request) { save(false) }
+        PromptReminderSettings(account)
     }
 }
 
