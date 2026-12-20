@@ -50,6 +50,7 @@ internal fun clearRevokedProfileHistory(
 ) {
     sessions.forEach { s ->
         if (!canDisplayProfile(s.botProfile)) {
+            s.holdForAccessLoss()
             s.historyEpoch++
             s.subagentWatchJob?.cancel()
             s.subagentWatchJob = null
@@ -118,14 +119,7 @@ internal fun SessionState.matchesSessionKey(sid: String): Boolean {
 
 internal fun SessionState.clearUnavailableHistory() {
     historyEpoch++
-    runJob?.cancel()
-    runJob = null
-    live = null
-    approvalBusy = null
-    observedNative = null
-    nativePending = null
-    pendingText = ""
-    lastCreateKey = ""
+    holdForAccessLoss()
     directoryNeedsAttach = false
     subagentWatchJob?.cancel()
     subagentWatchJob = null

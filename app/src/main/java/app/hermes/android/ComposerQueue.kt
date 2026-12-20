@@ -56,6 +56,9 @@ internal data class ComposerQueue(
     fun discardWaiting(): ComposerQueue =
         ComposerQueue(steering = steering?.copy(originalIndex = null), draftReferences = draftReferences, firstTurn = firstTurn)
 
+    fun pauseWaiting(): ComposerQueue =
+        if (entries.isEmpty()) this else copy(paused = true, resumedTurn = null)
+
     fun remove(id: String): ComposerQueue {
         val remaining = entries.filterNot { it.id == id }
         return copy(
@@ -93,9 +96,9 @@ internal data class ComposerQueue(
         if (delivery == SteerDelivery.Rejected && staged.originalIndex != null) {
             val restored = entries.toMutableList()
             restored.add(staged.originalIndex.coerceIn(0, restored.size), staged.prompt)
-            return QueueEdit(cleared.copy(entries = restored), draft)
+            return QueueEdit(cleared.copy(entries = restored, paused = true, resumedTurn = null), draft)
         }
-        if (cleared.draftReferences != null) {
+        if (cleared.draftReferences != null || staged.originalIndex != null || draft.isNotEmpty()) {
             return QueueEdit(cleared.holdForReview(staged.prompt), draft)
         }
         return QueueEdit(cleared, appendQueuedText(draft, staged.prompt.text))

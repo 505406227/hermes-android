@@ -130,7 +130,7 @@ internal fun rollbackExistingSessionSend(
 
 /**
  * 新建会话发送前的草稿槽位同步落盘失败时，按发送前的原始草稿表快照无损恢复内存中的待发槽位，
- * 并同步恢复输入框草稿与队列（避免已有 5 条待发记录时因裁剪丢掉最旧一条）。
+ * 并同步恢复输入框草稿与队列。
  */
 internal fun rollbackDraftSessionSend(
     prefs: SharedPreferences,
@@ -157,6 +157,11 @@ internal data class UnsubmittedNativeRecovery(
     val notice: String,
 )
 
+internal val NativeCheckpoint.hasSubmissionRisk: Boolean get() = maybeAccepted || admissionId.isNotBlank()
+
+internal fun NativeCheckpoint.returnedAttachments(): List<ComposerAttachment> =
+    if (uploads.damaged && damagedComposerAttachment !in attachments) attachments + damagedComposerAttachment else attachments
+
 /**
  * 提交前被拦截（例如附件损坏或提交前 Bot 被撤权 403）且确认尚未到达服务端时，
  * 无论消息带附件还是纯文字，都把原内容安全退回输入框或暂停的待发队列首位，避免消息凭空丢失。
@@ -169,15 +174,11 @@ internal fun recoverUnsubmittedNativeTurn(
     currentDraft: String,
     currentFiles: List<ComposerAttachment>,
 ): UnsubmittedNativeRecovery {
-    val returned =
-        when {
-            unsent.attachments.isNotEmpty() -> unsent.attachments
-            unsent.uploads.damaged -> listOf(damagedComposerAttachment)
-            else -> emptyList()
-        }
+    val returned = unsent.returnedAttachments()
     val merged = (currentFiles + returned).distinctBy { it.id }
     val hadAttachment = returned.isNotEmpty()
-    val separate = currentQueue.separateSources(unsent.references, currentDraft, currentFiles)
+    val separate = unsent.separateDraft || currentDraft.isNotEmpty() || currentFiles.isNotEmpty() ||
+        currentQueue.separateSources(unsent.references, currentDraft, currentFiles)
     return if (unsent.fromQueue || separate || merged.count { it.isImage } > MAX_COMPOSER_IMAGES) {
         val item = QueuedPrompt(submissionId, pendingText, returned, unsent.references)
         UnsubmittedNativeRecovery(
@@ -196,10 +197,7 @@ internal fun recoverUnsubmittedNativeTurn(
     }
 }
 
-/**
- * 纯读草稿表：先移除 [removedSlot]，再在内存中按 TTL 与容量上限裁剪其余条目，绝不提前写盘；
- * 确保“已有 5 条有效待发 + 第 6 条被拒绝退回”时先删第 6 条再裁剪，不会误删原有的最旧 1 条。
- */
+/** Only the explicitly transferred submission may be removed. Age and list length are not acknowledgements. */
 internal fun readDraftTableWithout(
     prefs: SharedPreferences,
     removedSlot: String,
@@ -209,5 +207,5 @@ internal fun readDraftTableWithout(
     val decoded = decodeDraftTable(raw)
     if (decoded.isEmpty()) return decoded
     val remaining = if (removedSlot.isBlank()) decoded else draftTableRemove(decoded, removedSlot)
-    return pruneDraftTable(remaining, now)
+    return remaining.sortedByDescending { it.updatedAt.coerceAtMost(now) }
 }
