@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -12,6 +13,23 @@ import org.junit.Test
 
 class PhotoIntakeDeviceTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun lastRowsOfALongPngAreDecodedAtReadingWidth() {
+        val bitmap = Bitmap.createBitmap(540, 9000, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        bitmap.setPixel(539, 8999, Color.BLUE)
+        val bytes = ByteArrayOutputStream()
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+        bitmap.recycle()
+        PhotoPixels.fromLibrary(bytes.toByteArray()).open().use { strips ->
+            assertEquals(540, strips.size.width)
+            assertEquals(9000, strips.size.height)
+            assertTrue(strips.stripHeight < 1000)
+            val last = strips.read(8999 / strips.stripHeight)
+            assertEquals(Color.BLUE, last.getPixel(539, last.height - 1))
+            last.recycle()
+        }
+    }
 
     @Test fun validHeaderAloneNeverBecomesAPhoto() {
         val store = ComposerAttachmentStore(context)

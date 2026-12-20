@@ -958,6 +958,7 @@ class SessionState(
 class ChatState internal constructor(
     private val drafts: ComposerDraftStore? = null,
 ) {
+    internal val photoPositions = PhotoPositions()
     var logged by mutableStateOf(false)
     internal var directory by mutableStateOf(SessionDirectory())
 
@@ -1900,6 +1901,7 @@ class MainActivity : ComponentActivity() {
         }
         CompositionLocalProvider(
             LocalPreviewBook provides remember(storage.key) { PreviewBook(storage.key) },
+            LocalPhotoPositions provides current.state.photoPositions,
             LocalAvatarBook provides current.avatars,
             LocalPhoneApi provides account.api.takeIf { it.phone != null },
         ) {
