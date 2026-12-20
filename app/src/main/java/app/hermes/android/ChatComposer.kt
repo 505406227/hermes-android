@@ -129,7 +129,6 @@ internal fun ChatComposer(
     onSlashCommand: ((SlashCommandSpec) -> Unit)? = null,
     btwModeActive: Boolean = false,
     onCancelBtwMode: (() -> Unit)? = null,
-    onSendBtw: ((String) -> Unit)? = null,
     pendingRewindRecovery: PendingRewindRecovery? = null,
     onRestorePendingRewind: (() -> Unit)? = null,
     onCheckPendingRewindProgress: (() -> Unit)? = null,
@@ -151,7 +150,6 @@ internal fun ChatComposer(
     onRetryVoiceTranscribe: (() -> Unit)? = null,
     onDiscardVoiceFailed: (() -> Unit)? = null,
     mentionCandidates: List<BotMentionCandidate> = emptyList(),
-    onSendBackground: ((String) -> Unit)? = null,
     onConfirmWorkflowTurn: (suspend (WorkflowReview) -> Boolean)? = null,
     onRequestHandoff: (() -> Unit)? = null,
     externalChannelLabel: String? = null,
@@ -314,7 +312,7 @@ internal fun ChatComposer(
                 if (sideInput != null || typedWorkflow) {
                     writable && !importing && !session.preparingPhonePrompt
                 } else if (btwModeActive) {
-                    writable && hasText && onSendBtw != null
+                    writable && hasText && nativeActions != null
                 } else {
                     writable &&
                         !importing &&
@@ -386,7 +384,7 @@ internal fun ChatComposer(
             sideDraft = SideAttachmentDraft.capture(session, sideCommand)
         }
         sideDraft?.let { draft ->
-            SideAttachmentDialog(nativeActions, draft, { sideDraft = null }, { onCancelBtwMode?.invoke() })
+            SideAttachmentDialog(nativeActions, draft, { sideDraft = null })
         }
     }
     reviewImages?.takeIf { allowDraft && writable }?.let { request ->
@@ -732,38 +730,16 @@ internal fun ChatComposer(
                                                 blockedNotice = "快捷操作无法携带会话引用，请移除引用或发送普通消息"
                                                 return@ComposerRightActionButton
                                             }
-                                            if (btwModeActive && onSendBtw != null) {
-                                                val question = SideDestination.Question.argument(trimmed)
-                                                if (question.isNotEmpty()) {
-                                                    onSendBtw(question)
-                                                    session.input = ""
-                                                    onCancelBtwMode?.invoke()
+                                            if (sideInput != null && !sideInput.slash) {
+                                                val allowed = slashCapabilities?.sessionAuthority == true &&
+                                                    if (sideInput == SideDestination.Question) slashCapabilities.canBtw
+                                                    else slashCapabilities.canBackground
+                                                if (nativeActions == null || !allowed || !allowDraft) {
+                                                    session.queueNotice = "当前会话不支持这条指令，原稿已保留"
+                                                } else {
+                                                    nativeActions.sendSideText(sideInput)
                                                 }
                                                 return@ComposerRightActionButton
-                                            }
-                                            if (sideInput == SideDestination.Question &&
-                                                slashCapabilities?.sessionAuthority == true &&
-                                                slashCapabilities.canBtw &&
-                                                onSendBtw != null
-                                            ) {
-                                                val question = sideInput.argument(trimmed)
-                                                if (question.isNotEmpty()) {
-                                                    onSendBtw(question)
-                                                    session.input = ""
-                                                    return@ComposerRightActionButton
-                                                }
-                                            }
-                                            if (sideInput == SideDestination.Background &&
-                                                slashCapabilities?.sessionAuthority == true &&
-                                                slashCapabilities.canBackground &&
-                                                onSendBackground != null
-                                            ) {
-                                                val prompt = sideInput.argument(trimmed)
-                                                if (prompt.isNotEmpty()) {
-                                                    onSendBackground(prompt)
-                                                    session.input = ""
-                                                    return@ComposerRightActionButton
-                                                }
                                             }
                                             if (trimmed == "/handoff" &&
                                                 slashCapabilities?.sessionAuthority == true &&

@@ -2105,6 +2105,7 @@ internal fun Root(
                 isLogged = { state.logged },
                 isProfileAllowed = ::canDisplayProfile,
                 sessionAliases = ::sessionAliases,
+                chatDraftPrefs = prefs,
                 onContractObserved = { profile, contract -> chatContracts[profile] = contract },
             )
         }
@@ -8474,12 +8475,6 @@ internal fun Root(
                                             btwExchanges =
                                                 if (isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
                                             onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
-                                            onSendBtw =
-                                                if (isPrivateAuthority && session.sessionId != null) {
-                                                    { text -> sprint.sendBtw(session, activeChatProfile, text, uiAuth, ::handle401) }
-                                                } else {
-                                                    null
-                                                },
                                             slashCapabilities =
                                                 if (currentRoom == null && showSessionHistory) {
                                                     buildSlashCommandCapabilities(
@@ -8620,14 +8615,6 @@ internal fun Root(
                                             backgroundTasks =
                                                 if (isPrivateAuthority) wave2.backgroundTasksBySession[session.key].orEmpty() else emptyList(),
                                             onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
-                                            onSendBackground =
-                                                if (isPrivateAuthority && session.sessionId != null) {
-                                                    { bgText ->
-                                                        wave2.sendBackgroundPrompt(session, activeChatProfile, bgText, uiAuth, ::handle401)
-                                                    }
-                                                } else {
-                                                    null
-                                                },
                                             onConfirmWorkflowTurn =
                                                 if (isPrivateAuthority && session.sessionId != null) {
                                                     { review ->

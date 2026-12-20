@@ -41,9 +41,9 @@ internal fun SideAttachmentPanel(
     val active = session.sideImageDispatch != null
     var confirm by remember(owner, receipt) { mutableStateOf(false) }
     when {
-        active -> Text("正在核对所选附件…", style = MaterialTheme.typography.labelMedium)
+        active -> Text("正在核对任务…", style = MaterialTheme.typography.labelMedium)
         receipt != null -> {
-            Text("上次附件任务的结果未确认。请检查会话和任务卡，避免重复提交。")
+            Text("上次操作的结果未确认。请检查会话和任务卡，避免重复提交。")
             TextButton(onClick = { confirm = true }) { Text("我已核对") }
         }
         message != null -> {
@@ -81,14 +81,20 @@ internal fun SideAttachmentDialog(
     actions: NativeComposerActions,
     draft: SideAttachmentDraft,
     dismiss: () -> Unit,
-    onQuestion: () -> Unit,
 ) {
     val previous = remember(draft, actions.owner) {
-        draft.restore(actions.owner.prefs.getString(actions.owner.key("side-note"), null))
+        draft.restoreEditing(actions.owner.prefs.getString(actions.owner.key("side-note"), null))
     }
     var destination by remember(draft) { mutableStateOf(previous?.destination ?: draft.initial ?: SideDestination.Background) }
     var text by remember(draft) { mutableStateOf(previous?.text ?: draft.prompt) }
     var selected by remember(draft) { mutableStateOf(previous?.chosen.orEmpty().map { it.id }.toSet()) }
+    fun saveNote() {
+        if (!actions.owner.allowed() || !draft.sameEditor(actions.session) ||
+            actions.owner.prefs.contains(actions.owner.sideReceiptKey)
+        ) return
+        val note = SelectedSideFiles(destination, text, draft.files.filter { it.id in selected })
+        actions.owner.prefs.edit().putString(actions.owner.key("side-note"), draft.remember(note)).apply()
+    }
     val files = draft.files.filter { it.id in selected }
     val choice = SelectedSideFiles(destination, text.trim(), files)
     val checkRoute = !destination.slash && choice.includesMedia
@@ -120,14 +126,19 @@ internal fun SideAttachmentDialog(
                             val allowed = !option.slash || actions.reviewAvailable()
                             HermesFilterChip(
                                 label = if (allowed) option.label else "${option.label} · 当前连接不支持",
-                                selected = destination == option, enabled = allowed, onClick = { destination = option },
+                                selected = destination == option,
+                                enabled = allowed,
+                                onClick = {
+                                    destination = option
+                                    saveNote()
+                                },
                             )
                         }
                     }
                 }
                 Text(destination.effect)
                 OutlinedTextField(
-                    value = text, onValueChange = { text = it }, label = { Text(destination.label) },
+                    value = text, onValueChange = { text = it; saveNote() }, label = { Text(destination.label) },
                     modifier = Modifier.fillMaxWidth(), maxLines = 6,
                 )
                 Text("发给 " + actions.session.attachmentRecipient, style = MaterialTheme.typography.titleSmall)
@@ -139,6 +150,7 @@ internal fun SideAttachmentDialog(
                     Row(
                         Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Checkbox) { use ->
                             selected = if (use) selected + file.id else selected - file.id
+                            saveNote()
                         }.padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -181,7 +193,6 @@ internal fun SideAttachmentDialog(
                 enabled = blocked == null && actions.permits(draft, choice) && actions.session.sideImageDispatch == null,
                 onClick = {
                     if (SideAttachmentDelivery(actions, draft, choice).start()) {
-                        if (destination == SideDestination.Question) onQuestion()
                         dismiss()
                     }
                 },
