@@ -30,8 +30,11 @@ class PhoneBridgeTest {
         val closed = CompletableDeferred<Unit>()
         @Volatile var unlocked = true
         var locked: (() -> Unit)? = null
+        val roster = PhoneProfileGrants().apply { retain(listOf("rose", "lily")) }
+        val originalAccess = roster.capture("rose")
         val link = PhoneBridge(
             "id-phone", "rose", PhoneProtocol(true, profiles, profiles), parent,
+            profileAccess = originalAccess,
             phoneLock = object : PhoneLock {
                 override fun unlocked() = unlocked
                 override fun observe(onLock: () -> Unit): AutoCloseable {
@@ -244,5 +247,48 @@ class PhoneBridgeTest {
         request("exec", command(token, "write"))
         assertEquals(4403, error())
         assertEquals(1, actions.get())
+    }
+
+    @Test fun aFolderOnlyGrantDiesImmediatelyAndCannotUseARestoredBotPeriod() = verify {
+        val other = roster.capture("lily")
+        val token = grant()
+        roster.restrict(listOf("lily"))
+        roster.retain(listOf("rose", "lily"))
+        assertTrue(other.current)
+        assertSame(other, roster.capture("lily"))
+        assertTrue(roster.capture("rose").current)
+        assertFalse(originalAccess.current)
+        assertFalse(checkNotNull(canContinue).invoke())
+        withTimeout(2000) { closed.await() }
+        request("exec", command(token))
+        assertEquals(4403, error())
+        request("authorize", auth("new"))
+        assertEquals(4403, error())
+        assertEquals(0, actions.get())
+    }
+
+    @Test fun aPendingFolderApprovalCannotBeAnsweredUnderANewRoster() = verify {
+        decision = CompletableDeferred()
+        request("authorize", auth())
+        withTimeout(2000) { asked.await() }
+        roster.restrict(listOf("lily"))
+        roster.retain(listOf("rose", "lily"))
+        decision?.complete(true)
+        assertEquals(4403, error())
+        assertNull(canContinue)
+        assertEquals(0, actions.get())
+    }
+
+    @Test fun aFolderReadInProgressCannotReturnDataAfterRosterRemovalAndRapidReadmission() = verify {
+        val token = grant()
+        wait = CompletableDeferred()
+        request("exec", command(token).put("command", "blocked"))
+        withTimeout(2000) { began.await() }
+        roster.restrict(listOf("lily"))
+        roster.retain(listOf("rose", "lily"))
+        wait?.complete(Unit)
+        assertFalse(checkNotNull(canContinue).invoke())
+        assertEquals(4403, error())
+        assertEquals(0, receipts.get())
     }
 }

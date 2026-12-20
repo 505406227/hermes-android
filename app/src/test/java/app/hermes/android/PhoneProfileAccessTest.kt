@@ -1,6 +1,10 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -12,6 +16,8 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class PhoneProfileAccessTest {
     @Test
@@ -48,6 +54,7 @@ class PhoneProfileAccessTest {
                 assertTrue(runCatching { gateway.profileDirectory() }.isFailure)
                 assertEquals(1, stops)
                 assertFalse(first.current)
+                assertEquals(listOf("lily"), gateway.knownDirectory?.profiles)
                 assertFalse(gateway.phoneProfileAccess("iris").current)
                 assertSame(other, gateway.phoneProfileAccess("lily"))
                 profiles = listOf("iris", "lily")
@@ -70,4 +77,52 @@ class PhoneProfileAccessTest {
                 client.dispatcher.executorService.shutdown()
             }
         }
+
+    @Test
+    fun cancellationOrMalformedSelectionCannotRestoreRemovedProfiles() = runBlocking {
+        for (cancel in listOf(true, false)) {
+            val secondRead = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            var narrow = false
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val body = when {
+                    request.url.encodedPath == "/api/profiles" && narrow -> """{"profiles":[{"name":"lily"}]}"""
+                    request.url.encodedPath == "/api/profiles" -> """{"profiles":[{"name":"iris"},{"name":"lily"}]}"""
+                    narrow -> {
+                        secondRead.complete(Unit)
+                        if (cancel) release.await(5, TimeUnit.SECONDS)
+                        """{"active":1}"""
+                    }
+                    else -> """{"active":"iris","current":"iris"}"""
+                }
+                Response.Builder().request(request).code(200)
+                    .protocol(Protocol.HTTP_1_1).message("fixture").body(body.toResponseBody()).build()
+            }.build()
+            val gateway = NativeGateway("https://phone.invalid/".toHttpUrl(), client) { "synthetic" }
+            try {
+                gateway.profileDirectory()
+                val old = gateway.phoneProfileAccess("iris")
+                val retained = gateway.phoneProfileAccess("lily")
+                narrow = true
+                val refresh = async { runCatching { gateway.profileDirectory() } }
+                withTimeout(4_000L) { secondRead.await() }
+                assertFalse(old.current)
+                assertEquals(listOf("lily"), gateway.knownDirectory?.profiles)
+                assertEquals(null, gateway.currentProfile)
+                if (cancel) refresh.cancelAndJoin() else assertTrue(refresh.await().isFailure)
+                release.countDown()
+                assertFalse(gateway.phoneProfileAccess("iris").current)
+                assertSame(retained, gateway.phoneProfileAccess("lily"))
+                narrow = false
+                gateway.profileDirectory()
+                assertTrue(gateway.phoneProfileAccess("iris").current)
+                assertFalse(old.current)
+                assertSame(retained, gateway.phoneProfileAccess("lily"))
+            } finally {
+                release.countDown()
+                client.dispatcher.executorService.shutdown()
+            }
+        }
+    }
 }

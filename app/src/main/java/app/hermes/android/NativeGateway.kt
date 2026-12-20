@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Authenticator
 import okhttp3.Call
@@ -71,6 +73,8 @@ private class GatewayFamily(
     var connectionGeneration = 0L
     val activeChatConnections = MutableStateFlow<Map<String, Long>>(emptyMap())
     var directory: NativeProfileDirectory? = null
+    // A roster can revoke access independently of the subsequent active-profile lookup.
+    var observedProfiles: Set<String>? = null
     val phoneGrants = PhoneProfileGrants()
     val discovery = Mutex()
     lateinit var primary: NativeGateway
@@ -187,6 +191,7 @@ internal class NativeGateway private constructor(
                 family.generation++
                 family.phoneGrants.reset()
                 family.directory = null
+                family.observedProfiles = null
                 family.activeChatConnections.value = emptyMap()
                 (listOf(family.primary) + family.routes.values).mapNotNull { gateway ->
                     audio.addAll(gateway.liveAudio)
@@ -271,7 +276,9 @@ internal class NativeGateway private constructor(
     ): NativeGatewayConnection {
         val gateway =
             if (routeProfile == null) {
-                val directory = synchronized(poolLock) { family.directory } ?: profileDirectory()
+                val directory = synchronized(poolLock) {
+                    family.directory?.takeIf { it.defaultProfile in it.profiles }
+                } ?: profileDirectory()
                 withProfile(directory.defaultProfile)
             } else {
                 this
@@ -332,7 +339,7 @@ internal class NativeGateway private constructor(
 
     private fun requireAuthentication(expected: Long) {
         if (expected != family.generation) throw nativeAuthenticationChanged()
-        val profiles = family.directory?.profiles
+        val profiles = family.directory?.profiles ?: family.observedProfiles
         if (routeProfile != null && profiles != null && routeProfile !in profiles) {
             throw NativeGatewayRpcException(4003, "profile_not_found")
         }
@@ -361,29 +368,45 @@ internal class NativeGateway private constructor(
     }
 
     private suspend fun fetchDirectory(generation: Long): NativeProfileDirectory {
+        val owner = family.accountIdentity()
         val roster = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles"))).build(), 2_097_152)
-        // The roster alone confirms removals, even if looking up the active Bot later fails.
         val names = roster.profileNames()
-        synchronized(poolLock) {
-            requireAuthentication(generation)
-            family.phoneGrants.restrict(names)
-        }
+        restrictRoutes(generation, names, owner)
         val active = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles/active"))).build(), 4096)
         val directory = roster.profileDirectory(active, names)
+        synchronized(poolLock) {
+            requireAuthentication(generation)
+            family.phoneGrants.retain(directory.profiles)
+            family.directory = directory
+        }
+        return directory
+    }
+
+    /** Revocation is final at the first authoritative read. A failed, cancelled or
+     * malformed second read can delay new grants, but cannot preserve a removed Bot. */
+    private suspend fun restrictRoutes(generation: Long, names: List<String>, owner: String?) {
+        val allowed = names.toSet()
         val audio = mutableListOf<NativeVoiceSocket>()
         val refresh = mutableListOf<NativeGatewaySocket>()
-        val owner = family.accountIdentity()
         val revoked =
             synchronized(poolLock) {
                 requireAuthentication(generation)
-                if (family.directory?.profiles?.size == 1 && directory.profiles.size != 1) {
-                    refresh.addAll(family.routes.values.mapNotNull { it.pooled?.connection })
+                if (family.observedProfiles?.size == 1 && allowed.size != 1) {
+                    refresh.addAll(family.routes.filterKeys { it in allowed }.values.mapNotNull { it.pooled?.connection })
                 }
-                family.phoneGrants.retain(directory.profiles)
-                family.directory = directory
+                family.observedProfiles = allowed
+                family.phoneGrants.restrict(names)
+                family.directory = family.directory?.let { old ->
+                    if (old.profiles.all { it in allowed }) old else old.copy(
+                        defaultProfile = old.defaultProfile.takeIf { it in allowed }.orEmpty(),
+                        activeProfile = old.activeProfile.takeIf { it in allowed }.orEmpty(),
+                        profiles = old.profiles.filter { it in allowed },
+                        summaries = old.summaries.filterKeys { it in allowed },
+                    )
+                }
                 family.activeChatConnections.value =
-                    family.activeChatConnections.value.filterKeys { it in directory.profiles }
-                family.routes.values.filter { it.routeProfile !in directory.profiles }.mapNotNull { route ->
+                    family.activeChatConnections.value.filterKeys { it in allowed }
+                family.routes.values.filter { it.routeProfile !in allowed }.mapNotNull { route ->
                     audio.addAll(route.liveAudio)
                     route.liveAudio.clear()
                     route.reverseRequests = NativeGatewayReverseRequests()
@@ -396,17 +419,17 @@ internal class NativeGateway private constructor(
             slot.connection.revoke()
             slot.dial.cancel()
         }
-        if (family.phoneAccessActive && owner != null) {
+        refresh.forEach { it.invalidateLegacyPhoneAccess() }
+        if (owner != null) {
             family.deviceContext?.let { app ->
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    if (family.phoneAccessActive && owner == family.accountIdentity() && generation == authenticationGeneration) {
-                        PhoneFolders(app).retainProfiles(owner, directory.profiles)
-                    }
+                // The directory mutex prevents a later restore from overtaking this owner-scoped
+                // removal, even if the caller leaves the page or switches accounts now.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    PhoneFolders(app).retainProfiles(owner, names)
                 }
             }
         }
         refresh.forEach { if (!it.isClosed) it.refreshLegacyPhoneAccess() }
-        return directory
     }
 
     /** Apply the phone owner's explicit MCP changes to its own running profile only. */
@@ -552,11 +575,13 @@ internal class NativeGateway private constructor(
                     val bot = checkNotNull(routeProfile)
                     PhoneEndpoint(
                         app, account, bot,
-                        selected = {
-                            family.phoneAccessActive && family.accountIdentity() == account &&
-                                phoneProfileAccess(bot).current
+                        selected = { family.phoneAccessActive && family.accountIdentity() == account },
+                        profileAccess = { phoneProfileAccess(bot) },
+                        onlyProfile = {
+                            synchronized(poolLock) {
+                                family.observedProfiles?.singleOrNull() == bot && family.directory?.profiles?.singleOrNull() == bot
+                            }
                         },
-                        onlyProfile = { synchronized(poolLock) { family.directory?.profiles?.singleOrNull() == bot } },
                     )
                 },
             )

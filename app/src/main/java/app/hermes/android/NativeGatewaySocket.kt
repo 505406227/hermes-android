@@ -251,28 +251,39 @@ internal class NativeGatewaySocket(
                                 request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", off))
                                 lastDeclaration = null
                             }
-                            return@withTimeoutOrNull if (endpoint.selected()) status else GuideRouteStatus.Reselect
+                            return@withTimeoutOrNull if (endpoint.selected() && endpoint.profileAccess().current) {
+                                status
+                            } else {
+                                GuideRouteStatus.Reselect
+                            }
                         }
+                        if (!access.profileAccess.current || endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
                         val descriptor = contract.describe(access)
                         lastDeclaration = access.deviceId
-                        val result = request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", descriptor))
+                        val result = request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", descriptor)) {
+                            if (!access.profileAccess.current) throw permissionDenied()
+                        }
                         if (isClosed || PhoneProtocol.read(result) != contract) return@withTimeoutOrNull GuideRouteStatus.Offline
                         if (endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
                         if (!contract.profiles && !endpoint.onlyProfile()) return@withTimeoutOrNull GuideRouteStatus.Ambiguous
                         val instance = endpoint.connect(access, contract, lifetime, ::executionScope) { response ->
                             synchronized(lock) {
-                                if (!isClosed && activePhoneAccess == access) socket?.send(response.toString())
+                                if (!isClosed && access.profileAccess.current && activePhoneAccess == access) socket?.send(response.toString())
                             }
                         }
                         synchronized(lock) {
-                            if (isClosed) {
+                            if (isClosed || !access.profileAccess.current) {
                                 instance.close()
                             } else {
                                 activePhoneAccess = access
                                 bridge = instance
                             }
                         }
-                        if (isClosed) GuideRouteStatus.Offline else GuideRouteStatus.Ready
+                        when {
+                            isClosed -> GuideRouteStatus.Offline
+                            !access.profileAccess.current -> GuideRouteStatus.Reselect
+                            else -> GuideRouteStatus.Ready
+                        }
                     } ?: GuideRouteStatus.Offline
                 } catch (error: Exception) {
                     // A missing/older device bridge is independent of the chat connection.
@@ -284,6 +295,10 @@ internal class NativeGatewaySocket(
 
     internal suspend fun refreshLegacyPhoneAccess() {
         if (lastDeclaration != null && protocol?.profiles == false) syncPhoneAccess()
+    }
+
+    internal fun invalidateLegacyPhoneAccess() {
+        if (protocol?.profiles == false) revokePhoneAccess()
     }
 
     internal fun revokePhoneAccess() {

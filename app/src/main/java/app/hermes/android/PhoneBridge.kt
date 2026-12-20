@@ -65,7 +65,11 @@ internal data class PhoneProtocol(val supported: Boolean, val profiles: Boolean,
 }
 
 internal data class PhoneCallScope(val session: String, val epoch: String, val run: NativeAdmission)
-internal data class PhoneBridgeAccess(val folder: PhoneFolder?, val computer: PhoneComputerAccess?) {
+internal data class PhoneBridgeAccess(
+    val folder: PhoneFolder?,
+    val computer: PhoneComputerAccess?,
+    val profileAccess: PhoneProfileAccess,
+) {
     val deviceId = folder?.deviceId ?: requireNotNull(computer).deviceId
 }
 internal interface PhoneExecution {
@@ -78,14 +82,17 @@ internal class PhoneEndpoint(
     val owner: String,
     val profile: String,
     val selected: () -> Boolean,
+    val profileAccess: () -> PhoneProfileAccess,
     val onlyProfile: () -> Boolean,
 ) {
     val folders = PhoneFolders(context)
     fun access(): PhoneBridgeAccess? {
-        if (!selected()) return null
+        val period = profileAccess()
+        if (!selected() || !period.current) return null
         val folder = folders.folder(owner, profile)?.takeIf(folders::current)
         val computer = PhoneComputerAccess.lookup(owner, profile)
-        return if (folder != null || computer != null) PhoneBridgeAccess(folder, computer) else null
+        if (!period.current || !selected() || (folder == null && computer == null)) return null
+        return PhoneBridgeAccess(folder, computer, period)
     }
 
     fun connect(
@@ -97,6 +104,7 @@ internal class PhoneEndpoint(
     ): PhoneBridge = PhoneBridge(
         access.deviceId, profile, protocol, parent,
         phoneLock = AndroidPhoneLock(context),
+        profileAccess = access.profileAccess,
         onlyProfile = onlyProfile,
         current = { selected() && (access.folder?.let(folders::current) != false) &&
             (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile)) },
@@ -128,6 +136,7 @@ internal class PhoneBridge(
     private val protocol: PhoneProtocol,
     parent: CoroutineScope,
     private val phoneLock: PhoneLock,
+    private val profileAccess: PhoneProfileAccess,
     private val onlyProfile: () -> Boolean,
     private val current: () -> Boolean,
     private val scope: (String) -> PhoneCallScope?,
@@ -152,7 +161,11 @@ internal class PhoneBridge(
 
     init {
         val watcher = phoneLock.observe(::locked)
-        supervisor.invokeOnCompletion { watcher.close() }
+        val revoke = profileAccess.onRevoked(::locked)
+        supervisor.invokeOnCompletion {
+            revoke.dispose()
+            watcher.close()
+        }
     }
 
     // Keep the folder selection and socket. Retire every permission issued before
@@ -164,12 +177,12 @@ internal class PhoneBridge(
     }
 
     private fun live(ticket: Long): Boolean {
-        if (!supervisor.isActive || generation.get() != ticket) return false
+        if (!supervisor.isActive || !profileAccess.current || generation.get() != ticket) return false
         if (!phoneLock.unlocked()) {
             locked()
             return false
         }
-        return current() && generation.get() == ticket
+        return current() && profileAccess.current && generation.get() == ticket
     }
 
     private inner class Grant(
@@ -179,10 +192,11 @@ internal class PhoneBridge(
         val generation: Long,
     ) {
         val key = UUID.randomUUID().toString()
+        private val period = profileAccess
         val deadline = clock() + 180_000L
         lateinit var execution: PhoneExecution
         val executions = ConcurrentHashMap.newKeySet<String>()
-        fun valid() = supervisor.isActive && grants[key] === this && clock() < deadline &&
+        fun valid() = period.current && supervisor.isActive && grants[key] === this && clock() < deadline &&
             scope(owner.session) == owner && live(generation) && (protocol.profiles || onlyProfile())
         fun revoke() {
             if (!grants.remove(key, this)) return
