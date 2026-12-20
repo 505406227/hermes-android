@@ -109,6 +109,7 @@ internal fun QueueCards(
             actions.edit,
             actions.remove,
             ::closeDetail,
+            actions.reviewed,
         )
     } else if (detail != null) {
         LaunchedEffect(detail) { closeDetail() }
@@ -251,12 +252,12 @@ internal fun QueueCards(
                 itemsIndexed(shown, key = { _, entry -> entry.id }) { index, entry ->
                     ReorderableItem(reorder, entry.id) { dragging ->
                         var cardLayout by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val canSteerCard = canSteer && !isStack && entry.attachments.isEmpty() && !entry.hasSources
+                        val canSteerCard = canSteer && !isStack && !entry.uncertain && entry.attachments.isEmpty() && !entry.hasSources
 
                         val detector =
                             rememberQueueDragDetector(
                                 lift = { at ->
-                                    cardLayout?.takeIf { it.isAttached }?.let { coordinates ->
+                                    cardLayout?.takeIf { it.isAttached && !entry.uncertain }?.let { coordinates ->
                                         drag.lift(
                                             HeldQueueCard(entry, index + 1, live, canSteerCard, at),
                                             coordinates.localToRoot(at),
@@ -281,7 +282,7 @@ internal fun QueueCards(
                             }
 
                         fun open() {
-                            if (stacked > 0) {
+                            if (stacked > 0 && !entry.uncertain) {
                                 mode =
                                     if (mode ==
                                         QueueDeckMode.Stack
@@ -297,6 +298,15 @@ internal fun QueueCards(
                         }
                         val otherActions =
                             buildList {
+                                if (entry.uncertain) {
+                                    if (isStack && mode != QueueDeckMode.List) {
+                                        add(CustomAccessibilityAction("展开全部") {
+                                            mode = QueueDeckMode.List
+                                            true
+                                        })
+                                    }
+                                    return@buildList
+                                }
                                 add(
                                     CustomAccessibilityAction("放回输入框") {
                                         actions.toComposer(entry.id)
@@ -367,7 +377,7 @@ internal fun QueueCards(
                             onResume =
                                 { actions.resume(entry.id) }.takeIf {
                                     index == 0 &&
-                                        queue.paused
+                                        queue.paused && !queue.awaitingReview
                                 },
                             alternatives = otherActions,
                         )

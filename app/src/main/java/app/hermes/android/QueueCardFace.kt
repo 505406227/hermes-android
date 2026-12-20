@@ -144,7 +144,7 @@ internal fun QueueCardFace(
             }
         }
         FadingQueueText(
-            dragHint ?: entry.text.ifBlank {
+            dragHint ?: if (entry.uncertain) "插话待核对 · ${entry.text}" else entry.text.ifBlank {
                 entry.attachments
                     .firstOrNull()
                     ?.name
@@ -226,6 +226,7 @@ internal fun QueueCardDetail(
     onEdit: (String, String) -> Unit,
     onRemove: (String) -> Unit,
     close: () -> Unit,
+    onReviewed: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -234,10 +235,17 @@ internal fun QueueCardDetail(
     AlertDialog(
         modifier = Modifier.testTag("queue-detail"),
         containerColor = scheme.surfaceContainerHigh,
-        title = { Text("队列消息 $number", style = typography.titleMediumEmphasized.tabular()) },
+        title = { Text(if (entry.uncertain) "这条插话送达了吗？" else "队列消息 $number", style = typography.titleMediumEmphasized.tabular()) },
         onDismissRequest = close,
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (entry.uncertain) {
+                    Text("未收到回执，请先核对原会话。再次发送可能让同一操作执行两次。", color = scheme.error)
+                    TextButton(onClick = {
+                        onRemove(entry.id)
+                        close()
+                    }) { Text("已送达，移除本机待发副本") }
+                }
                 if (editing) {
                     OutlinedTextField(
                         draft,
@@ -269,17 +277,20 @@ internal fun QueueCardDetail(
         },
         confirmButton = {
             TextButton(enabled = !editing || draft.isNotBlank() || entry.attachments.isNotEmpty(), onClick = {
-                if (editing) {
+                if (entry.uncertain) {
+                    onReviewed(entry.id)
+                    close()
+                } else if (editing) {
                     onEdit(entry.id, draft)
                     close()
                 } else {
                     editing = true
                 }
-            }) { Text(if (editing) "保存" else "编辑") }
+            }) { Text(if (entry.uncertain) "已确认未送达，留在待发列表" else if (editing) "保存" else "编辑") }
         },
         dismissButton = {
             Row {
-                if (!editing) {
+                if (!editing && !entry.uncertain) {
                     TextButton(onClick = {
                         onRemove(entry.id)
                         close()

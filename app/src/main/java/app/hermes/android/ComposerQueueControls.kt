@@ -66,7 +66,7 @@ internal fun SessionState.queueDispatch(
     val first = queue.entries.firstOrNull() ?: return null
     if (desktopUnconfirmed ||
         previewUnavailable ||
-        queue.paused ||
+        queue.paused || queue.awaitingReview ||
         holdingQueue ||
         queue.steering != null ||
         sessionId.isNullOrBlank() ||
@@ -110,13 +110,14 @@ internal fun SessionState.enqueuePrompt(
 }
 
 private fun SessionState.resumeQueue(id: String): Boolean {
-    if (!queue.paused || queue.entries.firstOrNull()?.id != id) return false
+    if (!queue.paused || queue.awaitingReview || queue.entries.firstOrNull()?.id != id) return false
     val runningId = queueTurnId()?.takeIf { live?.finished == false }
     return saveComposer(queue.copy(paused = false, resumedTurn = runningId)).also { if (it) desktopUnconfirmed = false }
 }
 
 private fun SessionState.returnPrompt(id: String) {
     val item = queue.entries.firstOrNull { it.id == id } ?: return
+    if (item.uncertain) return
     val merged = (draftAttachments + item.attachments).distinctBy { it.id }
     if (!fitsComposerAttachments(merged)) return
     if ((queue.draftReferences != item.references || queue.draftReply != item.reply) &&
@@ -150,7 +151,7 @@ internal fun composerQueueActions(
         enqueue = { if (canSubmit()) session.enqueuePrompt(it) },
         steerInput = { text, turn -> if (canSubmit()) steerPrompt(state, session, turn, text, allowSend = allowSend) },
         resume = { id ->
-            if (canSubmit()) {
+            if (canSubmit() && !session.queue.awaitingReview) {
                 val first = session.queue.entries.firstOrNull()
                 val head = first?.takeIf { it.id == id }
                 if (state.composer === session && session.sessionId.isNullOrBlank()) {
@@ -170,6 +171,7 @@ internal fun composerQueueActions(
             val item = session.queue.entries.firstOrNull { it.id == id }
             if (canSubmit() &&
                 item != null &&
+                !item.uncertain &&
                 item.attachments.isEmpty() &&
                 !item.hasSources &&
                 turn != null
@@ -178,6 +180,7 @@ internal fun composerQueueActions(
             }
         },
         dragging = { if (ownsSession()) session.holdQueue(it) },
+        reviewed = { if (ownsSession()) session.saveComposer(session.queue.reviewed(it)) },
     )
 }
 
@@ -211,7 +214,7 @@ internal fun steerPrompt(
     val access = session.accessRevision
     val index = cardId?.let { id -> previous.entries.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return }
     val item = index?.let(previous.entries::get) ?: QueuedPrompt(Api.newIdempotencyKey(), raw)
-    if (item.hasSources || (cardId == null && previous.hasSources)) return
+    if (item.uncertain || item.hasSources || (cardId == null && previous.hasSources)) return
     if (item.text.isBlank() || item.attachments.isNotEmpty() || (cardId == null && session.draftAttachments.isNotEmpty())) return
     val staged = SteeringPrompt(item, index)
     val remaining = if (index == null) previous else previous.remove(item.id)
@@ -262,21 +265,20 @@ internal fun steerPrompt(
             if (!session.saveComposer(next, result.draft)) return@launch
             when (delivery) {
                 SteerDelivery.Rejected -> session.queueNotice = "插话未发出，原文已保留"
-                SteerDelivery.Accepted, SteerDelivery.Unknown -> {
+                SteerDelivery.Unknown -> session.queueNotice = "插话可能已送达，请点待核对卡片查看原文"
+                SteerDelivery.Accepted -> {
                     val now = System.currentTimeMillis()
-                    val confirmed = delivery == SteerDelivery.Accepted
-                    if (confirmed) session.localMessageActivityAt = now else session.queueNotice = "插话结果未确认，已保留原文"
-                    val label = if (confirmed) INTERJECT_LABEL else "插话结果未确认"
+                    session.localMessageActivityAt = now
                     session.messages =
                         session.messages +
                         ChatMsg(
                             "user",
-                            listOf(Part.Text(item.text), Part.Note(label)),
+                            listOf(Part.Text(item.text), Part.Note(INTERJECT_LABEL)),
                             sentAt = now,
                             localInterjectionOf = native.admissionId.ifBlank { null },
                             interjectionAfterRow = afterRow,
                         )
-                    if (confirmed && session.live === turn) session.reconcileLiveInput()
+                    if (session.live === turn) session.reconcileLiveInput()
                 }
             }
         } finally {

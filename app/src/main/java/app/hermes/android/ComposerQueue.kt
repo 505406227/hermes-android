@@ -11,12 +11,14 @@ internal data class QueuedPrompt(
     // Only the running app can follow up outside the chat. Restored drafts use the usual foreground checks.
     val fromBubble: Boolean = false,
     val reply: DraftReply? = null,
+    val uncertain: Boolean = false,
 ) {
     fun encode(): JSONObject =
         JSONObject().put("id", id).put("text", text).apply {
             if (attachments.isNotEmpty()) put("attachments", attachments.toAttachmentJson())
             writeReferences(references)
             writeReply(reply)
+            if (uncertain) put("uncertain", true)
         }
 }
 
@@ -47,6 +49,13 @@ internal data class ComposerQueue(
     val firstTurn: FirstTurnModel? = null,
     val draftReply: DraftReply? = null,
 ) {
+    val awaitingReview: Boolean get() = entries.any { it.uncertain }
+
+    fun reviewed(id: String): ComposerQueue {
+        if (entries.none { it.id == id && it.uncertain }) return this
+        return copy(entries = entries.map { if (it.id == id) it.copy(uncertain = false) else it }, paused = true, resumedTurn = null)
+    }
+
     fun afterTurn(
         status: String,
         turnId: String?,
@@ -77,7 +86,7 @@ internal data class ComposerQueue(
     ): ComposerQueue {
         val from = entries.indexOfFirst { it.id == id }
         val to = entries.indexOfFirst { it.id == target }
-        if (from < 0 || to < 0 || from == to) return this
+        if (from < 0 || to < 0 || from == to || entries[from].uncertain || entries[to].uncertain) return this
         val updated = entries.toMutableList()
         updated.add(to, updated.removeAt(from))
         return copy(entries = updated)
@@ -87,7 +96,7 @@ internal data class ComposerQueue(
         id: String,
         text: String,
     ): ComposerQueue =
-        copy(entries = entries.map { if (it.id == id && (text.isNotBlank() || it.attachments.isNotEmpty())) it.copy(text = text) else it })
+        copy(entries = entries.map { if (it.id == id && !it.uncertain && (text.isNotBlank() || it.attachments.isNotEmpty())) it.copy(text = text) else it })
 
     fun settleSteer(
         delivery: SteerDelivery,
@@ -96,6 +105,9 @@ internal data class ComposerQueue(
         val staged = steering ?: return QueueEdit(this, draft)
         val cleared = copy(steering = null)
         if (delivery == SteerDelivery.Accepted) return QueueEdit(cleared, draft)
+        if (delivery == SteerDelivery.Unknown) {
+            return QueueEdit(cleared.holdForReview(staged.prompt.copy(uncertain = true)), draft)
+        }
         if (delivery == SteerDelivery.Rejected && staged.originalIndex != null) {
             val restored = entries.toMutableList()
             restored.add(staged.originalIndex.coerceIn(0, restored.size), staged.prompt)
@@ -155,7 +167,7 @@ internal data class ComposerQueue(
                 }
             return ComposerQueue(
                 rows,
-                json.optBoolean("paused") && rows.isNotEmpty(),
+                rows.any { it.uncertain } || (json.optBoolean("paused") && rows.isNotEmpty()),
                 transfer,
                 json.clean("resumedTurn").ifBlank { null },
                 json.readReferences(),
@@ -174,7 +186,7 @@ internal data class ComposerQueue(
             ) {
                 null
             } else {
-                QueuedPrompt(id, text, attachments, json.readReferences(), reply = json.readReply())
+                QueuedPrompt(id, text, attachments, json.readReferences(), reply = json.readReply(), uncertain = json.optBoolean("uncertain"))
             }
         }
     }
@@ -190,6 +202,7 @@ internal class ComposerQueueActions(
     val toComposer: (String) -> Unit,
     val steerCard: (String, LiveTurn?) -> Unit,
     val dragging: (Boolean) -> Unit,
+    val reviewed: (String) -> Unit = {},
 )
 
 internal fun draftWithoutQueuedText(
