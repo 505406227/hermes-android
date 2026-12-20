@@ -69,6 +69,7 @@ internal fun GoalControlDialog(
         notice = null
         scope.launch {
             var submitted = false
+            var prepared = false
             suspend fun read(connection: NativeGatewayConnection, attached: NativeAttachment): SessionGoalSnapshot? {
                 val reply = connection.call("session.control.read", JSONObject().put("session_id", owner.id), owner::verify)
                 owner.verify()
@@ -88,11 +89,12 @@ internal fun GoalControlDialog(
                             notice = "本会话还有未处理的任务，请等结束后再核对"
                             return@attached true
                         }
-                        if (!saveNext(kickoff.copy(attempted = true))) {
-                            notice = "未能保存发送记录，提示尚未提交"
-                            return@attached true
-                        }
-                        val reply = connection.startGoalContinuation(owner.id, current, kickoff) {
+                        val reply = connection.startGoalContinuation(owner.id, current, kickoff, prepare = {
+                            owner.verify()
+                            if (!idle() || !available.goalEdit || next != kickoff) throw ApiException("目标已变化", 403)
+                            if (!saveNext(kickoff.copy(attempted = true))) throw NativeAttachmentInvalid("未能保存发送记录")
+                            prepared = true
+                        }) {
                             owner.verify()
                             if (!idle() || !available.goalEdit) throw ApiException("目标已变化", 403)
                             submitted = true
@@ -161,6 +163,9 @@ internal fun GoalControlDialog(
                     }
                 }
             } finally {
+                if (prepared && !submitted && kickoff != null && owner.retainsAccess() && next == kickoff.copy(attempted = true)) {
+                    saveNext(kickoff)
+                }
                 busy = false
                 if (kickoff != null && submitted && owner.allowed()) onTurn()
             }

@@ -2,7 +2,6 @@ package app.hermes.android
 
 import java.text.DateFormat
 import java.util.Date
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class SessionObjective(
@@ -147,7 +146,7 @@ internal data class GoalContinuation(
 ) {
     fun params(sessionId: String): JSONObject = JSONObject().put("session_id", sessionId)
         .put("submission_id", id).put("text", message).put("goal_resume", token)
-        .put("display_kind", "hidden").put("attachments", JSONArray())
+        .put("display_kind", "hidden")
 
     fun encode() = JSONObject().put("epoch", epoch).put("revision", revision).put("title", title)
         .put("message", message).put("token", token).put("id", id).put("attempted", attempted).toString()
@@ -176,8 +175,8 @@ private val goalResumeToken = Regex("""\d+(?:\.\d+)?:\d+(?:\.\d+)?:([1-9]\d{0,8}
 internal fun JSONObject.validGoalContinuation(): Boolean {
     val text = nativeText("text")
     val token = nativeText("goal_resume")
-    if (length() != 6 || text.isBlank() || nativeText("session_id").isBlank() || nativeText("submission_id").isBlank() ||
-        opt("display_kind") != "hidden" || optJSONArray("attachments")?.length() != 0 || token.length !in 1..128
+    if (length() != 5 || text.isBlank() || nativeText("session_id").isBlank() || nativeText("submission_id").isBlank() ||
+        opt("display_kind") != "hidden" || token.length !in 1..128
     ) return false
     val match = goalResumeToken.matchEntire(token)?.groupValues ?: return false
     return text.codePointCount(0, text.length) == match[1].toIntOrNull() && phoneTextDigest(text) == match[2]

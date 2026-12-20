@@ -70,11 +70,21 @@ class GoalControlTest {
         assertTrue(runCatching { session.startGoalContinuation("b", current, kick) {} }.isFailure)
         assertTrue(runCatching { session.startGoalContinuation("a", current.copy(epoch = "other"), kick) {} }.isFailure)
         session.startGoalContinuation("a", current, kick) {}
-        assertEquals(listOf("session.resume", "prompt.submit"), fixture.methods)
+        assertEquals(listOf("session.resume", "runtime.describe", "prompt.submit"), fixture.methods)
         val params = fixture.frames.last().getJSONObject("params")
         assertEquals(text, params.getString("text"))
-        assertEquals(0, params.getJSONArray("attachments").length())
+        assertFalse(params.has("attachments"))
+        assertFalse(JSONObject(params.toString()).put("attachments", org.json.JSONArray()).validGoalContinuation())
         assertEquals("hidden", params.getString("display_kind"))
+        val unknown = AuthoritySocketFixture().apply { durable = false }
+        val unverified = unknown.attach(receivePrompts = false, control = true)
+        var attempted = false
+        assertTrue(runCatching {
+            unverified.startGoalContinuation("a", current, kick, prepare = { attempted = true }) {}
+        }.isFailure)
+        assertFalse(attempted)
+        assertEquals(listOf("session.resume", "runtime.describe"), unknown.methods)
+        unverified.close()
     }
 
     @Test fun readOnlyHandleDoesNotGainSubmissionOrMutationRights() = runBlocking {
