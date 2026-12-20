@@ -60,7 +60,12 @@ internal object MobileReminderNotifications {
             current = {
                 dashboard.account?.takeIf { it.signedInForReminders() }?.let { account ->
                     val owner = mobileReminderOwner(account, profile)
-                    if (owner != entry.owner) null else MobileReminderRecipient(account, owner, account.api.nativeGateway.phoneProfileAccess(profile))
+                    if (owner != entry.owner) null else MobileReminderRecipient(
+                        account,
+                        owner,
+                        account.api.nativeGateway.phoneProfileAccess(profile),
+                        MobileReminderRoster(context, account.storage.identity).permits(owner),
+                    )
                 }
             },
             notificationsAllowed = {

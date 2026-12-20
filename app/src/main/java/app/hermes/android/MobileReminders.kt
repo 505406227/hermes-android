@@ -26,7 +26,9 @@ private const val REMINDER_ACTION = "app.hermes.android.MOBILE_REMINDER"
 private const val MAX_REMINDERS = 32
 
 internal fun mobileReminderOwner(account: DashboardAccount, profile: String) =
-    phoneTextDigest("${account.storage.identity}\u0000$profile")
+    mobileReminderOwner(account.storage.identity, profile)
+
+internal fun mobileReminderOwner(identity: String, profile: String) = phoneTextDigest("$identity\u0000$profile")
 
 internal class MobileReminder(
     val owner: String,

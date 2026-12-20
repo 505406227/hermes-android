@@ -349,26 +349,33 @@ internal class NativeGateway private constructor(
         val generation = authenticationGeneration
         return family.discovery.withLock {
             synchronized(poolLock) { requireAuthentication(generation) }
+            val owner = family.accountIdentity()
             try {
-                fetchDirectory(generation)
+                fetchDirectory(generation, owner)
             } catch (failure: ApiException) {
                 // Only a denial from the directory itself revokes every Bot. A session
                 // denial or a temporary transport failure has a narrower scope.
                 if (failure.httpCode in setOf(401, 403)) {
                     val sockets = synchronized(poolLock) {
-                        if (family.generation != generation) return@synchronized emptyList()
+                        if (family.generation != generation) throw failure
                         family.phoneGrants.retain(emptySet())
                         family.routes.values.mapNotNull { it.pooled?.connection }
                     }
                     sockets.forEach { it.revokePhoneAccess() }
+                    if (owner != null) {
+                        family.deviceContext?.let { app ->
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                MobileReminderRoster(app, owner).record(emptySet(), complete = true)
+                            }
+                        }
+                    }
                 }
                 throw failure
             }
         }
     }
 
-    private suspend fun fetchDirectory(generation: Long): NativeProfileDirectory {
-        val owner = family.accountIdentity()
+    private suspend fun fetchDirectory(generation: Long, owner: String?): NativeProfileDirectory {
         val roster = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles"))).build(), 2_097_152)
         val names = roster.profileNames()
         restrictRoutes(generation, names, owner)
@@ -378,6 +385,15 @@ internal class NativeGateway private constructor(
             requireAuthentication(generation)
             family.phoneGrants.retain(directory.profiles)
             family.directory = directory
+        }
+        if (owner != null) {
+            family.deviceContext?.let { app ->
+                withContext(NonCancellable + Dispatchers.IO) {
+                    if (authenticationGeneration == generation && family.accountIdentity() == owner) {
+                        MobileReminderRoster(app, owner).record(directory.profiles, complete = true)
+                    }
+                }
+            }
         }
         return directory
     }
@@ -425,6 +441,7 @@ internal class NativeGateway private constructor(
                 // The directory mutex prevents a later restore from overtaking this owner-scoped
                 // removal, even if the caller leaves the page or switches accounts now.
                 withContext(NonCancellable + Dispatchers.IO) {
+                    MobileReminderRoster(app, owner).record(names, complete = false)
                     PhoneFolders(app).retainProfiles(owner, names)
                 }
             }

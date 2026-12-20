@@ -13,6 +13,7 @@ internal enum class MobileReminderOutcome(val label: String) {
     Submitted("已提交通知，实际提醒由系统决定"),
     Inactive("原账号未在使用，未通知"),
     Revoked("此 Bot 已不可用，未通知"),
+    Unverified("无法核实此 Bot 的权限，未通知"),
     Blocked("未允许提醒通知"),
     Rebooted("手机已重启，原定时已失效"),
     Interrupted("系统定时不可用，提醒已失效"),
@@ -89,7 +90,12 @@ internal class MobileReminderHistory(
     fun forOwner(owner: String) = kept.filter { it.item.owner == owner }
 }
 
-internal class MobileReminderRecipient(val account: Any, val owner: String, val grant: PhoneProfileAccess)
+internal class MobileReminderRecipient(
+    val account: Any,
+    val owner: String,
+    val grant: PhoneProfileAccess,
+    val confirmed: Boolean?,
+)
 
 /** A successful notify() only indicates submission to Android, never that someone saw it. */
 internal fun deliverMobileReminder(
@@ -104,7 +110,9 @@ internal fun deliverMobileReminder(
         val actor = current()
         return when {
             actor == null || actor.account !== owner.account || actor.owner != entry.owner -> MobileReminderOutcome.Inactive
-            !owner.grant.current || actor.grant !== owner.grant -> MobileReminderOutcome.Revoked
+            !owner.grant.current || actor.grant !== owner.grant ||
+                owner.confirmed == false || actor.confirmed == false -> MobileReminderOutcome.Revoked
+            owner.confirmed == null || actor.confirmed == null -> MobileReminderOutcome.Unverified
             !notificationsAllowed() -> MobileReminderOutcome.Blocked
             else -> null
         }
