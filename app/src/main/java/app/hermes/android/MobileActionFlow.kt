@@ -187,7 +187,8 @@ internal class MobileActionFlow(
     private val confirm: suspend (MobileActionReview) -> Boolean,
     private val millis: () -> Long,
     private val now: () -> Instant = Instant::now,
-    private val zone: () -> ZoneId = ZoneId::systemDefault
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val expires: Long = Long.MAX_VALUE,
 ) {
     suspend fun process(
         task: MobileTask,
@@ -198,7 +199,7 @@ internal class MobileActionFlow(
     ): JSONObject {
         val currentZone = zone()
         val owner = currentCoroutineContext()
-        val deadline = started + 25_000L
+        val deadline = minOf(started + 25_000L, expires)
         fun valid() = device.permitted() &&
             millis() in started until deadline &&
             zone() == currentZone &&

@@ -107,19 +107,19 @@ private class MobileConsent(
 private class SharingScope(
     val calendar: DeviceCalendar?,
     val location: Boolean,
-    val write: MobileActionScope? = null,
 ) {
     init {
-        require(if (write != null) calendar == null && !location else calendar != null || location)
+        require(calendar != null || location)
     }
 
     val description =
         listOfNotNull(
             calendar?.let { "${it.name} · 仅忙闲" },
             "位置".takeIf { location },
-            write?.label,
         ).joinToString("、")
 }
+
+private class ChatSelection(val plan: MobileChatPlan, val scope: MobileActionScope)
 
 @Composable
 internal fun MobileSharingControls(
@@ -133,7 +133,8 @@ internal fun MobileSharingControls(
     val scope = rememberCoroutineScope()
     val location = locationSource ?: remember(context) { LocalMobileLocationSource(context) }
     val consent = remember(account, profile) { MobileLocationConsent() }
-    val actionConsent = remember(account, profile) { MobileActionConsent() }
+    val chat = LocalMobileActions.current
+    var selection by remember(account, profile) { mutableStateOf<ChatSelection?>(null) }
     val ledger = remember(account, profile) { MobileEffectLedger(context, account.storage, profile) }
     var actionStatus by remember(account, profile) { mutableStateOf<String?>(null) }
     var unconfirmedAction by remember(ledger) { mutableStateOf(ledger.unconfirmed) }
@@ -167,7 +168,7 @@ internal fun MobileSharingControls(
         job?.cancel()
         pending = null
         consent.cancel()
-        actionConsent.stop()
+        selection = null
         replacing = null
         showPrevious = false
         if (activeScope != null) includeLocation = false
@@ -285,10 +286,7 @@ internal fun MobileSharingControls(
         job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val session = MobileSharingSession(
-                        context, account, profile, selected, source, flow,
-                        actionScope = selection?.write, confirmAction = actionConsent::confirm, actionStatus = { actionStatus = it },
-                    )
+                    val session = MobileSharingSession(context, account, profile, selected, source, flow)
                     if (action == SharingOperation.Verify) {
                         session.verifyPending()
                         status = idleStatus()
@@ -303,11 +301,8 @@ internal fun MobileSharingControls(
                             pending = null
                         }
                     }
-                    status = idleStatus() ?: "已停止接收并撤销临时登记".takeIf { selection?.write != null && registration.withdrawn }
+                    status = idleStatus()
                 } catch (cancel: CancellationException) {
-                    if (selection?.write != null) {
-                        status = idleStatus() ?: if (registration.withdrawn) "已停止接收并撤销临时登记" else "已停止接收"
-                    }
                     throw cancel
                 } catch (_: MissingMobileBinding) {
                     status = "无法确认是否已撤销共享，请在原服务器检查设备权限。"
@@ -342,7 +337,7 @@ internal fun MobileSharingControls(
     SettingsSectionHeader("${account.api.origin.host} · $profile")
     if (availability?.readable == true && !registration.withdrawalPending && !receipts.hasPending) {
         Text(
-            "此 Bot 的各个会话都能申请，每次由你确认。离开本页即停止接收，忙闲与位置登记保留至撤销。",
+            "此 Bot 的各个会话都能申请，每次由你确认。忙闲与位置仅在本页接收，登记保留至撤销。",
             style = MaterialTheme.typography.bodyMedium,
         )
     }
@@ -395,8 +390,14 @@ internal fun MobileSharingControls(
                 TextButton(onClick = { availability = null; attempt++ }) { Text("重新检查连接器") }
             }
             if (unconfirmedAction == null) {
-                MobileActionControls(availability == SharingAvailability.Ready, checking = availability == null) {
-                    if (availability == SharingAvailability.Ready) replacing = SharingScope(null, false, it)
+                MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) {
+                    val plan = chat?.prepare(account, profile)
+                    if (availability == SharingAvailability.Ready && plan != null) {
+                        selection = ChatSelection(plan, it)
+                        actionStatus = null
+                    } else {
+                        actionStatus = "请先核对 Bot 权限和私聊草稿，再重新选择。"
+                    }
                 }
             }
         }
@@ -416,24 +417,53 @@ internal fun MobileSharingControls(
         OutlinedButton(onClick = ::stop) { Text(operation.stopLabel) }
     }
     consent.Dialogs(account.api.origin.host, profile)
-    actionConsent.Dialog(account.api.origin.host, profile)
+    selection?.let { choice ->
+        val plan = choice.plan
+        LaunchedEffect(choice) {
+            plan.access.awaitRevocation()
+            if (selection === choice) {
+                selection = null
+                actionStatus = "Bot 权限已变化，请重新选择。"
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { selection = null },
+            title = { Text(plan.label) },
+            text = {
+                Text(
+                    "${account.api.origin.toString().removeSuffix("/")} · $profile\n\n${choice.scope.label}\n\n" +
+                        "从同意起仅在该私聊前台接收 5 分钟。此 Bot 的其他会话也可能申请，每次操作都要单独确认。" +
+                        "结果会返回发起申请的会话，可能发给模型服务。\n\n" +
+                        "将替换原共享范围，原请求和结果可能失效。离开私聊、锁屏、停止或到期后尝试撤销临时登记，" +
+                        "服务器会清除本次请求结果。已设置的日程和提醒保留。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = chat != null && plan.available() && availability == SharingAvailability.Ready,
+                    onClick = {
+                        selection = null
+                        if (availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending ||
+                            ledger.unconfirmed != null || chat?.start(plan, choice.scope) != true
+                        ) actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
+                    },
+                ) { Text("前往私聊，接收 5 分钟") }
+            },
+            dismissButton = { TextButton(onClick = { selection = null }) { Text("取消") } },
+        )
+    }
     replacing?.let { next ->
         AlertDialog(
             onDismissRequest = { replacing = null },
-            title = { Text(if (next.write != null) "允许 $profile 临时申请？" else "替换 $profile 的共享范围？") },
+            title = { Text("替换 $profile 的共享范围？") },
             text = {
-                Text("${account.api.origin.host}\n\n${next.description}\n\n" +
-                    if (next.write != null) {
-                        "仅本页前台接收 5 分钟，每次操作单独确认。结果会进入该 Bot 会话，可能发给模型服务。" +
-                            "将替换原共享范围，旧请求和结果可能失效。" +
-                            "停止、锁屏或到期后尝试撤销临时登记，服务器会清除本次请求结果。已设置的日程与提醒保留。"
-                    } else "原有请求和结果可能失效。")
+                Text("${account.api.origin.host}\n\n${next.description}\n\n原有请求和结果可能失效。")
             },
             confirmButton = {
                 TextButton(onClick = {
                     replacing = null
                     start(SharingOperation.Listen, next)
-                }) { Text(if (next.write != null) "临时接收申请" else "替换并接收") }
+                }) { Text("替换并接收") }
             },
             dismissButton = { TextButton(onClick = { replacing = null }) { Text("取消") } },
         )

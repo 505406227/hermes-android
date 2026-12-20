@@ -26,9 +26,14 @@ internal fun AccountSurface(
     profiles: BotProfileStore,
     modifier: Modifier = Modifier,
     library: AccountLibrary? = null,
+    mobileActions: MobileActionChat? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    CompositionLocalProvider(LocalAvatarDirectory provides profiles, LocalDeliveryActions provides library) {
+    CompositionLocalProvider(
+        LocalAvatarDirectory provides profiles,
+        LocalDeliveryActions provides library,
+        LocalMobileActions provides mobileActions,
+    ) {
         Box(modifier = modifier, content = content)
     }
 }

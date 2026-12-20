@@ -80,6 +80,7 @@ internal class MobileSharingSession(
     private val actionScope: MobileActionScope? = null,
     private val confirmAction: (suspend (MobileActionReview) -> Boolean)? = null,
     private val actionStatus: (String) -> Unit = {},
+    private val actionWindow: MobileActionWindow? = null,
 ) {
     @Volatile private var deadline = Long.MAX_VALUE
     private val listening = calendar != null || location != null || actionScope != null
@@ -87,11 +88,13 @@ internal class MobileSharingSession(
 
     init {
         require(actionScope == null || calendar == null && location == null && confirmAction != null)
+        require((actionScope == null) == (actionWindow == null))
     }
 
     private fun checkAccess() {
         check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
         check(phone.unlocked())
+        if (actionWindow != null) check(actionWindow.remaining(clock()) > 0L)
         check(calendar == null || source.permitted())
         check(location == null || location.permitted())
         location?.checkTransfer()
@@ -190,7 +193,8 @@ internal class MobileSharingSession(
         if (actionScope != null) {
             val device = LocalMobileActionDevice(context, account, profile, binding, actionScope)
             check(device.permitted())
-            val flow = MobileActionFlow(actionScope, device, requireNotNull(confirmAction), clock)
+            val window = requireNotNull(actionWindow)
+            val flow = MobileActionFlow(actionScope, device, requireNotNull(confirmAction), clock, expires = window.expires)
             // Allow only revocation in cleanup, even if the screen is already locked.
             val revoker = account.api.mobileConnector(profile) {
                 check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
@@ -199,10 +203,13 @@ internal class MobileSharingSession(
                 withContext(Dispatchers.IO) { enrollment.temporary(binding.id) }
                 checkAccess()
                 client.register(binding, alias, write = actionScope.grant)
-                withTimeoutOrNull(5 * 60_000L) {
+                checkAccess()
+                actionStatus("已就绪，可以在这里提出请求。")
+                withTimeoutOrNull(window.remaining(clock())) {
                     listen(client, binding, alias, status, confirm, flow)
                 }
             } finally {
+                window.close()
                 withContext(NonCancellable + Dispatchers.IO) {
                     runCatching {
                         enrollment.prepare(binding.id, withdrawing = true)
