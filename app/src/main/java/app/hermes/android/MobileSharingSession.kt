@@ -85,6 +85,8 @@ internal class MobileSharingSession(
     @Volatile private var deadline = Long.MAX_VALUE
     private val listening = calendar != null || location != null || actionScope != null
     private val phone = AndroidPhoneLock(context)
+    var verifiedProfile: PhoneProfileAccess? = null
+        private set
 
     init {
         require(actionScope == null || calendar == null && location == null && confirmAction != null)
@@ -115,6 +117,7 @@ internal class MobileSharingSession(
         val version = account.api.mobileConnector(profile, ::checkAccess).setup()
         checkProfile()
         checkAccess()
+        verifiedProfile = account.api.nativeGateway.phoneProfileAccess(profile).also { check(it.current) }
         return version
     }
 

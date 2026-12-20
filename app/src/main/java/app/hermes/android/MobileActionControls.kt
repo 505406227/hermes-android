@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -154,6 +155,10 @@ internal fun MobileActionControls(
         "单次提醒与倒计时使用本应用的通知，不更改系统闹钟。静音、关机、重启或撤销权限可能影响提醒。",
         style = MaterialTheme.typography.bodySmall
     )
+    Text(
+        "切换或退出账号会收起已显示的提醒。到期时若原账号未在使用，手机不发通知。返回原账号核对 Bot 后可查看最近 24 小时的记录。",
+        style = MaterialTheme.typography.bodySmall,
+    )
     if (enabled && !notifications) {
         TextButton(onClick = {
             reminders.prepareChannel()
@@ -191,46 +196,91 @@ internal fun MobileActionControls(
 
 /** Manual cancellation remains local and available even without a working connector. */
 @Composable
-internal fun MobileReminderList(account: DashboardAccount, profile: String) {
+internal fun MobileReminderList(account: DashboardAccount, profile: String, verified: PhoneProfileAccess?) {
     val context = LocalContext.current
     val owner = remember(account, profile) { mobileReminderOwner(account, profile) }
     val reminders = remember(context) { MobileReminders(context) }
     val scope = rememberCoroutineScope()
     val resume = rememberProfileResumeRevision()
-    var items by remember(owner, resume) { mutableStateOf(emptyList<MobileReminder>()) }
+    val dashboard = remember(context) { DashboardSessions.get(context) }
+    val phone = remember(context) { AndroidPhoneLock(context) }
+    var snapshot by remember(owner, resume) { mutableStateOf(MobileReminderSnapshot()) }
+    var access by remember(owner, resume, verified) { mutableStateOf(verified) }
+    var checking by remember(owner, resume, verified) { mutableStateOf(false) }
     var selected by remember(owner, resume) { mutableStateOf<String?>(null) }
     var revision by remember(owner) { mutableIntStateOf(0) }
     var problem by remember(owner) { mutableStateOf<String?>(null) }
-    fun current() = account.api.reminderOwner(account.storage.key) == account.reminderOwner
+    fun current() = dashboard.account === account && account.signedInForReminders()
+    DisposableEffect(reminders) {
+        val observer = reminders.observe { revision++ }
+        val lock = phone.observe {
+            access = null
+            selected = null
+        }
+        onDispose {
+            observer.close()
+            lock.close()
+        }
+    }
+    LaunchedEffect(access) {
+        val grant = access ?: return@LaunchedEffect
+        grant.awaitRevocation()
+        if (access === grant) {
+            access = null
+            selected = null
+        }
+    }
     LaunchedEffect(owner, resume, revision) {
         while (current()) {
             try {
-                items = withContext(Dispatchers.IO) { reminders.current(owner) }
+                snapshot = withContext(Dispatchers.IO) { reminders.snapshot(owner) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                items = emptyList()
+                snapshot = MobileReminderSnapshot()
                 problem = "无法核对本应用的提醒，请稍后重试。"
                 break
             }
-            val next =
-                items.minOfOrNull {
-                    it.atMillis(System.currentTimeMillis(), SystemClock.elapsedRealtime())
-                }
-                    ?: break
-            delay((next - System.currentTimeMillis()).coerceIn(1_000L, 60_000L))
+            val now = System.currentTimeMillis()
+            val elapsed = SystemClock.elapsedRealtime()
+            val next = listOfNotNull(
+                snapshot.active.minOfOrNull { it.atMillis(now, elapsed) },
+                snapshot.recent.minOfOrNull { it.closedAt + MOBILE_REMINDER_RETENTION }
+            ).minOrNull() ?: break
+            delay((next - now).coerceIn(1_000L, 60_000L))
         }
     }
     if (!current()) return
     problem?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    if (items.isEmpty()) return
-    SettingsSectionHeader("此 Bot 的应用提醒")
-    for (item in items) {
-        val description = item.summary(
-            ZoneId.systemDefault(),
-            System.currentTimeMillis(),
-            SystemClock.elapsedRealtime()
-        )
+    if (snapshot.active.isEmpty() && snapshot.recent.isEmpty()) return
+    SettingsSectionHeader("本机提醒 · $profile")
+    Text(account.api.origin.toString(), style = MaterialTheme.typography.bodySmall)
+    val reveal = access?.current == true && phone.unlocked()
+    if (!reveal) {
+        Text("请核对原账号和 Bot 后查看事项。未到期的提醒仍可按编号取消。")
+        TextButton(enabled = !checking, onClick = {
+            checking = true
+            scope.launch {
+                try {
+                    check(current() && phone.unlocked())
+                    val grant = account.verifyReminderBot(profile)
+                    check(current() && phone.unlocked() && grant.current)
+                    access = grant
+                    problem = null
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    problem = "无法核对原 Bot，请检查权限与网络。"
+                } finally {
+                    checking = false
+                }
+            }
+        }) { Text(if (checking) "正在核对…" else "核对原账号和 Bot") }
+    }
+    for (item in snapshot.active) {
+        val description = if (reveal) {
+            item.summary(ZoneId.systemDefault(), System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        } else "待提醒 · ${item.id}"
         Text(description)
         TextButton(onClick = { selected = item.id }) { Text("取消这条提醒") }
         if (selected == item.id) {
@@ -245,7 +295,7 @@ internal fun MobileReminderList(account: DashboardAccount, profile: String) {
                         scope.launch {
                             val cancelled = try {
                                 withContext(Dispatchers.IO) {
-                                    reminders.cancel(owner, item.id) { check(current()) }
+                                    reminders.cancel(owner, item.id) { check(current() && phone.unlocked()) }
                                 }
                             } catch (cancel: CancellationException) {
                                 throw cancel
@@ -258,6 +308,12 @@ internal fun MobileReminderList(account: DashboardAccount, profile: String) {
                     }) { Text("确认取消") }
                 }
             )
+        }
+    }
+    if (reveal && snapshot.recent.isNotEmpty()) {
+        SettingsSectionHeader("最近 24 小时 · 最多 32 条")
+        for (row in snapshot.recent) {
+            if (row.recent(System.currentTimeMillis())) Text(row.summary(ZoneId.systemDefault()))
         }
     }
 }

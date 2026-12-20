@@ -542,6 +542,7 @@ internal class DashboardSessions(
         previous.api.nativeGateway.activatePhoneAccess(false)
         previous.lockViews()
         account = null
+        MobileReminderNotifications.hide(context)
         PhoneAssist.stop()
         ListeningQueue.deactivate(previous.storage.key)
         ListeningVoiceSettings.release(context, previous.storage.key)
