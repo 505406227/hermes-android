@@ -17,11 +17,9 @@ internal class HeldConversation(
     private val destinations = listOfNotNull(owner, history).map { profileSessionKey(profile, it) }.toSet()
     val keys = target.knownSessionKeys()
 
-    fun current(state: ChatState): Boolean =
+    private fun sameConversation(state: ChatState): Boolean =
         state.sessions[target.key] === target &&
             target.botProfile == profile &&
-            target.accessRevision == access &&
-            target.historyEpoch == historyRevision &&
             target.sessionId == owner &&
             target.historySessionId == history &&
             target.confirmedRealSid == confirmed &&
@@ -31,6 +29,17 @@ internal class HeldConversation(
             !isExternalChannelSource(target.sourceChannel) &&
             !target.preparingPhonePrompt &&
             target.runJob?.isActive != true
+
+    fun current(state: ChatState): Boolean =
+        sameConversation(state) && target.accessRevision == access && target.historyEpoch == historyRevision
+
+    // A visible button may predate a second denial. Capture once at the tap, never after a GET.
+    fun atTap(state: ChatState): HeldConversation? =
+        when {
+            current(state) -> this
+            target.previewUnavailable && sameConversation(state) -> HeldConversation(target, profile)
+            else -> null
+        }
 
     fun candidates(rows: List<DirectorySession>): List<DirectorySession> =
         rows.filter { row ->
@@ -162,9 +171,11 @@ internal suspend fun recheckConversations(
 
     fun signedIn() = state.logged && auth == state.authGeneration && login == gateway.authenticationGeneration
     if (!signedIn()) return emptyList()
-    val groups = held.groupBy { it.profile }
+    val requested = held.mapNotNull { it.atTap(state) }
+    if (requested.isEmpty()) return emptyList()
+    val groups = requested.groupBy { it.profile }
     val grants = groups.keys.associateWith(profiles::avatarGrant)
-    val revisions = held.associateWith { sprint.captureSessionRecheck(it.profile, it.keys) }
+    val revisions = requested.associateWith { sprint.captureSessionRecheck(it.profile, it.keys) }
     val recovered = mutableListOf<HeldConversation>()
     try {
         profiles.freshDirectory()

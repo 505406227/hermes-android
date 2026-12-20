@@ -5300,10 +5300,7 @@ internal fun Root(
     // ------------------------------------------------------------ 冷启动恢复
 
     fun restorePending(s: SessionState) {
-        if (isSessionDenied(s)) {
-            s.clearUnavailableHistory()
-            return
-        }
+        if (s.holdPendingIfDenied(isSessionDenied(s))) return
         val pending = s.nativePending
         if (pending != null &&
             !pending.hasSubmissionRisk &&
@@ -5492,9 +5489,7 @@ internal fun Root(
                         it.belongsTo(accountKey, item.botProfile, item.sid) && item.nativePending?.admissionId.isNullOrBlank()
                     }
             }
-            if (deniedOnColdStart) {
-                s.clearUnavailableHistory()
-            } else {
+            if (!s.holdPendingIfDenied(deniedOnColdStart)) {
                 if (s.live == null && (item.directoryNeedsAttach || (s.directoryLegacy && !s.directoryViewOnly))) {
                     s.directoryNeedsAttach = true
                 }

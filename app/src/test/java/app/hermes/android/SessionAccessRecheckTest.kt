@@ -174,6 +174,51 @@ class SessionAccessRecheckTest {
         assertNull(row.put("is_internal_child", true).directorySession("alpha", allowEmpty = true))
     }
 
+    @Test fun refreshingBDoesNotCancelTheReadForAButAnotherActualDenialDoes() =
+        runBlocking {
+            val session = coldStart()
+            val button = HeldConversation(session, "alpha")
+            session.clearUnavailableHistory()
+            assertFalse(button.current(state))
+            val request = requireNotNull(button.atTap(state))
+            val beta = profileSessionKey("beta", "live")
+            state.directory = SessionDirectory(stored = listOf(entry))
+            val proof =
+                checkConversationRows(request, entry, { true }, { request.current(state) }) { _, _ ->
+                    val now = state.directory.checkedThrough + 1
+                    val changedB = DirectorySession(beta, setOf(beta), "B", now, false)
+                    state.directory = SessionDirectory(stored = listOf(entry, changedB), checkedThrough = now)
+                    assertEquals(listOf(entry), request.candidates(state.directory.sessions()))
+                    assertTrue(session.holdPendingIfDenied(true))
+                    assertTrue(session.holdPendingIfDenied(false))
+                    ok
+                }
+            assertTrue(request.current(state))
+            session.clearUnavailableHistory()
+            assertFalse(request.current(state))
+            assertNull(requireNotNull(proof).restore(state, { error("stale") }) { _, _, _ -> error("stale") })
+            val fresh = requireNotNull(button.atTap(state))
+            clearRevokedProfileHistory(listOf(session)) { false }
+            assertFalse(fresh.current(state))
+            assertTrue(session.previewUnavailable)
+            assertEquals("personal", session.input)
+            assertEquals("original", session.lastCreateKey)
+            session.sessionId = "other"
+            assertNull(button.atTap(state))
+        }
+
+    @Test fun firstDeniedRestoreIsolatesTheSessionExactlyOnce() {
+        val session = state.trackSession("live", "alpha")
+        session.pendingText = "mine"
+        assertFalse(session.holdPendingIfDenied(false))
+        val before = session.accessRevision
+        assertTrue(session.holdPendingIfDenied(true))
+        assertTrue(session.previewUnavailable)
+        assertTrue(session.holdPendingIfDenied(true))
+        assertEquals(before + 1, session.accessRevision)
+        assertEquals("mine", session.pendingText)
+    }
+
     private class Search : SessionHistorySearch {
         val recorded = mutableListOf<String>()
         val forgotten = mutableListOf<String>()
