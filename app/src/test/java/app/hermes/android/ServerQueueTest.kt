@@ -9,6 +9,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerQueueTest {
+    @Test fun taskPaneRemainsDiscoverableWithoutAnyDelegation() {
+        val pane = SplitSecondaryPane.SUBAGENT
+        assertTrue(pane in computeAvailableSplitPanes(false, false, false, subagentAvailable = true))
+        assertEquals("会话任务", pane.label)
+        val collapsed = formatSplitPaneCollapsedSummary(pane, KanbanBoardSnapshot(), emptyList(), 0, 0, 7)
+        assertEquals(pane.label, collapsed)
+    }
+
     private fun row(id: String, vararg actions: String): JSONObject = JSONObject()
         .put("ref", JSONObject().put("session_id", "s"))
         .put("admission_id", id)

@@ -246,7 +246,7 @@ internal fun ChatSidePanel(
                         }
                         if (pageOrder.size > 1) {
                             HermesSegmentedControl(
-                                options = pageOrder.map { if (it == SplitSecondaryPane.SUBAGENT) "子代理" else it.label },
+                                options = pageOrder.map { it.label },
                                 selectedIndex = pageOrder.indexOf(active),
                                 onSelect = { if (scheduleNavigation.canLeavePane()) chosen = pageOrder[it] },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
