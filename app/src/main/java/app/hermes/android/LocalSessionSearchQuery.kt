@@ -34,6 +34,9 @@ internal fun SessionSearchDb.findSessionHits(
 ): List<LocalSessionSearchHit> {
     val entries = searchEntries()
     val physical = entries.associateBy { it.storedSessionId }
+    // Legacy indexes can predate the history projection. A short excerpt can start halfway
+    // through a path. Inspect only candidate user rows with the full marker, once per search.
+    val checkedBodies = mutableMapOf<SessionSearchSourceRow, String>()
     val candidates =
         entries
             .distinctBy { it.lineageRootId }
@@ -47,14 +50,22 @@ internal fun SessionSearchDb.findSessionHits(
         val missing = candidates.filterValues { term !in it.titleTerms }.keys.toMutableSet()
         if (missing.isEmpty()) continue
         rawQuery(
-            """SELECT stored_id,body_key,server_id,instr(folded,?) FROM bodies WHERE instr(folded,?)>0
+            """SELECT stored_id,body_key,server_id,instr(folded,?),
+                CASE WHEN role='user' AND server_id IS NOT NULL THEN instr(body,?) ELSE 0 END
+                FROM bodies WHERE instr(folded,?)>0
                 ORDER BY (server_id IS NULL),sent_at DESC,server_id DESC,stored_id,body_key""",
-            arrayOf(term, term),
+            arrayOf(term, STEER_IMAGE_PREFIX, term),
         ).use { rows ->
             while (missing.isNotEmpty() && rows.moveToNext()) {
                 checkActive()
                 val entry = physical[rows.getString(0)] ?: continue
-                if (!missing.remove(entry.lineageRootId)) continue
+                if (entry.lineageRootId !in missing) continue
+                if (rows.getInt(4) > 0) {
+                    val source = SessionSearchSourceRow(owner, entry.storedSessionId, rows.getString(1))
+                    val visible = checkedBodies.getOrPut(source) { readSearchMessage(source)?.plainText.orEmpty() }
+                    if (term !in foldSessionSearchText(visible)) continue
+                }
+                missing.remove(entry.lineageRootId)
                 val candidate = candidates.getValue(entry.lineageRootId)
                 if (candidate.body == null) {
                     candidate.body =
@@ -77,7 +88,8 @@ internal fun SessionSearchDb.findSessionHits(
             } else {
                 val entry = body.entry.copy(title = it.newest.title)
                 val source = SessionSearchSourceRow(owner, entry.storedSessionId, body.key)
-                LocalSessionSearchHit(entry, excerpt(source, body), body.serverId, source)
+                val snippet = checkedBodies[source]?.let { text -> sessionSearchSnippet(text, body.term) } ?: excerpt(source, body)
+                LocalSessionSearchHit(entry, snippet, body.serverId, source)
             }
         }
 }
@@ -127,6 +139,15 @@ private fun SessionSearchDb.lookupPreviewUserMessage(
 /** Read large replies in code-point windows so an individual row fits the Android cursor window. */
 internal fun SessionSearchDb.readSearchMessage(source: SessionSearchSourceRow): ChatMsg? = readSearchMessage(source.storedId, source.key)
 
+/** An exact server annotation may outlive its cached preview. A known ordinary row always wins. */
+internal fun visibleSteerSearchText(text: String, preview: SessionMessage?): String {
+    if (preview != null && (preview.role != "user" || preview.displayKind != "steer")) return text
+    if (!text.contains(STEER_IMAGE_PREFIX)) return text
+    val body = storedInterjection(text) ?: text
+    val projected = steerImageHistory(body, preview?.truncated == true) ?: return text
+    return if (preview != null || projected.steerFilesDigest != null) projected.text else text
+}
+
 internal fun SessionSearchDb.readSearchMessage(
     storedId: String,
     key: String,
@@ -158,6 +179,7 @@ internal fun SessionSearchDb.readSearchMessage(
         val attachmentNames: List<String>
         val attachmentIds: List<String>
         val hasHiddenOriginalAttachments: Boolean
+        var visible = text
         if (role == "user") {
             val previewMatch =
                 if (resolvePreviewAttachments && serverId != null && serverId > 0L) {
@@ -165,10 +187,11 @@ internal fun SessionSearchDb.readSearchMessage(
                 } else {
                     null
                 }
+            if (serverId != null && resolvePreviewAttachments) visible = visibleSteerSearchText(text, previewMatch)
             if (previewMatch != null) {
                 attachmentNames = previewMatch.attachmentNames
                 attachmentIds = previewMatch.attachmentIds
-                hasHiddenOriginalAttachments = previewMatch.hasHiddenOriginalAttachments
+                hasHiddenOriginalAttachments = previewMatch.hasHiddenOriginalAttachments || visible != text
             } else {
                 attachmentNames = emptyList()
                 attachmentIds = emptyList()
@@ -181,7 +204,7 @@ internal fun SessionSearchDb.readSearchMessage(
         }
         ChatMsg(
             role = role,
-            parts = listOf(Part.Text(text)),
+            parts = listOf(Part.Text(visible)),
             serverId = serverId,
             sentAt = sentAt,
             attachmentNames = attachmentNames,
