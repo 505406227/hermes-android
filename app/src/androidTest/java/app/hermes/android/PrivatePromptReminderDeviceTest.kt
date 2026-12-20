@@ -19,6 +19,50 @@ import org.junit.Test
 class PrivatePromptReminderDeviceTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun aNotificationEntryMarksOnlyThePreTapResultsRequestsAndManualUnread() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val id = UUID.randomUUID().toString()
+        val store = ResultInboxStore.get(app, id)
+        val markers = MessageReadState(app.getSharedPreferences(id, 0), id)
+        val reads = ConversationReads(store, markers) { true }
+        val source = ResultSource(ResultKind.Native, "lab", "sid", "old", "A")
+        val old = TaskResult(source, 1L, "完成", "first")
+        val fresh = old.copy(source = source.copy(task = "new"))
+        val other = old.copy(source = source.copy(owner = "other", storedId = "other"))
+        val a = SessionState("a").apply {
+            botProfile = "lab"
+            sessionId = "sid"
+            live = LiveTurn().also {
+                it.parts = listOf(Part.Approval("approval", "private", "", listOf("once", "deny")))
+            }
+        }
+        try {
+            store.publish(old)
+            store.publish(other)
+            markers.mark("local:a", true)
+            markers.mark("local:b", true)
+            val captured = ConversationReads.Entry(a, reads.snapshot(a, null) { true })
+            store.publish(fresh)
+            reads.entering(captured)
+            val showing = mutableStateOf(false)
+            ui.setContent { reads.AcknowledgeEntry(a, showing.value, allowed = true) }
+            ui.runOnIdle {
+                assertTrue(markers.marked("local:a"))
+                assertTrue(store.state.value.entries.all { it.unread })
+                showing.value = true
+            }
+            ui.waitUntil(5_000) { !markers.marked("local:a") }
+            assertTrue(markers.marked("local:b"))
+            assertTrue(markers.hasRead(a.messageRequests().single().key))
+            val remaining = store.state.value.entries.filter { it.unread }.map { it.key }.toSet()
+            assertEquals(setOf(fresh.key, other.key), remaining)
+        } finally {
+            store.clear()
+            store.deactivate()
+            app.deleteSharedPreferences(id)
+        }
+    }
+
     @Test fun serverPairingDoesNotEnableThisPhoneOrClaimRemoteDelivery() {
         val enabled = mutableStateOf(false)
         val status = mutableStateOf<String?>(null)

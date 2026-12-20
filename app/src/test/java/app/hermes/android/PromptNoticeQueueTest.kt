@@ -20,6 +20,52 @@ class PromptNoticeQueueTest {
     private val removed = mutableListOf<String>()
     private val queue = PromptNoticeQueue({ published.add(it) }, { removed.add(it) })
 
+    private fun awaiting(key: String, native: Boolean) = SessionState(key).apply {
+        botProfile = "lab"
+        sessionId = "session-$key"
+        live = LiveTurn("submit-$key").also { turn ->
+            if (native) turn.native = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn"))
+            turn.parts = listOf(Part.Approval("question", "private", "", listOf("once", "deny")))
+        }
+    }
+
+    @Test fun openingAWithdrawsOnlyItsReadAlertWithoutResolvingItOrConsumingTheNextQuestion() {
+        val markers = MessageReadState(ChatReadingPositionStoreTest.InMemoryReadingPrefs(), "owner")
+        val a = awaiting("a", true)
+        val b = awaiting("b", false)
+        fun active() = privatePromptNotices(listOf(a, b), { true }, { _, _ -> false }, markers::hasRead)
+        queue.refresh(emptySet(), background = false)
+        queue.refresh(active(), background = true)
+        val old = published.toList()
+        assertEquals(2, old.size)
+        val entry = ConversationReads.Entry(
+            a,
+            privateEntrySnapshot(a, null, emptyList(), markers::marked, markers::hasRead)
+        )
+        val turn = requireNotNull(a.live)
+        turn.parts = turn.parts + Part.Clarify("later", emptyList(), false)
+        markers.read(entry.snapshot.notices)
+        queue.refresh(active(), background = true)
+        assertEquals(listOf(old.first()), removed)
+        assertEquals(3, published.size)
+        assertEquals("b", queue.take(old.last(), active())?.target?.sessionKey)
+        assertEquals("clarify:later", queue.take(published.last(), active())?.target?.section)
+        assertTrue(turn.parts.all { it.pendingQuestionOrApproval() })
+        assertTrue(b.messageRequests().single().key !in entry.snapshot.notices)
+        markers.read(b.messageRequests().map { it.key })
+        assertEquals("a", active().single().target.sessionKey)
+    }
+
+    @Test fun aPermissionRoundTripOrReplacementWithTheSameKeyInvalidatesTheTap() {
+        val a = awaiting("a", false)
+        val entry = ConversationReads.Entry(a, UnreadSnapshot())
+        assertTrue(entry.matches(a))
+        assertFalse(entry.matches(awaiting("a", false)))
+        a.holdForAccessLoss()
+        a.live = awaiting("a", false).live
+        assertFalse(entry.matches(a))
+    }
+
     @Test fun noOldOrForegroundReplayAndAOneTimeHandlePerBackgroundRequest() {
         queue.refresh(setOf(approval), background = true)
         queue.refresh(setOf(approval, clarify), background = false)

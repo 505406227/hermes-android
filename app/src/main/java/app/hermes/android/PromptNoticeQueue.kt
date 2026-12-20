@@ -14,18 +14,17 @@ internal data class PrivatePromptNotice(
 internal fun privatePromptNotices(
     sessions: Collection<SessionState>,
     allowed: (String?) -> Boolean,
-    denied: (String?, String?) -> Boolean
+    denied: (String?, String?) -> Boolean,
+    hasRead: (String) -> Boolean = { false }
 ): Set<PrivatePromptNotice> = buildSet {
     for (session in sessions) {
         val turn = session.pendingInboxTurn(denied, allowed) ?: continue
         val profile = session.botProfile?.takeIf(nativeProfileName::matches) ?: continue
         val id = session.sessionId?.takeIf(String::isNotBlank) ?: continue
         if (session.placeholderSid || isExternalChannelSource(session.sourceChannel)) continue
-        for (part in turn.parts) {
-            if (!part.pendingQuestionOrApproval()) continue
-            val section = part.promptSection() ?: continue
-            if (section.substringAfter(':').isBlank()) continue
-            val target = InboxTarget.Prompt(session.key, turn.startedAt, section)
+        for (request in session.messageRequests()) {
+            if (hasRead(request.key)) continue
+            val target = InboxTarget.Prompt(session.key, turn.startedAt, request.section)
             add(PrivatePromptNotice(profile, id, target))
         }
     }
