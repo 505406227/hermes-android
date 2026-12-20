@@ -60,6 +60,7 @@ internal class SideAttachmentDelivery(
     private var submitted = false
     private val destination = selection.destination
     private val plain = selection.chosen.isEmpty()
+    private var attached: NativeAttachment? = null
     val preflightError get() = if (session.sideImageDispatch == token &&
         (!submitted || !owner.prefs.contains(owner.sideReceiptKey))
     ) session.sideImageOutcome else null
@@ -71,6 +72,15 @@ internal class SideAttachmentDelivery(
     } else context.permits(draft, selection)
 
     private fun valid() = session.sideImageDispatch == token && permitted()
+
+    fun bind(current: NativeAttachment) {
+        if (destination.slash || submitted || attached != null || !valid() ||
+            current.contract != NativeChatContract.SessionAuthority || current.sessionId != owner.id ||
+            current.snapshot.nativeText("replay_epoch").isBlank() ||
+            (current.snapshot.nativeInteger("last_sequence") ?: -1) < 0 || context.sideRecords() == null
+        ) throw NativeAttachmentInvalid("无法核对任务归属，未提交，原稿已保留")
+        attached = current
+    }
 
     fun start(): Boolean {
         if (session.sideImageDispatch != null || owner.prefs.contains(owner.sideReceiptKey) ||
@@ -119,6 +129,10 @@ internal class SideAttachmentDelivery(
             throw NativeAttachmentInvalid("任务目标已变化，原稿已保留")
         }
         fun prepare() {
+            val epoch = attached?.snapshot?.nativeText("replay_epoch")
+            if (!to.slash && (epoch == null ||
+                connection.subscription != NativeGatewaySubscription(sessionId, epoch))
+            ) throw NativeAttachmentInvalid("会话已变化，请重新核对")
             if (!valid() || owner.prefs.contains(owner.sideReceiptKey) ||
                 !owner.prefs.edit().putString(owner.sideReceiptKey, token).commit()
             ) throw NativeAttachmentInvalid("请先核对上次操作，原稿已保留")
@@ -149,31 +163,61 @@ internal class SideAttachmentDelivery(
             throw error
         }
         if (!owner.retainsAccess() || session.sideImageDispatch != token) return result
-        val accepted = selection.acknowledged(result)
-        val note = if (to.slash) sanitizeBtwResponse(result.nativeText("output"), null).first
-            ?.takeIf { it.isNotBlank() }?.take(500) else null
-        val consumed = accepted == true && selection.confirmsMediaUse && valid()
-        val clearInput = accepted == true && plain && draft.sameEditor(session)
-        val saved = when {
-            clearInput -> session.saveComposer(session.queue, "")
-            consumed -> session.saveComposer(session.queue, session.input, session.draftAttachments - selection.chosen.toSet())
-            else -> true
+        if (!to.slash) {
+            val task = attached?.let { SideTaskReceipt.accepted(context.uploadOwner, it, token, selection, result) }
+            if (task == null || !rememberTask(task)) {
+                session.sideImageOutcome = "未能保存任务编号，请保留原稿并核对任务，勿重复提交"
+                throw NativeAttachmentInvalid("无法确认任务记录，原稿已保留")
+            }
+            finish()
+            return result
         }
+        val accepted = selection.acknowledged(result)
+        val note = sanitizeBtwResponse(result.nativeText("output"), null).first?.takeIf { it.isNotBlank() }?.take(500)
+        val consumed = accepted == true && selection.confirmsMediaUse && valid()
+        val saved = !consumed ||
+            session.saveComposer(session.queue, session.input, session.draftAttachments - selection.chosen.toSet())
         if (accepted != null && saved) clearReceipt()
-        if (accepted == true && saved && !plain) owner.prefs.edit().remove(owner.key("side-note")).apply()
+        if (accepted == true && saved) owner.prefs.edit().remove(owner.key("side-note")).apply()
         session.sideImageOutcome = when {
             !saved -> "服务已受理，但未能更新草稿，请勿重发"
-            plain && accepted != true -> "任务结果未确认，原稿已保留，请先核对"
-            plain && clearInput -> "${to.label}已受理，等待结果"
-            plain -> "${to.label}已受理，修改过的草稿已保留"
             accepted == false -> listOfNotNull("${to.label}未取用所选附件，原稿已保留", note).joinToString("\n")
             consumed -> listOfNotNull("${to.label}已取用所选媒体，文字原稿已保留", note).joinToString("\n")
             accepted == true -> listOfNotNull("${to.label}已受理，无法逐项确认读取，附件和原稿已保留", note).joinToString("\n")
             else -> "未能确认附件是否被取用，原稿已保留"
         }
-        // The task is detached. Its ordinary card/correlator keeps waiting for completion independently.
         finish()
         return result
+    }
+
+    // Change the pre-write lock into an accepted record atomically with clearing only this draft.
+    private fun rememberTask(task: SideTaskReceipt): Boolean {
+        if (owner.prefs.getString(owner.sideReceiptKey, null) != token) return false
+        val records = context.sideRecords() ?: return false
+        if (records.any { it.token == token || it.epoch == task.epoch && it.taskId == task.taskId }) return false
+        val edit = owner.prefs.edit().putString(owner.sideHistoryKey, SideTaskReceipt.encode(records + task))
+            .remove(owner.sideReceiptKey)
+        if (!plain) edit.remove(owner.key("side-note"))
+        val clear = plain && draft.sameEditor(session) && session.writeComposerCheckpoint(edit, session.queue, "")
+        if (!edit.commit()) {
+            val restore = owner.prefs.edit().putString(owner.sideReceiptKey, token)
+            if (clear) session.writeComposerCheckpoint(restore, session.queue)
+            if (!plain) restore.putString(owner.key("side-note"), draft.remember(selection))
+            restore.apply()
+            return false
+        }
+        if (clear) session.setSavedComposer(session.queue, "")
+        session.sideImageOutcome = when {
+            !plain -> "${destination.label}已受理，无法逐项确认读取，附件和原稿已保留"
+            clear -> "${destination.label}已受理，可在任务记录中核对结果"
+            else -> "${destination.label}已受理，当前草稿已保留"
+        }
+        return true
+    }
+
+    fun completed(taskId: String, result: SideTaskResult) {
+        if (!owner.retainsAccess()) return
+        context.recordSideResult(token, taskId, result)
     }
 
     private fun clearReceipt() {

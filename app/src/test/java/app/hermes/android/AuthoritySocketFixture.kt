@@ -21,9 +21,13 @@ internal class AuthoritySocketFixture(
     var errorFor: (String) -> JSONObject? = { null }
     var failBeforeWrite: String? = null
     var dropReply: String? = null
+    var onBtwSignal: (BtwCompleteSignal) -> Unit = {}
+    var onBackgroundSignal: (BackgroundCompleteSignal) -> Unit = {}
     val owner = NativeUploadOwner("synthetic", "default")
     val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
     val socket = NativeGatewaySocket(5_000, onUnused = { if (!it.hasConsumers()) it.close() },
+        onBtwEvent = { _, signal -> onBtwSignal(signal) },
+        onBackgroundEvent = { _, signal -> onBackgroundSignal(signal) },
         profile = owner.profile, accountIdentity = owner.accountKey, onDevice = onDevice)
     private val request = Request.Builder().url("http://localhost/").build()
     override fun request() = request
