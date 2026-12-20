@@ -239,6 +239,7 @@ internal fun ConfirmProjectChange(
     val project = requireNotNull(change.before)
     val (verb, effect) =
         when (change.method) {
+            "projects.set_agents" -> "共享变更" to requireNotNull(change.sharing).effect(project.profile)
             "projects.set_primary" -> "切换" to "把所选路径设为主目录。已有会话继续使用原来的工作目录。"
             "projects.remove_folder" -> {
                 val next = if (project.primary?.path == change.path && project.folders.size > 1) "服务器会在其余目录中指定新的主目录。" else ""

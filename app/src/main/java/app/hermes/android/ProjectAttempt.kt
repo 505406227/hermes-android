@@ -40,6 +40,7 @@ internal class ProjectAttempt(
     suspend fun applyOnce(
         read: suspend () -> JSONObject,
         checkAccess: () -> Unit = {},
+        readFrom: (suspend (String) -> JSONObject)? = null,
         write: suspend () -> JSONObject,
     ): ProjectOutcome {
         if (!inFlight.compareAndSet(false, true)) return ProjectOutcome.Unconfirmed
@@ -49,11 +50,11 @@ internal class ProjectAttempt(
             checkAccess()
         }
 
-        suspend fun roster(): List<MobileProject> {
+        suspend fun roster(profile: String = change.profile): List<MobileProject> {
             guard()
-            val raw = read()
+            val raw = if (profile == change.profile) read() else requireNotNull(readFrom)(profile)
             guard()
-            return mobileProjects(change.profile, raw)
+            return mobileProjects(profile, raw)
         }
         try {
             if (!dispatched) {
@@ -95,8 +96,10 @@ internal class ProjectAttempt(
                     if (e is ApiException && e.httpCode in setOf(401, 403)) throw e
                 }
             }
-            val latest = roster()
-            val record = receipt ?: return ProjectOutcome.Unconfirmed
+            // Removing the current Bot removes its view of the project. Verify on a remaining, authorized route.
+            val visible = change.sharing?.visibleFrom(change.profile) ?: change.profile
+            val latest = roster(visible)
+            val record = receipt?.copy(profile = visible) ?: return ProjectOutcome.Unconfirmed
             return if (latest.singleOrNull { it.id == record.id }?.record == record) {
                 ProjectOutcome.Saved(record)
             } else {
@@ -115,6 +118,7 @@ internal class ProjectAttempt(
 
     private fun acknowledge(value: JSONObject): ProjectRecord? {
         if (!sameProjectProfile(value, change.profile)) return null
+        if (change.sharing != null && !value.hasWholeProjectList()) return null
         return if (change.method == "projects.archive") {
             mobileProjects(change.profile, value).singleOrNull { it.id == change.before?.id }?.record
         } else {

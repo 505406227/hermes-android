@@ -16,9 +16,19 @@ internal class ProjectSessionAccess(
     private val profiles: BotProfileStore,
     private val sprint: SprintWorkspaceController,
     private val current: (String) -> Boolean,
+    val sharingSupported: () -> Boolean = { false },
     val changed: (String) -> Unit,
 ) {
     fun canEdit(profile: String): Boolean = current(profile) && !sprint.isDirectoryDenied(profile)
+
+    // The pinned native Dashboard grants the signed-in owner management rights. Limit the operation
+    // further to confirmed local ProjectWrite grants, never a cached or denied directory.
+    fun sharingGrants(): Map<String, Long> =
+        profiles.directory?.profiles.orEmpty().mapNotNull { profile ->
+            if (!canEdit(profile) || !profiles.canStartChat(profile)) return@mapNotNull null
+            val grant = runCatching { profiles.profileGrant(profile) }.getOrNull() ?: return@mapNotNull null
+            profile to grant
+        }.toMap()
 
     suspend fun files(
         path: ProjectPath,
@@ -50,8 +60,10 @@ internal class ProjectSessionAccess(
         attempt: ProjectAttempt,
     ): ProjectOutcome {
         val owner = draft.owner
+        val sharing = attempt.change.sharing
         val guard: () -> Unit = {
             if (attempt.change.profile != owner ||
+                sharing != null && (!sharingSupported() || !sharing.permits(sharingGrants())) ||
                 !canEdit(owner) ||
                 gateway.authenticationGeneration != draft.authentication ||
                 runCatching { profiles.profileGrant(owner) }.getOrNull() != draft.grant
@@ -60,8 +72,13 @@ internal class ProjectSessionAccess(
             }
         }
         guard()
+        if (sharing != null && !attempt.dispatched) {
+            profiles.freshDirectory()
+            guard()
+        }
         return attempt.applyOnce(
             read = { gateway.callProfile(owner, "projects.list") },
+            readFrom = { profile -> gateway.callProfile(profile, "projects.list") },
             checkAccess = guard,
             write = { gateway.writeProject(attempt.change, draft.authentication, guard) },
         )

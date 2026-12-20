@@ -1,0 +1,106 @@
+package app.hermes.android
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+
+internal fun ProjectRecord.sharingSummary(visible: Set<String>): String {
+    val names = agents ?: return "未提供完整成员名单"
+    val known = names.filter { it in visible }
+    return buildList {
+        addAll(known)
+        if (known.size != names.size) add("另有 ${names.size - known.size} 个不可见 Bot")
+    }.joinToString("、")
+}
+
+@Composable
+internal fun ProjectSharingSection(
+    record: ProjectRecord,
+    access: ProjectSessionAccess,
+    enabled: Boolean,
+    onReview: (ProjectChange) -> Unit,
+) {
+    val grants = access.sharingGrants()
+    val original = record.agents
+    val blocked = when {
+        !access.sharingSupported() -> "当前服务无法确认共享权限"
+        original == null || record.profile !in original -> "未能核对完整成员名单"
+        original.any { it !in grants } -> "部分成员无管理权限"
+        record.archived -> "归档项目需要先恢复"
+        else -> null
+    }
+    SettingsSectionHeader("共享给 Bot")
+    Text(record.sharingSummary(grants.keys))
+    if (blocked != null || original == null) {
+        Text("只读 · $blocked", style = MaterialTheme.typography.bodySmall)
+        return
+    }
+
+    var opened by remember(record, grants) { mutableStateOf(false) }
+    var selected by remember(record, grants) { mutableStateOf(original) }
+    Text("可管理共享。保存会替换完整名单。", style = MaterialTheme.typography.bodySmall)
+    ProfileSettingsRow("调整共享成员", enabled = enabled) { opened = true }
+    if (!opened) return
+    val proposal = ProjectSharing.review(record, selected, grants)
+    AlertDialog(
+        onDismissRequest = { opened = false },
+        title = { Text("选择共享成员") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(record.fields.name, style = MaterialTheme.typography.titleMedium)
+                Text("共享后，成员能看见项目资料及关联的服务器目录。至少保留一个 Bot。")
+                grants.keys.sortedWith(compareBy<String> { it !in original }.thenBy { it }).forEach { name ->
+                    val checked = name in selected
+                    Row(
+                        modifier = Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) { use ->
+                            selected = if (use) selected + name else selected - name
+                        }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked, onCheckedChange = null)
+                        Text(if (name == record.profile) "$name · 当前 Bot" else name)
+                    }
+                }
+                if (selected.isEmpty()) Text("请选择至少一个成员", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = proposal != null && enabled, onClick = {
+                if (proposal != null) {
+                    opened = false
+                    onReview(ProjectChange.share(record, proposal))
+                }
+            }) { Text("核对变更") }
+        },
+        dismissButton = { TextButton(onClick = { opened = false }) { Text("返回") } },
+    )
+}
+
+internal fun ProjectSharing.effect(owner: String): String = buildString {
+    appendLine("新增 · ${added.joinToString("、").ifEmpty { "无" }}")
+    appendLine("移除 · ${removed.joinToString("、").ifEmpty { "无" }}")
+    appendLine("保存后 · ${members.joinToString("、")}")
+    if (owner in removed) appendLine("当前 Bot 将失去本项目。保存后将返回项目列表。")
+    if (removed.isNotEmpty()) appendLine("被移除的 Bot 将看不到本项目，若正使用此项目，其当前项目选择会一并清除。")
+    append("服务器会写入整份名单。若有其他人同时编辑，请先刷新核对。")
+}

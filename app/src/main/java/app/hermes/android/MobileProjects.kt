@@ -57,6 +57,7 @@ internal fun mobileProjects(
     result: JSONObject,
 ): List<MobileProject> {
     if (!sameProjectProfile(result, profile)) invalidProject()
+    val whole = result.hasWholeProjectList()
     val seen = hashSetOf<String>()
     return result.projectRows("projects").map { row ->
         val id = row.nativeText("id").takeIf(ProjectMembership::validId) ?: invalidProject()
@@ -69,7 +70,8 @@ internal fun mobileProjects(
                 label.ifBlank { path }.takeIf { it.isNotBlank() && it.length <= 4096 && it.none(Char::isISOControl) }
             }
         val archived = row.opt("archived") as? Boolean ?: invalidProject()
-        MobileProject(profile, id, name, archived, row.nativeText("description"), dirs, record = row.projectRecord(profile))
+        val record = row.projectRecord(profile)?.let { if (whole) it else it.copy(agents = null) }
+        MobileProject(profile, id, name, archived, row.nativeText("description"), dirs, record = record)
     }
 }
 

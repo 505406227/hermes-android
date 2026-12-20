@@ -43,6 +43,7 @@ internal fun ProjectEditor(
     onUnauthorized: () -> Unit,
     onClose: (refresh: Boolean) -> Unit,
     onOpen: (ProjectRecord) -> Unit,
+    onShared: (ProjectSharing, ProjectRecord) -> Unit,
     restore: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
@@ -75,8 +76,7 @@ internal fun ProjectEditor(
         if (creating) {
             fields != ProjectFields(target.suggestedName) || initialPath != target.suggestedPath
         } else {
-            fields !=
-                record?.fields
+            fields != record.fields
         }
 
     fun leave() {
@@ -102,6 +102,7 @@ internal fun ProjectEditor(
                         pending = null
                         val fresh = outcome.record
                         when (attempt.change.method) {
+                            "projects.set_agents" -> onShared(requireNotNull(attempt.change.sharing), fresh)
                             "projects.add_folder", "projects.set_primary", "projects.remove_folder" -> {
                                 saved = fresh
                                 changed = true
@@ -215,8 +216,9 @@ internal fun ProjectEditor(
                                 if (primary) ProjectChange.makePrimary(record, folder.path) else ProjectChange.remove(record, folder.path)
                         }
                     }
-                    if (unsaved) Text("先保存资料，再管理目录或归档。", style = MaterialTheme.typography.bodySmall)
+                    if (unsaved) Text("先保存资料，再管理目录、共享或归档。", style = MaterialTheme.typography.bodySmall)
                     ProfileSettingsRow("关联目录", enabled = editable && !unsaved) { adding = true }
+                    ProjectSharingSection(record, access, editable && !unsaved) { confirmation = it }
                     ProfileSettingsRow("归档项目", enabled = editable && !unsaved, showChevron = false) {
                         confirmation = ProjectChange.archive(record)
                     }
