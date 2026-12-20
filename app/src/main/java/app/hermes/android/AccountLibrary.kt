@@ -211,7 +211,7 @@ internal class AccountLibrary(
     }
 
     private fun downloadable(item: SafeLibraryArtifact): Boolean {
-        if (item.deliveryReference() != null) return canRead(item)
+        item.deliveryReference()?.let { return !it.large && canRead(item) }
         if (item.picture != null) return canRead(item) && photos?.available(item) == true
         val file = item.group?.file ?: return false
         return file.size in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong() &&

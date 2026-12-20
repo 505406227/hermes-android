@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import java.io.IOException
+import java.io.File
 import java.net.URLDecoder
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -95,6 +96,7 @@ internal class ServerDeliveryClient(
     }
 
     suspend fun download(item: SafeLibraryArtifact, allowed: () -> Boolean): ByteArray {
+        if (item.deliveryReference()?.large == true) throw ApiException("大文件请从原消息或工作台选择分块另存")
         val lease = lease(item, allowed)
         val file = source(item, lease)
         return if (file.media) {
@@ -114,7 +116,7 @@ internal class ServerDeliveryClient(
                 if (decoded.size !in 1..MAX_COMPOSER_ATTACHMENT_BYTES ||
                     imageMime(decoded) != mime
                 ) {
-                    throw ApiException("图片格式不匹配或超过大小限制")
+                    throw ApiException("图片格式不匹配或过大，请在原会话让 Bot 缩小图片或另存到受管目录")
                 }
                 decoded
             }
@@ -156,18 +158,61 @@ internal class ServerDeliveryClient(
     private suspend fun stat(
         item: SafeLibraryArtifact,
         path: String,
-        lease: DeliveryLease
+        lease: DeliveryLease,
+        limit: Long = MAX_COMPOSER_ATTACHMENT_BYTES.toLong(),
     ): Pair<Long, String> {
         val result = json(scopedEndpoint("/api/fs/stat", item, path), lease)
         val size = result.nativeInteger("size") ?: throw ApiException(CHANGED)
         val stamp = result.nativeText("stamp")
         if (result.nativeText("path") != path || stamp.isBlank()) throw ApiException(CHANGED)
-        if (size !in
-            1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()
-        ) {
+        if (size !in 1L..limit) {
             throw ApiException("文件为空或超过手机可保存的大小")
         }
         return size to stamp
+    }
+
+    /** Pin the message, original grant and file stamp before the picker. Store no file path in saved state. */
+    suspend fun prepareManagedSave(
+        item: SafeLibraryArtifact,
+        cache: File,
+        allowed: DeliveryPermission,
+    ): ManagedSave {
+        val reference = item.deliveryReference()?.takeIf { it.canStage }
+            ?: throw ApiException("此文件不能分块另存，请在原会话核对大小和格式")
+        val initial = lease(item, allowed)
+        withContext(Dispatchers.IO) { cache.checkManagedSpace(reference.size) }
+        initial.verify()
+        val original = source(item, initial)
+        val expected = stat(item, original.path, initial, MAX_MANAGED_SAVE_BYTES)
+        if (expected.first != reference.size) throw ApiException(CHANGED)
+        val bound = DeliveryLease {
+            initial.verify()
+            if (!currentReceipt(item)) throw ApiException(CHANGED)
+            true
+        }
+        bound.verify()
+        val endpoint = scopedEndpoint("/api/fs/download", item, original.path)
+        return ManagedSave(
+            cache, reference.size, item.title, reference.mime, bound,
+            recheck = {
+                val same = source(item, bound)
+                if (stat(item, same.path, bound, MAX_MANAGED_SAVE_BYTES) != expected) throw ApiException(CHANGED)
+            },
+            fetch = { consume ->
+                request(endpoint, bound, body = null) { response ->
+                    val body = response.body
+                    if (!response.matchesFile(original.path) || !response.matchesManagedFormat(reference.mime)) {
+                        throw ApiException("服务未返回对应格式的附件，请在原会话核对文件")
+                    }
+                    val length = body.contentLength()
+                    if (response.header("Content-Range") != null || length >= 0 && length != reference.size) {
+                        throw ApiException(CHANGED)
+                    }
+                    consume(body.byteStream())
+                }
+            },
+            pin = { versions.verifyDigest(item, "source", it, bound) },
+        )
     }
 
     suspend fun readFile(
@@ -221,7 +266,10 @@ internal class ServerDeliveryClient(
     ): JSONObject = request(url, lease, body) { response ->
         require(response.body.contentType()?.subtype == "json")
         val source = response.body.source()
-        require(!source.request(limit + 1L))
+        if (source.request(limit + 1L)) {
+            if (limit == MEDIA_LIMIT) throw ApiException("图片过大，请在原会话让 Bot 缩小图片或另存到受管目录")
+            throw ApiException("文件信息过长，无法核实来源")
+        }
         val data = source.readByteArray().decodeToString(throwOnInvalidSequence = true)
         val result = StrictJsonReader(
             data,
@@ -321,7 +369,7 @@ internal class ServerDeliveryClient(
         401, 403 -> ApiException(DENIED, code)
         404, 405, 501 -> ApiException("文件不存在或当前服务不支持此操作", code)
         409 -> ApiException("当前工作区不支持此操作", code)
-        413 -> ApiException("文件超过大小限制", code)
+        413 -> ApiException("文件超过大小限制，请在原会话让 Bot 压缩图片或拆分文件", code)
         422 -> ApiException("报告引用或格式无法导出，请先检查原文件", code)
         else -> readFailure(writing)
     }

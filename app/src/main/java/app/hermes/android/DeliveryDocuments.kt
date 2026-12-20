@@ -21,10 +21,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal typealias DeliverySaver = (String, String, suspend () -> ByteArray) -> Unit
+internal typealias DeliveryTarget = (String, String, suspend (String, DeliveryPermission) -> PendingDelivery) -> Unit
 
 internal val LocalDeliveryActions = staticCompositionLocalOf<AccountLibrary?> { null }
 private val LocalDeliverySaver = staticCompositionLocalOf<DeliverySaver?> { null }
@@ -40,9 +43,24 @@ internal fun rememberDeliverySaver(
     recheck: (suspend () -> Unit)? = null,
     onMessage: (String?) -> Unit,
 ): DeliverySaver {
+    val target = rememberDeliveryTarget(owner, allowed, capture, onMessage = onMessage)
+    return { name, mime, load ->
+        target(name, mime) { original, permitted -> PendingDelivery(original, load(), permitted, recheck) }
+    }
+}
+
+@Composable
+internal fun rememberDeliveryTarget(
+    owner: String,
+    allowed: DeliveryPermission,
+    capture: () -> DeliveryPermission?,
+    onJob: (Job?) -> Unit = {},
+    onMessage: (String?) -> Unit,
+): DeliveryTarget {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val report by rememberUpdatedState(onMessage)
+    val active by rememberUpdatedState(onJob)
     val currentOwner by rememberUpdatedState(owner)
     val currentAllowed by rememberUpdatedState(allowed)
     var staged by remember { mutableStateOf<PendingDelivery?>(null) }
@@ -55,6 +73,11 @@ internal fun rememberDeliverySaver(
             waiting = false
             val destination = result.data?.data
             if (result.resultCode != Activity.RESULT_OK || destination == null) {
+                report("已取消保存")
+                return@rememberLauncherForActivityResult
+            }
+            if (destination.scheme != "content" || destination.authority.isNullOrBlank()) {
+                report("保存位置无效，请重新选择")
                 return@rememberLauncherForActivityResult
             }
             if (original == null || !original.allowed(currentOwner)) {
@@ -63,6 +86,7 @@ internal fun rememberDeliverySaver(
             }
             busy = true
             scope.launch {
+                active(coroutineContext.job)
                 var opened = false
                 try {
                     original.revalidate(currentOwner)
@@ -74,7 +98,7 @@ internal fun rememberDeliverySaver(
                     }
                     report(if (original.allowed(currentOwner)) "文件已保存" else PARTIAL)
                 } catch (cancelled: CancellationException) {
-                    if (opened) Toast.makeText(context, PARTIAL, Toast.LENGTH_SHORT).show()
+                    report(if (opened) PARTIAL else "已取消保存，请检查目标位置是否留下空文件")
                     throw cancelled
                 } catch (failure: Exception) {
                     report(
@@ -87,10 +111,11 @@ internal fun rememberDeliverySaver(
                     )
                 } finally {
                     busy = false
+                    active(null)
                 }
             }
         }
-    return save@{ name, mime, load ->
+    return save@{ name, mime, prepare ->
         if (waiting || busy) return@save
         val grant = capture()
         if (grant == null || !grant() || !allowed() || currentOwner != owner) {
@@ -99,10 +124,11 @@ internal fun rememberDeliverySaver(
         }
         busy = true
         scope.launch {
+            active(coroutineContext.job)
             try {
                 val permitted = { grant() && allowed() && currentAllowed() }
                 check(permitted() && currentOwner == owner) { LOST_SOURCE }
-                val delivery = PendingDelivery(owner, load(), permitted, recheck)
+                val delivery = prepare(owner, permitted)
                 check(delivery.allowed(currentOwner)) { LOST_SOURCE }
                 staged = delivery
                 waiting = true
@@ -114,6 +140,7 @@ internal fun rememberDeliverySaver(
                 )
                 report(null)
             } catch (cancelled: CancellationException) {
+                report("已取消保存")
                 throw cancelled
             } catch (failure: Exception) {
                 staged = null
@@ -121,6 +148,7 @@ internal fun rememberDeliverySaver(
                 report(failure.message ?: "无法准备保存文件")
             } finally {
                 busy = false
+                active(null)
             }
         }
     }
