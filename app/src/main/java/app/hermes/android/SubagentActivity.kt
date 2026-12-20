@@ -149,6 +149,7 @@ internal fun SubagentHistoryPane(
     roster: List<SubagentRosterItem>,
     worktrees: List<SafeWorktreeItem>,
     controller: SprintWorkspaceController,
+    sessionActions: (@Composable () -> Unit)? = null,
     load: (Part.Subagent) -> Unit,
     page: suspend (String, Int) -> HistoryPage?,
 ) {
@@ -216,7 +217,7 @@ internal fun SubagentHistoryPane(
         }
         return
     }
-    if (activities.isEmpty() && worktrees.isEmpty()) {
+    if (sessionActions == null && activities.isEmpty() && worktrees.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("本会话还没有子代理记录", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
@@ -227,6 +228,12 @@ internal fun SubagentHistoryPane(
         modifier = Modifier.fillMaxSize().testTag("agent-history").padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
+        if (sessionActions != null) {
+            item(key = "session-actions") { sessionActions() }
+            if (activities.isEmpty() && worktrees.isEmpty()) {
+                item { Text("本会话还没有子代理记录", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+            }
+        }
         for (active in listOf(true, false)) {
             val section = activities.filter { it.active == active }
             if (section.isEmpty()) continue

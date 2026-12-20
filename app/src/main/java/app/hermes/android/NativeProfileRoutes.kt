@@ -433,6 +433,9 @@ internal fun chatCallAllowed(
         "session.events.since" -> authority && session("last_sequence", "replay_epoch") && number("last_sequence") && text("replay_epoch")
         "prompt.recheck_detached_hold" ->
             authority && session("admission_id", "execution_generation") && text("admission_id") && number("execution_generation")
+        "prompt.replace_queued" ->
+            authority && session("admission_id", "submission_id", "text") && text("admission_id") && text("submission_id") && text("text")
+        "prompt.steer_queued" -> authority && session("admission_id") && text("admission_id")
         "prompt.receipt" ->
             authority &&
                 session("admission_id", "include_result") &&
