@@ -80,6 +80,9 @@ internal class NativeGatewaySocket(
 ) : WebSocketListener() {
     private val lock = Any()
     internal val hello = NativeHello(accountIdentity, profile)
+    private var supportsActivity = false
+    private var currentReader: MobileReader? = null
+    @Volatile private var supportsSessionIdentity = false
     private val ready = CompletableDeferred<Unit>()
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val subscriptionRpc = Mutex()
@@ -256,6 +259,7 @@ internal class NativeGatewaySocket(
             val answer = withTimeoutOrNull(4_500L) { request(null, "client.hello", params) } ?: return
             val capabilities = answer.optJSONObject("capabilities_result") ?: return
             if (capabilities.optJSONArray("server_requests") == null) return
+            synchronized(lock) { supportsActivity = capabilities.opt("client_activity") == true }
             deviceRequests = true
             if (deviceEndpoint != null) protocol = PhoneProtocol.read(capabilities)
             hello.accept(answer)
@@ -264,6 +268,32 @@ internal class NativeGatewaySocket(
         } catch (_: ApiException) {
             // An advertised but unavailable hello is safe to skip. It never submits a prompt.
         }
+    }
+
+    internal fun showReading(reader: MobileReader, now: Long, inputAt: Long, alerts: Boolean): Boolean =
+        synchronized(lock) {
+            if (!reader.matches(accountIdentity, profile) || !supportsActivity || failure != null) return false
+            if (!sendActivity(reader.report(now, inputAt, alerts))) return false
+            currentReader = reader
+            true
+        }
+
+    internal fun withdrawReading(reader: MobileReader? = null) {
+        synchronized(lock) {
+            if (currentReader == null || reader != null && currentReader !== reader) return
+            currentReader = null
+            sendActivity(MobileReader.away())
+        }
+    }
+
+    /** No retry or response consumer for advisory presence. Serialize sends on the socket lock
+     * so that a slow RPC cannot resurrect a report after the window was closed or locked. */
+    private fun sendActivity(params: JSONObject): Boolean {
+        if (failure != null || !supportsActivity) return false
+        val wire = socket ?: return false
+        if (wire.queueSize() >= 15L * 1024 * 1024) return false
+        return wire.send(JSONObject().put("jsonrpc", "2.0").put("id", ++nextId)
+            .put("method", "client.activity").put("params", params).toString())
     }
 
     fun hasConsumers(): Boolean = consumers != 0
@@ -378,6 +408,9 @@ internal class NativeGatewaySocket(
             params
         } else {
             nativeRoutedParams(method, params, profile)
+        }
+        if (method == "session.create" && handle?.contract == NativeChatContract.SessionAuthority && supportsSessionIdentity) {
+            wireParams.put("client", mobileIdentity())
         }
         val json =
             JSONObject()
@@ -734,6 +767,13 @@ internal class NativeGatewaySocket(
                     return emptyList()
                 } else {
                     if (rpc.method == "session.events.since") restrictReplay(result, rpc.sessionId)
+                    if (rpc.method == "client.capabilities" && result.optJSONArray("server_requests") != null) {
+                        supportsActivity = result.opt("client_activity") == true
+                    }
+                    if (rpc.method == "runtime.describe" && matchesProfile(result)) {
+                        val flags = result.optJSONArray("capabilities")
+                        supportsSessionIdentity = flags != null && (0 until flags.length()).any { flags.opt(it) == "session-client-v1" }
+                    }
                     rpc.response.complete(result)
                 }
             }
@@ -1391,6 +1431,8 @@ internal class NativeGatewaySocket(
                 if (isClosed) return null
                 failure = error
                 readyEvent = null
+                currentReader = null
+                supportsActivity = false
                 consumers = 0
                 sessions.clear()
                 workspaceHandles.clear()

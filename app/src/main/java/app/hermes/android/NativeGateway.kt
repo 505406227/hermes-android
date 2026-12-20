@@ -198,7 +198,22 @@ internal class NativeGateway private constructor(
         family.phoneAccessActive = active
         if (!active) {
             val sockets = synchronized(poolLock) { family.routes.values.mapNotNull { it.pooled?.connection } }
-            sockets.forEach { it.revokePhoneAccess() }
+            sockets.forEach {
+                it.withdrawReading()
+                it.revokePhoneAccess()
+            }
+        }
+    }
+
+    /** Presence can use only a connection already opened for this authenticated Bot. */
+    internal fun readingSocket(reader: MobileReader, auth: Long): NativeGatewaySocket? {
+        if (!family.phoneAccessActive || family.accountIdentity() != reader.account) return null
+        return synchronized(poolLock) {
+            if (family.generation != auth || reader.profile !in family.directory?.profiles.orEmpty()) return null
+            val slot = family.routes[reader.profile]?.pooled ?: return null
+            slot.connection.takeIf {
+                slot.dial.isCompleted && !it.isClosed && reader.matches(it.accountIdentity, it.profile)
+            }
         }
     }
 
