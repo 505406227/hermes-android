@@ -437,6 +437,7 @@ private fun LibraryArtifactPreviewSheet(
         rememberDeliverySaver(
             owner = "${actions.owner}:${artifact.id}:${artifact.messageId}",
             allowed = { actions.canRead(artifact) },
+            capture = { actions.capture(artifact.profile, artifact.sessionId) },
             recheck = {
                 if (artifact.deliveryReference() != null) {
                     val client = checkNotNull(actions.deliveries)

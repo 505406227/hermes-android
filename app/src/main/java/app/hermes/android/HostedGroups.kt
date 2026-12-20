@@ -310,6 +310,16 @@ internal class HostedGroups(
 
     fun canReadRoom(room: HostedGroupRoom) = allowed(room.profile) && !missing(room)
 
+    fun captureDownload(room: HostedGroupRoom): DeliveryPermission {
+        val profile = profileVersions[room.profile]
+        val version = roomVersions[room.key]
+        val access = gatewayFor(room.profile).phoneProfileAccess(room.profile)
+        return {
+            access.current && !closed && canReadRoom(room) &&
+                profileVersions[room.profile] == profile && roomVersions[room.key] == version
+        }
+    }
+
     fun draftKeyFor(room: HostedGroupRoom): String? = bindings.entries.firstOrNull { it.value.key == room.key }?.key
 
     fun attachmentIds(): Set<String> = intents.values.flatMapTo(mutableSetOf()) { it.files.map(ComposerAttachment::id) }

@@ -125,6 +125,7 @@ private fun PublishedFileRow(
     val save = rememberDeliverySaver(
         owner = "${actions.owner}:${item.id}:${report.digest}:${published.name}:${published.marker}",
         allowed = { actions.canRead(item) },
+        capture = { actions.capture(item.profile, item.sessionId) },
         recheck = { client.source(item, report.lease) },
     ) { if (it != null) Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
     Text("已生成到服务端 · ${published.folder} / ${published.name}", style = MaterialTheme.typography.bodyMedium)

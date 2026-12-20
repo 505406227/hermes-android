@@ -153,7 +153,7 @@ class ServerDeliveryTest {
             assertEquals(21L, row)
             response
         },
-        permission = { permitted },
+        permission = { _, _ -> permitted },
     )
 
     @Test fun downloadsRecheckTheMessageDirectoryAndSnapshot() = runBlocking {
