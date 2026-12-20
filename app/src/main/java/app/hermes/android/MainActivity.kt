@@ -2781,6 +2781,7 @@ internal fun Root(
                 onUnauthorized = ::handle401,
                 onSessionUnavailable = { sid -> latestOnSessionUnavailable(sid) },
                 onSessionAvailable = { sid -> latestOnSessionAvailable(sid) },
+                onVerifiedRows = resultInbox::reconcileHistory,
                 onAuthoritativeEmptyHistory = { emptySession ->
                     val emptyKeys = emptySession.knownSessionKeys()
                     if (emptyKeys.isNotEmpty()) {
@@ -3365,7 +3366,7 @@ internal fun Root(
         s.nativePending = null
         s.observedNative = null
         applyRunEnded(s, turn, result.status, result.error, System.currentTimeMillis())
-        if (canDisplayProfile(s.botProfile)) resultInbox.captureTurn(s, turn, result.status, result.error)
+        if (canDisplayProfile(s.botProfile)) resultInbox.captureTurn(s, turn, result)
         s.queueIdleConfirmed = true
         if (recoveredNotice != null && s.sessionId.isNullOrBlank()) {
             state.returnUnsubmittedNewSession(
@@ -6030,6 +6031,11 @@ internal fun Root(
     }
     resultEntries.firstOrNull { it.key == openResult }?.let { item ->
         val source = item.source
+        val storageSession = state.sessions.values.singleOrNull {
+            item.storageIssue != null && source.kind == ResultKind.Native && source.profile == it.botProfile &&
+                source.owner == it.sessionId && !it.previewUnavailable && !isSessionDenied(it)
+        }
+        val checkAuth = state.authGeneration
         ResultDialog(
             item,
             resultProfiles,
@@ -6056,6 +6062,14 @@ internal fun Root(
                         }
                 },
             onDismiss = { openResult = null },
+            onCheckStorage = storageSession?.let { original ->
+                suspend {
+                    resultInbox.checkReplyStorage(item, original, sprint, checkAuth) {
+                        state.logged && state.authGeneration == checkAuth && openResult == item.key &&
+                            state.sessions[original.key] === original && canDisplayProfile(source.profile)
+                    }
+                }
+            },
         )
     }
     LaunchedEffect(requestedPrompt, inboxItems) {

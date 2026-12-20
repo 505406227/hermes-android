@@ -78,8 +78,42 @@ internal data class TaskResult(
     val eventId: String = "",
     val run: ScheduledRun? = null,
     val unread: Boolean = true,
+    val storageIssue: ReplyStorageIssue? = null,
 ) {
     val key: String get() = source.key
+    val displayLabel: String get() = when (storageIssue) {
+        ReplyStorageIssue.DiskFull -> "存储已满，回复未保存"
+        ReplyStorageIssue.Unsaved -> "回复未保存，请先复制"
+        ReplyStorageIssue.Settlement -> "回复已保存，状态待补记"
+        null -> label
+    }
+
+    /** A generic duplicate must not erase an earlier warning. A positive saved row is new evidence. */
+    fun mergeReceipt(incoming: TaskResult): TaskResult {
+        if (incoming.key != key || (rowId != null && incoming.rowId != null && rowId != incoming.rowId)) return this
+        val warning = when {
+            incoming.rowId != null -> incoming.storageIssue
+            rowId != null -> storageIssue
+            else -> incoming.storageIssue ?: storageIssue
+        }
+        return copy(
+            body = body.ifBlank { incoming.body },
+            rowId = rowId ?: incoming.rowId,
+            run = run ?: incoming.run,
+            storageIssue = warning,
+            label = if (storageIssue != null && incoming.rowId != null) incoming.label else label,
+        )
+    }
+
+    /** Only an authoritative answer of this very admission proves a previously unsaved reply was written. */
+    fun reconcileSavedReply(sid: String, rows: List<ChatMsg>): TaskResult {
+        if (storageIssue == null || storageIssue == ReplyStorageIssue.Settlement || !source.belongsToSession(sid)) return this
+        val saved = rows.singleOrNull {
+            it.role == "assistant" && it.completedReply && it.serverId != null && it.serverId > 0 &&
+                it.nativeAdmissionId == source.task && body.isNotBlank() && it.plainText.trim() == body.trim()
+        } ?: return this
+        return copy(rowId = saved.serverId, storageIssue = null)
+    }
 
     fun canReadScheduledContent(
         profile: String?,
@@ -100,6 +134,7 @@ internal data class TaskResult(
             .put("event", eventId)
             .put("run", run?.json())
             .put("unread", unread)
+            .put("storageIssue", storageIssue?.name)
             .toString()
 
     companion object {
@@ -115,6 +150,7 @@ internal data class TaskResult(
                 json.text("event"),
                 json.optJSONObject("run")?.let { ScheduledRun.decode(source.owner, it) },
                 json.getBoolean("unread"),
+                ReplyStorageIssue.entries.firstOrNull { it.name == json.optString("storageIssue") },
             )
         }
     }
@@ -137,6 +173,7 @@ internal fun ResultSource.finish(
     error: String,
     row: Long? = null,
     at: Long = System.currentTimeMillis(),
+    storageIssue: ReplyStorageIssue? = null,
 ): TaskResult? {
     val label =
         when (status.lowercase()) {
@@ -144,7 +181,8 @@ internal fun ResultSource.finish(
             "failed", "error" -> "任务失败"
             else -> return null
         }
-    return TaskResult(this, at, label, listOf(text, error).filter(String::isNotBlank).distinct().joinToString("\n\n"), row)
+    val body = if (storageIssue != null) text else listOf(text, error).filter(String::isNotBlank).distinct().joinToString("\n\n")
+    return TaskResult(this, at, label, body, row, storageIssue = storageIssue)
 }
 
 internal data class ResultInboxState(
@@ -260,12 +298,7 @@ internal class ResultInboxStore private constructor(
         if (detached || expected != generation || !canKeep(result.source) || prefs.contains("read:${result.key}")) return
         val previous = data.value.entries.firstOrNull { it.key == result.key }
         if (previous != null) {
-            val merged =
-                previous.copy(
-                    body = previous.body.ifBlank { result.body },
-                    rowId = previous.rowId ?: result.rowId,
-                    run = previous.run ?: result.run,
-                )
+            val merged = previous.mergeReceipt(result)
             if (merged != previous) replace(merged)
             return
         }
@@ -277,9 +310,33 @@ internal class ResultInboxStore private constructor(
     }
 
     private fun replace(result: TaskResult) {
-        prefs.edit { putString("item:${result.key}", result.json()) }
+        prefs.edit(commit = result.storageIssue != null) { putString("item:${result.key}", result.json()) }
         val next = (data.value.entries.filterNot { it.key == result.key } + result).sortedByDescending { it.occurred }
         data.value = data.value.copy(entries = next)
+    }
+
+    @Synchronized
+    fun reconcileHistory(session: SessionState, page: HistoryPage) {
+        if (detached || page.messages.isEmpty() || session.previewUnavailable) return
+        val sid = profileSessionKey(session.botProfile, session.historySessionId ?: return)
+        val pending = data.value.entries.filter { it.storageIssue != null && it.source.belongsToSession(sid) }
+        if (pending.isEmpty()) return
+        val confirmed = page.messages.filter { it.role == "assistant" && !it.truncated }.mapNotNull { it.serverId }.toSet()
+        val rows = session.messages.filter { it.serverId in confirmed && it.nativeAdmissionId != null }
+        for (item in pending) {
+            val revised = item.reconcileSavedReply(sid, rows)
+            if (revised != item && canKeep(item.source)) replace(revised)
+        }
+    }
+
+    @Synchronized
+    fun applyStorageReceipt(original: TaskResult, checked: TaskResult, expected: Long): Boolean {
+        if (detached || expected != generation || !canKeep(original.source)) return false
+        val current = data.value.entries.singleOrNull { it.key == original.key } ?: return false
+        if (current.storageIssue != original.storageIssue || current.body != original.body) return false
+        val revised = current.mergeReceipt(checked)
+        if (revised != current) replace(revised)
+        return revised.storageIssue == null
     }
 
     fun read(key: String) = readAll(setOf(key))
@@ -292,7 +349,7 @@ internal class ResultInboxStore private constructor(
         val changed = before.entries.filter { it.unread && it.key in keys }
         if (changed.isEmpty()) return
         val next = before.entries.map { if (it.unread && it.key in keys) it.copy(unread = false) else it }
-        val expired = next.asSequence().filterNot { it.unread }.drop(100).map { it.key }.toSet()
+        val expired = next.asSequence().filterNot { it.unread || it.storageIssue != null }.drop(100).map { it.key }.toSet()
         prefs.edit {
             next.filter { it.key in keys && it.key !in expired }.forEach { putString("item:${it.key}", it.json()) }
             expired.forEach { key -> remove("item:$key").putBoolean("read:$key", true) }

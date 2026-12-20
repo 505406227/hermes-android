@@ -5,19 +5,21 @@ import java.time.Instant
 internal fun ResultInboxStore.captureTurn(
     session: SessionState,
     turn: LiveTurn,
-    status: String,
-    error: String,
+    completion: NativeCompletion,
 ) {
     val task = session.resultWatch(turn) ?: return
     val failure =
-        error.ifBlank {
+        completion.error.ifBlank {
             turn.parts
                 .filterIsInstance<Part.Error>()
                 .lastOrNull()
                 ?.text
                 .orEmpty()
         }
-    task.finish(status, turn.streamedText, failure, turn.native?.completion?.assistantRowId)?.let { publish(it) }
+    task.finish(
+        completion.status, turn.streamedText, failure, completion.assistantRowId,
+        storageIssue = completion.storageIssue,
+    )?.let { publish(it) }
 }
 
 internal fun ResultInboxStore.observeGroup(
