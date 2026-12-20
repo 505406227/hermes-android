@@ -187,6 +187,8 @@ internal fun GuideSetup(
         GuideNoticeOption()
         when (route) {
             GuideRouteStatus.Offline -> ProfileSettingsRow("暂时连不上 Bot", "重试", iconRes = R.drawable.ic_robot, onClick = retryRoute)
+            GuideRouteStatus.Denied -> Text("当前账号没有操作手机的权限。")
+            GuideRouteStatus.Ambiguous -> Text("当前服务无法核实由哪个 Bot 操作手机。")
             GuideRouteStatus.Reselect -> Text("请重新选择 Bot。")
             GuideRouteStatus.Unsupported -> Text("当前服务器不支持操作手机。")
             else -> Unit
