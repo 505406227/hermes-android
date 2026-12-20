@@ -918,8 +918,8 @@ internal data class ForeignSessionImportResult(
  */
 internal class BackgroundTaskCorrelator {
     private val lock = Any()
-    private val earlyArrivals = LinkedHashMap<BtwCorrelationKey, Pair<String?, String?>>()
-    private val waiters = HashMap<BtwCorrelationKey, CompletableDeferred<Pair<String?, String?>>>()
+    private val earlyArrivals = LinkedHashMap<BtwCorrelationKey, SideTaskResult>()
+    private val waiters = HashMap<BtwCorrelationKey, CompletableDeferred<SideTaskResult>>()
     private val completed = LinkedHashSet<BtwCorrelationKey>()
 
     fun onNotification(
@@ -938,7 +938,7 @@ internal class BackgroundTaskCorrelator {
         val sanitizedPayload = sanitizeBackgroundPayload(signal.payload)
         val safeText = (sanitizedPayload.opt("text") as? String)
         val safeError = (sanitizedPayload.opt("error") as? String)
-        val sanitized = safeText to safeError
+        val sanitized = SideTaskResult(safeText, safeError, signal.epoch, signal.sequence)
         val waiter =
             synchronized(lock) {
                 if (!completed.add(key)) return null
@@ -964,8 +964,8 @@ internal class BackgroundTaskCorrelator {
         return BackgroundTaskItem(
             taskId = taskId,
             prompt = prompt,
-            text = sanitized.first,
-            error = sanitized.second,
+            text = sanitized.text,
+            error = sanitized.error,
             pending = false,
         )
     }
@@ -974,14 +974,15 @@ internal class BackgroundTaskCorrelator {
         key: BtwCorrelationKey,
         prompt: String,
         timeoutMillis: Long = 60_000L,
+        onResult: (SideTaskResult) -> Unit = {},
     ): BackgroundTaskItem {
-        val existing: Pair<String?, String?>?
-        val deferred: CompletableDeferred<Pair<String?, String?>>?
+        val existing: SideTaskResult?
+        val deferred: CompletableDeferred<SideTaskResult>?
         synchronized(lock) {
             existing = earlyArrivals.remove(key)
             deferred =
                 if (existing == null) {
-                    CompletableDeferred<Pair<String?, String?>>().also { waiters[key] = it }
+                    CompletableDeferred<SideTaskResult>().also { waiters[key] = it }
                 } else {
                     null
                 }
@@ -1002,15 +1003,16 @@ internal class BackgroundTaskCorrelator {
                 taskId = key.taskId,
                 prompt = prompt,
                 text = null,
-                error = "后台任务等待超时，未自动重发",
+                error = "已受理，等待超时。请在任务记录中核对，未自动重发",
                 pending = false,
             )
         } else {
+            onResult(outcome)
             BackgroundTaskItem(
                 taskId = key.taskId,
                 prompt = prompt,
-                text = outcome.first,
-                error = outcome.second,
+                text = outcome.text,
+                error = outcome.error,
                 pending = false,
             )
         }
@@ -1089,8 +1091,8 @@ internal data class BtwCorrelationKey(
  */
 internal class BtwCorrelator {
     private val lock = Any()
-    private val earlyArrivals = LinkedHashMap<BtwCorrelationKey, Pair<String?, String?>>()
-    private val waiters = HashMap<BtwCorrelationKey, CompletableDeferred<Pair<String?, String?>>>()
+    private val earlyArrivals = LinkedHashMap<BtwCorrelationKey, SideTaskResult>()
+    private val waiters = HashMap<BtwCorrelationKey, CompletableDeferred<SideTaskResult>>()
     private val completed = LinkedHashSet<BtwCorrelationKey>()
 
     fun onNotification(
@@ -1108,7 +1110,8 @@ internal class BtwCorrelator {
             )
         val rawText = (signal.payload.opt("text") as? String) ?: (signal.payload.opt("answer") as? String)
         val rawError = signal.payload.opt("error") as? String
-        val sanitized = sanitizeBtwResponse(rawText, rawError)
+        val (text, error) = sanitizeBtwResponse(rawText, rawError)
+        val sanitized = SideTaskResult(text, error, signal.epoch, signal.sequence)
         val waiter =
             synchronized(lock) {
                 if (!completed.add(key)) return null
@@ -1134,8 +1137,8 @@ internal class BtwCorrelator {
         return BtwExchange(
             taskId = taskId,
             question = question,
-            answer = sanitized.first,
-            error = sanitized.second,
+            answer = sanitized.text,
+            error = sanitized.error,
             pending = false,
         )
     }
@@ -1144,14 +1147,15 @@ internal class BtwCorrelator {
         key: BtwCorrelationKey,
         question: String,
         timeoutMillis: Long = 30_000L,
+        onResult: (SideTaskResult) -> Unit = {},
     ): BtwExchange {
-        val existing: Pair<String?, String?>?
-        val deferred: CompletableDeferred<Pair<String?, String?>>?
+        val existing: SideTaskResult?
+        val deferred: CompletableDeferred<SideTaskResult>?
         synchronized(lock) {
             existing = earlyArrivals.remove(key)
             deferred =
                 if (existing == null) {
-                    CompletableDeferred<Pair<String?, String?>>().also { waiters[key] = it }
+                    CompletableDeferred<SideTaskResult>().also { waiters[key] = it }
                 } else {
                     null
                 }
@@ -1172,15 +1176,16 @@ internal class BtwCorrelator {
                 taskId = key.taskId,
                 question = question,
                 answer = null,
-                error = "还没收到回答，稍后再试",
+                error = "已受理，等待超时。请在任务记录中核对，未自动重发",
                 pending = false,
             )
         } else {
+            onResult(outcome)
             BtwExchange(
                 taskId = key.taskId,
                 question = question,
-                answer = outcome.first,
-                error = outcome.second,
+                answer = outcome.text,
+                error = outcome.error,
                 pending = false,
             )
         }
@@ -2373,7 +2378,7 @@ internal class SessionControlClient(
             (ack.opt("task_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 ?: throw ApiException("暂时无法确认提问是否送达")
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
-        return correlator.awaitResult(key, trimmed, timeoutMillis)
+        return correlator.awaitResult(key, trimmed, timeoutMillis) { transfer?.completed(taskId, it) }
     }
 
     suspend fun submitBackgroundPrompt(
@@ -2403,7 +2408,7 @@ internal class SessionControlClient(
             (ack.opt("task_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 ?: throw ApiException("暂时无法确认后台任务")
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
-        return correlator.awaitResult(key, trimmed, timeoutMillis)
+        return correlator.awaitResult(key, trimmed, timeoutMillis) { transfer?.completed(taskId, it) }
     }
 
     suspend fun dispatchSafeWorkflowCommand(

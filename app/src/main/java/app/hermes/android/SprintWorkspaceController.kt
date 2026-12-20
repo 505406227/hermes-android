@@ -2234,6 +2234,7 @@ internal class SprintWorkspaceController(
                     },
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
+                    transfer?.bind(handle.attached)
                     val result =
                         sessionControl.submitBtw(
                             connection = handle.connection,

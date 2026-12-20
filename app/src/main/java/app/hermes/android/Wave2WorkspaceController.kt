@@ -1004,6 +1004,7 @@ internal class Wave2WorkspaceController(
                         sessionEpoch = sessionEpoch,
                     ) { handle ->
                         trackSessionIdentity(session.key, profile, handle.attached.sessionId)
+                        transfer?.bind(handle.attached)
                         sprint.sessionControl.submitBackgroundPrompt(
                             connection = handle.connection,
                             profile = profile,

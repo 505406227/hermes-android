@@ -36,7 +36,8 @@ internal fun SideAttachmentPanel(
 ) {
     val owner = actions.owner
     val session = owner.session
-    val receipt = owner.prefs.getString(owner.sideReceiptKey, null)
+    val receipt = rememberSideValue(owner, owner.sideReceiptKey)
+    SideTaskHistoryPanel(actions)
     val message = session.sideImageOutcome
     val active = session.sideImageDispatch != null
     var confirm by remember(owner, receipt) { mutableStateOf(false) }

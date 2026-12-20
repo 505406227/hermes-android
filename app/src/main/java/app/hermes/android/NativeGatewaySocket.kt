@@ -34,6 +34,8 @@ internal data class BtwCompleteSignal(
     val connectionGeneration: Long,
     val sessionId: String,
     val payload: JSONObject,
+    val epoch: String? = null,
+    val sequence: Long? = null,
 )
 
 internal data class BackgroundCompleteSignal(
@@ -41,6 +43,8 @@ internal data class BackgroundCompleteSignal(
     val connectionGeneration: Long,
     val sessionId: String,
     val payload: JSONObject,
+    val epoch: String? = null,
+    val sequence: Long? = null,
 )
 
 internal data class MoaEventSignal(
@@ -862,6 +866,7 @@ internal class NativeGatewaySocket(
                                 put("session_id", sessionId)
                                 put("profile", profile)
                                 put("replay_epoch", epoch)
+                                event.nativeInteger("seq")?.let { put("seq", it) }
                                 put("payload", sanitizeBtwPayload(event.optJSONObject("payload") ?: JSONObject()))
                             },
                         )
@@ -872,6 +877,7 @@ internal class NativeGatewaySocket(
                                 put("session_id", sessionId)
                                 put("profile", profile)
                                 put("replay_epoch", epoch)
+                                event.nativeInteger("seq")?.let { put("seq", it) }
                                 put("payload", sanitizeBackgroundPayload(event.optJSONObject("payload") ?: JSONObject()))
                             },
                         )
@@ -1168,7 +1174,8 @@ internal class NativeGatewaySocket(
                                 flushedSignals.add(
                                     EventOutcome(
                                         backgroundSignal =
-                                            BackgroundCompleteSignal(profile, connectionGeneration, sessionId, payload),
+                                            BackgroundCompleteSignal(profile, connectionGeneration, sessionId, payload,
+                                                heldEpoch, held.frame.nativeInteger("seq")),
                                     ),
                                 )
                             frameType != null && frameType in moaEventTypes ->
@@ -1222,7 +1229,8 @@ internal class NativeGatewaySocket(
                 }
             val recipients = subscribers(sessionId, route.epoch)
             recipients.forEach { offer(it, safeFrame.copyJson()) }
-            return EventOutcome(btwSignal = BtwCompleteSignal(profile, connectionGeneration, sessionId, safePayload.copyJson()))
+            return EventOutcome(btwSignal = BtwCompleteSignal(profile, connectionGeneration, sessionId,
+                safePayload.copyJson(), epoch, frame.nativeInteger("seq")))
         }
         if (type == "background.complete") {
             if (readyEvent?.authorityReady() != true) return EventOutcome()
@@ -1235,6 +1243,7 @@ internal class NativeGatewaySocket(
                     put("session_id", sessionId)
                     put("profile", profile)
                     if (epoch != null) put("replay_epoch", epoch)
+                    frame.nativeInteger("seq")?.let { put("seq", it) }
                     put("payload", safePayload)
                 }
             if (route == null) {
@@ -1245,7 +1254,8 @@ internal class NativeGatewaySocket(
             val recipients = subscribers(sessionId, route.epoch)
             recipients.forEach { offer(it, safeFrame.copyJson()) }
             return EventOutcome(
-                backgroundSignal = BackgroundCompleteSignal(profile, connectionGeneration, sessionId, safePayload.copyJson()),
+                backgroundSignal = BackgroundCompleteSignal(profile, connectionGeneration, sessionId,
+                    safePayload.copyJson(), epoch, frame.nativeInteger("seq")),
             )
         }
         if (type in moaEventTypes) {
