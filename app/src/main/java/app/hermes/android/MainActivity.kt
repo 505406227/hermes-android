@@ -675,6 +675,7 @@ class SessionState(
         feedback.resolve(SessionIssue.Stop)
         sideImageDispatch = null
         sideImageOutcome = null
+        workflow.reset()
         suggestion?.close()
         suggestion = null
         queueIdleConfirmed = false
@@ -704,6 +705,7 @@ class SessionState(
     internal val queueFeedback get() = feedback.current
     internal var sideImageDispatch by mutableStateOf<String?>(null)
     internal var sideImageOutcome by mutableStateOf<String?>(null)
+    internal val workflow = WorkflowState()
     internal val replacement = ReplacementState()
     internal var suggestion by mutableStateOf<PromptSuggestion?>(null)
     internal var queueNotice: String?
@@ -4670,7 +4672,6 @@ internal fun Root(
     fun send(
         s: SessionState,
         text: String,
-        displayText: String? = null,
         fromEditor: Boolean = false,
     ) {
         if (s.queue.hasSources && (!fromEditor || roomSlot(s)?.let(groups::roomForDraft) != null)) {
@@ -4691,7 +4692,7 @@ internal fun Root(
             return
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            startNative(s, text.trim(), Api.newIdempotencyKey(), displayText = displayText)
+            startNative(s, text.trim(), Api.newIdempotencyKey())
         }
     }
 
@@ -8696,21 +8697,15 @@ internal fun Root(
                                                 } else {
                                                     null
                                                 },
-                                            onDispatchSafeWorkflow =
+                                            onConfirmWorkflowTurn =
                                                 if (isPrivateAuthority && session.sessionId != null) {
-                                                    { name, arg ->
-                                                        wave2.dispatchSafeWorkflow(
-                                                            session = session,
-                                                            profile = activeChatProfile,
-                                                            name = name,
-                                                            arg = arg,
-                                                            authGen = uiAuth,
-                                                            onSendTurn = { apiText, displayText ->
-                                                                send(session, apiText, displayText = displayText)
-                                                            },
-                                                            onNotice = { notice -> state.hint = notice },
-                                                            onUnauthorized = ::handle401,
-                                                        )
+                                                    { review ->
+                                                        state.current === session && state.authGeneration == uiAuth &&
+                                                            session.botProfile == activeChatProfile && !isSessionDenied(session) &&
+                                                            startNative(
+                                                                session, review.prompt, review.id, attachments = emptyList(),
+                                                                consumeDraft = false, displayText = review.display,
+                                                            )
                                                     }
                                                 } else {
                                                     null

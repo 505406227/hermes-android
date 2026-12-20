@@ -58,6 +58,7 @@ internal sealed interface SafeWorkflowDispatchResult {
     data class SendTurn(
         val apiText: String,
         val displayText: String,
+        val goalResume: String? = null,
     ) : SafeWorkflowDispatchResult
 
     data class OutputNotice(

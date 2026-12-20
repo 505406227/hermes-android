@@ -164,9 +164,9 @@ private val SAFE_SLASH_WHITELIST: List<SlashCommandSpec> =
         SlashCommandSpec(
             id = SlashCommandId.Refine,
             command = "/refine",
-            description = "复盘本次会话",
+            description = "复盘对话，可能更新服务器记忆和技能",
             category = SlashCommandCategory.Session,
-            keywords = listOf("refine", "润色", "打磨", "迭代"),
+            keywords = listOf("refine", "复盘", "记忆", "技能"),
         ),
         SlashCommandSpec(
             id = SlashCommandId.Handoff,

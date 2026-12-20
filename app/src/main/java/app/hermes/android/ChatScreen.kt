@@ -176,7 +176,7 @@ internal fun ChatScreen(
     backgroundTasks: List<BackgroundTaskItem> = emptyList(),
     onDismissBackgroundTask: ((String) -> Unit)? = null,
     onSendBackground: ((String) -> Unit)? = null,
-    onDispatchSafeWorkflow: ((name: String, arg: String) -> Unit)? = null,
+    onConfirmWorkflowTurn: (suspend (WorkflowReview) -> Boolean)? = null,
     handoffPlatforms: List<String> = emptyList(),
     handoffBusy: Boolean = false,
     handoffError: String? = null,
@@ -1466,7 +1466,7 @@ internal fun ChatScreen(
                 onDiscardVoiceFailed = onDiscardVoiceFailed,
                 mentionCandidates = mentionCandidates,
                 onSendBackground = onSendBackground,
-                onDispatchSafeWorkflow = onDispatchSafeWorkflow,
+                onConfirmWorkflowTurn = onConfirmWorkflowTurn,
                 onRequestHandoff =
                     if ((handoffPlatforms.isNotEmpty() || slashCapabilities?.handoffPlatforms?.isNotEmpty() == true) &&
                         onConfirmHandoff != null
