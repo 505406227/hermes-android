@@ -51,7 +51,10 @@ internal fun PhotoDragChatColumn(
         val photo = drag.photo ?: return@Box
         if (drag.sourceBounds.isEmpty) return@Box
         val lift = remember(photo) { Animatable(1f) }
-        LaunchedEffect(lift) { lift.animateTo(1.06f, tween(120)) }
+        val reduced = rememberReducedMotion()
+        LaunchedEffect(lift, reduced) {
+            if (reduced) lift.snapTo(1f) else lift.animateTo(1.06f, tween(120))
+        }
         val target = drag.target
         val delivery = session.photoDropDelivery()
         val label =

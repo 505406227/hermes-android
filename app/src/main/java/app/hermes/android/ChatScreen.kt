@@ -1258,17 +1258,6 @@ internal fun ChatScreen(
             }
         }
 
-        if (savedRewrite != null && allowChat && !session.directoryViewOnly) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("未提交的修改 · $savedRewrite", maxLines = 1, modifier = Modifier.weight(1f))
-                androidx.compose.material3.TextButton(
-                    onClick = { requestReplacement(DraftReplacement(session, savedRewrite, fromEditor = true)) },
-                ) { Text(if (session.rewriteReply == null) "取回文字" else "取回草稿") }
-                androidx.compose.material3.TextButton(onClick = {
-                    if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
-                }) { Text("丢弃") }
-            }
-        }
         LaunchedEffect(session, allowChat, session.directoryViewOnly, session.previewUnavailable, session.queue.hasSources) {
             if (allowChat && !session.directoryViewOnly && !session.previewUnavailable) {
                 session.feedback.resolve(SessionIssue.Access)
@@ -1286,47 +1275,60 @@ internal fun ChatScreen(
             canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
         }
         val visibleHint = pendingNotice?.text ?: hint ?: choice?.notice ?: choice?.pending?.hint
-        if (visibleHint != null && visibleHint != historyError && visibleHint != live?.native?.notice) {
-            if (pendingNotice != null && pendingNotice.issue == null) {
-                WhileReaderFocused(session, pendingNotice) {
-                    kotlinx.coroutines.delay(4_500L)
-                    session.dismissQueueNotice(pendingNotice)
+        val status: @Composable () -> Unit = {
+            if (visibleHint != null && visibleHint != historyError && visibleHint != live?.native?.notice) {
+                if (pendingNotice != null && pendingNotice.issue == null) {
+                    WhileReaderFocused(session, pendingNotice) {
+                        kotlinx.coroutines.delay(4_500L)
+                        session.dismissQueueNotice(pendingNotice)
+                    }
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(scheme.surfaceContainerHigh)
+                        .then(
+                            if (choice != null && choice.notice == null && choice.pending != null) {
+                                Modifier.clickable {
+                                    val pending = choice.pending
+                                    if (pending.review == ChoiceReview.Unverified ||
+                                        pending.review == ChoiceReview.Waiting && !session.running ||
+                                        pending.menu == SessionMenu.Reasoning && choice.state.supportedReasoningEfforts.isEmpty()
+                                    ) {
+                                        choice.checkChoice?.invoke()
+                                    } else {
+                                        choice.open(pending.menu)
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    if (pendingNotice?.issue != null) {
+                        val stopReview = if (pendingNotice.issue == SessionIssue.Stop && live != null) session.stopAction(live) else null
+                        SessionIssueRow(session.feedback, pendingNotice, stopReview) {
+                            if (live != null && session.live === live && session.feedback.pendingStop() === pendingNotice &&
+                                stopReview != null && session.stopAction(live) == stopReview
+                            ) onStop(live)
+                        }
+                    } else {
+                        Text(visibleHint, color = scheme.primary, style = typography.labelMedium)
+                    }
                 }
             }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surfaceContainerHigh)
-                    .then(
-                        if (choice != null && choice.notice == null && choice.pending != null) {
-                            Modifier.clickable {
-                                val pending = choice.pending
-                                if (pending.review == ChoiceReview.Unverified ||
-                                    pending.review == ChoiceReview.Waiting && !session.running ||
-                                    pending.menu == SessionMenu.Reasoning && choice.state.supportedReasoningEfforts.isEmpty()
-                                ) {
-                                    choice.checkChoice?.invoke()
-                                } else {
-                                    choice.open(pending.menu)
-                                }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                if (pendingNotice?.issue != null) {
-                    val stopReview = if (pendingNotice.issue == SessionIssue.Stop && live != null) session.stopAction(live) else null
-                    SessionIssueRow(session.feedback, pendingNotice, stopReview) {
-                        if (live != null && session.live === live && session.feedback.pendingStop() === pendingNotice &&
-                            stopReview != null && session.stopAction(live) == stopReview
-                        ) onStop(live)
-                    }
-                } else {
-                    Text(visibleHint, color = scheme.primary, style = typography.labelMedium)
+            if (savedRewrite != null && allowChat && !session.directoryViewOnly) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("未提交的修改 · $savedRewrite", maxLines = 1, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.TextButton(
+                        onClick = { requestReplacement(DraftReplacement(session, savedRewrite, fromEditor = true)) },
+                    ) { Text(if (session.rewriteReply == null) "取回文字" else "取回草稿") }
+                    androidx.compose.material3.TextButton(onClick = {
+                        if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
+                    }) { Text("丢弃") }
                 }
             }
         }
@@ -1441,69 +1443,73 @@ internal fun ChatScreen(
             }
 
         if (editing == null) {
-            ChatComposer(
-                p = p,
-                session = session,
-                queue = queue,
-                actions = queueActions,
-                features = features,
-                nativeActions = nativeActions,
-                onReplyJump = onReplyJump,
-                runningInput = runningInput,
-                onSend = onSend,
-                onStop = onStop,
-                attachmentIntake = attachmentIntake.takeIf { allowAttachments },
-                references = references,
-                onInsertInquiry = onInsertInquiry,
-                attachmentDock = dock,
-                photoDrag = photoDrag,
-                locationSharingRoom = locationSharingRoom,
-                externalChannelLabel = externalChannelLabel,
-                allowSend = allowChat && allowHistory && (allowAttachments || session.draftAttachments.isEmpty()),
-                allowDraft = allowHistory,
-                editorFocus = editorFocus,
-                slashCapabilities = if (minimal) null else slashCapabilities,
-                onSlashCommand = if (minimal) null else handleSlashSelect,
-                btwModeActive = btwModeActive,
-                onCancelBtwMode = {
-                    if (SideDestination.parse(session.input) == SideDestination.Question) {
-                        session.input = session.input.trimStart().drop(SideDestination.Question.prefix.length).trimStart()
-                    }
-                },
-                pendingRewindRecovery = pendingRewindRecovery,
-                onRestorePendingRewind = onRestorePendingRewind,
-                onCheckPendingRewindProgress = onCheckPendingRewindProgress,
-                onBringBackPendingRewindDraft =
-                    pendingRewindRecovery?.takeIf { onBringBackPendingRewindDraft != null }?.let { record ->
-                        { requestReplacement(DraftReplacement(session, record.draftText, record)) }
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                ChatComposer(
+                    p = p,
+                    session = session,
+                    queue = queue,
+                    actions = queueActions,
+                    features = features,
+                    nativeActions = nativeActions,
+                    onReplyJump = onReplyJump,
+                    runningInput = runningInput,
+                    onSend = onSend,
+                    onStop = onStop,
+                    attachmentIntake = attachmentIntake.takeIf { allowAttachments },
+                    references = references,
+                    onInsertInquiry = onInsertInquiry,
+                    attachmentDock = dock,
+                    photoDrag = photoDrag,
+                    locationSharingRoom = locationSharingRoom,
+                    externalChannelLabel = externalChannelLabel,
+                    allowSend = allowChat && allowHistory && (allowAttachments || session.draftAttachments.isEmpty()),
+                    allowDraft = allowHistory,
+                    editorFocus = editorFocus,
+                    slashCapabilities = if (minimal) null else slashCapabilities,
+                    onSlashCommand = if (minimal) null else handleSlashSelect,
+                    btwModeActive = btwModeActive,
+                    onCancelBtwMode = {
+                        if (SideDestination.parse(session.input) == SideDestination.Question) {
+                            session.input = session.input.trimStart().drop(SideDestination.Question.prefix.length).trimStart()
+                        }
                     },
-                onDismissPendingRewind = onDismissPendingRewind,
-                serverQueueHeld = serverQueueHeld,
-                serverQueueCount = serverQueueCount,
-                serverQueueResuming = serverQueueResuming,
-                serverQueueError = serverQueueError,
-                onResumeServerQueue = onResumeServerQueue,
-                sessionChoices = if (minimal) null else sessionChoices,
-                availableHeight = availableHeight,
-                onReviewPrompt = { keyboard?.hide() },
-                onComposerFocusChanged = onComposerFocusChanged,
-                voiceAction = voiceAction,
-                voiceState = voiceState,
-                onCancelVoiceRecording = onCancelVoiceRecording,
-                onFinishVoiceRecording = onFinishVoiceRecording,
-                onRetryVoiceTranscribe = onRetryVoiceTranscribe,
-                onDiscardVoiceFailed = onDiscardVoiceFailed,
-                mentionCandidates = mentionCandidates,
-                onConfirmWorkflowTurn = onConfirmWorkflowTurn,
-                onRequestHandoff =
-                    if ((handoffPlatforms.isNotEmpty() || slashCapabilities?.handoffPlatforms?.isNotEmpty() == true) &&
-                        onConfirmHandoff != null
-                    ) {
-                        ({ handoffDialogOpen = true })
-                    } else {
-                        null
-                    },
-            )
+                    pendingRewindRecovery = pendingRewindRecovery,
+                    onRestorePendingRewind = onRestorePendingRewind,
+                    onCheckPendingRewindProgress = onCheckPendingRewindProgress,
+                    onBringBackPendingRewindDraft =
+                        pendingRewindRecovery?.takeIf { onBringBackPendingRewindDraft != null }?.let { record ->
+                            { requestReplacement(DraftReplacement(session, record.draftText, record)) }
+                        },
+                    onDismissPendingRewind = onDismissPendingRewind,
+                    serverQueueHeld = serverQueueHeld,
+                    serverQueueCount = serverQueueCount,
+                    serverQueueResuming = serverQueueResuming,
+                    serverQueueError = serverQueueError,
+                    onResumeServerQueue = onResumeServerQueue,
+                    sessionChoices = if (minimal) null else sessionChoices,
+                    availableHeight = minOf(maxHeight, availableHeight),
+                    status = status,
+                    priorityNotice = pendingNotice,
+                    onReviewPrompt = { keyboard?.hide() },
+                    onComposerFocusChanged = onComposerFocusChanged,
+                    voiceAction = voiceAction,
+                    voiceState = voiceState,
+                    onCancelVoiceRecording = onCancelVoiceRecording,
+                    onFinishVoiceRecording = onFinishVoiceRecording,
+                    onRetryVoiceTranscribe = onRetryVoiceTranscribe,
+                    onDiscardVoiceFailed = onDiscardVoiceFailed,
+                    mentionCandidates = mentionCandidates,
+                    onConfirmWorkflowTurn = onConfirmWorkflowTurn,
+                    onRequestHandoff =
+                        if ((handoffPlatforms.isNotEmpty() || slashCapabilities?.handoffPlatforms?.isNotEmpty() == true) &&
+                            onConfirmHandoff != null
+                        ) {
+                            ({ handoffDialogOpen = true })
+                        } else {
+                            null
+                        },
+                )
+            }
         } else {
             val valid =
                 allowChat && allowHistory && !session.directoryViewOnly && !session.running && !session.groupSending &&

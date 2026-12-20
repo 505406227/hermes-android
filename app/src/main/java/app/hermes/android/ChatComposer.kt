@@ -141,6 +141,8 @@ internal fun ChatComposer(
     onResumeServerQueue: (() -> Unit)? = null,
     sessionChoices: SessionChoiceControls? = null,
     availableHeight: Dp = Dp.Infinity,
+    status: @Composable () -> Unit = {},
+    priorityNotice: SessionNotice? = null,
     onReviewPrompt: () -> Unit = {},
     onComposerFocusChanged: ((Boolean) -> Unit)? = null,
     voiceAction: VoiceCaptureAction? = null,
@@ -268,22 +270,17 @@ internal fun ChatComposer(
     val imeCoversFeed = availableHeight < 220.dp && imeOpen
     val showReview = imeCoversFeed && needsAnswer
     val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueueHeld
-    val inline =
-        voiceState !is VoiceDictationState.Recording &&
-            voiceState !is VoiceDictationState.Transcribing &&
-            (
-                imeCoversFeed ||
-                    (imeOpen && needsAnswer && availableHeight < 580.dp) ||
-                    availableHeight < 380.dp &&
-                    (needsAnswer || separateStop || queue.entries.isNotEmpty())
-            )
-    val maxEditorLines =
-        when {
-            imeCoversFeed -> 1
-            inline -> 2
-            isShortLandscapeWindow(availableHeight.value) -> 3
-            else -> 6
-        }
+    val viewport = composerViewport(
+        available = availableHeight,
+        lineHeight = with(LocalDensity.current) { maxOf(23.sp.toDp(), inputStyle.lineHeight.toDp()) },
+        dock = dock.extraHeight,
+        needsAnswer = needsAnswer,
+        compact = imeCoversFeed || imeOpen && needsAnswer && availableHeight < 580.dp ||
+            availableHeight < 380.dp && (needsAnswer || separateStop || queue.entries.isNotEmpty()),
+        recording = voiceState is VoiceDictationState.Recording || voiceState is VoiceDictationState.Transcribing,
+    )
+    val inline = viewport.inline
+    val maxEditorLines = viewport.lines
     val draftReply = queue.draftReply
     val canUseReply = draftReply == null ||
         (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
@@ -354,7 +351,12 @@ internal fun ChatComposer(
     val returnToEditor by rememberUpdatedState(dock.edit)
     val scheme = MaterialTheme.colorScheme
     val composerShape = MaterialTheme.shapes.large
-    LaunchedEffect(session.key) {
+    val reduced = rememberReducedMotion()
+    LaunchedEffect(session.key, reduced) {
+        if (reduced) {
+            split.snapTo(1f)
+            return@LaunchedEffect
+        }
         var previous = currentEntries.mapTo(mutableSetOf()) { it.id }
         snapshotFlow { currentEntries.map { it.id } }.collect { ids ->
             if (ids.any { it !in previous }) {
@@ -367,454 +369,471 @@ internal fun ChatComposer(
         }
     }
 
-    if (allowDraft && writable && !isGroupChat && !running && !needsAnswer && session.sessionId == null) {
-        LegacyDraftRecovery(session)
-    }
-    if (nativeActions != null && allowDraft && writable) {
-        if (!needsAnswer && !btwModeActive && !running && !importing && !dock.open &&
-            !serverQueueHeld && serverQueueCount == 0 && sessionChoices?.menu == null &&
-            voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing &&
-            replacement == null && !session.replacement.hasRecord(nativeActions.owner)
-        ) {
-            PromptSuggestionChip(nativeActions, editorFocus)
-        }
-        ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
-        WorkflowReviewPanel(nativeActions, reviewCommand, { reviewCommand = null }, onConfirmWorkflowTurn)
-        SideAttachmentPanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
-            sideDraft = SideAttachmentDraft.capture(session, sideCommand)
-        }
-        sideDraft?.let { draft ->
-            SideAttachmentDialog(nativeActions, draft, { sideDraft = null })
-        }
-    }
-    reviewImages?.takeIf { allowDraft && writable }?.let { request ->
-        ImageSteerDialog(
-            session, request, features, runningInput, nativeActions,
-            onQueue = { actions.enqueue(request.input); dock.close() },
-            dismiss = { reviewImages = null },
-        )
-    }
-    if (queue.steering?.keptDraft == true) Text("正在核对图片插话…", style = MaterialTheme.typography.labelMedium)
-    if (pendingRewindRecovery != null && onRestorePendingRewind != null && onDismissPendingRewind != null) {
-        PendingRewindRecoveryBanner(
-            recovery = pendingRewindRecovery,
-            onRestoreDraft = onRestorePendingRewind,
-            onBringBackDraftOnly = onBringBackPendingRewindDraft,
-            onCheckProgress = onCheckPendingRewindProgress,
-            onDismiss = onDismissPendingRewind,
-        )
-    }
-
-    if (serverQueueHeld && onResumeServerQueue != null && !slashOverlayVisible) {
-        ServerQueueHeldBanner(
-            queuedCount = serverQueueCount,
-            resuming = serverQueueResuming,
-            error = serverQueueError,
-            onResume = onResumeServerQueue,
-        )
-    }
-
-    if (!blockedNotice.isNullOrBlank()) {
-        Box(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-            SettingsNoticeCard(text = blockedNotice.orEmpty(), tone = HermesBadgeTone.Secondary)
-        }
-    }
-
-    if (voiceState is VoiceDictationState.Failed) {
-        VoiceFailedBanner(
-            reason = voiceState.shortReason,
-            canRetry = voiceState.canRetry && onRetryVoiceTranscribe != null,
-            onRetry = { onRetryVoiceTranscribe?.invoke() },
-            onDiscard = { onDiscardVoiceFailed?.invoke() },
-        )
-    }
-
-    if (btwModeActive && onCancelBtwMode != null) {
-        BtwModeComposerBanner(onCancel = onCancelBtwMode)
-    }
-
-    clearQueue?.let { captured ->
-        AlertDialog(
-            onDismissRequest = { clearQueue = null },
-            title = { Text("清空本机待发消息？") },
-            text = { Text("将移除当前会话的 ${captured.entries.size} 条待发消息，保留输入框中的草稿。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新核对"
-                        clearQueue = null
-                    },
-                ) { Text("确认清空") }
-            },
-            dismissButton = { TextButton(onClick = { clearQueue = null }) { Text("取消") } },
-        )
-    }
-
-    if (slashOverlayVisible) {
-        SlashCommandOverlay(
-            input = input,
-            capabilities = slashCapabilities,
-            onSelect = { spec -> onSlashCommand(spec) },
-            modifier = Modifier.zIndex(2f),
-        )
-    } else if (mentionOverlayVisible) {
-        BotMentionOverlay(
-            input = input,
-            candidates = mentionCandidates,
-            onSelect = { match, candidate ->
-                session.input = applyBotMentionSelection(input, match, candidate)
-            },
-            cursorIndex = mentionCursorIndex,
-            modifier = Modifier.zIndex(2f),
-        )
-    } else if (!serverQueueHeld && !foldQueue) {
-        QueueCards(
-            p = p,
-            queue = queue,
-            actions = actions,
-            live = live,
-            composerBounds = frame,
-            onComposerHover = { hovering = it },
-            collapseSignal = collapse,
-            canSteer = canSteer,
-            dockHeight = dock.extraHeight,
-        )
-    }
-
-    session.pendingInquiry?.let { request ->
-        if (onInsertInquiry != null && request.profile == session.botProfile) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = request.message.lineSequence().first(),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
-                TextButton(onClick = { onInsertInquiry(request) }, enabled = allowDraft && !running) { Text("插入问询") }
-                TextButton(onClick = { if (session.pendingInquiry == request) session.pendingInquiry = null }) { Text("取消") }
+    val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
+    ComposerViewportLayout(
+        viewport = viewport,
+        priority = priorityNotice ?: blockedNotice,
+        lastFile = session.draftAttachments.lastOrNull()?.id,
+        overlay = { QueueCardPreview(p, queue, dragging, reduced) },
+        details = { detailLimit ->
+            status()
+            if (allowDraft && writable && !isGroupChat && !running && !needsAnswer && session.sessionId == null) {
+                LegacyDraftRecovery(session)
             }
-        }
-    }
-    if (references != null && queue.draftReferences != null) ReferenceDraftBar(references)
-    if (draftReply != null && allowDraft && !isGroupChat) {
-        ReplyHeader(draftReply.message, session, onReplyJump, draftReply, features)
-    }
-    Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 2.dp else 4.dp)) {
-        when (voiceState) {
-            is VoiceDictationState.Recording -> {
-                Column(Modifier.fillMaxWidth()) {
-                    voiceState.partial?.let { transcript ->
+            if (nativeActions != null && allowDraft && writable) {
+                if (!needsAnswer && !btwModeActive && !running && !importing && !dock.open &&
+                    !serverQueueHeld && serverQueueCount == 0 && sessionChoices?.menu == null &&
+                    voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing &&
+                    replacement == null && !session.replacement.hasRecord(nativeActions.owner)
+                ) {
+                    PromptSuggestionChip(nativeActions, editorFocus)
+                }
+                ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
+                WorkflowReviewPanel(nativeActions, reviewCommand, { reviewCommand = null }, onConfirmWorkflowTurn)
+                SideAttachmentPanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
+                    sideDraft = SideAttachmentDraft.capture(session, sideCommand)
+                }
+                sideDraft?.let { draft ->
+                    SideAttachmentDialog(nativeActions, draft, { sideDraft = null })
+                }
+            }
+            reviewImages?.takeIf { allowDraft && writable }?.let { request ->
+                ImageSteerDialog(
+                    session, request, features, runningInput, nativeActions,
+                    onQueue = { actions.enqueue(request.input); dock.close() },
+                    dismiss = { reviewImages = null },
+                )
+            }
+            if (queue.steering?.keptDraft == true) Text("正在核对图片插话…", style = MaterialTheme.typography.labelMedium)
+            if (pendingRewindRecovery != null && onRestorePendingRewind != null && onDismissPendingRewind != null) {
+                PendingRewindRecoveryBanner(
+                    recovery = pendingRewindRecovery,
+                    onRestoreDraft = onRestorePendingRewind,
+                    onBringBackDraftOnly = onBringBackPendingRewindDraft,
+                    onCheckProgress = onCheckPendingRewindProgress,
+                    onDismiss = onDismissPendingRewind,
+                )
+            }
+
+            if (serverQueueHeld && onResumeServerQueue != null && !slashOverlayVisible) {
+                ServerQueueHeldBanner(
+                    queuedCount = serverQueueCount,
+                    resuming = serverQueueResuming,
+                    error = serverQueueError,
+                    onResume = onResumeServerQueue,
+                )
+            }
+
+            if (!blockedNotice.isNullOrBlank()) {
+                Box(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    SettingsNoticeCard(text = blockedNotice.orEmpty(), tone = HermesBadgeTone.Secondary)
+                }
+            }
+
+            if (voiceState is VoiceDictationState.Failed) {
+                VoiceFailedBanner(
+                    reason = voiceState.shortReason,
+                    canRetry = voiceState.canRetry && onRetryVoiceTranscribe != null,
+                    onRetry = { onRetryVoiceTranscribe?.invoke() },
+                    onDiscard = { onDiscardVoiceFailed?.invoke() },
+                )
+            }
+
+            if (btwModeActive && onCancelBtwMode != null) {
+                BtwModeComposerBanner(onCancel = onCancelBtwMode)
+            }
+
+            clearQueue?.let { captured ->
+                AlertDialog(
+                    onDismissRequest = { clearQueue = null },
+                    title = { Text("清空本机待发消息？") },
+                    text = { Text("将移除当前会话的 ${captured.entries.size} 条待发消息，保留输入框中的草稿。") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新核对"
+                                clearQueue = null
+                            },
+                        ) { Text("确认清空") }
+                    },
+                    dismissButton = { TextButton(onClick = { clearQueue = null }) { Text("取消") } },
+                )
+            }
+
+            if (slashOverlayVisible) {
+                SlashCommandOverlay(
+                    input = input,
+                    capabilities = slashCapabilities,
+                    onSelect = { spec -> onSlashCommand(spec) },
+                    modifier = Modifier.heightIn(max = detailLimit).zIndex(2f),
+                )
+            } else if (mentionOverlayVisible) {
+                BotMentionOverlay(
+                    input = input,
+                    candidates = mentionCandidates,
+                    onSelect = { match, candidate ->
+                        session.input = applyBotMentionSelection(input, match, candidate)
+                    },
+                    cursorIndex = mentionCursorIndex,
+                    modifier = Modifier.zIndex(2f),
+                )
+            } else if (!serverQueueHeld && !foldQueue) {
+                QueueCards(
+                    p = p,
+                    queue = queue,
+                    actions = actions,
+                    live = live,
+                    composerBounds = frame,
+                    drag = dragging,
+                    collapseSignal = collapse,
+                    canSteer = canSteer,
+                    modifier = Modifier.heightIn(max = detailLimit),
+                )
+            }
+
+            session.pendingInquiry?.let { request ->
+                if (onInsertInquiry != null && request.profile == session.botProfile) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = transcript.ifBlank { "正在实时转写…" },
+                            text = request.message.lineSequence().first(),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { onInsertInquiry(request) }, enabled = allowDraft && !running) { Text("插入问询") }
+                        TextButton(onClick = { if (session.pendingInquiry == request) session.pendingInquiry = null }) { Text("取消") }
+                    }
+                }
+            }
+            if (references != null && queue.draftReferences != null) ReferenceDraftBar(references)
+            if (draftReply != null && allowDraft && !isGroupChat) {
+                ReplyHeader(draftReply.message, session, onReplyJump, draftReply, features)
+            }
+            if (hasAttachments && attachmentIntake != null &&
+                voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing
+            ) {
+                AttachmentTray(p, session, attachmentIntake) { photos, initial ->
+                    pages = ComposerPhotoPages(photos, initial, false)
+                }
+            }
+        },
+    ) {
+        Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 2.dp else 4.dp)) {
+            when (voiceState) {
+                is VoiceDictationState.Recording -> {
+                    Column(Modifier.fillMaxWidth()) {
+                        voiceState.partial?.let { transcript ->
+                            Text(
+                                text = transcript.ifBlank { "正在实时转写…" },
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = 8.dp,
+                                        ).testTag("voice-preview"),
+                                maxLines = 1,
+                                overflow = TextOverflow.StartEllipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        VoiceRecordingCapsule(
+                            state = voiceState,
+                            onCancel = { onCancelVoiceRecording?.invoke() },
+                            onFinish = { onFinishVoiceRecording?.invoke() },
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(
-                                        horizontal = 16.dp,
-                                        vertical = 8.dp,
-                                    ).testTag("voice-preview"),
-                            maxLines = 1,
-                            overflow = TextOverflow.StartEllipsis,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = scheme.onSurfaceVariant,
+                                    .onGloballyPositioned {
+                                        frame = it.boundsInRoot()
+                                        photoDrag?.composerBounds = frame
+                                    }.testTag("composer-surface"),
                         )
                     }
-                    VoiceRecordingCapsule(
-                        state = voiceState,
-                        onCancel = { onCancelVoiceRecording?.invoke() },
-                        onFinish = { onFinishVoiceRecording?.invoke() },
+                }
+                is VoiceDictationState.Transcribing -> {
+                    Row(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned {
-                                    frame = it.boundsInRoot()
-                                    photoDrag?.composerBounds = frame
-                                }.testTag("composer-surface"),
-                    )
-                }
-            }
-            is VoiceDictationState.Transcribing -> {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh, CircleShape)
-                            .padding(horizontal = 16.dp)
-                            .testTag("composer-surface"),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "正在转成文字…",
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 13.5.sp,
-                        lineHeight = 18.sp,
-                    )
-                    if (voiceState.tempFilePath == null && onCancelVoiceRecording != null) {
-                        HermesButton(
-                            text = "取消",
-                            style = HermesButtonStyle.Text,
-                            onClick = onCancelVoiceRecording,
+                                .height(52.dp)
+                                .clip(CircleShape)
+                                .background(scheme.surfaceContainerHigh, CircleShape)
+                                .padding(horizontal = 16.dp)
+                                .testTag("composer-surface"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "正在转成文字…",
+                            color = scheme.onSurfaceVariant,
+                            fontSize = 13.5.sp,
+                            lineHeight = 18.sp,
                         )
+                        if (voiceState.tempFilePath == null && onCancelVoiceRecording != null) {
+                            HermesButton(
+                                text = "取消",
+                                style = HermesButtonStyle.Text,
+                                onClick = onCancelVoiceRecording,
+                            )
+                        }
                     }
                 }
-            }
-            else -> {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .onGloballyPositioned {
-                            frame = it.boundsInRoot()
-                            photoDrag?.composerBounds = frame
-                        }.hermesFloat(p, composerShape)
-                        .testTag("composer-surface"),
-                ) {
-                    Column(
+                else -> {
+                    Box(
                         Modifier
                             .fillMaxWidth()
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                            }.composerMembrane(scheme.surfaceContainerHigh) { split.value }
-                            .animateContentSize(alignment = Alignment.BottomCenter),
+                            .onGloballyPositioned {
+                                frame = it.boundsInRoot()
+                                photoDrag?.composerBounds = frame
+                            }.hermesFloat(p, composerShape)
+                            .testTag("composer-surface"),
                     ) {
-                        if (hasAttachments && attachmentIntake != null) {
-                            AttachmentTray(p, session, attachmentIntake) { photos, initial ->
-                                pages = ComposerPhotoPages(photos, initial, false)
-                            }
-                        }
-
-                        ComposerInputRows(
-                            inline = inline,
-                            editor = {
-                                BasicTextField(
-                                    state = session.composerEditor,
-                                    enabled = allowDraft && !session.directoryViewOnly && (!needsAnswer || native != null),
-                                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxEditorLines),
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp)
-                                            .padding(top = if (inline) 0.dp else 4.dp, bottom = 0.dp)
-                                            .focusRequester(editorFocus)
-                                            .onFocusChanged {
-                                                onComposerFocusChanged?.invoke(it.isFocused)
-                                                if (it.isFocused) returnToEditor()
-                                            }.pointerInput(Unit) {
-                                                awaitEachGesture {
-                                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                                    collapse++
-                                                    returnToEditor()
-                                                }
-                                            }.testTag("composer-text"),
-                                    textStyle = inputStyle,
-                                    cursorBrush = SolidColor(scheme.primary),
-                                    decorator = { inner ->
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = if (inline) 36.dp else 46.dp),
-                                            contentAlignment = Alignment.CenterStart,
-                                        ) {
-                                            if (input.isEmpty()) Text(placeholder, style = inputStyle, color = p.ink2)
-                                            inner()
-                                        }
-                                    },
-                                )
-                            },
-                            leading = {
-                                if (showReview) {
-                                    TextButton(onClick = onReviewPrompt) {
-                                        Text(if (pendingApproval) "查看审批" else "查看问题", maxLines = 1)
-                                    }
-                                } else if (foldQueue) {
-                                    TextButton(onClick = { keyboard?.hide() }) {
-                                        Text("待发 ${queue.entries.size}", maxLines = 1)
-                                    }
-                                } else if (attachmentIntake != null) {
-                                    HermesIconButton(
-                                        icon = AppIconName.Attach,
-                                        contentDescription = if (dock.open) "收起附件面板" else "添加附件",
-                                        selected = dock.open,
-                                        enabled = attachmentEnabled,
-                                        onClick = dock.toggle,
-                                        modifier = Modifier.testTag("attachment-toggle"),
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }.composerMembrane(scheme.surfaceContainerHigh) { split.value }
+                                .then(if (reduced) Modifier else Modifier.animateContentSize(alignment = Alignment.BottomCenter)),
+                        ) {
+                            ComposerInputRows(
+                                inline = inline,
+                                editor = {
+                                    BasicTextField(
+                                        state = session.composerEditor,
+                                        enabled = allowDraft && !session.directoryViewOnly && (!needsAnswer || native != null),
+                                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxEditorLines),
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp)
+                                                .padding(top = if (inline) 0.dp else 4.dp, bottom = 0.dp)
+                                                .focusRequester(editorFocus)
+                                                .onFocusChanged {
+                                                    onComposerFocusChanged?.invoke(it.isFocused)
+                                                    if (it.isFocused) returnToEditor()
+                                                }.pointerInput(Unit) {
+                                                    awaitEachGesture {
+                                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                        collapse++
+                                                        returnToEditor()
+                                                    }
+                                                }.testTag("composer-text"),
+                                        textStyle = inputStyle,
+                                        cursorBrush = SolidColor(scheme.primary),
+                                        decorator = { inner ->
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().heightIn(min = if (inline) 36.dp else 46.dp),
+                                                contentAlignment = Alignment.CenterStart,
+                                            ) {
+                                                if (input.isEmpty()) Text(placeholder, style = inputStyle, color = p.ink2)
+                                                inner()
+                                            }
+                                        },
                                     )
-                                }
-                                if (!inline && locationSharingRoom == null && !session.directoryViewOnly && sessionChoices != null) {
-                                    SessionChoiceBar(sessionChoices, Modifier.weight(1f))
-                                }
-                            },
-                            trailing = {
-                                if (separateStop) {
-                                    ComposerStopButton(canStop) { onStop(live) }
-                                }
-                                ComposerRightActionButton(
-                                    action = action,
-                                    sendVoice = voiceAction?.sendFinal == true,
-                                    enabled = enabled,
-                                    onClick = {
-                                        val now = SystemClock.uptimeMillis()
-                                        if (now - lastSend < PREVENT_SECOND_SEND_MS &&
-                                            action in listOf(ComposerAction.Stop, ComposerAction.Clear)
-                                        ) {
-                                            return@ComposerRightActionButton
-                                        }
-                                        val trimmed = input.trim()
-                                        val sendsInput = action !in setOf(ComposerAction.Stop, ComposerAction.Clear, ComposerAction.Mic)
-                                        if (sendsInput && (input != session.input || queue !== session.queue)) {
-                                            return@ComposerRightActionButton
-                                        }
-                                        if (sendsInput && locationSharingRoom == null) {
-                                            val typed = slashCapabilities?.let { typedSlashCommand(trimmed, it) }
-                                            val unavailable = if (btwModeActive) {
-                                                slashCapabilities?.issueFor(SlashCommandId.Btw)
-                                            } else typed?.issue
-                                            val issue = blockedCommandNotice(trimmed) ?: unavailable?.reason
-                                            if (issue != null) {
-                                                blockedNotice = issue
-                                                return@ComposerRightActionButton
-                                            }
-                                            if (typed != null && !btwModeActive && sideCommand == null) {
-                                                if (queue.hasSources || hasAttachments) {
-                                                    blockedNotice = "此快捷操作无法携带引用或附件，原稿已保留"
-                                                    return@ComposerRightActionButton
-                                                }
-                                                if (trimmed.equals(typed.command, true) && !isSafeWorkflowDispatchName(typed.command) &&
-                                                    onSlashCommand != null
-                                                ) {
-                                                    onSlashCommand(typed)
-                                                    return@ComposerRightActionButton
-                                                }
-                                                if (typed.id !in setOf(SlashCommandId.Btw, SlashCommandId.Bg) &&
-                                                    !isSafeWorkflowDispatchName(typed.command)
-                                                ) {
-                                                    blockedNotice = "请点选 ${typed.command}，此操作不接收额外文字"
-                                                    return@ComposerRightActionButton
-                                                }
-                                                if (action != ComposerAction.Send) {
-                                                    blockedNotice = "请等当前任务完成后使用快捷操作，原稿已保留"
-                                                    return@ComposerRightActionButton
-                                                }
-                                            }
-                                        }
-                                        if (sideCommand != null && action == ComposerAction.Send) {
-                                            if (nativeActions != null && !nativeActions.supported.mediaInput) {
-                                                blockedNotice = nativeActions.supported.unavailable
-                                            } else if (nativeActions != null && sideCommand.slash && !nativeActions.reviewAvailable()) {
-                                                blockedNotice = "当前连接不支持命令附件，原稿已保留"
-                                            } else if (nativeActions == null || !allowDraft || queue.hasSources || needsAnswer) {
-                                                session.queueNotice = "当前会话、待答问题或引用暂不允许发送所选附件，原稿已保留"
-                                            } else {
-                                                sideDraft = SideAttachmentDraft.capture(session, sideCommand)
-                                            }
-                                            return@ComposerRightActionButton
-                                        }
-                                        if (action == ComposerAction.Mic) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            voiceAction?.start?.invoke()
-                                            return@ComposerRightActionButton
-                                        }
-                                        if (locationSharingRoom == null && action == ComposerAction.Send) {
-                                            if (queue.hasSources &&
-                                                (
-                                                    btwModeActive ||
-                                                        sideInput != null ||
-                                                        trimmed == "/handoff" ||
-                                                        parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities) != null
-                                                )
+                                },
+                                leading = {
+                                    if (showReview) {
+                                        HermesIconButton(
+                                            icon = if (pendingApproval) AppIconName.Shield else AppIconName.Help,
+                                            contentDescription = if (pendingApproval) "收起键盘，查看审批" else "收起键盘，查看问题",
+                                            onClick = onReviewPrompt,
+                                        )
+                                    } else if (foldQueue) {
+                                        HermesIconButton(
+                                            icon = AppIconName.Inbox,
+                                            contentDescription = "收起键盘，查看 ${queue.entries.size} 条待发",
+                                            onClick = { keyboard?.hide() },
+                                        )
+                                    } else if (attachmentIntake != null) {
+                                        HermesIconButton(
+                                            icon = AppIconName.Attach,
+                                            contentDescription = if (dock.open) "收起附件面板" else "添加附件",
+                                            selected = dock.open,
+                                            enabled = attachmentEnabled,
+                                            onClick = dock.toggle,
+                                            modifier = Modifier.testTag("attachment-toggle"),
+                                        )
+                                    }
+                                    if (!inline && locationSharingRoom == null && !session.directoryViewOnly && sessionChoices != null) {
+                                        SessionChoiceBar(sessionChoices, Modifier.weight(1f))
+                                    }
+                                },
+                                trailing = {
+                                    if (separateStop) {
+                                        ComposerStopButton(canStop) { onStop(live) }
+                                    }
+                                    ComposerRightActionButton(
+                                        action = action,
+                                        sendVoice = voiceAction?.sendFinal == true,
+                                        enabled = enabled,
+                                        onClick = {
+                                            val now = SystemClock.uptimeMillis()
+                                            if (now - lastSend < PREVENT_SECOND_SEND_MS &&
+                                                action in listOf(ComposerAction.Stop, ComposerAction.Clear)
                                             ) {
-                                                blockedNotice = "快捷操作无法携带会话引用，请移除引用或发送普通消息"
                                                 return@ComposerRightActionButton
                                             }
-                                            if (sideInput != null && !sideInput.slash) {
-                                                val allowed = slashCapabilities?.sessionAuthority == true &&
-                                                    if (sideInput == SideDestination.Question) slashCapabilities.canBtw
-                                                    else slashCapabilities.canBackground
-                                                if (nativeActions == null || !allowed || !allowDraft) {
-                                                    session.queueNotice = "当前会话不支持这条指令，原稿已保留"
+                                            val trimmed = input.trim()
+                                            val sendsInput = action !in setOf(ComposerAction.Stop, ComposerAction.Clear, ComposerAction.Mic)
+                                            if (sendsInput && (input != session.input || queue !== session.queue)) {
+                                                return@ComposerRightActionButton
+                                            }
+                                            if (sendsInput && locationSharingRoom == null) {
+                                                val typed = slashCapabilities?.let { typedSlashCommand(trimmed, it) }
+                                                val unavailable = if (btwModeActive) {
+                                                    slashCapabilities?.issueFor(SlashCommandId.Btw)
+                                                } else typed?.issue
+                                                val issue = blockedCommandNotice(trimmed) ?: unavailable?.reason
+                                                if (issue != null) {
+                                                    blockedNotice = issue
+                                                    return@ComposerRightActionButton
+                                                }
+                                                if (typed != null && !btwModeActive && sideCommand == null) {
+                                                    if (queue.hasSources || hasAttachments) {
+                                                        blockedNotice = "此快捷操作无法携带引用或附件，原稿已保留"
+                                                        return@ComposerRightActionButton
+                                                    }
+                                                    if (trimmed.equals(typed.command, true) && !isSafeWorkflowDispatchName(typed.command) &&
+                                                        onSlashCommand != null
+                                                    ) {
+                                                        onSlashCommand(typed)
+                                                        return@ComposerRightActionButton
+                                                    }
+                                                    if (typed.id !in setOf(SlashCommandId.Btw, SlashCommandId.Bg) &&
+                                                        !isSafeWorkflowDispatchName(typed.command)
+                                                    ) {
+                                                        blockedNotice = "请点选 ${typed.command}，此操作不接收额外文字"
+                                                        return@ComposerRightActionButton
+                                                    }
+                                                    if (action != ComposerAction.Send) {
+                                                        blockedNotice = "请等当前任务完成后使用快捷操作，原稿已保留"
+                                                        return@ComposerRightActionButton
+                                                    }
+                                                }
+                                            }
+                                            if (sideCommand != null && action == ComposerAction.Send) {
+                                                if (nativeActions != null && !nativeActions.supported.mediaInput) {
+                                                    blockedNotice = nativeActions.supported.unavailable
+                                                } else if (nativeActions != null && sideCommand.slash && !nativeActions.reviewAvailable()) {
+                                                    blockedNotice = "当前连接不支持命令附件，原稿已保留"
+                                                } else if (nativeActions == null || !allowDraft || queue.hasSources || needsAnswer) {
+                                                    session.queueNotice = "当前会话、待答问题或引用暂不允许发送所选附件，原稿已保留"
                                                 } else {
-                                                    nativeActions.sendSideText(sideInput)
+                                                    sideDraft = SideAttachmentDraft.capture(session, sideCommand)
                                                 }
                                                 return@ComposerRightActionButton
                                             }
-                                            if (trimmed == "/handoff" &&
-                                                slashCapabilities?.sessionAuthority == true &&
-                                                onRequestHandoff != null
-                                            ) {
-                                                session.input = ""
-                                                onRequestHandoff()
+                                            if (action == ComposerAction.Mic) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                voiceAction?.start?.invoke()
                                                 return@ComposerRightActionButton
                                             }
-                                            val safeWorkflow = parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities)
-                                            if (safeWorkflow != null) {
-                                                val request = WorkflowReview(safeWorkflow.first, input, "", Api.newIdempotencyKey())
-                                                val blockedWorkflow = when {
-                                                    nativeActions == null || !nativeActions.owner.allowed() -> "当前会话暂不能执行这条指令"
-                                                    running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理本会话正在执行或排队的任务"
-                                                    hasAttachments -> "此指令无法携带附件，请先移除附件。原稿已保留"
-                                                    nativeActions.owner.workflowRaw() != null -> "请先核对上次指令"
-                                                    else -> request.unavailable()
+                                            if (locationSharingRoom == null && action == ComposerAction.Send) {
+                                                if (queue.hasSources &&
+                                                    (
+                                                        btwModeActive ||
+                                                            sideInput != null ||
+                                                            trimmed == "/handoff" ||
+                                                            parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities) != null
+                                                    )
+                                                ) {
+                                                    blockedNotice = "快捷操作无法携带会话引用，请移除引用或发送普通消息"
+                                                    return@ComposerRightActionButton
                                                 }
-                                                if (blockedWorkflow == null) reviewCommand = request
-                                                else session.queueNotice = blockedWorkflow
-                                                return@ComposerRightActionButton
-                                            }
-                                            if (typedWorkflow || sideInput != null) {
-                                                session.queueNotice = when {
-                                                    sideInput == SideDestination.Review -> "请添加附件后再使用审阅"
-                                                    sideInput?.argument(trimmed)?.isBlank() == true -> "请先填写任务说明"
-                                                    else -> "当前会话不支持这条指令，原稿已保留"
+                                                if (sideInput != null && !sideInput.slash) {
+                                                    val allowed = slashCapabilities?.sessionAuthority == true &&
+                                                        if (sideInput == SideDestination.Question) slashCapabilities.canBtw
+                                                        else slashCapabilities.canBackground
+                                                    if (nativeActions == null || !allowed || !allowDraft) {
+                                                        session.queueNotice = "当前会话不支持这条指令，原稿已保留"
+                                                    } else {
+                                                        nativeActions.sendSideText(sideInput)
+                                                    }
+                                                    return@ComposerRightActionButton
                                                 }
-                                                return@ComposerRightActionButton
+                                                if (trimmed == "/handoff" &&
+                                                    slashCapabilities?.sessionAuthority == true &&
+                                                    onRequestHandoff != null
+                                                ) {
+                                                    session.input = ""
+                                                    onRequestHandoff()
+                                                    return@ComposerRightActionButton
+                                                }
+                                                val safeWorkflow = parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities)
+                                                if (safeWorkflow != null) {
+                                                    val request = WorkflowReview(safeWorkflow.first, input, "", Api.newIdempotencyKey())
+                                                    val blockedWorkflow = when {
+                                                        nativeActions == null || !nativeActions.owner.allowed() -> "当前会话暂不能执行这条指令"
+                                                        running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理本会话正在执行或排队的任务"
+                                                        hasAttachments -> "此指令无法携带附件，请先移除附件。原稿已保留"
+                                                        nativeActions.owner.workflowRaw() != null -> "请先核对上次指令"
+                                                        else -> request.unavailable()
+                                                    }
+                                                    if (blockedWorkflow == null) reviewCommand = request
+                                                    else session.queueNotice = blockedWorkflow
+                                                    return@ComposerRightActionButton
+                                                }
+                                                if (typedWorkflow || sideInput != null) {
+                                                    session.queueNotice = when {
+                                                        sideInput == SideDestination.Review -> "请添加附件后再使用审阅"
+                                                        sideInput?.argument(trimmed)?.isBlank() == true -> "请先填写任务说明"
+                                                        else -> "当前会话不支持这条指令，原稿已保留"
+                                                    }
+                                                    return@ComposerRightActionButton
+                                                }
                                             }
-                                        }
-                                        if (sendsInput) lastSend = now
-                                        when (action) {
-                                            ComposerAction.Queue -> actions.enqueue(input)
-                                            ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
-                                            ComposerAction.ImageChoice -> live?.let { reviewImages = ImageSteerRequest.capture(session, it) }
-                                            ComposerAction.AttachmentsQueue -> {
-                                                actions.enqueue(input)
-                                                dock.close()
+                                            if (sendsInput) lastSend = now
+                                            when (action) {
+                                                ComposerAction.Queue -> actions.enqueue(input)
+                                                ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
+                                                ComposerAction.ImageChoice -> live?.let { reviewImages = ImageSteerRequest.capture(session, it) }
+                                                ComposerAction.AttachmentsQueue -> {
+                                                    actions.enqueue(input)
+                                                    dock.close()
+                                                }
+                                                ComposerAction.Stop -> live?.let(onStop)
+                                                ComposerAction.Clear -> clearQueue = queue
+                                                ComposerAction.Send -> {
+                                                    onSend(trimmed)
+                                                    dock.close()
+                                                }
+                                                ComposerAction.Mic -> Unit
                                             }
-                                            ComposerAction.Stop -> live?.let(onStop)
-                                            ComposerAction.Clear -> clearQueue = queue
-                                            ComposerAction.Send -> {
-                                                onSend(trimmed)
-                                                dock.close()
-                                            }
-                                            ComposerAction.Mic -> Unit
-                                        }
-                                    },
-                                )
-                            },
-                        )
+                                        },
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
-    }
 
-    if (attachmentIntake != null && dock.visible) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clipToBounds()
-                .testTag("attachment-dock")
-                .then(dock.size),
-        ) {
-            AttachmentPanel(
-                p = p,
-                session = session,
-                intake = attachmentIntake,
-                gesturesEnabled = dock.open,
-                photoDrag = photoDrag,
-            ) { photos, initial ->
-                pages = ComposerPhotoPages(photos, initial, true)
+        if (attachmentIntake != null && dock.visible) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .testTag("attachment-dock")
+                    .heightIn(max = viewport.dockLimit)
+                    .then(dock.size),
+            ) {
+                AttachmentPanel(
+                    p = p,
+                    session = session,
+                    intake = attachmentIntake,
+                    gesturesEnabled = dock.open,
+                    photoDrag = photoDrag,
+                ) { photos, initial ->
+                    pages = ComposerPhotoPages(photos, initial, true)
+                }
             }
         }
     }
