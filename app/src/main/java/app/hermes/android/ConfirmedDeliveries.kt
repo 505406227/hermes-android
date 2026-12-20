@@ -10,35 +10,59 @@ internal data class DeliveryLookup(
     val answer: Long,
     val tool: String,
     val call: String,
-    val expand: Boolean,
+    val expand: Boolean
 )
 
 internal fun Part.Tool.deliveryLookup(
     profile: String,
     session: String,
-    message: ChatMsg,
+    message: ChatMsg
 ): DeliveryLookup? {
     val answer = message.serverId ?: return null
-    if (answer <= 0L || message.role != "assistant" || !message.completedReply || message.nativeFailure != null ||
-        failed || status != "completed" || device != null || (awaitsDevice && name == "write_file") ||
-        (name != "write_file" && name != "image_generate") || callId.isBlank() || callId.length > 256
-    ) return null
+    if (answer <= 0L ||
+        message.role != "assistant" ||
+        !message.completedReply ||
+        message.nativeFailure != null ||
+        failed ||
+        status != "completed" ||
+        device != null ||
+        (awaitsDevice && name == "write_file") ||
+        (name != "write_file" && name != "image_generate") ||
+        callId.isBlank() ||
+        callId.length > 256
+    ) {
+        return null
+    }
     if (serverMessageId != null) {
         if (!truncated || serverMessageId != answer) return null
-    } else if (message.nativeAdmissionId.isNullOrBlank()) return null
+    } else if (message.nativeAdmissionId.isNullOrBlank()) {
+        return null
+    }
     return DeliveryLookup(profile, session, answer, name, callId, serverMessageId != null)
 }
 
 /** Only one actual flat tool result in the same completed turn can supply a file. */
 internal fun DeliveryLookup.confirmedResult(rows: List<ChatMsg>): ServerDelivery? {
     if (expand) return null
-    val end = rows.indices.singleOrNull { rows[it].serverId == answer && rows[it].role == "assistant" } ?: return null
-    val start = (end - 1 downTo 0).firstOrNull { rows[it].role == "user" && rows[it].interjectionLabel == null } ?: return null
+    val end =
+        rows.indices.singleOrNull { rows[it].serverId == answer && rows[it].role == "assistant" }
+            ?: return null
+    val start =
+        (end - 1 downTo 0).firstOrNull {
+            rows[it].role == "user" &&
+                rows[it].interjectionLabel == null
+        }
+            ?: return null
     val candidate = rows.subList(start + 1, end).singleOrNull {
         (it.parts.singleOrNull() as? Part.Tool)?.callId == call
     } ?: return null
     val part = candidate.parts.single() as Part.Tool
-    if (part.name != tool || candidate.serverId != part.serverMessageId || (candidate.serverId ?: 0L) >= answer) return null
+    if (part.name != tool ||
+        candidate.serverId != part.serverMessageId ||
+        (candidate.serverId ?: 0L) >= answer
+    ) {
+        return null
+    }
     return ServerDelivery.from(part)
 }
 
@@ -62,7 +86,7 @@ internal class ConfirmedDeliveries {
         verify: () -> Unit,
         latest: suspend () -> List<ChatMsg>,
         expand: suspend (Long) -> ExpandedMessageResult,
-        add: (List<SafeLibraryArtifact>) -> Unit,
+        add: (List<SafeLibraryArtifact>) -> Unit
     ) {
         val pending = linkedMapOf<DeliveryLookup, Long>()
         for (message in messages.asReversed()) {
@@ -82,10 +106,14 @@ internal class ConfirmedDeliveries {
             for ((key, time) in pending) {
                 verify()
                 val file = if (key.expand) {
-                    val actual = (expand(key.answer) as? ExpandedMessageResult.Loaded)?.message ?: continue
-                    if (actual.serverId != key.answer || actual.toolName != key.tool ||
+                    val actual =
+                        (expand(key.answer) as? ExpandedMessageResult.Loaded)?.message ?: continue
+                    if (actual.serverId != key.answer ||
+                        actual.toolName != key.tool ||
                         (actual.toolCallId ?: "msg:${actual.serverId}") != key.call
-                    ) continue
+                    ) {
+                        continue
+                    }
                     ServerDelivery.from(actual)
                 } else {
                     key.confirmedResult(rows)
@@ -97,7 +125,9 @@ internal class ConfirmedDeliveries {
             if (found.isEmpty()) return
             resolved.putAll(found)
             if (resolved.size > 256) {
-                resolved.entries.sortedBy { it.value.timestampMs }.take(resolved.size - 256).forEach { resolved.remove(it.key) }
+                resolved.entries.sortedBy {
+                    it.value.timestampMs
+                }.take(resolved.size - 256).forEach { resolved.remove(it.key) }
             }
             add(found.values.toList())
         } catch (stop: CancellationException) {

@@ -22,18 +22,39 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class SessionIssue {
-    Access, Receipt, Sending, DraftStore, FirstTurn, Sources, Attachments, Rewrite, Interjection, Group, Stop, StopOutcome, Organization,
+    Access,
+    Receipt,
+    Sending,
+    DraftStore,
+    FirstTurn,
+    Sources,
+    Attachments,
+    Rewrite,
+    Interjection,
+    Group,
+    Stop,
+    StopOutcome,
+    Organization
 }
 
 /** A new instance is a new acknowledgement target, even if two attempts have identical text. */
-internal class SessionNotice(val text: String, val issue: SessionIssue? = null, val operation: String = "") {
+internal class SessionNotice(
+    val text: String,
+    val issue: SessionIssue? = null,
+    val operation: String = ""
+) {
     val key get() = issue to operation
 }
 
 internal fun List<SessionNotice>.encodeNotices(): String = JSONArray().also { array ->
     for (item in this) {
         val issue = item.issue ?: continue
-        array.put(JSONObject().put("issue", issue.name).put("operation", item.operation).put("text", item.text))
+        array.put(
+            JSONObject().put(
+                "issue",
+                issue.name
+            ).put("operation", item.operation).put("text", item.text)
+        )
     }
 }.toString()
 
@@ -41,8 +62,11 @@ internal fun decodeSessionNotices(raw: String?): List<SessionNotice> {
     val array = raw?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
     return (0 until array.length()).mapNotNull { index ->
         val row = array.optJSONObject(index) ?: return@mapNotNull null
-        val issue = SessionIssue.entries.firstOrNull { it.name == row.optString("issue") } ?: return@mapNotNull null
-        val text = (row.opt("text") as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val issue =
+            SessionIssue.entries.firstOrNull { it.name == row.optString("issue") }
+                ?: return@mapNotNull null
+        val text =
+            (row.opt("text") as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         SessionNotice(text, issue, row.optString("operation"))
     }.distinctBy { it.key }
 }
@@ -52,13 +76,17 @@ internal class SessionFeedback(private val save: (List<SessionNotice>) -> Unit) 
     private var brief by mutableStateOf<SessionNotice?>(null)
     val current get() = issues.firstOrNull() ?: brief
     val count get() = issues.size
-    fun pendingReviewIds() = issues.filter { it.issue == SessionIssue.Interjection }.map { it.operation }
+    fun pendingReviewIds() = issues.filter {
+        it.issue == SessionIssue.Interjection
+    }.map { it.operation }
     fun pendingStop() = issues.firstOrNull { it.issue == SessionIssue.Stop }
 
     fun draftSubmitted(queued: List<QueuedPrompt>) {
-        update(issues.filterNot { item ->
-            item.issue == SessionIssue.Sending && queued.none { it.id == item.operation }
-        })
+        update(
+            issues.filterNot { item ->
+                item.issue == SessionIssue.Sending && queued.none { it.id == item.operation }
+            }
+        )
     }
 
     fun bind(stored: List<SessionNotice>) {
@@ -78,12 +106,20 @@ internal class SessionFeedback(private val save: (List<SessionNotice>) -> Unit) 
     }
 
     fun resolve(issue: SessionIssue, operation: String? = null) {
-        update(issues.filterNot { it.issue == issue && (operation == null || operation == it.operation) })
+        update(
+            issues.filterNot {
+                it.issue == issue &&
+                    (operation == null || operation == it.operation)
+            }
+        )
     }
 
     fun acknowledge(shown: SessionNotice) {
-        if (shown === brief) brief = null
-        else update(issues.filterNot { it === shown })
+        if (shown === brief) {
+            brief = null
+        } else {
+            update(issues.filterNot { it === shown })
+        }
     }
 
     private fun update(next: List<SessionNotice>) {
@@ -99,16 +135,22 @@ internal fun SessionIssueRow(
     feedback: SessionFeedback,
     notice: SessionNotice,
     action: String? = null,
-    onReview: () -> Unit = {},
+    onReview: () -> Unit = {}
 ) {
     var expanded by remember(notice) { mutableStateOf(false) }
     val count = feedback.count
     val label = if (count > 1) "下一条 · $count" else "知道了"
-    Row(Modifier.fillMaxWidth().testTag("session-issue"), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().testTag("session-issue"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
-            notice.text, Modifier.weight(1f).clickable(onClickLabel = "查看完整提示") { expanded = true },
+            notice.text,
+            Modifier.weight(1f).clickable(onClickLabel = "查看完整提示") { expanded = true },
             color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
         if (action != null) TextButton(onClick = onReview) { Text(action) }
         TextButton(onClick = { feedback.acknowledge(notice) }) { Text(label) }
@@ -118,7 +160,9 @@ internal fun SessionIssueRow(
             onDismissRequest = { expanded = false },
             text = { Text(notice.text, Modifier.verticalScroll(rememberScrollState())) },
             dismissButton = { TextButton(onClick = { expanded = false }) { Text("返回") } },
-            confirmButton = { TextButton(onClick = { feedback.acknowledge(notice) }) { Text(label) } },
+            confirmButton = {
+                TextButton(onClick = { feedback.acknowledge(notice) }) { Text(label) }
+            }
         )
     }
 }

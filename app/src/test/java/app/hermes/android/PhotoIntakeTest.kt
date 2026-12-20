@@ -13,7 +13,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhotoIntakeTest {
-    private val original = ComposerAttachment("file", "截图.png", "image/png", 100, "content://camera/a")
+    private val original =
+        ComposerAttachment("file", "截图.png", "image/png", 100, "content://camera/a")
     private val copy = original.copy(id = "small", processedCopy = true)
 
     @Test fun oldAttachmentsAreUnchangedAndOnlyActualProcessingSurvivesEveryCheckpoint() {
@@ -76,7 +77,11 @@ class PhotoIntakeTest {
         }
         assertTrue(hasPngAnimation(bytes("acTL").inputStream()))
         assertFalse(hasPngAnimation(bytes("IDAT").inputStream()))
-        assertTrue(runCatching { hasPngAnimation(bytes("IDAT").copyOf(12).inputStream()) }.isFailure)
+        assertTrue(
+            runCatching {
+                hasPngAnimation(bytes("IDAT").copyOf(12).inputStream())
+            }.isFailure
+        )
     }
 
     @Test fun guidanceDoesNotLeakProviderPaths() {

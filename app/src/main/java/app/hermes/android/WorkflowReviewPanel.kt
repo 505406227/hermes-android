@@ -20,7 +20,7 @@ internal fun WorkflowReviewPanel(
     actions: NativeComposerActions,
     request: WorkflowReview?,
     cancel: () -> Unit,
-    start: (suspend (WorkflowReview) -> Boolean)?,
+    start: (suspend (WorkflowReview) -> Boolean)?
 ) {
     val owner = actions.owner
     val ui = actions.session.workflow
@@ -29,7 +29,9 @@ internal fun WorkflowReviewPanel(
     var review by remember(owner, raw) { mutableStateOf(false) }
     var discard by remember(owner, raw) { mutableStateOf(false) }
     if (ui.openGoal && owner.allowed()) {
-        GoalControlDialog(owner, actions.supported, actions.followReplacement) { ui.openGoal = false }
+        GoalControlDialog(owner, actions.supported, actions.followReplacement) {
+            ui.openGoal = false
+        }
     }
     if (ui.writing) Text("正在核对指令…")
     if (request != null && !ui.writing) {
@@ -42,9 +44,16 @@ internal fun WorkflowReviewPanel(
         AlertDialog(
             onDismissRequest = cancel,
             title = { Text("确认在 ${owner.profile} 执行指令？") },
-            text = { Text("$action\n\n${request.input}", Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { cancel(); actions.executeShortcut(request) }) { Text("执行指令") } },
-            dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
+            text = {
+                Text("$action\n\n${request.input}", Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    cancel()
+                    actions.executeShortcut(request)
+                }) { Text("执行指令") }
+            },
+            dismissButton = { TextButton(onClick = cancel) { Text("取消") } }
         )
     }
     if (raw == null || ui.writing || !owner.allowed()) return
@@ -58,41 +67,50 @@ internal fun WorkflowReviewPanel(
         Text(label)
         TextButton(onClick = { review = true }) { Text("核对指令") }
     }
-    if (review) AlertDialog(
-        onDismissRequest = { review = false },
-        title = { Text("核对指令 · ${owner.profile}") },
-        text = {
-            SelectionContainer {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(label)
-                    record?.let {
-                        Text(it.input)
-                        if (it.prompt.isNotBlank()) {
-                            Text("生成内容会单独发送，不会带上输入框中的附件或引用。")
-                            Text(it.prompt)
+    if (review) {
+        AlertDialog(
+            onDismissRequest = { review = false },
+            title = { Text("核对指令 · ${owner.profile}") },
+            text = {
+                SelectionContainer {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(label)
+                        record?.let {
+                            Text(it.input)
+                            if (it.prompt.isNotBlank()) {
+                                Text("生成内容会单独发送，不会带上输入框中的附件或引用。")
+                                Text(it.prompt)
+                            }
                         }
                     }
                 }
+            },
+            confirmButton = {
+                if (record != null && !record.copyOnly && !record.attempted && start != null) {
+                    TextButton(onClick = {
+                        review = false
+                        actions.confirmGenerated(record, start)
+                    }) { Text("发送生成内容") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { discard = true }) { Text("清除记录") }
+                TextButton(onClick = { review = false }) { Text("返回") }
             }
-        },
-        confirmButton = {
-            if (record != null && !record.copyOnly && !record.attempted && start != null) {
-                TextButton(onClick = { review = false; actions.confirmGenerated(record, start) }) { Text("发送生成内容") }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { discard = true }) { Text("清除记录") }
-            TextButton(onClick = { review = false }) { Text("返回") }
-        },
-    )
-    if (discard) AlertDialog(
-        onDismissRequest = { discard = false },
-        title = { Text("已核对原会话？") },
-        text = { Text("只清除本机记录。服务器上可能已有操作，请勿重复执行。") },
-        confirmButton = { TextButton(onClick = {
-            if (owner.allowed()) owner.saveWorkflow(raw, null)
-            discard = false
-        }) { Text("已核对并清除") } },
-        dismissButton = { TextButton(onClick = { discard = false }) { Text("保留") } },
-    )
+        )
+    }
+    if (discard) {
+        AlertDialog(
+            onDismissRequest = { discard = false },
+            title = { Text("已核对原会话？") },
+            text = { Text("只清除本机记录。服务器上可能已有操作，请勿重复执行。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (owner.allowed()) owner.saveWorkflow(raw, null)
+                    discard = false
+                }) { Text("已核对并清除") }
+            },
+            dismissButton = { TextButton(onClick = { discard = false }) { Text("保留") } }
+        )
+    }
 }

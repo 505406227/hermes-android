@@ -1,8 +1,8 @@
 package app.hermes.android
 
+import java.io.OutputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import java.io.OutputStream
 
 internal typealias DeliveryPermission = () -> Boolean
 
@@ -37,7 +37,8 @@ internal class DeliveryRevocations {
         val versions = aliases.associate { (profile to it) to sessionVersions[profile to it] }
         return {
             synchronized(this) {
-                generation == auth && profileVersions[profile] == profileVersion &&
+                generation == auth &&
+                    profileVersions[profile] == profileVersion &&
                     versions.all { (key, version) -> sessionVersions[key] == version }
             }
         }
@@ -49,7 +50,7 @@ internal class PendingDelivery(
     private val owner: String,
     private val bytes: ByteArray,
     private val permitted: DeliveryPermission,
-    private val recheck: (suspend () -> Unit)?,
+    private val recheck: (suspend () -> Unit)?
 ) {
     fun allowed(currentOwner: String) = owner == currentOwner && permitted()
 

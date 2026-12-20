@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -8,14 +9,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 
 class DeliveryAccessTest {
     @Test
     fun pickerCannotBorrowRestoredProfileOrPhysicalSessionAccess() = runBlocking {
         val permissions = DeliveryRevocations()
         fun original() = PendingDelivery(
-            "account", byteArrayOf(1), permissions.capture("a", setOf("s", "alias")), null,
+            "account",
+            byteArrayOf(1),
+            permissions.capture("a", setOf("s", "alias")),
+            null
         )
         var opens = 0
         val document = original()
@@ -26,9 +29,14 @@ class DeliveryAccessTest {
         permissions.revoke("a", "alias")
         assertTrue(original().allowed("account"))
         assertTrue(runCatching { document.revalidate("account") }.isFailure)
-        assertTrue(runCatching {
-            document.write({ "account" }) { opens++; ByteArrayOutputStream() }
-        }.isFailure)
+        assertTrue(
+            runCatching {
+                document.write({ "account" }) {
+                    opens++
+                    ByteArrayOutputStream()
+                }
+            }.isFailure
+        )
         assertEquals(0, opens)
         val second = original()
         permissions.revoke("a")

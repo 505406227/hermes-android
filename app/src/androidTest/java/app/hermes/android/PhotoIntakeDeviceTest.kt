@@ -4,8 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.File
 import java.io.ByteArrayOutputStream
+import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -36,9 +36,13 @@ class PhotoIntakeDeviceTest {
         val uri = store.newCapture()
         try {
             val truncated = byteArrayOf(-1, -40, -1, -32, 0, 16, 74, 70, 73, 70)
-            requireNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(truncated) }
+            requireNotNull(context.contentResolver.openOutputStream(uri)).use {
+                it.write(truncated)
+            }
             assertEquals("image/jpeg", imageMime(truncated))
-            val error = runCatching { store.importUri(uri, photoOnly = true, captured = true) }.exceptionOrNull()
+            val error = runCatching {
+                store.importUri(uri, photoOnly = true, captured = true)
+            }.exceptionOrNull()
             assertTrue(error is Exception && attachmentFailure(error).contains("重选"))
         } finally {
             store.discardCapture(uri)
@@ -56,7 +60,10 @@ class PhotoIntakeDeviceTest {
             val bytes = file.readBytes()
             assertEquals(StagedAttachment("image/png"), preparePhoto(file, "image/png"))
             assertArrayEquals(bytes, file.readBytes())
-            assertEquals(StagedAttachment("image/png", processedCopy = true), preparePhoto(file, null))
+            assertEquals(
+                StagedAttachment("image/png", processedCopy = true),
+                preparePhoto(file, null)
+            )
             val result = requireNotNull(BitmapFactory.decodeFile(file.path))
             assertEquals(Color.TRANSPARENT, result.getPixel(1, 1))
             assertEquals(Color.BLUE, result.getPixel(0, 0))

@@ -9,7 +9,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessageReplyTest {
-    private val source = ChatMsg("assistant", listOf(Part.Text("前文\n\n具体数字")), serverId = 8, messageUid = "stable-8")
+    private val source =
+        ChatMsg("assistant", listOf(Part.Text("前文\n\n具体数字")), serverId = 8, messageUid = "stable-8")
     private val reply = DraftReply("default", "chat-a", source.selectedReply("具体数字")!!)
 
     @Test fun uidOnlyPaginationUsesTheExactLiveRowAndNeverAnIdenticalCachedExcerpt() {
@@ -130,7 +131,15 @@ class MessageReplyTest {
 
     @Test fun isolatedBubbleFailureKeepsAQuotedDraftIntact() {
         val current = ComposerQueue(draftReply = reply)
-        val held = recoverUnsubmittedNativeTurn(NativeCheckpoint(separateDraft = true), "bubble", "追问", current, "草稿", emptyList())
+        val held =
+            recoverUnsubmittedNativeTurn(
+                NativeCheckpoint(separateDraft = true),
+                "bubble",
+                "追问",
+                current,
+                "草稿",
+                emptyList()
+            )
         assertEquals(reply, held.queue.draftReply)
         assertEquals("草稿", held.draft)
         assertFalse(held.queue.entries.single().hasSources)
@@ -156,12 +165,21 @@ class MessageReplyTest {
         assertEquals(queue, ComposerQueue.decode(queue.encode()))
         val checkpoint = NativeCheckpoint(reply = reply, phonePrompt = "mobile")
         assertEquals(checkpoint, NativeCheckpoint.decode(checkpoint.encode()))
-        val recovered = recoverUnsubmittedNativeTurn(checkpoint, "one", "原文", ComposerQueue(), "新草稿", emptyList())
+        val recovered =
+            recoverUnsubmittedNativeTurn(
+                checkpoint,
+                "one",
+                "原文",
+                ComposerQueue(),
+                "新草稿",
+                emptyList()
+            )
         assertEquals("新草稿", recovered.draft)
         assertTrue(recovered.queue.paused)
         assertEquals(reply, ComposerQueue.decode(recovered.queue.encode()).entries.single().reply)
         assertNull(recovered.queue.draftReply)
-        val empty = recoverUnsubmittedNativeTurn(checkpoint, "one", "原文", ComposerQueue(), "", emptyList())
+        val empty =
+            recoverUnsubmittedNativeTurn(checkpoint, "one", "原文", ComposerQueue(), "", emptyList())
         assertEquals(reply, empty.queue.draftReply)
         val broken = ComposerQueue.decode(JSONObject(queue.encode()).put("reply", false).toString())
         assertTrue(broken.hasSources)
@@ -172,22 +190,39 @@ class MessageReplyTest {
 
     @Test
     fun bodyContextAndQuoteTravelSeparatelyAndReturnThroughHistoryAndOfflinePreview() {
-        val sent = NativeCheckpoint(reply = reply, phonePrompt = "mobile").submitParams("chat-a", "追问", "one", true)
+        val sent = NativeCheckpoint(
+            reply = reply,
+            phonePrompt = "mobile"
+        ).submitParams("chat-a", "追问", "one", true)
         assertEquals("追问", sent.getString("text"))
         assertEquals("mobile\n\n追问", sent.getString("api_text"))
         assertEquals(reply.message, sent.getJSONObject("reply_to").replyQuote())
         assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit", sent))
         assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "prompt.submit", sent))
         val metadata = JSONObject().put("reply_to", reply.message.wire())
-        val stored = JSONObject().put("role", "user").put("content", "追问").put("id", 12).put("display_metadata", metadata)
+        val stored = JSONObject().put(
+            "role",
+            "user"
+        ).put("content", "追问").put("id", 12).put("display_metadata", metadata)
         val history = readHistoryRows(JSONArray().put(stored)).single()
         val offline = readHistoryRows(JSONArray().put(history.previewRow()), fromPreview = true)
         val message = mapHistory(offline).single()
         assertEquals(reply.message, message.replyTo)
         assertEquals("追问", message.plainText)
-        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit", sent.put("reply_to", metadata)))
-        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit",
-            sent.put("reply_to", reply.message.wire().put("row_id", -1))))
+        assertFalse(
+            chatCallAllowed(
+                NativeChatContract.SessionAuthority,
+                "prompt.submit",
+                sent.put("reply_to", metadata)
+            )
+        )
+        assertFalse(
+            chatCallAllowed(
+                NativeChatContract.SessionAuthority,
+                "prompt.submit",
+                sent.put("reply_to", reply.message.wire().put("row_id", -1))
+            )
+        )
         assertNull(stored.put("display_metadata", "bad").historyReply())
     }
 

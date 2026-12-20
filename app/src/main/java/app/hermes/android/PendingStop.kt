@@ -9,8 +9,14 @@ internal const val STOP_CHANGED = "任务或权限已变化，原来的停止请
 
 internal fun SessionState.canRequestStop(turn: LiveTurn): Boolean {
     val native = turn.native ?: return false
-    return live === turn && !turn.finished && native.held == null && !native.stopping &&
-        !directoryViewOnly && !previewUnavailable && !replacement.writing && feedback.pendingStop() == null
+    return live === turn &&
+        !turn.finished &&
+        native.held == null &&
+        !native.stopping &&
+        !directoryViewOnly &&
+        !previewUnavailable &&
+        !replacement.writing &&
+        feedback.pendingStop() == null
 }
 
 /** Stored in the account-specific conversation slot. Contains no text or repeatable command.
@@ -22,39 +28,67 @@ internal data class StopRecord(
     val epoch: String,
     val admission: String,
     val generation: Long?,
-    val submission: String,
+    val submission: String
 ) {
     fun key(): String = JSONObject()
         .put("bot", profile).put("sid", sid).put("epoch", epoch)
-        .put("admission", admission).put("generation", generation).put("submission", submission).toString()
+        .put(
+            "admission",
+            admission
+        ).put("generation", generation).put("submission", submission).toString()
 
     fun belongsTo(s: SessionState, turn: LiveTurn): Boolean {
         val native = turn.native ?: return false
-        return s.live === turn && !turn.finished && !s.previewUnavailable && !s.directoryViewOnly &&
-            s.botProfile == profile && s.sessionId == sid &&
+        return s.live === turn &&
+            !turn.finished &&
+            !s.previewUnavailable &&
+            !s.directoryViewOnly &&
+            s.botProfile == profile &&
+            s.sessionId == sid &&
             (epoch.isBlank() || native.epoch == epoch) &&
             (submission.isBlank() || s.lastCreateKey == submission) &&
-            (admission.isBlank() || native.admissionId.isBlank() || native.admissionId == admission) &&
+            (
+                admission.isBlank() ||
+                    native.admissionId.isBlank() ||
+                    native.admissionId == admission
+                ) &&
             (generation == null || native.generation == null || native.generation == generation)
     }
 
-    fun verifiedExecution(s: SessionState, turn: LiveTurn, connection: NativeGatewayConnection): RunningTarget? {
+    fun verifiedExecution(
+        s: SessionState,
+        turn: LiveTurn,
+        connection: NativeGatewayConnection
+    ): RunningTarget? {
         val native = turn.native ?: return null
-        if (!belongsTo(s, turn) || native.connection !== connection || native.inputQueued || native.held != null ||
-            admission.isBlank() || epoch.isBlank() || generation == null ||
-            native.admissionId != admission || native.generation != generation
-        ) return null
+        if (!belongsTo(s, turn) ||
+            native.connection !== connection ||
+            native.inputQueued ||
+            native.held != null ||
+            admission.isBlank() ||
+            epoch.isBlank() ||
+            generation == null ||
+            native.admissionId != admission ||
+            native.generation != generation
+        ) {
+            return null
+        }
         val ref = RunningTarget(profile, sid, epoch, NativeAdmission(admission, generation))
         return ref.takeIf { connection.ownsExecution(it) }
     }
 
-    fun matchesReceipt(receipt: JSONObject): Boolean =
-        !receipt.hasReceiptError() && receipt.optJSONObject("ref")?.opt("session_id") == sid &&
-            receipt.opt("admission_id") == admission && admission.isNotBlank() && generation != null &&
-            receipt.nativeInteger("execution_generation") == generation &&
-            (!receipt.has("replay_epoch") || receipt.opt("replay_epoch") == epoch) &&
-            (submission.isBlank() || receipt.matchesExpectedSubmissionId("submission_id", submission) &&
-                receipt.matchesExpectedSubmissionId("input_id", submission))
+    fun matchesReceipt(receipt: JSONObject): Boolean = !receipt.hasReceiptError() &&
+        receipt.optJSONObject("ref")?.opt("session_id") == sid &&
+        receipt.opt("admission_id") == admission &&
+        admission.isNotBlank() &&
+        generation != null &&
+        receipt.nativeInteger("execution_generation") == generation &&
+        (!receipt.has("replay_epoch") || receipt.opt("replay_epoch") == epoch) &&
+        (
+            submission.isBlank() ||
+                receipt.matchesExpectedSubmissionId("submission_id", submission) &&
+                receipt.matchesExpectedSubmissionId("input_id", submission)
+            )
 
     companion object {
         fun capture(s: SessionState, turn: LiveTurn): StopRecord? {
@@ -69,9 +103,19 @@ internal data class StopRecord(
 
         fun read(value: String): StopRecord? = runCatching {
             val row = JSONObject(value)
-            StopRecord(row.getString("bot"), row.getString("sid"), row.getString("epoch"), row.getString("admission"),
-                row.nativeInteger("generation"), row.getString("submission"))
-                .takeIf { it.profile.isNotBlank() && it.sid.isNotBlank() && (it.admission.isNotBlank() || it.submission.isNotBlank()) }
+            StopRecord(
+                row.getString("bot"),
+                row.getString("sid"),
+                row.getString("epoch"),
+                row.getString("admission"),
+                row.nativeInteger("generation"),
+                row.getString("submission")
+            )
+                .takeIf {
+                    it.profile.isNotBlank() &&
+                        it.sid.isNotBlank() &&
+                        (it.admission.isNotBlank() || it.submission.isNotBlank())
+                }
         }.getOrNull()
     }
 }
@@ -81,7 +125,10 @@ internal fun SessionState.stopAction(turn: LiveTurn): String? {
     val ref = feedback.pendingStop()?.operation?.let(StopRecord::read) ?: return null
     if (!ref.belongsTo(this, turn) || native.stopping || replacement.writing) return null
     val connection = native.connection
-    return if (connection != null && native.stopCheckedOn === connection && ref.verifiedExecution(this, turn, connection) != null) {
+    return if (connection != null &&
+        native.stopCheckedOn === connection &&
+        ref.verifiedExecution(this, turn, connection) != null
+    ) {
         "重试停止"
     } else {
         "核对"
@@ -89,15 +136,21 @@ internal fun SessionState.stopAction(turn: LiveTurn): String? {
 }
 
 /** Reuse the actual receipt reader on reconnect. Never dispatch a write from this path. */
-internal fun SessionState.reviewStop(turn: LiveTurn, connection: NativeGatewayConnection, receipt: JSONObject) {
+internal fun SessionState.reviewStop(
+    turn: LiveTurn,
+    connection: NativeGatewayConnection,
+    receipt: JSONObject
+) {
     val native = turn.native ?: return
     val issue = feedback.pendingStop() ?: return
     if (live !== turn || native.connection !== connection || native.stopping) return
     native.stopCheckedOn = null
     val original = StopRecord.read(issue.operation)
-    if (original == null || !original.belongsTo(this, turn) ||
+    if (original == null ||
+        !original.belongsTo(this, turn) ||
         connection.subscription?.sessionId != original.sid ||
-        original.epoch.isNotBlank() && connection.subscription?.replayEpoch != original.epoch
+        original.epoch.isNotBlank() &&
+        connection.subscription?.replayEpoch != original.epoch
     ) {
         feedback.resolve(SessionIssue.Stop, issue.operation)
         feedback.report(SessionIssue.StopOutcome, STOP_CHANGED, issue.operation)
@@ -105,7 +158,8 @@ internal fun SessionState.reviewStop(turn: LiveTurn, connection: NativeGatewayCo
     }
     val current = StopRecord.capture(this, turn) ?: return
     val target = current.verifiedExecution(this, turn, connection)
-    if (current.matchesReceipt(receipt) && target != null &&
+    if (current.matchesReceipt(receipt) &&
+        target != null &&
         receipt.opt("status") in setOf("started", "running")
     ) {
         connection.stopPhoneWork(target)
@@ -129,6 +183,8 @@ internal fun SessionState.invalidateStaleStop(turn: LiveTurn) {
     if (StopRecord.read(issue.operation)?.belongsTo(this, turn) != true) endStop(turn)
 }
 
-internal fun SessionState.stillBeforeSubmission(turn: LiveTurn): Boolean =
-    live === turn && !turn.finished && nativePending?.maybeAccepted == false &&
-        nativePending?.admissionId.isNullOrBlank() && turn.native?.admissionId.isNullOrBlank()
+internal fun SessionState.stillBeforeSubmission(turn: LiveTurn): Boolean = live === turn &&
+    !turn.finished &&
+    nativePending?.maybeAccepted == false &&
+    nativePending?.admissionId.isNullOrBlank() &&
+    turn.native?.admissionId.isNullOrBlank()

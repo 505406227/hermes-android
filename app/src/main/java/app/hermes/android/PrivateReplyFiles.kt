@@ -10,7 +10,7 @@ internal class PrivateFileSource(
     val account: DashboardAccount,
     val actions: LibraryActions,
     val profile: String,
-    val sessions: Set<String>,
+    val sessions: Set<String>
 )
 
 internal class PrivateReplyFiles(val source: PrivateFileSource, val documents: ReplyDocuments)
@@ -24,8 +24,12 @@ private val officeId = Regex("[a-f0-9]{32}")
 internal fun referencedOfficeFiles(parts: List<Part>): List<String> = buildSet {
     for (part in parts) {
         when {
-            part is Part.Tool && part.name == "phone_office" && !part.failed &&
-                !part.truncated && part.status == "completed" && part.result.length <= 8192 -> {
+            part is Part.Tool &&
+                part.name == "phone_office" &&
+                !part.failed &&
+                !part.truncated &&
+                part.status == "completed" &&
+                part.result.length <= 8192 -> {
                 val result = runCatching { JSONObject(part.result) }.getOrNull() ?: continue
                 if (result.has("error") || result.opt("success") == false) continue
                 (result.opt("id") as? String)?.takeIf(officeId::matches)?.let(::add)
@@ -49,7 +53,7 @@ internal fun privateReplyRows(
     profile: String,
     historyId: String?,
     local: Boolean,
-    confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
+    confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null }
 ): Map<Int, ReplyDocuments> = buildMap {
     val pending = linkedSetOf<String>()
     val generated = linkedMapOf<String, SafeLibraryArtifact>()
@@ -57,7 +61,16 @@ internal fun privateReplyRows(
     var answer = -1
     fun finish() {
         if (pending.isNotEmpty() || generated.isNotEmpty()) {
-            put(if (answer >= 0) answer else first, ReplyDocuments(pending.toList(), generated.values.toList()))
+            put(
+                if (answer >=
+                    0
+                ) {
+                    answer
+                } else {
+                    first
+                },
+                ReplyDocuments(pending.toList(), generated.values.toList())
+            )
         }
         first = -1
         answer = -1
@@ -70,13 +83,23 @@ internal fun privateReplyRows(
         if (row?.serverId != null && historyId != null) {
             for (part in parts) {
                 if (part !is Part.Tool) continue
-                val file = if (part.serverMessageId == row.serverId) ServerDelivery.from(part) else null
+                val file = if (part.serverMessageId ==
+                    row.serverId
+                ) {
+                    ServerDelivery.from(part)
+                } else {
+                    null
+                }
                 val artifact = file?.artifact(profile, historyId, "", row.sentAt)
                     ?: part.deliveryLookup(profile, historyId, row)?.let(confirmed)
                     ?: continue
                 if (artifact.profile != profile || artifact.sessionId != historyId) continue
                 val path = artifact.deliveryReference()?.pathKey ?: continue
-                if ((generated[path]?.messageId ?: 0L) <= (artifact.messageId ?: 0L)) generated[path] = artifact
+                if ((generated[path]?.messageId ?: 0L) <=
+                    (artifact.messageId ?: 0L)
+                ) {
+                    generated[path] = artifact
+                }
             }
         }
         if (parts.any { it is Part.Text && it.text.isNotBlank() }) answer = index
@@ -84,7 +107,10 @@ internal fun privateReplyRows(
     for ((index, message) in history.withIndex()) {
         if (message.role == "user") {
             if (message.interjectionLabel != INTERJECT_LABEL) finish()
-        } else if (message.role == "assistant" && message.completedReply && message.nativeFailure == null) {
+        } else if (message.role == "assistant" &&
+            message.completedReply &&
+            message.nativeFailure == null
+        ) {
             collect(index, message.parts, message)
         }
     }
@@ -98,19 +124,41 @@ internal fun rememberPrivateReplyFiles(
     actions: LibraryActions?,
     session: SessionState,
     history: List<SubagentTimelineMessage>,
-    finished: List<Part>?,
+    finished: List<Part>?
 ): Map<Int, PrivateReplyFiles> {
-    if (account == null || actions == null || session.directoryLegacy || session.showingPreview ||
-        session.previewUnavailable || session.hostedRoomKey != null
-    ) return emptyMap()
+    if (account == null ||
+        actions == null ||
+        session.directoryLegacy ||
+        session.showingPreview ||
+        session.previewUnavailable ||
+        session.hostedRoomKey != null
+    ) {
+        return emptyMap()
+    }
     val profile = session.botProfile ?: return emptyMap()
-    val sessions = setOfNotNull(session.historySessionId, session.sessionId).filterTo(linkedSetOf()) { it.isNotBlank() }
-    if (sessions.isEmpty() || sessions.any { !actions.privateAllowed(profile, it) }) return emptyMap()
+    val sessions = setOfNotNull(
+        session.historySessionId,
+        session.sessionId
+    ).filterTo(linkedSetOf()) {
+        it.isNotBlank()
+    }
+    if (sessions.isEmpty() ||
+        sessions.any { !actions.privateAllowed(profile, it) }
+    ) {
+        return emptyMap()
+    }
     val source = PrivateFileSource(account, actions, profile, sessions)
     val historyId = session.historySessionId
     val rows = remember(account, profile, historyId, history, finished, actions.deliveries) {
         derivedStateOf {
-            privateReplyRows(history.map { it.message }, finished, profile, historyId, account.api.phone != null, actions.confirmed)
+            privateReplyRows(
+                history.map { it.message },
+                finished,
+                profile,
+                historyId,
+                account.api.phone != null,
+                actions.confirmed
+            )
         }
     }.value
     return rows.mapValues { (_, documents) -> PrivateReplyFiles(source, documents) }
@@ -119,6 +167,14 @@ internal fun rememberPrivateReplyFiles(
 @Composable
 internal fun PrivateReplyDocuments(files: PrivateReplyFiles?) {
     if (files == null) return
-    for (id in files.documents.office) key(files.source.account, id) { OfficeAttachment(files.source, id) }
-    for (file in files.documents.generated) key(files.source.account, file.id) { GeneratedFileRow(file, files.source) }
+    for (id in files.documents.office) {
+        key(files.source.account, id) {
+            OfficeAttachment(files.source, id)
+        }
+    }
+    for (file in files.documents.generated) {
+        key(files.source.account, file.id) {
+            GeneratedFileRow(file, files.source)
+        }
+    }
 }

@@ -7,16 +7,13 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /** Fractions refer to the original image, so changing the window does not change the sentence in view. */
-internal data class PhotoPosition(
-    val x: Float = .5f,
-    val y: Float = .5f,
-    val zoom: Float = 1f,
-)
+internal data class PhotoPosition(val x: Float = .5f, val y: Float = .5f, val zoom: Float = 1f)
 
 internal class PhotoPositions {
     private val recent = LinkedHashMap<String, PhotoPosition>(16, .75f, true)
 
-    fun get(id: String, tall: Boolean): PhotoPosition = recent[id] ?: PhotoPosition(y = if (tall) 0f else .5f)
+    fun get(id: String, tall: Boolean): PhotoPosition =
+        recent[id] ?: PhotoPosition(y = if (tall) 0f else .5f)
 
     fun save(id: String, position: PhotoPosition) {
         recent[id] = position
@@ -26,11 +23,7 @@ internal class PhotoPositions {
 
 internal fun longPhoto(width: Int, height: Int) = width > 0 && height.toLong() >= width * 2L
 
-internal class PhotoFrame(
-    val source: IntSize,
-    val window: IntSize,
-    position: PhotoPosition,
-) {
+internal class PhotoFrame(val source: IntSize, val window: IntSize, position: PhotoPosition) {
     init {
         require(source.width > 0 && source.height > 0 && window.width > 0 && window.height > 0)
     }
@@ -38,27 +31,66 @@ internal class PhotoFrame(
     val tall = longPhoto(source.width, source.height)
     val zoom = position.zoom.coerceIn(1f, 4f)
     private val baseWidth = window.width.toFloat() / source.width
-    private val unit = (if (tall) minOf(baseWidth, 8f) else minOf(baseWidth, window.height.toFloat() / source.height)) * zoom
+    private val unit =
+        (
+            if (tall) {
+                minOf(baseWidth, 8f)
+            } else {
+                minOf(
+                    baseWidth,
+                    window.height.toFloat() / source.height
+                )
+            }
+            ) *
+            zoom
     val width = source.width * unit
     val height = source.height * unit
     val left = origin(window.width, width, position.x)
     val top = origin(window.height, height, position.y)
     val scrollRange = (height - window.height).coerceAtLeast(0f)
 
-    private fun origin(view: Int, extent: Float, fraction: Float): Float =
-        if (extent <= view) (view - extent) * .5f else (view * .5f - extent * fraction).coerceIn(view - extent, 0f)
+    private fun origin(view: Int, extent: Float, fraction: Float): Float = if (extent <=
+        view
+    ) {
+        (view - extent) * .5f
+    } else {
+        (view * .5f - extent * fraction).coerceIn(view - extent, 0f)
+    }
 
-    private fun centre(view: Int, extent: Float, offset: Float): Float =
-        if (extent <= view) .5f else ((view * .5f - offset) / extent).coerceIn(view * .5f / extent, 1f - view * .5f / extent)
+    private fun centre(view: Int, extent: Float, offset: Float): Float = if (extent <=
+        view
+    ) {
+        .5f
+    } else {
+        ((view * .5f - offset) / extent).coerceIn(
+            view * .5f / extent,
+            1f - view * .5f / extent
+        )
+    }
 
     fun transform(centroid: Offset, scale: Float, pan: Offset = Offset.Zero): PhotoPosition {
         val middle = Offset(window.width * .5f, window.height * .5f)
-        val focus = if (centroid.isSpecified && centroid.x.isFinite() && centroid.y.isFinite()) centroid else middle
+        val focus = if (centroid.isSpecified &&
+            centroid.x.isFinite() &&
+            centroid.y.isFinite()
+        ) {
+            centroid
+        } else {
+            middle
+        }
         val nextZoom = if (scale.isFinite() && scale > 0f) (zoom * scale).coerceIn(1f, 4f) else zoom
         val factor = nextZoom / zoom
         val x = focus.x + pan.x + (left - focus.x) * factor
         val y = focus.y + pan.y + (top - focus.y) * factor
-        return PhotoPosition(centre(window.width, width * factor, x), centre(window.height, height * factor, y), nextZoom)
+        return PhotoPosition(
+            centre(window.width, width * factor, x),
+            centre(
+                window.height,
+                height * factor,
+                y
+            ),
+            nextZoom
+        )
     }
 
     fun visibleStrips(strip: Int): IntRange {

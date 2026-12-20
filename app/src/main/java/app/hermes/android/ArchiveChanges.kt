@@ -21,11 +21,15 @@ internal data class ArchiveTarget(val profile: String, val id: String, val group
     }
 }
 
-internal enum class ShelfAction(val label: String, val archived: Boolean? = null, val pinned: Boolean? = null) {
+internal enum class ShelfAction(
+    val label: String,
+    val archived: Boolean? = null,
+    val pinned: Boolean? = null
+) {
     Archive("归档", archived = true),
     Restore("恢复", archived = false),
     Pin("置顶", pinned = true),
-    Unpin("取消置顶", pinned = false),
+    Unpin("取消置顶", pinned = false)
 }
 
 internal data class ShelfChange(
@@ -37,7 +41,7 @@ internal data class ShelfChange(
     val previous: SessionShelf?,
     val saving: Boolean = true,
     val failure: String? = null,
-    val serverApplied: Boolean = false,
+    val serverApplied: Boolean = false
 ) {
     val undo get() = !saving && failure == null && action == ShelfAction.Archive
     val summary get() = when {
@@ -76,9 +80,20 @@ internal class ArchiveChanges {
 
     fun current(change: ShelfChange) = items.any { it === change }
 
-    fun begin(row: SessionSidebarItem, action: ShelfAction, grant: Long, previous: SessionShelf?): ShelfChange? {
+    fun begin(
+        row: SessionSidebarItem,
+        action: ShelfAction,
+        grant: Long,
+        previous: SessionShelf?
+    ): ShelfChange? {
         val target = ArchiveTarget.from(row) ?: return null
-        if (items.any { it.target == target && (it.saving || it.undo && action == ShelfAction.Archive) }) return null
+        if (items.any {
+                it.target == target &&
+                    (it.saving || it.undo && action == ShelfAction.Archive)
+            }
+        ) {
+            return null
+        }
         val next = ShelfChange(target, row.copy(onSelect = {}), action, ++sequence, grant, previous)
         items = listOf(next) + items.filterNot { it.target == target }
         return next
@@ -86,20 +101,33 @@ internal class ArchiveChanges {
 
     fun retry(shown: ShelfChange): ShelfChange? {
         if (shown.saving || !current(shown)) return null
-        val next = shown.copy(action = if (shown.undo) ShelfAction.Restore else shown.action, saving = true, failure = null)
+        val next = shown.copy(
+            action = if (shown.undo) ShelfAction.Restore else shown.action,
+            saving = true,
+            failure = null
+        )
         replace(shown, next)
         return next
     }
 
     fun applied(change: ShelfChange): Boolean {
         if (!current(change) || !change.saving) return false
-        if (change.action == ShelfAction.Archive) replace(change, change.copy(saving = false, serverApplied = false)) else remove(change)
+        if (change.action ==
+            ShelfAction.Archive
+        ) {
+            replace(change, change.copy(saving = false, serverApplied = false))
+        } else {
+            remove(change)
+        }
         return true
     }
 
     fun failed(change: ShelfChange, reason: String, serverApplied: Boolean = false) {
         if (change.saving && current(change)) {
-            replace(change, change.copy(saving = false, failure = reason, serverApplied = serverApplied))
+            replace(
+                change,
+                change.copy(saving = false, failure = reason, serverApplied = serverApplied)
+            )
         }
     }
 
@@ -116,8 +144,13 @@ internal class ArchiveChanges {
         restrictions.keys.removeAll { it.profile == profile && (id == null || it.id == id) }
         items = items.filterNot { change ->
             val target = change.target
-            !target.group && target.profile == profile && (id == null || target.id == id ||
-                profileSessionKey(profile, id) in change.row.sessionIds)
+            !target.group &&
+                target.profile == profile &&
+                (
+                    id == null ||
+                        target.id == id ||
+                        profileSessionKey(profile, id) in change.row.sessionIds
+                    )
         }
     }
 
@@ -125,16 +158,30 @@ internal class ArchiveChanges {
      * on a partial page is not evidence of a restore or deletion. */
     fun reconcile(profile: String, before: List<ShelfChange>, rows: List<DirectorySession>) {
         for (change in before) {
-            if (change.target.group || change.target.profile != profile || !current(change) ||
-                change.saving || change.serverApplied
-            ) continue
+            if (change.target.group ||
+                change.target.profile != profile ||
+                !current(change) ||
+                change.saving ||
+                change.serverApplied
+            ) {
+                continue
+            }
             val id = profileSessionKey(profile, change.target.id)
-            val row = rows.singleOrNull { it.storedSessionId == id && it.sessionId.sessionProfile() == profile } ?: continue
+            val row =
+                rows.singleOrNull {
+                    it.storedSessionId == id &&
+                        it.sessionId.sessionProfile() == profile
+                }
+                    ?: continue
             when {
                 change.undo && !row.archived -> remove(change)
                 change.failure != null && change.action == ShelfAction.Archive && row.archived ->
                     replace(change, change.copy(failure = null))
-                change.failure != null && (change.action.archived == row.archived || change.action.pinned == row.pinned) ->
+                change.failure != null &&
+                    (
+                        change.action.archived == row.archived ||
+                            change.action.pinned == row.pinned
+                        ) ->
                     remove(change)
             }
         }
@@ -146,7 +193,10 @@ internal fun ShelfChange.names(session: SessionState): Boolean {
     if (target.group) return session.hostedRoomKey == target.id
     val actual = session.knownSessionKeys()
     return session.hostedRoomKey == null &&
-        (profileSessionKey(target.profile, target.id) in actual || row.sessionIds.any(actual::contains))
+        (
+            profileSessionKey(target.profile, target.id) in actual ||
+                row.sessionIds.any(actual::contains)
+            )
 }
 
 internal class ShelfActions(
@@ -158,7 +208,7 @@ internal class ShelfActions(
     private val allowed: (ArchiveTarget) -> Boolean,
     private val directoryIssue: () -> ControlIssue?,
     private val changed: (String) -> Unit,
-    private val onUnauthorized: (Int) -> Unit,
+    private val onUnauthorized: (Int) -> Unit
 ) {
     /** All menus, gestures and delayed undo callbacks use the same current authority. */
     fun issue(row: SessionSidebarItem): ControlIssue? {
@@ -166,10 +216,13 @@ internal class ShelfActions(
         val currentGrant = grant(target.profile) ?: return ControlIssue.Denied
         if (!allowed(target)) return ControlIssue.Denied
         if (target.group) return null
-        if (sprint.isDirectoryDenied(target.profile) || sprint.isPhysicalSessionDenied(target.profile, target.id) ||
+        if (sprint.isDirectoryDenied(target.profile) ||
+            sprint.isPhysicalSessionDenied(target.profile, target.id) ||
             (row.sessionIds + row.directoryEntry?.allKnownKeys().orEmpty())
                 .any { sprint.isPhysicalSessionDenied(target.profile, it) }
-        ) return ControlIssue.Denied
+        ) {
+            return ControlIssue.Denied
+        }
         return directoryIssue() ?: history.restriction(target, currentGrant)
     }
 
@@ -177,7 +230,11 @@ internal class ShelfActions(
         val target = change.target
         if (grant(target.profile) != change.grant || !allowed(target)) return false
         if (target.group) {
-            return !change.undo || organization.entries.any { it.shelf == SessionShelf.Archived && it.matches(change.row) }
+            return !change.undo ||
+                organization.entries.any {
+                    it.shelf == SessionShelf.Archived &&
+                        it.matches(change.row)
+                }
         }
         return !sprint.isDirectoryDenied(target.profile) &&
             (change.row.sessionIds + change.row.directoryEntry?.allKnownKeys().orEmpty())
@@ -215,16 +272,22 @@ internal class ShelfActions(
                 ShelfAction.Pin -> SessionShelf.Pinned
                 ShelfAction.Unpin -> null
             }
-            if (organization.change(change.row, shelf)) history.applied(change)
-            else history.failed(change, "本机整理记录未保存，请检查手机存储")
+            if (organization.change(change.row, shelf)) {
+                history.applied(change)
+            } else {
+                history.failed(change, "本机整理记录未保存，请检查手机存储")
+            }
             return
         }
         val route = history.route(change.target.profile)
         fun current() = history.current(change) && retained(change)
         fun complete() {
             if (!current()) return history.remove(change)
-            if (organization.change(change.row, null)) history.applied(change)
-            else history.failed(change, "服务器已更新，本机整理记录未保存，请检查手机存储", serverApplied = true)
+            if (organization.change(change.row, null)) {
+                history.applied(change)
+            } else {
+                history.failed(change, "服务器已更新，本机整理记录未保存，请检查手机存储", serverApplied = true)
+            }
             changed(change.target.profile)
         }
         if (change.serverApplied) return complete()
@@ -232,16 +295,20 @@ internal class ShelfActions(
             change.row, change.action.pinned, change.action.archived, auth,
             onUpdated = ::complete,
             onRestriction = { issue -> if (current()) history.restrict(change, route, issue) },
-            writable = { history.route(change.target.profile) == route && issue(change.row) == null },
+            writable = {
+                history.route(change.target.profile) == route && issue(change.row) == null
+            },
             onHint = { reason ->
                 if (current()) {
                     history.failed(change, reason)
                     changed(change.target.profile)
-                } else history.remove(change)
+                } else {
+                    history.remove(change)
+                }
             },
             onUnauthorized = onUnauthorized,
             current = ::current,
-            invalidate = { history.remove(change) },
+            invalidate = { history.remove(change) }
         )
     }
 }

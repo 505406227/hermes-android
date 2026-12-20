@@ -56,13 +56,15 @@ class ComposerViewportDeviceTest {
                             onSelect = {},
                             onApproval = { _, _, _ -> error("Unexpected approval") },
                             onClarify = { _, _, _ -> error("Unexpected answer") },
-                            onJumpToBottom = null,
+                            onJumpToBottom = null
                         ) { Box(Modifier.fillMaxSize()) }
                         ChatComposer(
                             p = LocalPalette.current,
                             session = session,
                             queue = session.queue,
-                            actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
+                            actions = ComposerQueueActions({
+                            }, { _, _ ->
+                            }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
                             runningInput = RunningInput.Queue,
                             onSend = { error("Unexpected send") },
                             onStop = { error("Unexpected stop") },
@@ -71,10 +73,10 @@ class ComposerViewportDeviceTest {
                                 repeat(7) { index ->
                                     TextButton(
                                         onClick = { lastClicked = index == 6 },
-                                        modifier = Modifier.testTag("extra-$index"),
+                                        modifier = Modifier.testTag("extra-$index")
                                     ) { Text("第${index + 1}项") }
                                 }
-                            },
+                            }
                         )
                     }
                 }

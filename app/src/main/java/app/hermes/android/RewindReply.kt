@@ -7,7 +7,8 @@ internal fun ChatMsg.rewriteReply(owner: SessionState): DraftReply? =
     replyTo?.let { DraftReply(owner.botProfile.orEmpty(), owner.sessionId.orEmpty(), it) }
 
 internal fun DraftReply.belongsToRewind(key: SessionWriteKey, targetId: Long): Boolean =
-    matches(key.profile, key.physicalSessionId) && targetId > 0L &&
+    matches(key.profile, key.physicalSessionId) &&
+        targetId > 0L &&
         (message.rowId == null || message.rowId < targetId)
 
 /**
@@ -19,7 +20,7 @@ internal suspend fun DraftReply.verifyBeforeRewind(
     targetId: Long,
     rows: List<ChatMsg>,
     current: () -> Boolean,
-    expand: suspend (Long) -> SessionMessage?,
+    expand: suspend (Long) -> SessionMessage?
 ): Boolean {
     if (!belongsToRewind(key, targetId) || !current()) return false
     val quote = message
@@ -32,12 +33,22 @@ internal suspend fun DraftReply.verifyBeforeRewind(
     if (id <= 0 || id >= targetId) return false
     if (loaded != null) {
         if (loaded.role != quote.author ||
-            quote.messageId != null && loaded.messageUid != null && loaded.messageUid != quote.messageId
-        ) return false
-        if (quote.excerpt in loaded.plainText && (quote.messageId == null || loaded.messageUid == quote.messageId)) return current()
+            quote.messageId != null &&
+            loaded.messageUid != null &&
+            loaded.messageUid != quote.messageId
+        ) {
+            return false
+        }
+        if (quote.excerpt in loaded.plainText &&
+            (quote.messageId == null || loaded.messageUid == quote.messageId)
+        ) {
+            return current()
+        }
     }
     val source = expand(id) ?: return false
-    return current() && source.serverId == id && source.role == quote.author &&
+    return current() &&
+        source.serverId == id &&
+        source.role == quote.author &&
         (quote.messageId == null || source.messageUid == quote.messageId) &&
         quote.excerpt in (source.structuredSearchText ?: source.content)
 }

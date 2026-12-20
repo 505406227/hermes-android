@@ -3,32 +3,35 @@ package app.hermes.android
 import android.content.SharedPreferences
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okio.ByteString.Companion.toByteString
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okio.ByteString.Companion.toByteString
 
 private const val VERSION_CHANGED = "文件内容与上次取回时不同，请核对当前路径和最新消息"
 
 /** Pin bytes to one receipt, not just the path, without persisting paths or report data. */
 internal class DeliveryVersions(
     private val read: (String) -> String?,
-    private val write: (String, String) -> Boolean,
+    private val write: (String, String) -> Boolean
 ) {
     constructor(prefs: SharedPreferences) : this(
         read = { prefs.getString(it, null) },
-        write = { key, value -> prefs.edit().putString(key, value).commit() },
+        write = { key, value -> prefs.edit().putString(key, value).commit() }
     )
 
     suspend fun verify(
         item: SafeLibraryArtifact,
         variant: String,
         bytes: ByteArray,
-        lease: DeliveryLease,
+        lease: DeliveryLease
     ) = withContext(Dispatchers.IO) {
-        val key = phoneTextDigest("${item.profile}\u0000${item.sessionId}\u0000${item.id}\u0000${item.messageId}\u0000$variant")
+        val key =
+            phoneTextDigest(
+                "${item.profile}\u0000${item.sessionId}\u0000${item.id}\u0000${item.messageId}\u0000$variant"
+            )
         val fingerprint = bytes.toByteString().sha256().hex()
         synchronized(lock) {
             lease.verify()
@@ -66,10 +69,20 @@ internal fun ByteArray.completeOffice(extension: String): Boolean {
         val local = bytes.getInt(offset + 42)
         if (local !in 0..(start - 30) || bytes.getInt(local) != 0x04034b50) return false
         val nameLength = short(offset + 28)
-        if (nameLength == 0 || short(local + 26) != nameLength ||
-            local + 30 + nameLength > start || offset + 46 + nameLength > end
-        ) return false
-        for (i in 0 until nameLength) if (this[local + 30 + i] != this[offset + 46 + i]) return false
+        if (nameLength == 0 ||
+            short(local + 26) != nameLength ||
+            local + 30 + nameLength > start ||
+            offset + 46 + nameLength > end
+        ) {
+            return false
+        }
+        for (i in 0 until nameLength) {
+            if (this[local + 30 + i] !=
+                this[offset + 46 + i]
+            ) {
+                return false
+            }
+        }
         offset += 46 + nameLength + short(offset + 30) + short(offset + 32)
     }
     return offset == end
@@ -85,7 +98,9 @@ internal fun ByteArray.hasPdfIndex(): Boolean {
     val match = pdfEnd.find(trailer) ?: return false
     val offset = match.groupValues[1].toIntOrNull() ?: return false
     if (offset !in 8 until size - length + match.range.first) return false
-    return pdfIndex.containsMatchIn(String(this, offset, minOf(64, size - offset), Charsets.ISO_8859_1))
+    return pdfIndex.containsMatchIn(
+        String(this, offset, minOf(64, size - offset), Charsets.ISO_8859_1)
+    )
 }
 
 /** Have Android open the document as well. The private scratch name is unlinked before parsing. */

@@ -56,7 +56,12 @@ internal class PhotoDropReview {
     }
 
     fun choose(item: ComposerAttachment, action: PhotoDropDelivery?) {
-        if (current && item === file && action != PhotoDropDelivery.Unavailable) pending?.complete(action)
+        if (current &&
+            item === file &&
+            action != PhotoDropDelivery.Unavailable
+        ) {
+            pending?.complete(action)
+        }
     }
 
     fun dispose() {
@@ -71,13 +76,16 @@ internal fun DroppedPhotoPreview(
     intake: AttachmentIntake,
     review: PhotoDropReview,
     item: ComposerAttachment,
-    delivery: PhotoDropDelivery,
+    delivery: PhotoDropDelivery
 ) {
     val p = LocalPalette.current
     val uri = remember(intake, item) { intake.store.previewUri(item) }
     var reading by remember(item) { mutableStateOf(false) }
     if (reading) {
-        val pages = remember(item) { ComposerPhotoPages(listOf(RecentComposerPhoto(uri, item.name)), 0, false) }
+        val pages =
+            remember(item) {
+                ComposerPhotoPages(listOf(RecentComposerPhoto(uri, item.name)), 0, false)
+            }
         ComposerPhotoViewer(p, pages, session, intake) { reading = false }
         return
     }
@@ -86,15 +94,34 @@ internal fun DroppedPhotoPreview(
         onDismissRequest = cancel,
         title = { Text("单独发送这张图片？") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text("发给 " + session.attachmentRecipient)
                 ComposerPicture(
-                    uri, 960, p,
-                    Modifier.fillMaxWidth().height(172.dp).clickable(role = Role.Button, onClickLabel = "放大查看") { reading = true },
-                    ContentScale.Fit, item.name,
+                    uri,
+                    960,
+                    p,
+                    Modifier.fillMaxWidth().height(
+                        172.dp
+                    ).clickable(role = Role.Button, onClickLabel = "放大查看") {
+                        reading =
+                            true
+                    },
+                    ContentScale.Fit,
+                    item.name
                 )
-                Text(item.name + " · " + Formatter.formatShortFileSize(LocalContext.current, item.size))
-                if (item.processedCopy) Text(PROCESSED_PHOTO_NOTICE, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    item.name + " · " +
+                        Formatter.formatShortFileSize(LocalContext.current, item.size)
+                )
+                if (item.processedCopy) {
+                    Text(
+                        PROCESSED_PHOTO_NOTICE,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Text("输入框里的内容会保留。", style = MaterialTheme.typography.bodySmall)
                 if (delivery == PhotoDropDelivery.Unavailable) Text("当前无法发送，请返回检查会话。")
             }
@@ -102,11 +129,11 @@ internal fun DroppedPhotoPreview(
         confirmButton = {
             TextButton(
                 onClick = { review.choose(item, delivery) },
-                enabled = delivery != PhotoDropDelivery.Unavailable,
+                enabled = delivery != PhotoDropDelivery.Unavailable
             ) {
                 Text(if (delivery == PhotoDropDelivery.Queue) "加入待发" else "发送")
             }
         },
-        dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
+        dismissButton = { TextButton(onClick = cancel) { Text("取消") } }
     )
 }

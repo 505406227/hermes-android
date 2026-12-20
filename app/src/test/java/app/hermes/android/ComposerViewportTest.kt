@@ -10,7 +10,15 @@ import org.junit.Test
 class ComposerViewportTest {
     @Test fun aShortWindowReservesRoomForTheInputAndAQuestionAtDoubleTypeSize() {
         for (height in listOf(180, 220, 260, 320, 360, 410)) {
-            val viewport = composerViewport(height.dp, 46.dp, 0.dp, needsAnswer = true, compact = false, recording = false)
+            val viewport =
+                composerViewport(
+                    height.dp,
+                    46.dp,
+                    0.dp,
+                    needsAnswer = true,
+                    compact = false,
+                    recording = false
+                )
             assertTrue(viewport.inline)
             assertTrue(height.dp - viewport.height >= 68.dp)
             assertTrue(viewport.height >= 104.dp)
@@ -19,7 +27,15 @@ class ComposerViewportTest {
     }
 
     @Test fun openingThePickerCannotLeaveTheActionOrTheLastControlBelowTheWindow() {
-        val viewport = composerViewport(320.dp, 46.dp, 250.dp, needsAnswer = true, compact = true, recording = false)
+        val viewport =
+            composerViewport(
+                320.dp,
+                46.dp,
+                250.dp,
+                needsAnswer = true,
+                compact = true,
+                recording = false
+            )
         assertTrue(viewport.dockLimit < 250.dp)
         assertTrue(viewport.dockLimit + 56.dp + 48.dp <= viewport.height)
         assertTrue(320.dp - viewport.height >= 96.dp)

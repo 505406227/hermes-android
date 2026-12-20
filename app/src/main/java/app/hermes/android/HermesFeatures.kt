@@ -3,7 +3,7 @@ package app.hermes.android
 /** Only for optional fields without a native capability flag. Explicit controls and RPC refusals still win. */
 internal data class HermesFeatures(
     private val patch: Int? = null,
-    private val connectionIssue: String? = null,
+    private val connectionIssue: String? = null
 ) {
     val structuredReply get() = allows(8)
     val mediaInput get() = allows(7)
@@ -20,13 +20,14 @@ internal data class HermesFeatures(
         else -> null
     }
 
-    fun replacementIssue(permitted: Boolean, connected: Boolean, available: Boolean): String? = when {
-        !permitted -> "当前无权替代此任务"
-        !targetedReplacement -> unavailable
-        !connected -> "尚未连接原任务"
-        !available -> "当前任务不允许替代"
-        else -> null
-    }
+    fun replacementIssue(permitted: Boolean, connected: Boolean, available: Boolean): String? =
+        when {
+            !permitted -> "当前无权替代此任务"
+            !targetedReplacement -> unavailable
+            !connected -> "尚未连接原任务"
+            !available -> "当前任务不允许替代"
+            else -> null
+        }
 
     private fun allows(required: Int): Boolean = patch != null && patch >= required
 
@@ -42,14 +43,18 @@ internal data class HermesFeatures(
         private val release = Regex("""v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})""")
 
         fun parse(version: String?): HermesFeatures {
-            val values = release.matchEntire(version?.trim().orEmpty())?.groupValues ?: return HermesFeatures()
+            val values =
+                release.matchEntire(version?.trim().orEmpty())?.groupValues
+                    ?: return HermesFeatures()
             val major = values[1].toInt()
             val minor = values[2].toInt()
-            return HermesFeatures(when {
-                major < 1 -> -1
-                major > 1 || minor > 0 -> Int.MAX_VALUE
-                else -> values[3].toInt()
-            })
+            return HermesFeatures(
+                when {
+                    major < 1 -> -1
+                    major > 1 || minor > 0 -> Int.MAX_VALUE
+                    else -> values[3].toInt()
+                }
+            )
         }
     }
 }

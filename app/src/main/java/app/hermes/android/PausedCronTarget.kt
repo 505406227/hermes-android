@@ -20,32 +20,46 @@ internal fun cronIntervalMinutes(expression: String): Long? {
 }
 
 /** The native store rewrites intervals to minutes and can display a one-shot in another offset. */
-internal fun TaskSchedule.matchesPausedRequest(wire: String): Boolean {
-    return when (kind) {
-        "cron" -> wire.isNotBlank() && wire.trim() == value.trim()
-        "once" -> taskInstant(wire)?.let { it == taskInstant(value) } == true
-        "interval" -> cronIntervalMinutes(wire)?.let { it == cronIntervalMinutes(value) } == true
-        else -> false
-    }
+internal fun TaskSchedule.matchesPausedRequest(wire: String): Boolean = when (kind) {
+    "cron" -> wire.isNotBlank() && wire.trim() == value.trim()
+    "once" -> taskInstant(wire)?.let { it == taskInstant(value) } == true
+    "interval" -> cronIntervalMinutes(wire)?.let { it == cronIntervalMinutes(value) } == true
+    else -> false
 }
 
 internal class PausedCronTarget(
     val issuedBy: ScheduledTaskClient,
     val draftId: UUID,
     val profile: String,
-    val installId: String,
+    val installId: String
 ) {
     fun matches(task: ScheduledTask, creation: ScheduledCreation): Boolean {
         val receipt = task.pausedDraft ?: return false
         val repeat = if (task.schedule.kind == "once") 1 else creation.repeat
-        return receipt.id == draftId && receipt.pristine &&
+        return receipt.id == draftId &&
+            receipt.pristine &&
             (receipt.install == null || receipt.install == installId) &&
-            task.profile == profile && !task.isRunning && task.paused && !task.enabled &&
-            task.name == creation.name && task.prompt.trim() == creation.prompt &&
+            task.profile == profile &&
+            !task.isRunning &&
+            task.paused &&
+            !task.enabled &&
+            task.name == creation.name &&
+            task.prompt.trim() == creation.prompt &&
             task.schedule.matchesPausedRequest(creation.schedule) &&
-            task.timezone == creation.timezone && task.model == creation.model && task.provider == creation.provider &&
-            task.repeat == repeat && task.catchUp == creation.catchUp && task.graceMinutes == creation.grace &&
-            (if (isLocalCronDeliver(creation.deliver)) isExplicitLocalCronDeliver(task.deliver) else creation.deliver == task.deliver)
+            task.timezone == creation.timezone &&
+            task.model == creation.model &&
+            task.provider == creation.provider &&
+            task.repeat == repeat &&
+            task.catchUp == creation.catchUp &&
+            task.graceMinutes == creation.grace &&
+            (
+                if (isLocalCronDeliver(creation.deliver)) {
+                    isExplicitLocalCronDeliver(task.deliver)
+                } else {
+                    creation.deliver ==
+                        task.deliver
+                }
+                )
     }
 
     fun verifyReceipt(task: ScheduledTask, fields: JSONObject) {
@@ -58,7 +72,7 @@ internal class PausedCronTarget(
 internal class PausedDraftReceipt private constructor(
     val id: UUID,
     val install: String?,
-    val pristine: Boolean,
+    val pristine: Boolean
 ) {
     override fun toString() = "PausedDraftReceipt(redacted)"
 
@@ -66,13 +80,20 @@ internal class PausedDraftReceipt private constructor(
         fun decode(row: JSONObject): PausedDraftReceipt? {
             val receipt = row.optJSONObject("paused_draft") ?: return null
             val raw = receipt.nativeText("id")
-            val id = runCatching { UUID.fromString(raw) }.getOrNull()?.takeIf { it.toString() == raw } ?: return null
+            val id =
+                runCatching { UUID.fromString(raw) }.getOrNull()?.takeIf { it.toString() == raw }
+                    ?: return null
             val install = if (row.has("install_id")) row.nativeText("install_id") else null
             val repeat = row.optJSONObject("repeat")
             val pristine = pausedDigest.matches(receipt.nativeText("digest")) &&
-                row.opt("enabled") == false && row.nativeText("state") == "paused" &&
-                row.has("next_run_at") && row.isNull("next_run_at") && row.isNull("last_run_at") &&
-                !row.has("error") && row.opt("success") != false && row.opt("ok") != false &&
+                row.opt("enabled") == false &&
+                row.nativeText("state") == "paused" &&
+                row.has("next_run_at") &&
+                row.isNull("next_run_at") &&
+                row.isNull("last_run_at") &&
+                !row.has("error") &&
+                row.opt("success") != false &&
+                row.opt("ok") != false &&
                 (repeat?.has("completed") != true || repeat.nativeInteger("completed") == 0L)
             return PausedDraftReceipt(id, install, pristine)
         }
@@ -81,7 +102,8 @@ internal class PausedDraftReceipt private constructor(
 
 internal class ScheduledTargetChanged : ApiException("目标服务器或执行 Bot 已变化。草稿已保留，请重新核对目标。", 409)
 
-internal class ScheduledDraftConflict : ApiException("原计划可能已保存、修改或删除，请核对后再决定。", 409, maybeAccepted = true)
+internal class ScheduledDraftConflict :
+    ApiException("原计划可能已保存、修改或删除，请核对后再决定。", 409, maybeAccepted = true)
 
 internal sealed interface PausedDraftLookup {
     data class Matched(val task: ScheduledTask) : PausedDraftLookup

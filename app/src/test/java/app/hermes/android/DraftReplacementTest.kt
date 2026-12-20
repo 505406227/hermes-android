@@ -1,11 +1,20 @@
 package app.hermes.android
 
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class DraftReplacementTest {
     private val file = ComposerAttachment("sample", "note.txt", "text/plain", 10)
-    private val source = ReferenceSelection(ReferenceTarget("bot", "project", "chat"), listOf(SessionReference("other", "引用")))
+    private val source =
+        ReferenceSelection(
+            ReferenceTarget("bot", "project", "chat"),
+            listOf(SessionReference("other", "引用"))
+        )
 
     @Test fun preflightFailureAndPageChangeKeepAnIndependentRewriteBuffer() {
         val context = OfflineComposerFixture()
@@ -24,7 +33,8 @@ class DraftReplacementTest {
         context.controller().editResend(
             current, "bot", row, "edited", 1,
             onReloadHistory = { fail() }, onSubmitRewound = { _, _, _, _ -> fail() },
-            onHint = {}, onUnauthorized = { fail() }, finishEdit = { current.finishRewrite(edit, it) },
+            onHint = {
+            }, onUnauthorized = { fail() }, finishEdit = { current.finishRewrite(edit, it) }
         )
         assertSame(edit, current.rewrite)
         assertTrue(edit.failed)
@@ -53,7 +63,7 @@ class DraftReplacementTest {
                 saveComposer(ComposerQueue(draftReferences = source), "new", listOf(file))
             }
             val recovery = PendingRewindResend(
-                "test", "bot", "chat", 5, "rewind", "submit", 2, 4, "old", emptyList(), phase,
+                "test", "bot", "chat", 5, "rewind", "submit", 2, 4, "old", emptyList(), phase
             )
             assertTrue(SharedPreferencesRewindRecoveryStore(context).save(recovery))
             val controller = context.controller()
@@ -71,7 +81,10 @@ class DraftReplacementTest {
             val accepted = controller.bringBackPendingRecoveryDraft(current, approved = refreshed)
             assertEquals(!record.canCheckProgressOnly, accepted)
             assertEquals(if (accepted) "old" else "newer", drafts.read("chat"))
-            assertEquals(if (accepted) emptyList() else listOf(file), drafts.readAttachments("chat"))
+            assertEquals(
+                if (accepted) emptyList() else listOf(file),
+                drafts.readAttachments("chat")
+            )
             assertEquals(if (accepted) null else source, drafts.readQueue("chat").draftReferences)
             assertEquals(if (accepted) null else record, controller.pendingRecoveryFor(current))
         }

@@ -14,7 +14,12 @@ import org.json.JSONObject
 
 /** One ordered, epoch-bound event stream. No history lookup and no request to generate a prediction. */
 internal class SuggestionTrack {
-    data class Turn(val id: String, val admission: NativeAdmission, val completed: Boolean = false, val text: String? = null)
+    data class Turn(
+        val id: String,
+        val admission: NativeAdmission,
+        val completed: Boolean = false,
+        val text: String? = null
+    )
     var current: Turn? = null
         private set
 
@@ -31,12 +36,16 @@ internal class SuggestionTrack {
         if (snapshot.has("pending")) {
             val rows = snapshot.optJSONArray("pending")
             hasPending = rows?.length() != 0
-            onlyPending = if (rows?.length() == 1) rows.optJSONObject(0)?.nativeText("admission_id") else null
+            onlyPending =
+                if (rows?.length() == 1) rows.optJSONObject(0)?.nativeText("admission_id") else null
         }
         val previous = current ?: return
         if (busyFor(previous.admission.id) ||
-            previous.completed && (snapshot.opt("running") == true || hasPending)
-        ) current = null
+            previous.completed &&
+            (snapshot.opt("running") == true || hasPending)
+        ) {
+            current = null
+        }
     }
 
     fun observe(frame: JSONObject, execution: NativeAdmission?) {
@@ -46,36 +55,70 @@ internal class SuggestionTrack {
         val previous = current
         if (type == "message.start") {
             val turnId = payload?.nativeText("turn_id").orEmpty()
-            current = if (execution != null && !busyFor(execution.id) && frame.nativeAdmission() == execution && turnId.isNotBlank() &&
-                payload?.opt("display_kind") != "hidden" && payload?.nativeText("notification_category").isNullOrBlank()
-            ) Turn(turnId, execution) else null
+            current =
+                if (execution != null &&
+                    !busyFor(execution.id) &&
+                    frame.nativeAdmission() == execution &&
+                    turnId.isNotBlank() &&
+                    payload?.opt("display_kind") != "hidden" &&
+                    payload?.nativeText("notification_category").isNullOrBlank()
+                ) {
+                    Turn(turnId, execution)
+                } else {
+                    null
+                }
             return
         }
-        if (type == "message.complete" && onlyPending != null && frame.nativeAdmission()?.id == onlyPending) {
+        if (type == "message.complete" &&
+            onlyPending != null &&
+            frame.nativeAdmission()?.id == onlyPending
+        ) {
             onlyPending = null
             hasPending = false
         }
         if (previous == null) return
         when {
             type == "message.complete" -> {
-                val ok = payload != null && (nativeOutcome(payload.nativeText("status"))
-                    ?: nativeOutcome(payload.nativeText("outcome"))) == "completed"
-                current = if (ok && execution == null && frame.nativeAdmission() == previous.admission) {
-                    previous.copy(completed = true)
-                } else null
+                val ok = payload != null &&
+                    (
+                        nativeOutcome(payload.nativeText("status"))
+                            ?: nativeOutcome(payload.nativeText("outcome"))
+                        ) == "completed"
+                current =
+                    if (ok && execution == null && frame.nativeAdmission() == previous.admission) {
+                        previous.copy(completed = true)
+                    } else {
+                        null
+                    }
             }
-            previous.completed && (type == "approval.request" || type == "clarify.request") -> current = null
-            execution != null && (previous.completed || execution != previous.admission) -> current = null
-            type == "prompt.suggestion" && previous.completed && previous.text == null && execution == null -> {
-                if (payload == null || payload.opt("turn_id") != previous.id ||
-                    !frame.isNull("admission_id") && frame.opt("admission_id") != previous.admission.id ||
+            previous.completed && (type == "approval.request" || type == "clarify.request") ->
+                current =
+                    null
+            execution != null && (previous.completed || execution != previous.admission) ->
+                current =
+                    null
+            type == "prompt.suggestion" &&
+                previous.completed &&
+                previous.text == null &&
+                execution == null -> {
+                if (payload == null ||
+                    payload.opt("turn_id") != previous.id ||
+                    !frame.isNull("admission_id") &&
+                    frame.opt("admission_id") != previous.admission.id ||
                     !frame.isNull("execution_generation") &&
                     frame.nativeInteger("execution_generation") != previous.admission.generation
-                ) return
+                ) {
+                    return
+                }
                 val text = payload.nativeText("text").trim()
-                if (text.isNotBlank() && text.length <= 4_000 && text.none(Char::isISOControl) &&
-                    !text.startsWith('/') && !text.startsWith('!')
-                ) current = previous.copy(text = text)
+                if (text.isNotBlank() &&
+                    text.length <= 4_000 &&
+                    text.none(Char::isISOControl) &&
+                    !text.startsWith('/') &&
+                    !text.startsWith('!')
+                ) {
+                    current = previous.copy(text = text)
+                }
             }
         }
     }
@@ -84,7 +127,7 @@ internal class SuggestionTrack {
 /** Retain only the existing subscription. The passive viewer cannot receive approval rights. */
 internal class SuggestionLease(
     private val viewer: NativeGatewayConnection,
-    private val inspect: () -> SuggestionTrack.Turn?,
+    private val inspect: () -> SuggestionTrack.Turn?
 ) {
     fun current(): String? = inspect()?.text
 
@@ -101,7 +144,7 @@ internal class SuggestionLease(
 
 internal class PromptSuggestion(
     private val lease: SuggestionLease,
-    private val permitted: () -> Boolean,
+    private val permitted: () -> Boolean
 ) {
     var text by mutableStateOf<String?>(null)
         private set
@@ -117,7 +160,10 @@ internal class PromptSuggestion(
         // A prediction is optional. Release the passive viewer even if this provider never emits one.
         withTimeoutOrNull(60_000L) {
             coroutineScope {
-                val changed = launch { snapshotFlow(permitted).first { !it }; close() }
+                val changed = launch {
+                    snapshotFlow(permitted).first { !it }
+                    close()
+                }
                 try {
                     lease.listen { if (permitted()) text = it }
                 } finally {
@@ -128,32 +174,67 @@ internal class PromptSuggestion(
     }
 }
 
-internal fun SessionState.acceptsSuggestion(): Boolean =
-    input.isEmpty() && draftAttachments.isEmpty() && !queue.hasSources && queue.entries.isEmpty() &&
-        !queue.paused && queue.steering == null && !holdingQueue && !desktopUnconfirmed &&
-        !preparingPhonePrompt && !directoryViewOnly && !previewUnavailable && !placeholderSid &&
-        hostedRoomKey == null && nativePending == null && approvalBusy == null && !replacement.writing &&
-        sideImageDispatch == null && (live == null || live?.finished == true) &&
-        live?.parts?.none { it.pendingQuestionOrApproval() } != false
+internal fun SessionState.acceptsSuggestion(): Boolean = input.isEmpty() &&
+    draftAttachments.isEmpty() &&
+    !queue.hasSources &&
+    queue.entries.isEmpty() &&
+    !queue.paused &&
+    queue.steering == null &&
+    !holdingQueue &&
+    !desktopUnconfirmed &&
+    !preparingPhonePrompt &&
+    !directoryViewOnly &&
+    !previewUnavailable &&
+    !placeholderSid &&
+    hostedRoomKey == null &&
+    nativePending == null &&
+    approvalBusy == null &&
+    !replacement.writing &&
+    sideImageDispatch == null &&
+    (live == null || live?.finished == true) &&
+    live?.parts?.none { it.pendingQuestionOrApproval() } != false
 
 internal fun SessionState.fillSuggestion(candidate: PromptSuggestion, value: String): Boolean =
-    suggestion === candidate && acceptsSuggestion() && candidate.valid(value) && saveComposer(queue, value, emptyList())
+    suggestion === candidate &&
+        acceptsSuggestion() &&
+        candidate.valid(value) &&
+        saveComposer(queue, value, emptyList())
 
 internal fun SessionState.watchSuggestion(
     scope: CoroutineScope,
     turn: LiveTurn,
-    current: () -> Boolean,
+    current: () -> Boolean
 ) {
     val native = turn.native ?: return
     val profile = botProfile ?: return
     val id = sessionId ?: return
-    if (!current() || !acceptsSuggestion() || !turn.finished || native.queueHeld || native.replayIncomplete ||
-        turn.parts.any { it.pendingQuestionOrApproval() } || native.admissionId.isBlank() || native.epoch.isBlank()
-    ) return
-    val target = RunningTarget(profile, id, native.epoch, NativeAdmission(native.admissionId, native.generation ?: return))
+    if (!current() ||
+        !acceptsSuggestion() ||
+        !turn.finished ||
+        native.queueHeld ||
+        native.replayIncomplete ||
+        turn.parts.any { it.pendingQuestionOrApproval() } ||
+        native.admissionId.isBlank() ||
+        native.epoch.isBlank()
+    ) {
+        return
+    }
+    val target = RunningTarget(
+        profile,
+        id,
+        native.epoch,
+        NativeAdmission(
+            native.admissionId,
+            native.generation ?: return
+        )
+    )
     val lease = native.connection?.suggestionLease(target) ?: return
     val candidate = PromptSuggestion(lease) {
-        current() && botProfile == profile && sessionId == id && (live == null || live === turn) && acceptsSuggestion()
+        current() &&
+            botProfile == profile &&
+            sessionId == id &&
+            (live == null || live === turn) &&
+            acceptsSuggestion()
     }
     suggestion?.close()
     suggestion = candidate

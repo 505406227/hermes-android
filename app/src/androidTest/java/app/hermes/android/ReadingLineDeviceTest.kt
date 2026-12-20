@@ -19,11 +19,11 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import kotlin.math.roundToInt
 
 class ReadingLineDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -37,8 +37,14 @@ class ReadingLineDeviceTest {
         lateinit var measured: TextLayoutResult
         ui.setContent {
             val density = LocalDensity.current.density
-            CompositionLocalProvider(LocalDensity provides Density(density, if (enlarged) 2f else 1f)) {
-                Box(Modifier.width(if (enlarged) 190.dp else 280.dp).height(180.dp).verticalScroll(rememberScrollState())) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(density, if (enlarged) 2f else 1f)
+            ) {
+                Box(
+                    Modifier.width(
+                        if (enlarged) 190.dp else 280.dp
+                    ).height(180.dp).verticalScroll(rememberScrollState())
+                ) {
                     Column(Modifier.onGloballyPositioned(layout::contentPlaced)) {
                         if (!enlarged) Spacer(Modifier.height(80.dp))
                         ReadingMessage(layout, row) {
@@ -50,7 +56,7 @@ class ReadingLineDeviceTest {
                                     onTextLayout = {
                                         measured = it
                                         anchor.onLayout(it)
-                                    },
+                                    }
                                 )
                             }
                         }
@@ -71,7 +77,15 @@ class ReadingLineDeviceTest {
             val character = requireNotNull(before.candidates.first().line).character
             val nextLine = measured.getLineForOffset(character)
             assertTrue(nextLine > 8)
-            assertEquals(nextLine, measured.getLineForVerticalPosition((target - requireNotNull(layout.source(row))).toFloat()))
+            assertEquals(
+                nextLine,
+                measured.getLineForVerticalPosition(
+                    (
+                        target -
+                            requireNotNull(layout.source(row))
+                        ).toFloat()
+                )
+            )
         }
     }
 }

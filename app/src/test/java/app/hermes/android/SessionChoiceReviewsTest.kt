@@ -14,7 +14,11 @@ class SessionChoiceReviewsTest {
     private val medium = high.copy(effort = "medium")
     private val reported =
         SessionParameterState(
-            visible = true, provider = "ONE", model = "alpha", reasoningEffort = "medium", canSwitchModel = true,
+            visible = true,
+            provider = "ONE",
+            model = "alpha",
+            reasoningEffort = "medium",
+            canSwitchModel = true
         )
 
     @Test fun restartAfterChoosingHighThenMediumOnlyComparesTheMostRecentAcceptedTarget() {
@@ -28,7 +32,13 @@ class SessionChoiceReviewsTest {
         assertEquals(ChoiceReview.Waiting, selected.review)
         assertEquals("medium", selected.effort)
         assertEquals(selected, ledger.compare("work", "chat", selected, reported, running = true))
-        val stillLow = ledger.compare("work", "chat", selected, reported.copy(reasoningEffort = "low"), running = false)
+        val stillLow = ledger.compare(
+            "work",
+            "chat",
+            selected,
+            reported.copy(reasoningEffort = "low"),
+            running = false
+        )
         assertEquals(ChoiceReview.Different, stillLow?.review)
         assertNull(ledger.compare("work", "chat", requireNotNull(stillLow), reported, false))
         assertNull(ledger.current("work", "chat"))
@@ -65,16 +75,33 @@ class SessionChoiceReviewsTest {
         val model = DeferredChoice("one", "alpha")
         val request = ledger.start("work", "chat", model)
         assertTrue(request.record())
-        assertTrue(request.finish(SessionMutationOutcome.ConfirmationRequired("alpha", "one", "确认", emptyList(), "local")))
+        assertTrue(
+            request.finish(
+                SessionMutationOutcome.ConfirmationRequired(
+                    "alpha",
+                    "one",
+                    "确认",
+                    emptyList(),
+                    "local"
+                )
+            )
+        )
         assertNull(ledger.current("work", "chat"))
         val confirmed = ledger.start("work", "chat", model)
         assertTrue(confirmed.record())
-        assertTrue(confirmed.finish(SessionMutationOutcome.Applied(SessionModelApplied("alpha", "one", 3L))))
+        assertTrue(
+            confirmed.finish(
+                SessionMutationOutcome.Applied(SessionModelApplied("alpha", "one", 3L))
+            )
+        )
         val unknown = reported.awaitingModelReadback()
         assertTrue(unknown.canSwitchModel)
         assertTrue(unknown.model.isBlank())
         assertNull(unknown.reasoningEffort)
-        assertEquals(confirmed.target, ledger.compare("work", "chat", confirmed.target, unknown, false))
+        assertEquals(
+            confirmed.target,
+            ledger.compare("work", "chat", confirmed.target, unknown, false)
+        )
         assertNull(ledger.compare("work", "chat", confirmed.target, reported, false))
     }
 

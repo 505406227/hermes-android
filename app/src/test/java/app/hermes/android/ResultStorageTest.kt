@@ -2,7 +2,11 @@ package app.hermes.android
 
 import java.time.ZoneOffset
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ResultStorageTest {
@@ -16,13 +20,21 @@ class ResultStorageTest {
     @Test fun everyStorageWarningSurvivesColdOpenAndNeverBecomesPartOfTheCopiedAnswer() {
         for (issue in ReplyStorageIssue.entries) {
             val row = 31L.takeIf { issue == ReplyStorageIssue.Settlement }
-            val item = requireNotNull(source.finish("completed", "answer", "sensitive error", row, 10, issue))
+            val item =
+                requireNotNull(
+                    source.finish("completed", "answer", "sensitive error", row, 10, issue)
+                )
             val cold = TaskResult.decode(item.copy(unread = false).json())
             assertEquals(issue, cold.storageIssue)
             assertTrue(cold.displayLabel.contains(if (row == null) "未保存" else "已保存"))
             assertEquals("answer", cold.body)
-            assertEquals(cold, cold.mergeReceipt(requireNotNull(source.finish("completed", "", ""))))
-            val reconciled = cold.mergeReceipt(requireNotNull(cold.verifiedStorageReceipt(receipt())))
+            assertEquals(
+                cold,
+                cold.mergeReceipt(requireNotNull(source.finish("completed", "", "")))
+            )
+            val reconciled = cold.mergeReceipt(
+                requireNotNull(cold.verifiedStorageReceipt(receipt()))
+            )
             assertNull(reconciled.storageIssue)
             assertEquals(31L, reconciled.rowId)
             assertFalse(reconciled.unread)
@@ -32,18 +44,39 @@ class ResultStorageTest {
     }
 
     @Test fun wrongTaskOrAmbiguousHistoryDoesNotEraseUnconfirmedState() {
-        val item = requireNotNull(source.finish("completed", "answer", "", storageIssue = ReplyStorageIssue.Unsaved))
+        val item =
+            requireNotNull(
+                source.finish("completed", "answer", "", storageIssue = ReplyStorageIssue.Unsaved)
+            )
         val sid = profileSessionKey("bot", "sid")
-        val row = ChatMsg("assistant", listOf(Part.Text("answer")), 31, nativeAdmissionId = source.task)
+        val row =
+            ChatMsg("assistant", listOf(Part.Text("answer")), 31, nativeAdmissionId = source.task)
         assertNull(item.verifiedStorageReceipt(receipt().put("admission_id", "other")))
         assertNull(item.verifiedStorageReceipt(receipt().put("status", "running")))
-        assertNull(item.verifiedStorageReceipt(receipt().put("ref", JSONObject().put("session_id", "other"))))
-        assertNull(item.verifiedStorageReceipt(receipt().apply { getJSONObject("result").remove("persisted_turn") }))
+        assertNull(
+            item.verifiedStorageReceipt(
+                receipt().put("ref", JSONObject().put("session_id", "other"))
+            )
+        )
+        assertNull(
+            item.verifiedStorageReceipt(
+                receipt().apply {
+                    getJSONObject("result").remove("persisted_turn")
+                }
+            )
+        )
         assertSame(item, item.reconcileSavedReply(profileSessionKey("other", "sid"), listOf(row)))
-        assertSame(item, item.reconcileSavedReply(sid, listOf(row.copy(nativeAdmissionId = "other"))))
+        assertSame(
+            item,
+            item.reconcileSavedReply(sid, listOf(row.copy(nativeAdmissionId = "other")))
+        )
         assertSame(item, item.reconcileSavedReply(sid, listOf(row, row.copy(serverId = 32))))
         assertNull(item.reconcileSavedReply(sid, listOf(row)).storageIssue)
-        val local = row.copy(serverId = null, parts = row.parts + Part.Note(ReplyStorageIssue.Unsaved.notice))
+        val local = row.copy(
+            serverId = null,
+            parts =
+            row.parts + Part.Note(ReplyStorageIssue.Unsaved.notice)
+        )
         val updated = mergeHistoryPages(listOf(row), listOf(local)).messages
         assertEquals("answer", updated.single().plainText)
         assertTrue(updated.single().parts.none { it is Part.Note })
@@ -52,18 +85,32 @@ class ResultStorageTest {
     }
 
     @Test fun nativeFailureSurfacesAreTypedAndAdvisoryOnBothEventsAndReceipts() {
-        val detail = JSONObject().put("layer", "billing").put("code", "usage_window").put("retryable", true)
+        val detail = JSONObject().put(
+            "layer",
+            "billing"
+        ).put("code", "usage_window").put("retryable", true)
             .put("resets_at", 3600).put("billing_url", "untrusted").put("provider", "private")
-        val payload = JSONObject().put("status", "failed").put("error", "404").put("error_surface", detail)
+        val payload = JSONObject().put(
+            "status",
+            "failed"
+        ).put("error", "404").put("error_surface", detail)
         val notice = requireNotNull(payload.failureSurfaceNotice(1000L, ZoneOffset.UTC))
         assertTrue(notice.contains("01:00"))
         assertFalse(notice.contains("private") || notice.contains("untrusted"))
         val turn = LiveTurn()
-        val stream = NativeTurnStream(NativeCheckpoint("epoch", 4L, source.task)).also { it.bind(source.task, 7L) }
-        val end = stream.apply(turn, source.owner, NativeEvent("message.complete", source.owner, 5L, "epoch", source.task, 7, payload))
+        val stream = NativeTurnStream(NativeCheckpoint("epoch", 4L, source.task)).also {
+            it.bind(source.task, 7L)
+        }
+        val end = stream.apply(
+            turn,
+            source.owner,
+            NativeEvent("message.complete", source.owner, 5L, "epoch", source.task, 7, payload)
+        )
         assertTrue(requireNotNull(end).error.contains("用量"))
         val result = receipt().put("outcome", "failed").put("result", payload)
-        assertTrue(stream.completeFromReceipt(LiveTurn(), source.owner, result).error.contains("用量"))
+        assertTrue(
+            stream.completeFromReceipt(LiveTurn(), source.owner, result).error.contains("用量")
+        )
         detail.put("retryable", "true")
         assertNull(payload.failureSurfaceNotice())
         assertEquals("请换一个模型", stream.completeFromReceipt(LiveTurn(), source.owner, result).error)
