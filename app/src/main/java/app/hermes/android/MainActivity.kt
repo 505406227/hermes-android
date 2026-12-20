@@ -8226,9 +8226,11 @@ internal fun Root(
                                                     },
                                                 )
                                             } else null,
-                                            onReplyJump = { rowId ->
-                                                if (state.current === session && showSessionHistory && !isSessionDenied(session)) {
-                                                    requestedLocation = TimelineLocation(session.key, rowId)
+                                            onReplyJump = { location ->
+                                                if (state.current === session && showSessionHistory && !isSessionDenied(session) &&
+                                                    location.belongsTo(session)
+                                                ) {
+                                                    requestedLocation = location
                                                 }
                                             },
                                             onBranch = ::startFork,
@@ -8286,13 +8288,13 @@ internal fun Root(
                                                                 )
                                                         }?.message
                                                 },
-                                            sourceRowToReveal = requestedLocation?.takeIf { it.sessionKey == session.key }?.rowId,
+                                            sourceToReveal = requestedLocation?.takeIf { it.sessionKey == session.key },
                                             promptToReveal = requestedPrompt?.takeIf { it.sessionKey == session.key },
                                             onPromptRevealed = { requestedPrompt = null },
                                             onRevealGroupEvent = { eventId ->
                                                 currentRoom?.let { requestedGroupEvent = GroupEventLocation(it.key, eventId) }
                                             },
-                                            onSourceRevealed = { requestedLocation = null },
+                                            onSourceRevealed = { if (requestedLocation === it) requestedLocation = null },
                                             allowSessionApproval = !minimal && isPrivateAuthority && session.hostedRoomKey == null,
                                             onApproval = { turn, part, choice -> answerNativeApproval(scope, session, turn, part, choice) },
                                             onClarify = { turn, part, skip -> answerNativeClarification(scope, session, turn, part, skip) },
