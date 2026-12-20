@@ -10,6 +10,28 @@ import java.util.Arrays
 private const val STAGE_BLOCK_SIZE = 32 * 1024
 private const val STAGE_VERIFY_SIZE = 512 * 1024
 
+/** Each append is one system call on the pinned temporary document. After a verified
+ * publication, grow the middle writes to bound the cost of proving the entire prefix
+ * again on every reopen. Keep the first and last writes small. Never retry a short
+ * write here: the caller must verify the bytes and renew its checks before continuing. */
+internal fun appendStageBlock(
+    length: Int,
+    written: Int,
+    republished: Boolean,
+    write: (Int) -> Int,
+): Int {
+    require(written in 0 until length)
+    val remaining = length - written
+    val requested =
+        when {
+            written < STAGE_BLOCK_SIZE -> minOf(remaining, STAGE_BLOCK_SIZE - written)
+            !republished || remaining <= 2 * STAGE_BLOCK_SIZE -> minOf(remaining, STAGE_BLOCK_SIZE)
+            else -> minOf(written, STAGE_VERIFY_SIZE, remaining - STAGE_BLOCK_SIZE)
+        }
+    val count = write(requested)
+    return if (count in 1..requested) count else 0
+}
+
 /** Keep the empty document open until installation or cleanup. A path-backed provider can
  * reuse its URI for another file even between two calls in the same save operation. */
 internal class PhoneStagingFile(
@@ -19,6 +41,7 @@ internal class PhoneStagingFile(
     private var retained: ParcelFileDescriptor? = null
     private var expected: StageVersion? = null
     private var written = 0
+    private var republished = false
     private var splitMountContents: ByteArray? = null
     private var block = ByteArray(STAGE_BLOCK_SIZE)
 
@@ -58,9 +81,11 @@ internal class PhoneStagingFile(
                 val before = checkedReader(guard)
                 checkWriter(before)
                 val start = written
-                val size = minOf(STAGE_BLOCK_SIZE, contents.size - start)
-                val count = Os.pwrite(writer, contents, start, size, start.toLong())
-                if (count !in 1..size) changed()
+                val count =
+                    appendStageBlock(contents.size, start, republished) { requested ->
+                        Os.pwrite(writer, contents, start, requested, start.toLong())
+                    }
+                if (count == 0) changed()
                 written += count
                 // The write mount can cache its timestamps. Only the retained read descriptor
                 // supplies the next version for reopening the URI, installation and cleanup.
@@ -70,7 +95,8 @@ internal class PhoneStagingFile(
                 expected = after
                 guard()
                 expected = confirmed(original, guard) ?: changed()
-                if (!readMatches(original, contents, start, count, guard)) changed()
+                guard()
+                if (!readMatches(original, contents, start, count, guard, STAGE_BLOCK_SIZE)) changed()
                 expected = confirmed(original, guard) ?: changed()
             }
             checkWriter(checkedReader(guard))
@@ -95,18 +121,26 @@ internal class PhoneStagingFile(
     }
 
     private fun checkedReader(guard: () -> Unit): StageVersion {
-        guard()
         val original = retained?.fileDescriptor ?: changed()
-        val current =
-            open("r").use { document ->
-                guard()
-                confirmed(document.fileDescriptor, guard) ?: changed()
+        repeat(2) {
+            guard()
+            val current =
+                open("r").use { document ->
+                    guard()
+                    confirmed(document.fileDescriptor, guard) ?: changed()
+                }
+            // A full prefix check may outlast the grant. Check again before authorizing
+            // the next write or rename, and require both views to still agree.
+            guard()
+            val pinned = version(original) ?: changed()
+            if (pinned == current) {
+                expected = current
+                return current
             }
-        // The reopened view has just attested the entire prefix on a metadata change.
-        // A matching version on the pinned descriptor needs no second scan.
-        if (version(original) == current) expected = current
-        guard()
-        return confirmed(original, guard) ?: changed()
+            if (splitMountContents == null || !current.canRecheck(pinned)) changed()
+            expected = current
+        }
+        changed()
     }
 
     private fun readMatches(
@@ -115,11 +149,12 @@ internal class PhoneStagingFile(
         start: Int,
         count: Int,
         guard: () -> Unit,
+        readLimit: Int = STAGE_VERIFY_SIZE,
     ): Boolean {
         var offset = 0
         while (offset < count) {
             if (offset > 0) guard()
-            val read = Os.pread(fd, block, offset, count - offset, (start + offset).toLong())
+            val read = Os.pread(fd, block, offset, minOf(count - offset, readLimit), (start + offset).toLong())
             if (read <= 0) return false
             offset += read
         }
@@ -131,11 +166,16 @@ internal class PhoneStagingFile(
     private fun confirmed(
         fd: FileDescriptor,
         guard: () -> Unit,
-    ): StageVersion? =
-        expected?.verifyReader(written, splitMountContents, { version(fd) }) { contents, offset, count ->
-            guard()
-            readMatches(fd, contents, offset, count, guard)
-        }
+    ): StageVersion? {
+        val before = expected ?: return null
+        val verified =
+            before.verifyReader(written, splitMountContents, { version(fd) }) { contents, offset, count ->
+                guard()
+                readMatches(fd, contents, offset, count, guard)
+            } ?: return null
+        if (verified != before) republished = true
+        return verified
+    }
 
     fun close() {
         runCatching { retained?.close() }
@@ -255,7 +295,7 @@ internal data class StageVersion(
         return null
     }
 
-    private fun canRecheck(observed: StageVersion): Boolean =
+    fun canRecheck(observed: StageVersion): Boolean =
         size > 0 &&
             sameFile(observed) &&
             size == observed.size &&
