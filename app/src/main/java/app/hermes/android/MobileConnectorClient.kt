@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 internal const val DEVICE_HEADER = "X-Hermes-Mobile-Device-Token"
 private val mobileId = Regex("[A-Za-z0-9_-]{1,96}")
 private val mobileLease = Regex("[A-Za-z0-9_-]{32}")
+internal fun supportsMobileActions(version: String) = version == "2.0.3" || version == "2.0.4"
 
 internal class MobileBinding(
     val id: String,
@@ -72,7 +73,7 @@ internal class MobileConnectorClient(
         }
         if (profile !in names) throw MobileSetupProblem("连接器未列出此 Bot")
         val version = info.opt("plugin_version")
-        if (version !is String || version !in setOf("2.0.2", "2.0.3")) {
+        if (version !is String || version !in setOf("2.0.2", "2.0.3", "2.0.4")) {
             throw MobileSetupProblem("此手机连接器版本尚未验证")
         }
         return version
@@ -82,15 +83,19 @@ internal class MobileConnectorClient(
         binding: MobileBinding,
         alias: String?,
         location: Boolean = false,
+        write: MobileActionGrant? = null,
     ) {
+        require(write == null || !location && (alias != null) == (write == MobileActionGrant.Calendar))
         val grants = JSONArray()
         val ids = JSONArray()
         val calendars = JSONArray()
         if (alias != null) {
-            grants.put("calendar.read")
+            val writable = write == MobileActionGrant.Calendar
+            grants.put(if (writable) "calendar.write" else "calendar.read")
             ids.put(alias)
-            calendars.put(JSONObject().put("id", alias).put("title", "手机忙闲").put("writable", false))
+            calendars.put(JSONObject().put("id", alias).put("title", if (writable) "指定日历" else "手机忙闲").put("writable", writable))
         }
+        if (write == MobileActionGrant.Reminders) grants.put("alarms.manage")
         if (location) grants.put("location.read")
         val scope =
             JSONObject()
@@ -107,6 +112,16 @@ internal class MobileConnectorClient(
                 .put("scope", scope)
                 .put("features", JSONArray())
         require(send("devices/${binding.id}", body).get("status") == "registered")
+    }
+
+    /** The plugin cancels queued work if another device changes its grants. Check again after user review. */
+    suspend fun verifyActive(binding: MobileBinding, task: MobileTask) {
+        require(mobileId.matches(task.id))
+        val row = send("requests/${task.id}")
+        require(row.opt("profile") == profile && row.opt("device_id") == binding.id && row.opt("id") == task.id)
+        require(row.opt("operation") == task.operation && row.opt("status") == "running")
+        require(row.has("result") && row.isNull("result") && sameMobileJson(row.opt("arguments"), task.arguments))
+        require((row.opt("expires_at") as? Number)?.toDouble() == task.expiresAt)
     }
 
     suspend fun claim(binding: MobileBinding): List<MobileTask> {

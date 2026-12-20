@@ -77,7 +77,7 @@ internal fun ProfileSettingsAssistance(
 
     val scroll = androidx.compose.foundation.rememberScrollState()
     if (page == AssistancePage.Sharing) {
-        ProfileSettingsLayout("日历与位置", { page = AssistancePage.Home }) { MobileSharingPanel(profile) }
+        ProfileSettingsLayout("日历、位置与提醒", { page = AssistancePage.Home }) { MobileSharingPanel(profile) }
         return
     }
     val guiding = PhoneAssistService.active?.guiding == true
@@ -169,7 +169,7 @@ internal fun ProfileSettingsAssistance(
             index = 0, count = 2,
         ) { page = AssistancePage.Extract }
         ProfileSettingsRow(
-            "日历与位置", profile.orEmpty(), iconRes = R.drawable.ic_reply_calendar, index = 1, count = 2,
+            "日历、位置与提醒", profile.orEmpty(), iconRes = R.drawable.ic_reply_calendar, index = 1, count = 2,
         ) { page = AssistancePage.Sharing }
     }
 }

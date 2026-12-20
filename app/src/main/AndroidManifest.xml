@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.EXECUTE_APP_FUNCTIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -71,6 +73,10 @@
         <service
             android:name=".gateway.GatewayService"
             android:process=":hermes"
+            android:exported="false" />
+
+        <receiver
+            android:name=".MobileReminderReceiver"
             android:exported="false" />
 
         <provider

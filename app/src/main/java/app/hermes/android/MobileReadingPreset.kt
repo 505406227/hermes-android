@@ -4,7 +4,7 @@ package app.hermes.android
 internal enum class ReadingPart(val label: String, val tags: String) {
     Format(
         "文字和表格",
-        """<markdown paragraphs="short" tables="≤4-cols" code="fenced+language" math="latex"/>""",
+        """<markdown paragraphs="short" tables="≤4-cols" code="fenced+lang" math="latex"/>""",
     ),
     Graphics(
         "网页和图表",
@@ -13,7 +13,7 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     Cards(
         "互动卡片",
         """<chat mode="private">
-<choices fence="$CARD_CHOICES" lines="2-6" header="title=" action="send-one"/>
+<choices fence="$CARD_CHOICES" lines="2-6" header="title=" send="one"/>
 <callout fence="$CARD_CALLOUT" header="kind=" kinds="info,tip,warn,danger,success"/>
 <calendar fence="ics" event="VEVENT" fields="SUMMARY,DTSTART,DTEND"/>
 </chat>""",
@@ -26,7 +26,7 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Device(
         "手机操作",
-        """<device ask="calendar,location,folder" tool="computer_use" device="user" scope="if-enabled,foreground" capture="som,ax,vision" fill="draft-only" permissions="tool-result-only"/>""",
+        """<device ask-each="calendar,location,folder,timer,alarm" tool="computer_use" device="user" scope="if-enabled,foreground" capture="som,ax,vision" fill="draft-only" permissions="tool-result-only"/>""",
     ),
 }
 

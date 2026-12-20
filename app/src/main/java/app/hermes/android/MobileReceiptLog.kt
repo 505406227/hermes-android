@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 private const val RECENT_RECEIPTS = 256
 
-/** Local proof for a read-only mobile request. Lease rotation is not a new request. */
+/** Local proof for a completed mobile request. Lease rotation is not a new request. */
 internal data class MobileReceipt(
     val id: String,
     val request: String,
@@ -44,6 +44,9 @@ private fun MobileBinding.mac(vararg parts: String): String =
         .encodeUtf8()
         .hmacSha256(token.encodeUtf8())
         .hex()
+
+/** Separate from result receipts, which withdrawal deliberately clears. No body, label or calendar id is kept. */
+internal fun MobileBinding.effectKey(profile: String, task: MobileTask): String = mac("effect", profile, id, task.id)
 
 private fun MobileBinding.requestMac(
     taskId: String,
