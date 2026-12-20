@@ -133,21 +133,46 @@ internal fun OfficeFileRow(file: OfficeFile, actions: LibraryActions) {
     val save = rememberDeliverySaver("${actions.owner}:office:${file.file.name}", ::allowed) { message ->
         if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
+    val label = file.origin?.let { "${file.name} · ${it.profile}" } ?: file.name
+    DocumentCard(label, "office-file") {
+        save(file.name, file.format.mime) {
+            check(allowed()) { "文件来源已不可访问" }
+            file.load().also { check(allowed()) { "文件来源已不可访问" } }
+        }
+    }
+}
+
+@Composable
+internal fun GeneratedFileRow(file: SafeLibraryArtifact, source: PrivateFileSource) {
+    val actions = source.actions
+    val client = actions.deliveries ?: return
+    val reference = file.deliveryReference() ?: return
+    fun allowed() = file.profile == source.profile && file.sessionId in source.sessions &&
+        actions.privateAllowed(file.profile, file.sessionId)
+    if (!allowed()) return
+    val context = LocalContext.current
+    val save = rememberDeliverySaver(
+        "${actions.owner}:delivery:${file.id}:${file.messageId}", ::allowed,
+        recheck = { client.source(file, client.lease(file, ::allowed)) },
+    ) { message ->
+        if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+    DocumentCard(file.title, "generated-file", image = reference.mime.startsWith("image/")) {
+        save(file.title, reference.mime) { client.download(file, ::allowed) }
+    }
+}
+
+@Composable
+private fun DocumentCard(label: String, tag: String, image: Boolean = false, save: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().hermesSegmentedCard(0, 1)
-            .clickable(onClickLabel = "保存文件") {
-                save(file.name, file.format.mime) {
-                    check(allowed()) { "文件来源已不可访问" }
-                    file.load().also { check(allowed()) { "文件来源已不可访问" } }
-                }
-            }
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp).testTag("office-file"),
+            .clickable(onClickLabel = "保存文件", onClick = save)
+            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AppIcon(AppIconName.Doc, size = 24.dp, tint = scheme.primary)
-        val label = file.origin?.let { "${file.name} · ${it.profile}" } ?: file.name
+        AppIcon(if (image) AppIconName.Photo else AppIconName.Doc, size = 24.dp, tint = scheme.primary)
         Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
         AppIcon(AppIconName.Download, size = 20.dp, tint = scheme.onSurfaceVariant)
     }

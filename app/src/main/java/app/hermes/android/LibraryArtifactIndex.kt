@@ -69,7 +69,7 @@ internal fun isSafeLibraryHttpsUrl(rawUrl: String): String? {
     return trimmed
 }
 
-private fun sanitizeLibraryTextPayload(raw: String): String {
+internal fun sanitizeLibraryTextPayload(raw: String): String {
     if (raw.isBlank()) return ""
     val noApiFiles = forbiddenApiFileUrlPattern.replace(raw, "[路径已隐藏]")
     val publicText = plainHttpsUrlRegex.replace(noApiFiles) { isSafeLibraryHttpsUrl(it.value) ?: "[链接已隐藏]" }
@@ -150,7 +150,7 @@ private fun SafeLibraryArtifact.withSource(messageId: Long? = null): SafeLibrary
     return copy(id = artifactHashId(owner, kind, id), messageId = messageId)
 }
 
-private fun formatArtifactSize(bytes: Long): String =
+internal fun formatArtifactSize(bytes: Long): String =
     when {
         bytes < 1024L -> "$bytes B"
         bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
@@ -570,6 +570,9 @@ internal class LibraryArtifactIndex internal constructor(
         if (delivery.id in dismissed) return false
         val previous = items[delivery.id]
         if (previous?.group != null && previous.group != delivery.group) return false
+        if (delivery.payloadText.startsWith("delivery:") && delivery.kind == LibraryArtifactKind.ATTACHMENT) {
+            if (delivery.deliveryReference() == null || (previous?.messageId ?: 0L) > (delivery.messageId ?: 0L)) return false
+        }
         val updated =
             if (previous != null) delivery.copy(timestampMs = previous.timestampMs, kept = previous.kept) else delivery
         if (previous == updated) return false
@@ -641,6 +644,11 @@ internal class LibraryArtifactIndex internal constructor(
                 continue
             }
             val body = message.content
+            for (part in message.orderedParts) {
+                if (part !is Part.Tool || part.serverMessageId != message.serverId) continue
+                val file = ServerDelivery.from(part) ?: continue
+                file.artifact(profile, sessionId, sessionTitle, deliveryTimes[file.row] ?: timestampMs)?.let(extracted::add)
+            }
             if (body.isNotBlank()) {
                 extracted.addAll(
                     extractSafeLibraryArtifacts(
@@ -898,7 +906,8 @@ internal class LibraryArtifactIndex internal constructor(
                     LibraryArtifactKind.ATTACHMENT -> {
                         val trimmedPayload = rawPayload.trim()
                         val validAttachmentRef =
-                            (trimmedPayload.startsWith("local:") || trimmedPayload.startsWith("group:")) &&
+                            (trimmedPayload.startsWith("local:") || trimmedPayload.startsWith("group:") ||
+                                trimmedPayload.startsWith("delivery:")) &&
                                 '/' !in trimmedPayload &&
                                 '\\' !in trimmedPayload &&
                                 ".." !in trimmedPayload &&
@@ -940,6 +949,9 @@ internal class LibraryArtifactIndex internal constructor(
                 )
             if ((item.manual || item.picture != null || item.kind == LibraryArtifactKind.TEXT) && !item.isManualEntry()) continue
             val scoped = if (row.optInt("version", 1) == 1) item.withSource() else item
+            if (kind == LibraryArtifactKind.ATTACHMENT && safePayload.startsWith("delivery:") &&
+                scoped.deliveryReference() == null
+            ) continue
             if (scoped.id !in dismissed) items[scoped.id] = scoped
         }
     }

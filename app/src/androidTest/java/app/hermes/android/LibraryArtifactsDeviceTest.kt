@@ -30,6 +30,32 @@ class LibraryArtifactsDeviceTest {
     @get:Rule
     val ui = createComposeRule()
 
+    @Test
+    fun committedServerFilesSurviveLibraryReloadWithoutPublishingHostPaths() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = context.getSharedPreferences("generated-files-test-${java.util.UUID.randomUUID()}", 0)
+        try {
+            val index = LibraryArtifactIndex(preferences, "synthetic")
+            val path = "/opt/data/reports/周报.md"
+            fun row(id: Long, directory: String = "reports"): SessionMessage {
+                val file = path.replace("reports", directory)
+                val result = """{"resolved_path":"$file","files_modified":["$file"],"bytes_written":5}"""
+                val part = Part.Tool("op", "write_file", "completed", "", result, 1L, false, serverMessageId = id)
+                return SessionMessage("assistant", "", serverId = id, orderedParts = listOf(part))
+            }
+            val prose = SessionMessage("assistant", "MEDIA:$path", serverId = 1)
+            index.indexSessionMessages("rose", "s1", "更新", listOf(prose, row(3), row(4), row(5, "other")))
+            index.indexSessionMessages("rose", "s1", "更新", listOf(row(3)))
+            assertFalse(preferences.all.toString().contains("/opt/data"))
+            val loaded = LibraryArtifactIndex(preferences, "synthetic").all()
+            assertEquals(setOf(4L, 5L), loaded.map { it.messageId }.toSet())
+            assertTrue(loaded.all { it.title == "周报.md" && it.deliveryReference() != null })
+            assertTrue(LibraryArtifactIndex(preferences, "another").all().isEmpty())
+        } finally {
+            preferences.edit().clear().commit()
+        }
+    }
+
     private val items = mutableStateOf<List<SafeLibraryArtifact>>(emptyList())
     private var opened: SafeLibraryArtifact? = null
     private val table =

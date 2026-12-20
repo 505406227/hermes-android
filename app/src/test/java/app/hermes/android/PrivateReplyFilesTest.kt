@@ -14,6 +14,9 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class PrivateReplyFilesTest {
+    private fun officeReplyRows(history: List<ChatMsg>, live: List<Part>? = null) =
+        privateReplyRows(history, live, "rose", "one", local = true).mapValues { it.value.office }
+
     @get:Rule val temp = TemporaryFolder()
     private val id = "a".repeat(32)
     private val second = "b".repeat(32)

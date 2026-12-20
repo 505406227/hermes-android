@@ -17,7 +17,7 @@ internal val SafeLibraryArtifact.category: LibraryCategory
             LibraryArtifactKind.LINK -> LibraryCategory.Links
             LibraryArtifactKind.ATTACHMENT -> {
                 val file = group?.file
-                if (picture != null ||
+                if (picture != null || deliveryReference()?.mime?.startsWith("image/") == true ||
                     file?.kind == "image" &&
                     file.mime.startsWith("image/")
                 ) {
@@ -49,6 +49,7 @@ internal fun SafeLibraryArtifact.accessibleInLibrary(
     room: (SafeLibraryArtifact) -> HostedGroupRoom?,
 ): Boolean {
     if (!canDisplay(profile) || sessionId.isBlank()) return false
+    if (kind == LibraryArtifactKind.ATTACHMENT && payloadText.startsWith("delivery:") && deliveryReference() == null) return false
     if (safeHttpsUrl != null && isSafeLibraryHttpsUrl(safeHttpsUrl) == null) return false
     if (group != null ||
         sessionId.startsWith("group:") ||

@@ -137,6 +137,23 @@ internal class Wave2WorkspaceController(
     val analytics: AnalyticsAndPreviewClient = api.analyticsAndPreview(accountKey, sprint.capabilityCache)
     val cloudDiscovery: MultiServerAndCloudClient = api.cloudDiscovery()
     val libraryIndex: LibraryArtifactIndex = LibraryArtifactIndex(appContext, accountKey)
+    val confirmedDeliveries = ConfirmedDeliveries()
+    val serverDeliveries = ServerDeliveryClient(
+        api.origin,
+        api.authenticatedHttpClient,
+        expand = { profile, session, row, guard ->
+            sprint.sessionControl.expandMessage(profile, session, row, inlineImages = false, beforeSend = guard)
+        },
+        permission = { profile ->
+            val generation = currentAuthGeneration()
+            val epoch = boundaryEpoch
+            val grant = directoryGrant(profile)
+            val allowed = {
+                grant != null && isCurrent(generation, epoch) && isProfileAllowed(profile) && directoryGrant(profile) == grant
+            }
+            allowed
+        },
+    )
     val backgroundCorrelator: BackgroundTaskCorrelator = BackgroundTaskCorrelator()
 
     private var boundaryEpoch: Long = 0L
@@ -1616,6 +1633,21 @@ internal class Wave2WorkspaceController(
                 return@launch
             }
             if (libraryIndex.recordDeliveries(deliveries)) refreshLibraryArtifacts()
+            val grant = directoryGrant(profile) ?: return@launch
+            fun verify() {
+                if (!isCurrent(generation, epoch) || !isProfileAllowed(profile) || directoryGrant(profile) != grant ||
+                    sprint.isPhysicalSessionDenied(profile, rawId)
+                ) throw ApiException("文件来源已不可访问", 403)
+            }
+            confirmedDeliveries.resolve(
+                committed, profile, rawId, sessionTitle, ::verify,
+                latest = {
+                    val page = api.getSessionMessagesOutcome(rawId, profile, limit = 100, toolPreviewChars = 10_000)
+                    if (page is SessionMessagesOutcome.Success) mapHistory(page.messages) else emptyList()
+                },
+                expand = { row -> sprint.sessionControl.expandMessage(profile, rawId, row, beforeSend = ::verify) },
+                add = { files -> if (libraryIndex.recordDeliveries(files)) refreshLibraryArtifacts() },
+            )
         }
     }
 
@@ -1654,6 +1686,7 @@ internal class Wave2WorkspaceController(
 
     fun clearForAccountBoundary(cacheDir: File = appContext.cacheDir) {
         boundaryEpoch++
+        confirmedDeliveries.clear()
         resetVoiceForSessionSwitch()
         voiceUnavailable.clear()
         cleanupVoiceDictationCache(cacheDir)

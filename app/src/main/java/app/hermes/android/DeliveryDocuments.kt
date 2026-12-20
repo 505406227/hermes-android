@@ -36,6 +36,7 @@ private val stagedName = Regex("save-[a-zA-Z0-9-]+\\.tmp")
 internal fun rememberDeliverySaver(
     owner: String,
     allowed: () -> Boolean = { true },
+    recheck: (suspend () -> Unit)? = null,
     onMessage: (String?) -> Unit,
 ): DeliverySaver {
     val context = LocalContext.current
@@ -43,6 +44,7 @@ internal fun rememberDeliverySaver(
     val report by rememberUpdatedState(onMessage)
     val currentOwner by rememberUpdatedState(owner)
     val canSave by rememberUpdatedState(allowed)
+    val verifySource by rememberUpdatedState(recheck)
     val directory = remember(context) { File(context.cacheDir, "group-downloads") }
     var staged by rememberSaveable { mutableStateOf<String?>(null) }
     var stagedOwner by rememberSaveable { mutableStateOf<String?>(null) }
@@ -63,19 +65,32 @@ internal fun rememberDeliverySaver(
                                 report("文件来源已不可访问")
                                 return@launch
                             }
+                            verifySource?.invoke()
                             withContext(Dispatchers.IO) {
                                 source.inputStream().use { input ->
+                                    check(origin == currentOwner && canSave())
                                     checkNotNull(context.contentResolver.openOutputStream(destination, "wt")).use { output ->
-                                        check(input.copyTo(output) == source.length()) { "文件未能完整保存" }
+                                        val buffer = ByteArray(32 * 1024)
+                                        var copied = 0L
+                                        while (true) {
+                                            val length = input.read(buffer)
+                                            if (length < 0) break
+                                            check(origin == currentOwner && canSave())
+                                            output.write(buffer, 0, length)
+                                            copied += length
+                                        }
+                                        check(copied == source.length() && origin == currentOwner && canSave())
                                     }
                                 }
                             }
-                            report("文件已保存")
+                            report(if (origin == currentOwner && canSave()) "文件已保存" else "文件来源已不可访问，请核对保存位置")
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (failure: ApiException) {
+                        report(failure.message ?: "无法核实文件来源")
                     } catch (_: Exception) {
-                        report("无法保存文件，请重新选择保存位置")
+                        report(if (origin == currentOwner && canSave()) "无法保存文件，请重新选择保存位置" else "文件来源已不可访问，请核对保存位置")
                     } finally {
                         source.delete()
                     }
