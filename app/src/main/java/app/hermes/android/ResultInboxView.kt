@@ -17,12 +17,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun visibleResultEntries(
@@ -87,9 +90,14 @@ internal fun ResultDialog(
     onRead: () -> Unit,
     onSource: (() -> Unit)?,
     onDismiss: () -> Unit,
+    onCheckStorage: (suspend () -> Boolean)? = null,
 ) {
     if (!item.source.visibleTo(profiles) || item.source.kind == ResultKind.Schedule) return
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember(item.key) { mutableStateOf(false) }
+    var unconfirmed by remember(item.key) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(item.source.title, color = scheme.onSurface) },
@@ -99,10 +107,28 @@ internal fun ResultDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HermesTonalBadge(
-                    text = "${item.label} · ${resultTime(item.occurred)}",
+                    text = "${item.displayLabel} · ${resultTime(item.occurred)}",
                     tone = HermesBadgeTone.Secondary,
                     tabular = true,
                 )
+                item.storageIssue?.let { issue ->
+                    Text(issue.notice, color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+                    if (onCheckStorage != null) {
+                        TextButton(
+                            enabled = !checking,
+                            onClick = {
+                                checking = true
+                                scope.launch {
+                                    try { unconfirmed = !onCheckStorage() } finally { checking = false }
+                                }
+                            },
+                        ) { Text(if (checking) "正在核对…" else "核对保存状态") }
+                        if (unconfirmed && !checking) Text("尚未确认补记成功，原文仍在本机")
+                    }
+                    if (item.body.isNotBlank()) {
+                        TextButton(onClick = { copyPlainTextSilently(context, "回答", item.body) }) { Text("复制完整回答") }
+                    }
+                }
                 Column(
                     modifier =
                         Modifier

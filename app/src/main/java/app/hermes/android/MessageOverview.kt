@@ -75,7 +75,9 @@ private fun composeSummary(
     val distinct = requests.distinctBy { it.key }
     val approval = distinct.any { it.section.startsWith("approval:") }
     val recent = deliveries.maxByOrNull { it.occurred }
-    val failed = recent?.label == "任务失败" && recent.occurred >= time
+    val storage = recent?.takeIf { it.storageIssue != null && (it.unread || it.occurred >= time) }
+    val failed = storage?.storageIssue?.let { it != ReplyStorageIssue.Settlement }
+        ?: (recent?.label == "任务失败" && recent.occurred >= time)
     val state =
         when {
             distinct.isNotEmpty() || status in setOf("待输入", "等待审批", "等待回答") -> MessageStatus.Waiting
@@ -87,6 +89,7 @@ private fun composeSummary(
         when {
             approval -> "等待审批"
             distinct.isNotEmpty() -> "等待回答"
+            storage != null -> storage.displayLabel
             status != null -> status
             failed -> "任务失败"
             else -> preview

@@ -241,6 +241,7 @@ internal class SessionHistoryLoader(
     private val onSessionUnavailable: (String) -> Unit = {},
     private val onSessionAvailable: (String) -> Unit = {},
     private val onAuthoritativeEmptyHistory: (SessionState) -> Unit = {},
+    private val onVerifiedRows: (SessionState, HistoryPage) -> Unit = { _, _ -> },
 ) {
     @Volatile
     private var localSearch: SessionHistorySearch = localSearch
@@ -317,6 +318,7 @@ internal class SessionHistoryLoader(
     ) {
         if (s.placeholderSid || s.botProfile == null) return
         s.applyLatestPage(page, replaceExisting = replaceExisting, clearConfirmedOnEmpty = clearConfirmedOnEmpty)
+        onVerifiedRows(s, page)
         if (clearConfirmedOnEmpty && page.messages.isEmpty() && !page.hasMore) {
             onAuthoritativeEmptyHistory(s)
         }

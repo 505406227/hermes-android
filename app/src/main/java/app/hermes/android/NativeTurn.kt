@@ -125,7 +125,10 @@ internal enum class ReplyStorageIssue(val notice: String) {
 
 /** A missing row alone is normal on older gateways. Do not display raw storage paths. */
 internal fun JSONObject.replyStorageIssue(savedRow: Long?): ReplyStorageIssue? {
-    val diskFull = opt("failure_reason") == "disk_full" || nativeText("storage_warning").isNotBlank()
+    val diskFull = opt("failure_reason") == "disk_full" || nativeText("storage_warning").isNotBlank() ||
+        optJSONObject("error_surface")?.let {
+            it.opt("layer") == "disk" && it.opt("code") == "disk_full" && it.opt("retryable") is Boolean
+        } == true
     return when {
         diskFull && savedRow != null -> ReplyStorageIssue.Settlement
         diskFull -> ReplyStorageIssue.DiskFull
@@ -1142,7 +1145,9 @@ internal class NativeTurnStream(
         val storage = payload.replyStorageIssue(answerId)
         val error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") }
         val failed = status == "failed"
-        val notice = if (failed && storage == null) transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText }) else null
+        val notice = if (failed && storage == null) {
+            payload.failureSurfaceNotice(now) ?: transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText })
+        } else null
         val finalText =
             if (failed && (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))) {
                 notice.orEmpty()
@@ -1225,6 +1230,7 @@ internal class NativeTurnStream(
                 .put("unsaved", result.opt("unsaved"))
                 .put("storage_warning", result.opt("storage_warning"))
                 .put("failure_reason", result.opt("failure_reason"))
+                .put("error_surface", result.optJSONObject("error_surface"))
                 .put("response_reused", result.opt("response_reused"))
                 .put("error", result.nativeText("error"))
                 .put("persisted_turn", result.optJSONObject("persisted_turn"))

@@ -595,7 +595,7 @@ internal fun mergeHistoryPages(
             local.filterNot { it.serverId != null && it.serverId in evictedServerIds }
         }
     val update = available.matchNativeTurns(fetched)
-    val activeLocal = update.local
+    val activeLocal = update.local.reconcileReplyStorage(fetched)
     if (fetched.isEmpty()) return MergedHistory(activeLocal, knownServerCount(activeLocal))
     if (activeLocal.isEmpty()) return MergedHistory(fetched, knownServerCount(fetched))
     val remaining = activeLocal.withoutPersistedDelegationEchoes(fetched)

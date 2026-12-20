@@ -181,7 +181,7 @@ internal fun ActionInboxDialog(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 HermesTonalBadge(
-                                    text = listOfNotNull("未读".takeIf { result.unread }, result.label).joinToString(" · "),
+                                    text = listOfNotNull("未读".takeIf { result.unread }, result.displayLabel).joinToString(" · "),
                                     tone = if (result.unread) HermesBadgeTone.Primary else HermesBadgeTone.Secondary,
                                     tabular = false,
                                 )
