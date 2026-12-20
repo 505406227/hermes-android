@@ -154,6 +154,7 @@ internal fun QueueCardFace(
             cardBg,
             Modifier.weight(1f).padding(end = if (stacked > 0) 6.dp else 14.dp),
         )
+        if (entry.reply != null) Text("原文引用", style = MaterialTheme.typography.labelSmall)
         if (entry.references != null) {
             Text(
                 text = if (entry.references.valid) "引用 ${entry.references.items.size}" else "引用待核实",
@@ -248,6 +249,7 @@ internal fun QueueCardDetail(
                 } else if (entry.text.isNotBlank()) {
                     Text(entry.text, style = typography.bodyMedium)
                 }
+                entry.reply?.let { Text("原文 · ${it.excerpt}", style = typography.bodySmall) }
                 entry.references?.let { refs ->
                     if (refs.valid) {
                         refs.items.forEach { Text("引用 · ${it.title}", style = MaterialTheme.typography.bodySmall) }

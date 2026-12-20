@@ -67,6 +67,8 @@ internal fun SessionMessage.previewRow(): JSONObject =
     JSONObject().apply {
         put("role", role)
         put("id", serverId)
+        put("message_uid", messageUid)
+        replyTo?.let { put("display_metadata", JSONObject().put("reply_to", it.wire())) }
         put("timestamp", timestamp)
         put("tool_name", toolName)
         put("tool_call_id", toolCallId)

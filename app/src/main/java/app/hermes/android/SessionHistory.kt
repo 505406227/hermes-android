@@ -171,6 +171,8 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                     structuredSearchText = m.structuredSearchText,
                     photoPreview = m.photoPreview,
                     inputFilesDigest = m.inputFilesDigest,
+                    messageUid = m.messageUid,
+                    replyTo = m.replyTo,
                 )
             }
         "assistant" -> {
@@ -195,6 +197,7 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                     sentAt = sentAt,
                     structuredSearchText = m.structuredSearchText,
                     completedReply = !m.truncated,
+                    messageUid = m.messageUid,
                 )
             }
         }

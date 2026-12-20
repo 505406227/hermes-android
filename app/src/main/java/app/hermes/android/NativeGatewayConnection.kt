@@ -46,7 +46,9 @@ internal class NativeGatewayConnection internal constructor(
         params: JSONObject,
         beforeSend: () -> Unit = {},
     ): JSONObject {
-        if (method == "file.attach" || method == "image.attach_bytes" || method == "prompt.submit" && params.has("attachments")) {
+        if (method == "file.attach" || method == "image.attach_bytes" ||
+            method == "prompt.submit" && (params.has("attachments") || params.has("reply_to"))
+        ) {
             throw NativeGatewayRpcException(4003, "permission_denied")
         }
         return socket.call(this, method, params, beforeSend)
@@ -82,6 +84,7 @@ internal class NativeGatewayConnection internal constructor(
         batch: Boolean,
         beforeSend: () -> Unit,
     ): JSONObject {
+        if (checkpoint.reply?.matches(profile, sessionId) == false) throw ReferenceUnavailable()
         if (checkpoint.attachments.isNotEmpty() || checkpoint.uploads != NativeUploadState()) {
             verifyUploadOwner(owner)
             checkpoint.verifyUploadOwner(owner)

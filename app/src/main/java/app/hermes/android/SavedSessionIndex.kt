@@ -178,9 +178,9 @@ internal fun recoverUnsubmittedNativeTurn(
     val merged = (currentFiles + returned).distinctBy { it.id }
     val hadAttachment = returned.isNotEmpty()
     val separate = unsent.separateDraft || currentDraft.isNotEmpty() || currentFiles.isNotEmpty() ||
-        currentQueue.separateSources(unsent.references, currentDraft, currentFiles)
+        currentQueue.separateSources(unsent.references, currentDraft, currentFiles, unsent.reply)
     return if (unsent.fromQueue || separate || merged.count { it.isImage } > MAX_COMPOSER_IMAGES) {
-        val item = QueuedPrompt(submissionId, pendingText, returned, unsent.references)
+        val item = QueuedPrompt(submissionId, pendingText, returned, unsent.references, reply = unsent.reply)
         UnsubmittedNativeRecovery(
             queue = currentQueue.holdForReview(item),
             draft = currentDraft,
@@ -189,7 +189,10 @@ internal fun recoverUnsubmittedNativeTurn(
         )
     } else {
         UnsubmittedNativeRecovery(
-            queue = currentQueue.copy(draftReferences = unsent.references ?: currentQueue.draftReferences),
+            queue = currentQueue.copy(
+                draftReferences = unsent.references ?: currentQueue.draftReferences,
+                draftReply = unsent.reply ?: currentQueue.draftReply,
+            ),
             draft = appendQueuedText(currentDraft, pendingText),
             files = merged,
             notice = if (hadAttachment) "消息已放回输入框，请检查附件后再发" else "消息未发出，已放回输入框",

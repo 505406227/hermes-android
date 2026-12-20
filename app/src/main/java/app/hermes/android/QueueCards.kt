@@ -251,7 +251,7 @@ internal fun QueueCards(
                 itemsIndexed(shown, key = { _, entry -> entry.id }) { index, entry ->
                     ReorderableItem(reorder, entry.id) { dragging ->
                         var cardLayout by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val canSteerCard = canSteer && !isStack && entry.attachments.isEmpty() && entry.references == null
+                        val canSteerCard = canSteer && !isStack && entry.attachments.isEmpty() && !entry.hasSources
 
                         val detector =
                             rememberQueueDragDetector(

@@ -154,6 +154,8 @@ data class ChatMsg(
     /** Non-null only for the pending local bubble, never copied to the wire. */
     internal val localSubmissionId: String? = null,
     internal val inputFilesDigest: String? = null,
+    internal val messageUid: String? = null,
+    internal val replyTo: MessageReply? = null,
 ) {
     /** 只取正文；旁白/思考/工具/错误/注记都不回传 */
     val plainText: String
@@ -286,6 +288,8 @@ data class SessionMessage(
     internal val inputFilesDigest: String? = null,
     internal val toolDevice: ToolDevice? = null,
     internal val toolDevices: Map<String, ToolRoute> = emptyMap(),
+    internal val messageUid: String? = null,
+    internal val replyTo: MessageReply? = null,
 ) {
     /** 已有会话中的内部通知标记。 */
     val isInternalNotification: Boolean

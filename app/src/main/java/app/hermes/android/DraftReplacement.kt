@@ -22,9 +22,10 @@ internal data class DraftReplacement(
     val existing: String = owner.input,
     val files: List<ComposerAttachment> = owner.draftAttachments,
     val references: ReferenceSelection? = owner.queue.draftReferences,
+    val reply: DraftReply? = owner.queue.draftReply,
     val fromEditor: Boolean = false,
 ) {
-    val needsConfirmation get() = existing.isNotEmpty() || files.isNotEmpty() || references != null
+    val needsConfirmation get() = existing.isNotEmpty() || files.isNotEmpty() || references != null || reply != null
 }
 
 internal fun SessionState.replaceDraft(
@@ -41,7 +42,7 @@ internal fun SessionState.replaceDraft(
         queueNotice = "草稿或会话已变化，未替换。请重新核对"
         return false
     }
-    if (!fitsComposerAttachments(files) || !saveComposer(queue.copy(draftReferences = null), approved.incoming, files)) return false
+    if (!fitsComposerAttachments(files) || !saveComposer(queue.clearSources(), approved.incoming, files)) return false
     if (approved.fromEditor) finishRewrite(null, handedOff = true)
     return true
 }
@@ -57,6 +58,7 @@ internal fun DraftReplacementDialog(request: DraftReplacement, onDismiss: () -> 
                 if (request.existing.isNotEmpty()) Text(request.existing)
                 for (file in request.files) Text("附件 · ${file.name}")
                 for (source in request.references?.items.orEmpty()) Text("引用 · ${source.title}")
+                request.reply?.let { Text("引用 · ${it.excerpt}") }
                 Text("将带入的草稿", style = MaterialTheme.typography.titleSmall)
                 if (request.incoming.isNotEmpty()) Text(request.incoming)
                 val count = request.recovery?.attachmentIds.orEmpty().size

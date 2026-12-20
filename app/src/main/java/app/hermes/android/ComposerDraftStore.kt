@@ -152,18 +152,19 @@ internal class ComposerDraftStore(
             val destination = readQueue(to)
             val targetFiles = readAttachments(to)
             val mergedFiles = (targetFiles + files).distinctBy { it.id }
-            val hasIncomingDraft = text.isNotEmpty() || files.isNotEmpty() || queue.draftReferences != null
-            val identical = text == target && files == targetFiles && queue.draftReferences == destination.draftReferences
+            val hasIncomingDraft = text.isNotEmpty() || files.isNotEmpty() || queue.hasSources
+            val identical = text == target && files == targetFiles && queue.draftReferences == destination.draftReferences &&
+                queue.draftReply == destination.draftReply
             val separate =
                 hasIncomingDraft &&
                     !identical &&
                     (
-                        destination.separateSources(queue.draftReferences, target, targetFiles) ||
+                        destination.separateSources(queue.draftReferences, target, targetFiles, queue.draftReply) ||
                             mergedFiles.count { it.isImage } > MAX_COMPOSER_IMAGES
                     )
             if (separate) {
-                val held = QueuedPrompt(Api.newIdempotencyKey(), text, files, queue.draftReferences)
-                val original = destination.merge(queue.copy(draftReferences = null))
+                val held = QueuedPrompt(Api.newIdempotencyKey(), text, files, queue.draftReferences, reply = queue.draftReply)
+                val original = destination.merge(queue.clearSources())
                 writeTo(editor, to, original.holdForReview(held), target, targetFiles)
             } else {
                 val merged = if (text.isEmpty() || target == text) target else appendQueuedText(target, text)

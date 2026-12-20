@@ -97,11 +97,12 @@ internal fun SessionState.enqueuePrompt(
     if ((text.isBlank() && attachments.isEmpty()) || directoryViewOnly) return false
     val entries = queue.entries.toMutableList()
     val sources = if (consumeDraft) queue.draftReferences else null
-    entries += QueuedPrompt(Api.newIdempotencyKey(), text, attachments, sources, fromBubble)
+    entries += QueuedPrompt(Api.newIdempotencyKey(), text, attachments, sources, fromBubble, queue.draftReply.takeIf { consumeDraft })
     val next =
         queue.copy(
             entries = entries,
             draftReferences = if (consumeDraft) null else queue.draftReferences,
+            draftReply = if (consumeDraft) null else queue.draftReply,
             paused = queue.paused || (previousTurn?.finished == true && previousTurn.endedStatus != "completed"),
         )
     val remainingText = if (consumeDraft) draftWithoutQueuedText(input, text) else input
@@ -118,11 +119,13 @@ private fun SessionState.returnPrompt(id: String) {
     val item = queue.entries.firstOrNull { it.id == id } ?: return
     val merged = (draftAttachments + item.attachments).distinctBy { it.id }
     if (!fitsComposerAttachments(merged)) return
-    if (queue.draftReferences != item.references && queue.separateSources(item.references, input, draftAttachments)) {
+    if ((queue.draftReferences != item.references || queue.draftReply != item.reply) &&
+        queue.separateSources(item.references, input, draftAttachments, item.reply)
+    ) {
         queueNotice = "请先处理当前草稿，避免混用会话引用"
         return
     }
-    val restored = queue.remove(id).copy(draftReferences = item.references ?: queue.draftReferences)
+    val restored = queue.remove(id).copy(draftReferences = item.references ?: queue.draftReferences, draftReply = item.reply ?: queue.draftReply)
     saveComposer(restored, appendQueuedText(input, item.text), merged)
 }
 
@@ -168,7 +171,7 @@ internal fun composerQueueActions(
             if (canSubmit() &&
                 item != null &&
                 item.attachments.isEmpty() &&
-                item.references == null &&
+                !item.hasSources &&
                 turn != null
             ) {
                 steerPrompt(state, session, turn, item.text, id, allowSend = allowSend)
@@ -208,7 +211,7 @@ internal fun steerPrompt(
     val access = session.accessRevision
     val index = cardId?.let { id -> previous.entries.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return }
     val item = index?.let(previous.entries::get) ?: QueuedPrompt(Api.newIdempotencyKey(), raw)
-    if (item.references != null || (cardId == null && previous.draftReferences != null)) return
+    if (item.hasSources || (cardId == null && previous.hasSources)) return
     if (item.text.isBlank() || item.attachments.isNotEmpty() || (cardId == null && session.draftAttachments.isNotEmpty())) return
     val staged = SteeringPrompt(item, index)
     val remaining = if (index == null) previous else previous.remove(item.id)

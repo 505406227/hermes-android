@@ -121,6 +121,8 @@ internal fun ChatScreen(
     sharing: TranscriptSharing? = null,
     onCloseTranscriptTool: () -> Unit = {},
     onQuote: (String) -> Boolean = session::appendToDraft,
+    features: HermesFeatures = HermesFeatures(),
+    onReplyJump: (Long) -> Unit = {},
     onRewriteAsNew: ((String, (Boolean) -> Unit) -> Boolean)? = null,
     groupHistory: HostedGroupHistory? = null,
     onRevealGroupEvent: (String) -> Unit = {},
@@ -702,9 +704,19 @@ internal fun ChatScreen(
     LaunchedEffect(focusAfterQuote) {
         if (focusAfterQuote > 0 && editorFocus.requestFocus()) keyboard?.show()
     }
+    val replySelection = remember(session, session.botProfile, session.sessionId, allowHistory, session.previewUnavailable) { ReplySelection() }
+    val canReply = canSend && allowChat && !minimal && editing == null && transcriptRequest == null &&
+        locationSharingRoom == null && session.hostedRoomKey == null && !session.directoryLegacy &&
+        !session.showingPreview && !session.previewUnavailable && session.forkPreview.isEmpty()
+    replySelection.proposal?.takeIf { allowHistory }?.let {
+        ReplyChoiceDialog(it, session, features, canReply, onQuote, { focusAfterQuote++ }) { replySelection.proposal = null }
+    }
     val quote: ((String) -> Boolean)? =
         if (canSend && editing == null && transcriptRequest == null) {
-            { selected -> onQuote(quotedPassage(selected)).also { if (it) focusAfterQuote++ } }
+            { selected ->
+                if (canReply && replySelection.propose(session, selected)) true
+                else onQuote(quotedPassage(selected)).also { if (it) focusAfterQuote++ }
+            }
         } else {
             null
         }
@@ -1039,7 +1051,9 @@ internal fun ChatScreen(
                                     null
                                 }
                                 ReadingMessage(reading, position, document) {
-                                    Column(Modifier.fillMaxWidth().hermesEnter(local != null && m.role == "user")) {
+                                    Column(Modifier.fillMaxWidth().hermesEnter(local != null && m.role == "user")
+                                        .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier)) {
+                                        m.replyTo?.let { ReplyHeader(it, session, onReplyJump) }
                                         val next = timeline.nextConversationMessage(idx)
                                         val branchable =
                                             !minimal &&
@@ -1242,7 +1256,8 @@ internal fun ChatScreen(
                 }) { Text("丢弃") }
             }
         }
-        val canShowFeedback = readState != null && editing == null && replacement == null && !handoffDialogOpen && !localContextSheetOpen &&
+        val canShowFeedback = readState != null && editing == null && replacement == null && replySelection.proposal == null &&
+            !handoffDialogOpen && !localContextSheetOpen &&
             !undoDialogOpen && !rewindSheetOpen && moaSheetTarget == null && previewTurn == null &&
             sessionChoices?.menu == null && sessionChoices?.confirmation == null
         val pendingNotice = session.queueFeedback.takeIf { canShowFeedback }
@@ -1403,6 +1418,8 @@ internal fun ChatScreen(
                 session = session,
                 queue = queue,
                 actions = queueActions,
+                features = features,
+                onReplyJump = onReplyJump,
                 runningInput = runningInput,
                 onSend = onSend,
                 onStop = onStop,

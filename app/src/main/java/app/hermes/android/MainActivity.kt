@@ -1185,14 +1185,14 @@ class ChatState internal constructor(
             val usedIds = HashSet<String>()
             existingQueue.entries.forEach { usedIds.add(it.id) }
             queue.entries.forEach { usedIds.add(it.id) }
-            var mergedQueue = existingQueue.merge(queue.copy(draftReferences = null))
+            var mergedQueue = existingQueue.merge(queue.clearSources())
             var mergedDraft = existingDraft
             var mergedFiles = existingFiles
             val editorCandidateFiles = (existingFiles + files).distinctBy { it.id }
             val editorImageOverflow = files.isNotEmpty() && editorCandidateFiles.count { it.isImage } > MAX_COMPOSER_IMAGES
             val separateDraft =
-                (draft.isNotEmpty() || files.isNotEmpty() || queue.draftReferences != null) &&
-                    existingQueue.separateSources(queue.draftReferences, existingDraft, existingFiles)
+                (draft.isNotEmpty() || files.isNotEmpty() || queue.hasSources) &&
+                    existingQueue.separateSources(queue.draftReferences, existingDraft, existingFiles, queue.draftReply)
             if (editorImageOverflow || separateDraft) {
                 val overflowId =
                     uniqueQueueId(
@@ -1200,7 +1200,7 @@ class ChatState internal constructor(
                         used = usedIds,
                     )
                 usedIds.add(overflowId)
-                val overflowItem = QueuedPrompt(overflowId, draft, files, queue.draftReferences)
+                val overflowItem = QueuedPrompt(overflowId, draft, files, queue.draftReferences, reply = queue.draftReply)
                 val existingHasId = existingQueue.entries.any { it.id == submissionId }
                 val queueHasId = queue.entries.any { it.id == submissionId }
                 val prepend = unsentTurn == null && submissionId.isNotBlank() && !existingHasId && !queueHasId
@@ -1211,7 +1211,10 @@ class ChatState internal constructor(
                         mergedQueue.merge(ComposerQueue(entries = listOf(overflowItem), paused = true)).copy(paused = true)
                     }
             } else {
-                mergedQueue = mergedQueue.copy(draftReferences = existingQueue.draftReferences ?: queue.draftReferences)
+                mergedQueue = mergedQueue.copy(
+                    draftReferences = existingQueue.draftReferences ?: queue.draftReferences,
+                    draftReply = existingQueue.draftReply ?: queue.draftReply,
+                )
                 mergedDraft = mergeEditorText(existingDraft, draft)
                 mergedFiles = editorCandidateFiles
             }
@@ -1222,7 +1225,7 @@ class ChatState internal constructor(
                 val unsentOverflow =
                     unsentFromQueue ||
                         mergedDraft.isNotEmpty() || mergedFiles.isNotEmpty() ||
-                        mergedQueue.separateSources(unsentTurn.references, mergedDraft, mergedFiles) ||
+                        mergedQueue.separateSources(unsentTurn.references, mergedDraft, mergedFiles, unsentTurn.reply) ||
                         (unsentTurn.attachments.isNotEmpty() && withUnsentFiles.count { it.isImage } > MAX_COMPOSER_IMAGES)
                 if (unsentOverflow) {
                     val itemId = uniqueQueueId(unsentTurn.id.ifBlank { submissionId }, usedIds)
@@ -1234,7 +1237,10 @@ class ChatState internal constructor(
                             paused = true,
                         )
                 } else {
-                    mergedQueue = mergedQueue.copy(draftReferences = unsentTurn.references ?: mergedQueue.draftReferences)
+                    mergedQueue = mergedQueue.copy(
+                        draftReferences = unsentTurn.references ?: mergedQueue.draftReferences,
+                        draftReply = unsentTurn.reply ?: mergedQueue.draftReply,
+                    )
                     mergedDraft = mergeEditorText(mergedDraft, unsentTurn.text)
                     mergedFiles = withUnsentFiles
                 }
@@ -3322,7 +3328,7 @@ internal fun Root(
                     hadAttachment -> "消息已放回输入框，请检查附件后再发"
                     else -> "消息未发出，已放回输入框"
                 }
-            unsentTurnForNewSession = QueuedPrompt(submissionId, s.pendingText, returnedFiles, unsent.references)
+            unsentTurnForNewSession = QueuedPrompt(submissionId, s.pendingText, returnedFiles, unsent.references, reply = unsent.reply)
             unsentFromQueueForNewSession = unsent.fromQueue || unsent.separateDraft
             s.queueNotice = recoveredNotice
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
@@ -3505,7 +3511,7 @@ internal fun Root(
                         if (originalId.isNullOrBlank() && s.sourceChannel.isNullOrBlank() && !s.directoryViewOnly) {
                             s.sourceChannel = "local"
                         }
-                        if (checkpoint.references != null && originalId.isNullOrBlank()) throw ReferenceUnavailable()
+                        if ((checkpoint.references != null || checkpoint.reply != null) && originalId.isNullOrBlank()) throw ReferenceUnavailable()
                         if (checkpoint.placement != null && originalId.isNullOrBlank()) throw ProjectOpeningError("未找到已创建的项目会话")
                         if (checkpoint.maybeAccepted && originalId.isNullOrBlank()) throw NativeTurnUnconfirmed()
                         if (connection.contract == NativeChatContract.PlainDesktop &&
@@ -3602,6 +3608,9 @@ internal fun Root(
                                     referenceAccess.check(selection, destination, connection)
                                 },
                                 allowSubmit = {
+                                    if (saved.reply != null &&
+                                        (!saved.reply.matches(target, s.sessionId) || !wave2.hermesFeatures(api).structuredReply)
+                                    ) throw ReferenceUnavailable()
                                     if (saved.references != null &&
                                         (
                                             !referenceAccess.allowed(saved.references) ||
@@ -4100,6 +4109,21 @@ internal fun Root(
                 consumeDraft -> s.queue.draftReferences
                 else -> null
             }
+        val reply = when {
+            restoring -> s.nativePending?.reply
+            fromQueue -> s.queue.entries.firstOrNull { it.id == key }?.reply
+            consumeDraft -> s.queue.draftReply
+            else -> null
+        }
+        if (!restoring && reply != null && (
+            !reply.matches(s.botProfile, startPhysicalSid) || !wave2.hermesFeatures(api).structuredReply ||
+                chatContracts[s.botProfile] != NativeChatContract.SessionAuthority || displayText != null
+            )
+        ) {
+            if (fromQueue) s.saveComposer(s.queue.copy(paused = true))
+            s.queueNotice = "未能核实原消息引用，草稿已保留。可改用文字引用"
+            return false
+        }
         if (!restoring &&
             sources != null &&
             (
@@ -4141,7 +4165,7 @@ internal fun Root(
                             currentHead.id == key &&
                             currentHead.text == text &&
                             currentHead.attachments == attachments &&
-                            currentHead.references == sources
+                            currentHead.references == sources && currentHead.reply == reply
                     val queueInvalid = fromQueue && (!queueHeadValid || (!resumingPausedComposer && s.queue.paused))
                     if (!state.logged ||
                         state.authGeneration != auth ||
@@ -4184,7 +4208,7 @@ internal fun Root(
             s.queueNotice = "模型选择已变化，请重新发送"
             return false
         }
-        if (!restoring && consumeDraft && !fromQueue && sources != s.queue.draftReferences) return false
+        if (!restoring && consumeDraft && !fromQueue && (sources != s.queue.draftReferences || reply != s.queue.draftReply)) return false
         val ready =
             if (opening != null) {
                 val owner = opening.project.profile
@@ -4266,7 +4290,7 @@ internal fun Root(
         val remainingBase =
             when {
                 fromQueue -> s.queue.remove(key).copy(firstTurn = null)
-                consumeDraft && !restoring -> s.queue.copy(draftReferences = null, firstTurn = null)
+                consumeDraft && !restoring -> s.queue.clearSources().copy(firstTurn = null)
                 newSession && !restoring && firstTurn != null -> s.queue.copy(firstTurn = null)
                 else -> s.queue
             }
@@ -4316,6 +4340,7 @@ internal fun Root(
                 "user",
                 listOf(Part.Text(visibleUserText)),
                 localSubmissionId = key,
+                replyTo = reply?.message,
                 sentAt = s.nativePending?.inputSentAt?.takeIf { it > 0L }
                     ?: s.updatedAt.takeIf { restoring && it > 0L } ?: now,
                 attachmentNames = attachments.map { it.name },
@@ -4335,6 +4360,7 @@ internal fun Root(
                 phonePrompt = phonePrompt,
                 locationUse = locationUse,
                 references = sources,
+                reply = reply,
                 placement = ready?.start?.placement,
                 firstTurn = firstTurn,
                 inputSentAt = now,
@@ -4520,7 +4546,7 @@ internal fun Root(
         displayText: String? = null,
         fromEditor: Boolean = false,
     ) {
-        if (s.queue.draftReferences != null && (!fromEditor || roomSlot(s)?.let(groups::roomForDraft) != null)) {
+        if (s.queue.hasSources && (!fromEditor || roomSlot(s)?.let(groups::roomForDraft) != null)) {
             s.queueNotice = "请先处理输入框中的会话引用"
             return
         }
@@ -4988,7 +5014,7 @@ internal fun Root(
                 state.returnUnsubmittedNewSession(
                     s, key, s.queue.copy(firstTurn = pending.firstTurn), s.input, s.draftAttachments,
                     "上次发送中断，原稿已保留，请核对后再发", prefs,
-                    unsentTurn = QueuedPrompt(key, original, pending.returnedAttachments(), pending.references),
+                    unsentTurn = QueuedPrompt(key, original, pending.returnedAttachments(), pending.references, reply = pending.reply),
                     unsentFromQueue = pending.fromQueue || pending.separateDraft,
                 )
             } else {
@@ -5030,7 +5056,7 @@ internal fun Root(
                     s.draftAttachments,
                     notice,
                     prefs,
-                    unsentTurn = QueuedPrompt(key, original, pending?.attachments.orEmpty(), pending?.references),
+                    unsentTurn = QueuedPrompt(key, original, pending?.attachments.orEmpty(), pending?.references, reply = pending?.reply),
                     unsentFromQueue = pending?.fromQueue == true,
                 )
                 return
@@ -7843,7 +7869,7 @@ internal fun Root(
                                             onSend = sendFromComposer,
                                             onRewriteAsNew =
                                                 when {
-                                                    !mayRead || !toolsEditable || session.queue.draftReferences != null -> null
+                                                    !mayRead || !toolsEditable || session.queue.hasSources -> null
                                                     currentRoom != null && groups.pending(currentRoom) == null && groups.followUp(currentRoom) == null ->
                                                         { text, finishEdit ->
                                                             state.logged && uiAuth == state.authGeneration &&
@@ -7896,6 +7922,12 @@ internal fun Root(
                                             onCloseTranscriptTool = { transcriptRequest = null },
                                             onQuote = { quote ->
                                                 state.current === session && canEditTarget(session) && session.appendToDraft(quote)
+                                            },
+                                            features = if (isPrivateAuthority) wave2.hermesFeatures(api) else HermesFeatures(),
+                                            onReplyJump = { rowId ->
+                                                if (state.current === session && showSessionHistory && !isSessionDenied(session)) {
+                                                    requestedLocation = TimelineLocation(session.key, rowId)
+                                                }
                                             },
                                             onBranch = ::startFork,
                                             onWorkgroupProposal =
