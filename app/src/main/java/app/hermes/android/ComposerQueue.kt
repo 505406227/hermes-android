@@ -12,6 +12,9 @@ internal data class QueuedPrompt(
     val fromBubble: Boolean = false,
     val reply: DraftReply? = null,
     val uncertain: Boolean = false,
+    // A separate unsent edit may only return to an editor. Resume and steering are never consent.
+    val draftOnly: Boolean = false,
+    val firstTurn: FirstTurnModel? = null,
 ) {
     fun encode(): JSONObject =
         JSONObject().put("id", id).put("text", text).apply {
@@ -19,6 +22,8 @@ internal data class QueuedPrompt(
             writeReferences(references)
             writeReply(reply)
             if (uncertain) put("uncertain", true)
+            if (draftOnly) put("draftOnly", true)
+            writeFirstTurn(firstTurn)
         }
 }
 
@@ -50,7 +55,7 @@ internal data class ComposerQueue(
     val firstTurn: FirstTurnModel? = null,
     val draftReply: DraftReply? = null,
 ) {
-    val awaitingReview: Boolean get() = entries.any { it.uncertain }
+    val awaitingReview: Boolean get() = entries.any { it.uncertain || it.draftOnly }
 
     fun reviewed(id: String): ComposerQueue {
         if (entries.none { it.id == id && it.uncertain }) return this
@@ -174,7 +179,7 @@ internal data class ComposerQueue(
                 }
             return ComposerQueue(
                 rows,
-                rows.any { it.uncertain } || (json.optBoolean("paused") && rows.isNotEmpty()),
+                rows.any { it.uncertain || it.draftOnly } || (json.optBoolean("paused") && rows.isNotEmpty()),
                 transfer,
                 json.clean("resumedTurn").ifBlank { null },
                 json.readReferences(),
@@ -188,12 +193,20 @@ internal data class ComposerQueue(
             val id = json.optString("id")
             val text = json.optString("text")
             val attachments = json.editableAttachments()
+            val reply = json.readReply()
+            val references = json.readReferences()
+            val firstTurn = json.readFirstTurn()
             return if (id.isBlank() ||
-                (text.isBlank() && attachments.isEmpty() && json.readReply() == null)
+                (text.isEmpty() && attachments.isEmpty() && reply == null && references == null && firstTurn == null)
             ) {
                 null
             } else {
-                QueuedPrompt(id, text, attachments, json.readReferences(), reply = json.readReply(), uncertain = json.optBoolean("uncertain"))
+                QueuedPrompt(
+                    id, text, attachments, references, reply = reply,
+                    uncertain = json.optBoolean("uncertain"),
+                    draftOnly = json.optBoolean("draftOnly") || firstTurn != null,
+                    firstTurn = firstTurn,
+                )
             }
         }
     }

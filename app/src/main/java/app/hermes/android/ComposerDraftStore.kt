@@ -159,63 +159,106 @@ internal class ComposerDraftStore(
         }
     }
 
-    /** Promotes a draft to its confirmed slot, preserving both edits when they differ. */
+    /** A promotion must not turn a second editor (or an unfinished rewrite) into part of a send. */
     fun move(
         from: String,
         to: String,
     ): Boolean =
         synchronized(prefs) {
+            if (from == to) return@synchronized true
+            val sourceProfile = slotProfile(from)
+            val targetProfile = slotProfile(to)
+            if (sourceProfile != null && targetProfile != null && sourceProfile != targetProfile) return@synchronized false
+            if ((from != "new" || initialProfile == null) && archivePreferenceMoves(from, to).none { prefs.contains(it.first) }) {
+                return@synchronized true
+            }
+
             val text = read(from)
             val queue = readQueue(from)
             val files = readAttachments(from)
-            if (from == to) return@synchronized false
             val editor = prefs.edit()
-            val releasesInitial = from == "new" && initialProfile != null
-            if (releasesInitial) editor.remove("mo_composer_initial_bot")
+            if (from == "new" && initialProfile != null) editor.remove("mo_composer_initial_bot")
             val issues = readIssues(from)
             if (issues.isNotEmpty()) {
                 val moved = (issues + readIssues(to)).distinctBy { it.key }
                 editor.remove(issuesKey(from)).putString(issuesKey(to), moved.encodeNotices())
             }
-            val rewrite = readRewrite(from)
-            val rewriteReply = readRewriteReply(from)
-            if (rewrite != null && readRewrite(to).let { it == null || it == rewrite && readRewriteReply(to) == rewriteReply }) {
-                editor.remove(rewriteKey(from)).putString(rewriteKey(to), rewrite)
-                editor.remove(rewriteReplyKey(from))
-                editor.putString(rewriteReplyKey(to), prefs.getString(rewriteReplyKey(from), null))
-            }
-            if (text.isEmpty() && files.isEmpty() && queue == ComposerQueue()) {
-                return@synchronized (releasesInitial || issues.isNotEmpty() || rewrite != null) && editor.commit()
-            }
 
             val target = read(to)
             val destination = readQueue(to)
             val targetFiles = readAttachments(to)
-            val mergedFiles = (targetFiles + files).distinctBy { it.id }
-            val hasIncomingDraft = text.isNotEmpty() || files.isNotEmpty() || queue.hasSources
-            val identical = text == target && files == targetFiles && queue.draftReferences == destination.draftReferences &&
-                queue.draftReply == destination.draftReply
-            val separate =
-                hasIncomingDraft &&
-                    !identical &&
-                    (
-                        destination.separateSources(queue.draftReferences, target, targetFiles, queue.draftReply) ||
-                            mergedFiles.count { it.isImage } > MAX_COMPOSER_IMAGES
-                    )
+            val incoming = text.isNotEmpty() || files.isNotEmpty() || queue.hasSources || queue.firstTurn != null
+            val occupied = target.isNotEmpty() || targetFiles.isNotEmpty() || destination.hasSources || destination.firstTurn != null
+            val separate = incoming && occupied
+            val transfer = if (separate) queue.clearSources().copy(firstTurn = null) else queue
+            var combined = destination.merge(transfer)
             if (separate) {
-                val held = QueuedPrompt(Api.newIdempotencyKey(), text, files, queue.draftReferences, reply = queue.draftReply)
-                val original = destination.merge(queue.clearSources())
-                writeTo(editor, to, original.holdForReview(held), target, targetFiles)
-            } else {
-                val merged = if (text.isEmpty() || target == text) target else appendQueuedText(target, text)
-                writeTo(editor, to, destination.merge(queue), merged, mergedFiles)
+                val held = QueuedPrompt(
+                    Api.newIdempotencyKey(), text, files, queue.draftReferences,
+                    reply = queue.draftReply, draftOnly = true, firstTurn = queue.firstTurn,
+                )
+                combined = combined.holdForReview(held)
             }
-            editor
-                .remove(key(from))
-                .remove(queueKey(from))
-                .remove(attachmentKey(from))
-                .commit()
+
+            val rewrite = readRewrite(from)
+            if (rewrite != null) {
+                val reply = readRewriteReply(from)
+                val existing = readRewrite(to)
+                if (existing != null && (existing != rewrite || readRewriteReply(to) != reply)) {
+                    combined = combined.holdForReview(
+                        QueuedPrompt(Api.newIdempotencyKey(), rewrite, reply = reply, draftOnly = true),
+                    )
+                } else {
+                    editor.putString(rewriteKey(to), rewrite)
+                    editor.putString(rewriteReplyKey(to), prefs.getString(rewriteReplyKey(from), null))
+                }
+                editor.remove(rewriteKey(from)).remove(rewriteReplyKey(from))
+            }
+            val useSource = incoming && !occupied
+            writeTo(editor, to, combined, if (useSource) text else target, if (useSource) files else targetFiles)
+            editor.remove(key(from)).remove(queueKey(from)).remove(attachmentKey(from)).commit()
         }
+
+    private fun slotProfile(slot: String): String? = when {
+        slot == "new" -> initialProfile
+        slot.startsWith("pending:") -> readDraftTableWithout(prefs, "").firstOrNull {
+            it.createKey == slot.removePrefix("pending:")
+        }?.botProfile
+        else -> slot.removePrefix("session:").removePrefix("archive:").sessionProfile()
+    }
+
+    /** Older clients could save a second edit without a conversation or submission identity. */
+    fun legacyDraft(profile: String): PendingDraft? =
+        readDraftTableWithout(prefs, "").firstOrNull { draft ->
+            draft.createKey.isBlank() && (draft.botProfile == null || draft.botProfile == profile) &&
+                (draft.firstTurn == null || !draft.firstTurn.valid || draft.firstTurn.profile == profile)
+        }
+
+    fun recoverLegacy(
+        offer: LegacyDraftOffer,
+        current: ComposerQueue,
+    ): ComposerQueue? = synchronized(prefs) {
+        val to = offer.slot
+        val profile = offer.profile
+        val draft = offer.draft
+        if (to != newSlot(profile) || draft != legacyDraft(profile) || current != readQueue(to)) return@synchronized null
+        val table = readDraftTableWithout(prefs, "")
+        if (table.count { it == draft } != 1 || draft.createKey.isNotBlank()) return@synchronized null
+        val held = QueuedPrompt(
+            Api.newIdempotencyKey(), draft.text, draft.attachments, draftOnly = true, firstTurn = draft.firstTurn,
+        )
+        val next = current.holdForReview(held)
+        val remaining = table.filterNot { it == draft }
+        val oldTable = prefs.getString(KEY_DRAFT, null)
+        val oldQueue = prefs.getString(queueKey(to), null)
+        val editor = prefs.edit().putString(queueKey(to), next.encode())
+        if (remaining.isEmpty()) editor.remove(KEY_DRAFT)
+        else editor.putString(KEY_DRAFT, encodeDraftTable(remaining).toString())
+        if (editor.commit()) return@synchronized next
+        // A failed SharedPreferences commit may already be visible to in-process readers.
+        prefs.edit().putString(KEY_DRAFT, oldTable).putString(queueKey(to), oldQueue).apply()
+        null
+    }
 
     companion object {
         internal fun archivePreferenceMoves(

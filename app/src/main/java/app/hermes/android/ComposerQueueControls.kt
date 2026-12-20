@@ -119,9 +119,29 @@ private fun SessionState.resumeQueue(id: String): Boolean {
     }
 }
 
-private fun SessionState.returnPrompt(id: String) {
+internal fun SessionState.returnPrompt(id: String) {
     val item = queue.entries.firstOrNull { it.id == id } ?: return
-    if (item.uncertain) return
+    if (item.uncertain || previewUnavailable) return
+    if (item.draftOnly) {
+        if (input.isNotEmpty() || draftAttachments.isNotEmpty() || queue.hasSources) {
+            queueNotice = "请先处理当前草稿，再取回这份原稿"
+            return
+        }
+        if (item.reply?.matches(botProfile, sessionId) == false ||
+            item.firstTurn?.takeIf { it.valid }?.profile?.let { it != botProfile } == true
+        ) {
+            queueNotice = "草稿来自其他会话或 Bot，未放入输入框"
+            return
+        }
+        if (!fitsComposerAttachments(item.attachments)) return
+        val restored = queue.remove(id).copy(
+            draftReferences = item.references,
+            draftReply = item.reply,
+            firstTurn = if (sessionId == null) item.firstTurn ?: queue.firstTurn else queue.firstTurn,
+        )
+        saveComposer(restored, item.text, item.attachments)
+        return
+    }
     val merged = (draftAttachments + item.attachments).distinctBy { it.id }
     if (!fitsComposerAttachments(merged)) return
     if ((queue.draftReferences != item.references || queue.draftReply != item.reply) &&
@@ -175,7 +195,7 @@ internal fun composerQueueActions(
             val item = session.queue.entries.firstOrNull { it.id == id }
             if (canSubmit() &&
                 item != null &&
-                !item.uncertain &&
+                !item.uncertain && !item.draftOnly &&
                 item.attachments.isEmpty() &&
                 !item.hasSources &&
                 turn != null
@@ -220,7 +240,7 @@ internal fun steerPrompt(
     val access = session.accessRevision
     val index = cardId?.let { id -> previous.entries.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return }
     val item = index?.let(previous.entries::get) ?: QueuedPrompt(Api.newIdempotencyKey(), raw)
-    if (item.uncertain || item.hasSources || (cardId == null && previous.hasSources)) return
+    if (item.uncertain || item.draftOnly || item.hasSources || (cardId == null && previous.hasSources)) return
     if (item.text.isBlank() || item.attachments.isNotEmpty() || (cardId == null && session.draftAttachments.isNotEmpty())) return
     val staged = SteeringPrompt(item, index)
     val remaining = if (index == null) previous else previous.remove(item.id)
