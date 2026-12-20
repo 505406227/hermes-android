@@ -1257,17 +1257,25 @@ internal fun ChatScreen(
                 }) { Text("丢弃") }
             }
         }
+        LaunchedEffect(session, allowChat, session.directoryViewOnly, session.previewUnavailable, session.queue.hasSources) {
+            if (allowChat && !session.directoryViewOnly && !session.previewUnavailable) {
+                session.feedback.resolve(SessionIssue.Access)
+                if (!session.queue.hasSources && session.queue.entries.none { it.hasSources }) {
+                    session.feedback.resolve(SessionIssue.Sources)
+                }
+            }
+        }
         val canShowFeedback = readState != null && editing == null && replacement == null && replySelection.proposal == null &&
             !handoffDialogOpen && !localContextSheetOpen &&
             !undoDialogOpen && !rewindSheetOpen && moaSheetTarget == null && previewTurn == null &&
             sessionChoices?.menu == null && sessionChoices?.confirmation == null
-        val pendingNotice = session.queueFeedback.takeIf { canShowFeedback }
+        val pendingNotice = session.queueFeedback.takeIf { canShowFeedback && !session.previewUnavailable }
         val choice = sessionChoices?.takeIf {
             canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
         }
         val visibleHint = pendingNotice?.text ?: hint ?: choice?.notice ?: choice?.pending?.hint
         if (visibleHint != null && visibleHint != historyError && visibleHint != live?.native?.notice) {
-            if (pendingNotice != null) {
+            if (pendingNotice != null && pendingNotice.issue == null) {
                 WhileReaderFocused(session, pendingNotice) {
                     kotlinx.coroutines.delay(4_500L)
                     session.dismissQueueNotice(pendingNotice)
@@ -1298,11 +1306,11 @@ internal fun ChatScreen(
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text(
-                    visibleHint,
-                    color = scheme.primary,
-                    style = typography.labelMedium,
-                )
+                if (pendingNotice?.issue != null) {
+                    SessionIssueRow(session.feedback, pendingNotice)
+                } else {
+                    Text(visibleHint, color = scheme.primary, style = typography.labelMedium)
+                }
             }
         }
 
