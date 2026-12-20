@@ -40,6 +40,7 @@ internal data class PendingRewindResend(
     val rewoundNewHeadId: Long? = null,
     val lastError: String = "",
     val confirmedAdmissionId: String = "",
+    val localFiles: List<ComposerAttachment> = emptyList(),
 ) {
     val key: SessionWriteKey get() = SessionWriteKey(accountKey, profile, sessionId)
 
@@ -65,6 +66,7 @@ internal data class PendingRewindResend(
             rewoundNewHeadId = rewoundNewHeadId,
             submitSubmissionId = submitSubmissionId,
             confirmedAdmissionId = confirmedAdmissionId,
+            localFiles = localFiles,
         )
 
     fun encode(): JSONObject =
@@ -86,6 +88,7 @@ internal data class PendingRewindResend(
                 rewoundNewHeadId?.let { put("rewound_new_head_id", it) }
                 if (lastError.isNotEmpty()) put("last_error", lastError)
                 if (confirmedAdmissionId.isNotEmpty()) put("confirmed_admission_id", confirmedAdmissionId)
+                if (localFiles.isNotEmpty()) put("local_files", localFiles.map { it.copy(sourceUri = null) }.toAttachmentJson())
             }
 
     companion object {
@@ -148,6 +151,8 @@ internal data class PendingRewindResend(
                     rewoundNewHeadId = rewoundNewHeadId,
                     lastError = raw.optString("last_error", ""),
                     confirmedAdmissionId = (raw.opt("confirmed_admission_id") as? String)?.trim().orEmpty(),
+                    localFiles = runCatching { decodeComposerAttachments(raw.optJSONArray("local_files")) }
+                        .getOrNull()?.takeIf { files -> files.map { it.id } == attachments }.orEmpty(),
                 )
             }.getOrNull()
     }
@@ -161,11 +166,6 @@ internal interface RewindRecoveryStore {
     fun remove(key: SessionWriteKey)
 
     fun clearAccount(accountKey: String)
-
-    fun clearRevokedProfiles(
-        accountKey: String,
-        allowedProfiles: Set<String>,
-    )
 
     fun clearSessions(
         accountKey: String,
@@ -195,15 +195,6 @@ internal class InMemoryRewindRecoveryStore : RewindRecoveryStore {
         synchronized(lock) { records.keys.removeAll { it.accountKey == accountKey } }
     }
 
-    override fun clearRevokedProfiles(
-        accountKey: String,
-        allowedProfiles: Set<String>,
-    ) {
-        synchronized(lock) {
-            records.keys.removeAll { it.accountKey == accountKey && it.profile !in allowedProfiles }
-        }
-    }
-
     override fun clearSessions(
         accountKey: String,
         profile: String,
@@ -216,19 +207,6 @@ internal class InMemoryRewindRecoveryStore : RewindRecoveryStore {
             }
         }
     }
-}
-
-internal fun parseRewindRecoveryPrefProfile(prefKey: String): String? {
-    if (!prefKey.startsWith("rec:")) return null
-    val afterPrefix = prefKey.substring(4)
-    val sep = afterPrefix.indexOf(':')
-    if (sep <= 0) return null
-    val length = afterPrefix.substring(0, sep).toIntOrNull() ?: return null
-    if (length < 0) return null
-    val profileStart = sep + 1
-    val profileEnd = profileStart + length
-    if (profileEnd >= afterPrefix.length || afterPrefix[profileEnd] != ':') return null
-    return afterPrefix.substring(profileStart, profileEnd)
 }
 
 internal class SharedPreferencesRewindRecoveryStore(
@@ -258,34 +236,6 @@ internal class SharedPreferencesRewindRecoveryStore(
     override fun clearAccount(accountKey: String) {
         synchronized(lock) {
             prefs(accountKey).edit().clear().commit()
-        }
-    }
-
-    override fun clearRevokedProfiles(
-        accountKey: String,
-        allowedProfiles: Set<String>,
-    ) {
-        synchronized(lock) {
-            val store = prefs(accountKey)
-            val entries = store.all
-            val keysToRemove =
-                entries.keys.filter { rawKey ->
-                    val parsedProfile = parseRewindRecoveryPrefProfile(rawKey)
-                    if (parsedProfile != null) {
-                        parsedProfile !in allowedProfiles
-                    } else {
-                        val decoded =
-                            (entries[rawKey] as? String)?.let { raw ->
-                                runCatching { PendingRewindResend.decode(JSONObject(raw)) }.getOrNull()
-                            }
-                        decoded == null || decoded.profile !in allowedProfiles
-                    }
-                }
-            if (keysToRemove.isNotEmpty()) {
-                val editor = store.edit()
-                keysToRemove.forEach(editor::remove)
-                editor.commit()
-            }
         }
     }
 
@@ -469,7 +419,8 @@ internal class SessionWriteCoordinator(
         }
     }
 
-    fun clearRevokedProfiles(
+    /** Revocation voids live requests and confirmations. Local draft ownership does not change. */
+    fun invalidateRevokedProfiles(
         accountKey: String,
         allowedProfiles: Set<String>,
     ) {
@@ -494,14 +445,14 @@ internal class SessionWriteCoordinator(
                 accountRevocations[accountKey] = (accountRevocations[accountKey] ?: 0L) + 1L
             }
             pendingConfirmations.values.removeAll { it.accountKey == accountKey && it.profile !in allowedProfiles }
-            recoveryStore.clearRevokedProfiles(accountKey, allowedProfiles)
         }
     }
 
-    fun clearSessions(
+    fun invalidateSessions(
         accountKey: String,
         profile: String,
         physicalSessionIds: Set<String>,
+        deleted: Boolean = false,
     ) {
         if (physicalSessionIds.isEmpty()) return
         synchronized(lock) {
@@ -513,7 +464,7 @@ internal class SessionWriteCoordinator(
             pendingConfirmations.values.removeAll {
                 it.accountKey == accountKey && it.profile == profile && it.sessionId in physicalSessionIds
             }
-            recoveryStore.clearSessions(accountKey, profile, physicalSessionIds)
+            if (deleted) recoveryStore.clearSessions(accountKey, profile, physicalSessionIds)
         }
     }
 
@@ -668,7 +619,6 @@ internal class SessionWriteCoordinator(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
-                            if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
                             if (error.isAuthOrPermissionError()) throw error
                             if (error is ApiException && error.httpCode in setOf(404, 405, 501) && !error.maybeAccepted) {
                                 return@withLock SessionMutationOutcome.Unavailable
@@ -937,6 +887,7 @@ internal class SessionWriteCoordinator(
             suspend (rewoundRevision: Long?, rewoundGeneration: Long?, rewoundNewHeadId: Long?) -> Boolean
         )? = null,
         fetchSnapshot: (suspend () -> Pair<Long, Long>?)? = null,
+        localFiles: List<ComposerAttachment> = emptyList(),
     ): SessionMutationOutcome<RewindAndResendResult> {
         val revocation = captureRevocationSnapshot(key)
         if (targetMessageId <= 0L || !targetIsVisibleUserRow) {
@@ -945,7 +896,7 @@ internal class SessionWriteCoordinator(
         if (userVisibleDraft.isBlank() && attachmentIds.isEmpty()) {
             return SessionMutationOutcome.Rejected("重发内容不能为空，请补充原稿或附件")
         }
-        if (!attachmentsReady) {
+        if (!attachmentsReady || (localFiles.isNotEmpty() && localFiles.map { it.id } != attachmentIds)) {
             return SessionMutationOutcome.Rejected("部分原附件已不可读取，请重新选择后再发送")
         }
         return mutexFor(key).withLock {
@@ -953,7 +904,7 @@ internal class SessionWriteCoordinator(
                 return@withLock SessionMutationOutcome.Rejected(REVOKED_MUTATION_MESSAGE)
             }
             val existing = synchronized(lock) { recoveryStore.get(key) }
-            if (existing != null && existing.phase != RewindResendPhase.PREPARED) {
+            if (existing != null) {
                 return@withLock SessionMutationOutcome.Conflict(
                     reason = existing.toUiRecovery().reason,
                     refreshed = false,
@@ -967,7 +918,6 @@ internal class SessionWriteCoordinator(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
-                            if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
                             if (error.isAuthOrPermissionError()) throw error
                             if (error is ApiException && error.httpCode in setOf(404, 405, 501) && !error.maybeAccepted) {
                                 return@withLock SessionMutationOutcome.Unavailable
@@ -995,6 +945,7 @@ internal class SessionWriteCoordinator(
                     userVisibleDraft = userVisibleDraft,
                     attachmentIds = attachmentIds,
                     phase = RewindResendPhase.PREPARED,
+                    localFiles = localFiles,
                 )
             when (saveRecoveryIfCurrent(key, revocation, prepared)) {
                 SaveIfCurrentResult.SAVED -> Unit
@@ -1037,7 +988,6 @@ internal class SessionWriteCoordinator(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
-                            if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
                             if (error.isAuthOrPermissionError()) throw error
                             null
                         }
@@ -1096,7 +1046,6 @@ internal class SessionWriteCoordinator(
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
-                                if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
                                 if (error.isAuthOrPermissionError()) throw error
                                 false
                             }
@@ -1203,7 +1152,6 @@ internal class SessionWriteCoordinator(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
                         if (error.isAuthOrPermissionError()) throw error
                         false
                     }
@@ -1249,7 +1197,6 @@ internal class SessionWriteCoordinator(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
                     if (error.isAuthOrPermissionError()) throw error
                     return when {
                         error.isCompactedRejection() -> {
@@ -1344,7 +1291,6 @@ internal class SessionWriteCoordinator(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
                 if (error.isAuthOrPermissionError()) throw error
                 val held = current.copy(lastError = "历史已回退，但暂时无法核对会话最新状态，草稿已保留")
                 return if (saveRecoveryIfCurrent(key, revocation, held) == SaveIfCurrentResult.REVOKED) {
@@ -1388,7 +1334,6 @@ internal class SessionWriteCoordinator(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (error.isPermissionDeniedError()) removeRecoveryIfCurrent(key, revocation)
             if (error.isAuthOrPermissionError()) throw error
             val acceptedAdmissionId =
                 synchronized(lock) {

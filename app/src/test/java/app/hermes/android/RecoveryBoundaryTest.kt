@@ -2,6 +2,7 @@ package app.hermes.android
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -18,6 +19,71 @@ class RecoveryBoundaryTest {
     private val store = ComposerDraftStore(prefs)
     private val image = ComposerAttachment("photo", "image.png", "image/png", 80)
     private fun waiting(id: String) = ComposerQueue(listOf(QueuedPrompt(id, "同一句")))
+
+    @Test fun revokedDraftsAreHiddenUntilTheSameBotAndPhysicalSessionAreAuthorized() {
+        val s = SessionState("local").apply { botProfile = "a"; sessionId = "same" }
+        val rec = PendingRewindResend(
+            "test", "a", "same", 7, "request", "submit", 0, 1, "rewrite", listOf(image.id),
+            RewindResendPhase.REWIND_CONFIRMED, localFiles = listOf(image.copy(sourceUri = "content://original")),
+        )
+        val backing = SharedPreferencesRewindRecoveryStore(context)
+        assertTrue(backing.save(rec))
+        val c = context.controller()
+        c.retainProfiles(setOf("a", "b"))
+        c.saveRoutineReplyDraft("a", "same", "reply")
+        c.saveRoutineReplyDraft("b", "same", "separate")
+        val initial = requireNotNull(c.pendingRecoveryFor(s))
+        assertEquals(listOf(image), initial.localFiles)
+        assertNull(context.controller("other").pendingRecoveryFor(s))
+        c.retainProfiles(setOf("b"))
+        assertNull(c.pendingRecoveryFor(s))
+        c.dismissPendingRecovery(s)
+        c.saveRoutineReplyDraft("a", "same", "")
+        assertEquals("", c.loadRoutineReplyDraft("a", "same"))
+        assertEquals("separate", c.loadRoutineReplyDraft("b", "same"))
+        c.retainProfiles(setOf("a", "b"))
+        assertEquals(initial, c.pendingRecoveryFor(s))
+        assertEquals("reply", c.loadRoutineReplyDraft("a", "same"))
+        val sid = profileSessionKey("a", "same")
+        c.evictParentSession(sid, listOf("local"))
+        c.retainProfiles(emptySet())
+        c.clearAll()
+        val cold = context.controller()
+        cold.retainProfiles(setOf("a", "b"))
+        assertNull(cold.pendingRecoveryFor(s))
+        assertEquals("", cold.loadRoutineReplyDraft("a", "same"))
+        assertEquals("separate", cold.loadRoutineReplyDraft("b", "same"))
+        cold.confirmPhysicalSessionAvailable(sid)
+        assertEquals(initial, cold.pendingRecoveryFor(s))
+        assertEquals("reply", cold.loadRoutineReplyDraft("a", "same"))
+        cold.forgetDeletedSessions("a", setOf("same"))
+        assertNull(backing.get(rec.key))
+        assertEquals("", cold.loadRoutineReplyDraft("a", "same"))
+    }
+
+    @Test fun forbiddenProgressCheckKeepsTheExactUncertainSubmissionAndCannotFallBackToResend() = runBlocking {
+        val backing = InMemoryRewindRecoveryStore()
+        val coordinator = SessionWriteCoordinator(backing)
+        for (phase in listOf(RewindResendPhase.REWIND_UNCONFIRMED, RewindResendPhase.SUBMIT_UNCONFIRMED)) {
+            val rec = PendingRewindResend(
+                "test", "a", "same", 5, "request", "submit", 1, 2, "pending", emptyList(), phase,
+            )
+            backing.save(rec)
+            val failure = runCatching {
+                coordinator.inspectPendingRewindProgress(
+                    rec.key,
+                    verifyRewindApplied = { throw ApiException("forbidden", 403) },
+                    verifySubmittedTurn = { throw ApiException("forbidden", 403) },
+                )
+            }.exceptionOrNull()
+            assertEquals(403, (failure as ApiException).httpCode)
+            assertEquals(rec, backing.get(rec.key))
+            assertNull(resolvePendingRewindPrimaryAction(rec.toUiRecovery(), { fail() }))
+            var checks = 0
+            resolvePendingRewindPrimaryAction(rec.toUiRecovery(), { fail() }, { checks++ })!!.invoke()
+            assertEquals(1, checks)
+        }
+    }
 
     @Test fun oneBotRevokedWhileAnotherAndOfflineDirectoryKeepTheirOriginalQueueState() {
         val state = ChatState(store)

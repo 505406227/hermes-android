@@ -7929,7 +7929,7 @@ internal fun Root(
                                                 state.current === session && canEditTarget(session) && session.appendToDraft(quote)
                                             },
                                             features = if (isPrivateAuthority) wave2.hermesFeatures(api) else HermesFeatures(),
-                                            nativeActions = if (isPrivateAuthority && !minimal && activeChatProfile != null &&
+                                            nativeActions = if (isPrivateAuthority && !minimal &&
                                                 !session.sessionId.isNullOrBlank()
                                             ) {
                                                 rememberComposerActions(
@@ -8317,7 +8317,7 @@ internal fun Root(
                                                             onHint = { state.hint = it },
                                                             onUnauthorized = ::handle401,
                                                             resolveAttachmentsByIds = { savedIds ->
-                                                                sprint.resolveRewindAttachmentsByIds(session.key, savedIds, attachmentStore)
+                                                                sprint.resolveRewindAttachmentsByIds(session, savedIds, attachmentStore)
                                                             },
                                                         )
                                                     }

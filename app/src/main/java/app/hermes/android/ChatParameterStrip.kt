@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -266,9 +267,9 @@ internal fun resolvePendingRewindPrimaryAction(
     recovery: PendingRewindRecovery,
     onRestoreDraft: () -> Unit,
     onCheckProgress: (() -> Unit)? = null,
-): () -> Unit =
+): (() -> Unit)? =
     if (recovery.canCheckProgressOnly) {
-        onCheckProgress ?: onRestoreDraft
+        onCheckProgress
     } else {
         onRestoreDraft
     }
@@ -288,6 +289,22 @@ internal fun PendingRewindRecoveryBanner(
     val spec = pendingRewindBannerSpec(recovery, hasBringBackDraftOnly = onBringBackDraftOnly != null)
     val bringBackLabel = spec.secondaryBringBackLabel
     val primaryAction = resolvePendingRewindPrimaryAction(recovery, onRestoreDraft, onCheckProgress)
+    var discarding by remember(recovery) { mutableStateOf(false) }
+    if (discarding) {
+        AlertDialog(
+            onDismissRequest = { discarding = false },
+            title = { Text("丢弃这份本机恢复记录？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("这不会撤销服务器上的操作。丢弃后，下面的修改将无法通过此记录找回。")
+                    SelectionContainer { Text(recovery.draftText) }
+                    if (recovery.attachmentIds.isNotEmpty()) Text("包含 ${recovery.attachmentIds.size} 个原附件")
+                }
+            },
+            dismissButton = { HermesButton("保留", style = HermesButtonStyle.Text, onClick = { discarding = false }) },
+            confirmButton = { HermesButton("丢弃记录", style = HermesButtonStyle.Text, onClick = onDismiss) },
+        )
+    }
 
     Column(
         modifier =
@@ -307,10 +324,10 @@ internal fun PendingRewindRecoveryBanner(
             Text(spec.headline, modifier = Modifier.weight(1f), style = typography.labelLarge, color = semantic.onWarningContainer)
             HermesIconButton(
                 icon = AppIconName.Close,
-                contentDescription = "关闭",
+                contentDescription = "丢弃恢复记录",
                 compact = true,
                 tint = semantic.onWarningContainer,
-                onClick = onDismiss,
+                onClick = { discarding = true },
             )
         }
         Row(
@@ -328,7 +345,8 @@ internal fun PendingRewindRecoveryBanner(
             HermesButton(
                 text = spec.primaryLabel,
                 style = HermesButtonStyle.Text,
-                onClick = primaryAction,
+                enabled = primaryAction != null,
+                onClick = { primaryAction?.invoke() },
             )
         }
     }
