@@ -116,19 +116,25 @@ internal fun ReplyChoiceDialog(
 
 internal fun MessageReply.resolveRow(session: SessionState, requireLoaded: Boolean = false): Long? {
     if (session.previewUnavailable || !valid) return null
-    val target = rowId ?: session.messages.singleOrNull { it.messageUid == messageId && it.role == author }?.serverId ?: return null
+    val target = rowId ?: session.messages.singleOrNull { it.messageUid == messageId }?.serverId?.takeIf { it > 0 } ?: return null
     val rows = session.messages.filter { it.serverId == target }
     if (rows.isEmpty()) return target.takeUnless { requireLoaded }
     val loaded = rows.singleOrNull() ?: return null
-    if (loaded.role != author || excerpt !in loaded.plainText || messageId != null && messageId != loaded.messageUid) return null
+    if (loaded.role != author || excerpt !in loaded.plainText ||
+        messageId != null && (messageId != loaded.messageUid || session.messages.count { it.messageUid == messageId } != 1)
+    ) return null
     return target
 }
 
 internal fun MessageReply.location(session: SessionState): TimelineLocation? {
-    val target = resolveRow(session) ?: return null
+    val target = resolveRow(session)
+    // A UID-only quote has no numeric row until the page containing that UID arrives.
+    // Never page past a conflicting candidate to pick a second row with similar text.
+    if (target == null && (rowId != null || messageId == null || session.messages.any { it.messageUid == messageId })) return null
     val owner = DraftReply(session.botProfile ?: return null, session.sessionId ?: return null, this)
     val history = session.historySessionId?.takeIf { it.isNotBlank() } ?: return null
-    return TimelineLocation(session.key, target, owner, history, session.historyEpoch).takeIf { it.belongsTo(session) }
+    return TimelineLocation(session.key, target, owner, history, session.historyEpoch, session.accessRevision)
+        .takeIf { it.belongsTo(session) }
 }
 
 @Composable

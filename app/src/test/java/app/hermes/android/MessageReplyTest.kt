@@ -12,6 +12,39 @@ class MessageReplyTest {
     private val source = ChatMsg("assistant", listOf(Part.Text("前文\n\n具体数字")), serverId = 8, messageUid = "stable-8")
     private val reply = DraftReply("default", "chat-a", source.selectedReply("具体数字")!!)
 
+    @Test fun uidOnlyPaginationUsesTheExactLiveRowAndNeverAnIdenticalCachedExcerpt() {
+        val uidOnly = reply.message.copy(rowId = null)
+        val duplicateText = source.copy(serverId = 23, messageUid = "different")
+        val session = SessionState("a").apply {
+            botProfile = "default"
+            sessionId = "chat-a"
+            messages = listOf(duplicateText)
+            cachedPreview = listOf(source)
+        }
+        val location = requireNotNull(uidOnly.location(session))
+        assertNull(location.rowId)
+        assertFalse(location.hasCandidate(session))
+        assertNull(location.resolvedRow(session))
+        session.messages = listOf(source, duplicateText)
+        assertTrue(location.hasCandidate(session))
+        assertEquals(8L, location.resolvedRow(session))
+        session.messages = listOf(source.copy(role = "user"), duplicateText)
+        assertNull(location.resolvedRow(session))
+        session.messages = listOf(source.copy(parts = listOf(Part.Text("已压缩"))), duplicateText)
+        assertNull(location.resolvedRow(session))
+        session.messages = listOf(source, source.copy(serverId = 22), duplicateText)
+        assertNull(location.resolvedRow(session))
+        assertNull(uidOnly.location(session))
+        assertNull(reply.message.location(session))
+        session.messages = listOf(source)
+        val pinned = requireNotNull(uidOnly.location(session))
+        session.messages = listOf(source.copy(serverId = 37))
+        assertNull(pinned.resolvedRow(session))
+        session.messages = listOf(source)
+        session.holdForAccessLoss()
+        assertFalse(location.belongsTo(session))
+    }
+
     @Test fun aPagedOutQuoteNeedsTheSameLoadedRowAndCannotUseACachedSearchHit() {
         val session = SessionState("a").apply {
             botProfile = "default"

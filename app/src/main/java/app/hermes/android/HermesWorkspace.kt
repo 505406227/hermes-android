@@ -84,20 +84,34 @@ internal fun rememberWorkspace(owner: String, auth: Int) =
 
 internal data class TimelineLocation(
     val sessionKey: String,
-    val rowId: Long,
+    val rowId: Long?,
     val reply: DraftReply? = null,
     val historyId: String? = null,
     val historyEpoch: Long = 0,
+    val grantRevision: Long = 0,
 ) {
     fun belongsTo(session: SessionState): Boolean =
         session.key == sessionKey && !session.previewUnavailable &&
             (reply == null ||
                 reply.matches(session.botProfile, session.sessionId) && historyId == session.historySessionId &&
-                    historyEpoch == session.historyEpoch && session.hostedRoomKey == null)
+                    historyEpoch == session.historyEpoch && grantRevision == session.accessRevision && session.hostedRoomKey == null)
 
-    fun canReveal(session: SessionState): Boolean =
-        belongsTo(session) &&
-            (reply == null || !session.showingPreview && reply.message.resolveRow(session, requireLoaded = true) == rowId)
+    fun hasCandidate(session: SessionState): Boolean {
+        if (!belongsTo(session)) return false
+        if (rowId != null) return session.messages.any { it.serverId == rowId }
+        val uid = reply?.message?.messageId ?: return false
+        return session.messages.any { it.messageUid == uid }
+    }
+
+    fun resolvedRow(session: SessionState): Long? {
+        if (!belongsTo(session)) return null
+        if (reply == null) return rowId
+        if (session.showingPreview) return null
+        val loaded = reply.message.resolveRow(session, requireLoaded = true) ?: return null
+        return loaded.takeIf { rowId == null || it == rowId }
+    }
+
+    fun canReveal(session: SessionState): Boolean = resolvedRow(session) != null
 }
 
 @Composable

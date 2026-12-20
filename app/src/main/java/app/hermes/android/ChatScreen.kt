@@ -622,10 +622,10 @@ internal fun ChatScreen(
     }
     LaunchedEffect(session, sourceToReveal, allowHistory) {
         val request = sourceToReveal ?: return@LaunchedEffect
-        val id = request.rowId
         fun current() = requestedSource === request && allowHistory && request.belongsTo(session)
         fun loaded() =
-            (request.reply == null && currentCachedMatch?.serverId == id) || session.messages.any { it.serverId == id }
+            (request.reply == null && request.rowId != null && currentCachedMatch?.serverId == request.rowId) ||
+                request.hasCandidate(session)
         if (!current()) {
             clearSourceRequest(request)
             return@LaunchedEffect
@@ -642,6 +642,7 @@ internal fun ChatScreen(
                 }.first { it }
             }
             if (!current() || loaded() || session.noMore) break
+            if (request.reply != null && session.historyError != null) break
             val old = session.serverLoaded
             loadMore()
             if (session.serverLoaded <= old) break
@@ -649,7 +650,8 @@ internal fun ChatScreen(
 
         // A cached search hit cannot substantiate a different quote. Check the page we actually
         // loaded, wait for it to replace any old layout, then check again before scrolling.
-        val top = if (current() && loaded() && request.canReveal(session)) {
+        val id = request.resolvedRow(session)
+        val top = if (current() && loaded() && id != null) {
             withTimeoutOrNull(3_000L) {
                 withFrameNanos { }
                 withFrameNanos { }
@@ -661,7 +663,7 @@ internal fun ChatScreen(
             }
         } else null
         if (current()) {
-            if (top != null && loaded() && request.canReveal(session)) {
+            if (top != null && id != null && loaded() && request.resolvedRow(session) == id) {
                 scrollState.dispatchRawDelta((top.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
                 session.readingPosition = reading.capture(scrollState.value, scrollState.viewportSize)
             } else {
