@@ -2265,6 +2265,8 @@ internal fun Root(
     }
     val localSearch = remember(ctx, searchDatabaseName, state.logged, state.authGeneration) { LocalSessionSearch(ctx, searchDatabaseName) }
     val networkOnline = rememberNetworkOnline(ctx, activity.lifecycle)
+    val networkRevision = if (state.logged) rememberNetworkRevision(ctx, activity.lifecycle) else 0
+    val chatConnections by api.nativeGateway.activeChatConnections.collectAsState()
 
     fun branchPrefs(profile: String?) =
         if (profile ==
@@ -2664,6 +2666,14 @@ internal fun Root(
             canDisplayProfile(profile) && profiles.avatarGrant(profile) == grant
         if (!allowed()) return
 
+        val connection = api.nativeGateway.activeChatConnections.value[profile]
+        val changed = !skillsChanged && capabilityReads.changedRoute(
+            profile, RuntimeRoute(grant, networkRevision, connection ?: 0L),
+        )
+        if (changed && api.phone == null) {
+            activity.dashboard.servers.firstOrNull { it.origin == api.origin }?.let { wave2.reconnectServer(it, auth) }
+        }
+
         fun failure(
             part: CapabilityPart,
             previous: ProfileCapabilitySnapshot,
@@ -2682,7 +2692,7 @@ internal fun Root(
             return when (part) {
                 CapabilityPart.Runtime -> previous.copy(
                     runtimeSummary = previous.runtimeSummary.takeIf { keep }, runtimeLoading = false,
-                    runtimeError = message.takeUnless { keep && previous.runtimeSummary != null },
+                    runtimeError = message,
                 )
                 CapabilityPart.Skills -> previous.copy(
                     skills = previous.skills.takeIf { keep }, skillsLoading = false,
@@ -2700,7 +2710,8 @@ internal fun Root(
         }
 
         if (!skillsChanged) capabilityReads.read(
-            profile, CapabilityPart.Runtime, manual, allowed = ::allowed,
+            profile, CapabilityPart.Runtime, manual || changed, replaced = changed,
+            allowed = { allowed() && api.nativeGateway.activeChatConnections.value[profile] == connection },
             start = { it.copy(runtimeLoading = true, runtimeError = null) },
             request = { current ->
                 api.nativeGateway.forSession(profile).describeRuntime(gatewayAuth) { contract ->
@@ -5508,7 +5519,6 @@ internal fun Root(
             profiles.close()
         }
     }
-    val networkRevision = if (state.logged) rememberNetworkRevision(ctx, activity.lifecycle) else 0
     if (state.logged) {
         LaunchedEffect(activity, api, state.authGeneration) {
             val generation = state.authGeneration
@@ -5973,10 +5983,14 @@ internal fun Root(
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
     val activeChatProfile = session.botProfile ?: primaryBot
-    LaunchedEffect(state.logged, state.authGeneration, activeChatProfile, showSessionHistory, profiles.directoryVerified) {
+    val chatConnection = activeChatProfile?.let(chatConnections::get)
+    val foreground by activity.lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(
+        state.logged, state.authGeneration, activeChatProfile, showSessionHistory, profiles.directoryVerified,
+        networkRevision, chatConnection, foreground.isAtLeast(Lifecycle.State.STARTED),
+    ) {
         if (!state.logged || !showSessionHistory || activeChatProfile == null) return@LaunchedEffect
-        val existing = capabilitySnapshots[activeChatProfile]
-        if (existing?.runtimeSummary == null && existing?.runtimeLoading != true) {
+        if (foreground.isAtLeast(Lifecycle.State.STARTED)) {
             refreshCapabilities(activeChatProfile, includeDetails = false)
         }
     }
@@ -6008,6 +6022,7 @@ internal fun Root(
         activeChatProfile,
         canReadSessionControls,
         networkRevision,
+        chatConnection,
         choiceRecheck,
     ) {
         if (!canReadSessionControls) return@LaunchedEffect
@@ -7330,7 +7345,9 @@ internal fun Root(
                         val activeChatRuntimeSummary =
                             activeChatProfile
                                 ?.takeIf { showSessionHistory }
-                                ?.let { capabilitySnapshots[it]?.runtimeSummary }
+                                ?.let { capabilitySnapshots[it] }
+                                ?.takeIf { !it.runtimeLoading && it.runtimeError == null }
+                                ?.runtimeSummary
                                 ?.takeIf { it.hasContent }
                         val isPrivateAuthority =
                             currentRoom == null &&
@@ -9107,6 +9124,9 @@ internal fun Root(
                     is HermesWorkspace.Settings -> {
                         var settingsSelectedProfile by rememberSaveable(page.profile) { mutableStateOf(page.profile) }
                         val settingsProfile = settingsSelectedProfile ?: primaryBot
+                        LaunchedEffect(settingsProfile, profiles.directoryVerified, networkRevision, settingsProfile?.let(chatConnections::get)) {
+                            if (settingsProfile != null) refreshCapabilities(settingsProfile, includeDetails = false)
+                        }
                         val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
                         val activeOriginKey = api.origin.toString()
                         val settingsServerEntries =

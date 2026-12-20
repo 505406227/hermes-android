@@ -881,6 +881,8 @@ internal class Wave2WorkspaceController(
         force: Boolean = false,
     ) = serverReads.health(servers, authGen, force)
 
+    fun reconnectServer(server: DashboardServer, authGen: Int) = serverReads.reconnect(server, authGen)
+
     fun probeAuthProviders(
         server: DashboardServer,
         dashboard: DashboardSessions,

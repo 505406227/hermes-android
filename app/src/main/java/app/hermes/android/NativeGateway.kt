@@ -12,7 +12,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onSubscription
@@ -67,6 +69,7 @@ private class GatewayFamily(
     @Volatile var phoneAccessActive = false
     var generation = 0L
     var connectionGeneration = 0L
+    val activeChatConnections = MutableStateFlow<Map<String, Long>>(emptyMap())
     var directory: NativeProfileDirectory? = null
     val discovery = Mutex()
     lateinit var primary: NativeGateway
@@ -156,6 +159,7 @@ internal class NativeGateway private constructor(
     )
 
     val authenticationGeneration: Long get() = synchronized(poolLock) { family.generation }
+    internal val activeChatConnections: StateFlow<Map<String, Long>> get() = family.activeChatConnections
 
     internal val knownDirectory: NativeProfileDirectory? get() = synchronized(poolLock) { family.directory }
     internal val currentProfile: String?
@@ -174,6 +178,7 @@ internal class NativeGateway private constructor(
             synchronized(poolLock) {
                 family.generation++
                 family.directory = null
+                family.activeChatConnections.value = emptyMap()
                 (listOf(family.primary) + family.routes.values).mapNotNull { gateway ->
                     audio.addAll(gateway.liveAudio)
                     gateway.liveAudio.clear()
@@ -295,6 +300,14 @@ internal class NativeGateway private constructor(
                 synchronized(poolLock) {
                     context.ensureActive()
                     requireAuthentication(expectedAuthentication)
+                    // An optional read opens a short-lived socket too. Publishing that socket here
+                    // would cause the capability probe to repeatedly invalidate its own result.
+                    if (receivePrompts && workspace == null && pooled === slot) {
+                        val bot = checkNotNull(routeProfile)
+                        val generations = family.activeChatConnections.value
+                        val next = slot.connection.connectionGeneration
+                        if (generations[bot] != next) family.activeChatConnections.value = generations + (bot to next)
+                    }
                 }
                 return handle
             } catch (failure: Exception) {
@@ -337,6 +350,8 @@ internal class NativeGateway private constructor(
                     refresh.addAll(family.routes.values.mapNotNull { it.pooled?.connection })
                 }
                 family.directory = directory
+                family.activeChatConnections.value =
+                    family.activeChatConnections.value.filterKeys { it in directory.profiles }
                 family.routes.values.filter { it.routeProfile !in directory.profiles }.mapNotNull { route ->
                     audio.addAll(route.liveAudio)
                     route.liveAudio.clear()

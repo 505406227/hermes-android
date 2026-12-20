@@ -11,6 +11,19 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CapabilityReadsTest {
+    @Test fun sameOriginNetworkAndChatChangesInvalidateOnlyTheMatchingProfile() = runTest {
+        val reads = CapabilityReads(this)
+        val phone = RuntimeRoute(1L, 1, 2L)
+        assertFalse(reads.changedRoute("a", phone))
+        assertFalse(reads.changedRoute("b", phone))
+        assertEquals(true, reads.changedRoute("a", phone.copy(network = 2)))
+        assertFalse(reads.changedRoute("b", phone))
+        assertEquals(true, reads.changedRoute("a", phone.copy(network = 2, chatConnection = 3L)))
+        assertEquals(true, reads.changedRoute("b", phone.copy(grant = 2L)))
+        reads.retain(setOf("b"))
+        assertFalse(reads.changedRoute("a", phone))
+    }
+
     @Test fun sharesPendingReadsAndTreatsAnEmptyResultAsFresh() = runTest {
         var time = 0L
         var calls = 0
