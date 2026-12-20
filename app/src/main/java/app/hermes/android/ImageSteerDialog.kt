@@ -40,7 +40,7 @@ internal fun ImageSteerDialog(
                     !unchanged -> "草稿或任务已变化，请返回核对"
                     !features.mediaInput -> "${features.unavailable}，可排队作为下一轮发送"
                     !canSteer -> "当前任务暂时无法接收插话。可留在输入框或排队"
-                    else -> "本轮插话会把这些图片交给正在执行的任务。选择排队则等待下一轮。"
+                    else -> "本轮插话会上传图片，当前任务需要调用看图工具才能查看。选择排队则在下一轮发送。"
                 })
             }
         },
