@@ -9,8 +9,10 @@ import org.junit.Test
 class RewindCandidatesTest {
     private val first = ChatMsg("user", listOf(Part.Text("first")), serverId = 1L)
     private val hidden = ChatMsg(
-        "user", listOf(Part.Text("image interjection"), Part.Note(INTERJECT_LABEL)), serverId = 2L,
-        hasHiddenOriginalAttachments = true,
+        "user",
+        listOf(Part.Text("image interjection"), Part.Note(INTERJECT_LABEL)),
+        serverId = 2L,
+        hasHiddenOriginalAttachments = true
     )
     private val answer = ChatMsg("assistant", listOf(Part.Text("response")), serverId = 3L)
 
@@ -26,7 +28,9 @@ class RewindCandidatesTest {
         assertEquals(1, choices.getValue(1L).subsequentTurns)
         assertEquals(1, choices.getValue(1L).turnNumber)
         val current = SessionState("chat").apply { messages = rows }
-        assertFalse(current.replaceDraft(DraftReplacement(current, hidden.plainText, original = hidden)))
+        assertFalse(
+            current.replaceDraft(DraftReplacement(current, hidden.plainText, original = hidden))
+        )
         assertTrue(current.input.isEmpty())
     }
 
@@ -37,10 +41,14 @@ class RewindCandidatesTest {
         assertTrue(rewindCandidatesById(listOf(hidden), listOf(row), null).isEmpty())
         assertTrue(rewindCandidatesById(listOf(stale), listOf(row), stale).isEmpty())
         assertTrue(rewindCandidatesById(listOf(stale, stale), listOf(row), null).isEmpty())
-        assertFalse(first.sameRewriteSource(first.copy(replyTo = MessageReply("user", "text", 1L, null))))
+        assertFalse(
+            first.sameRewriteSource(first.copy(replyTo = MessageReply("user", "text", 1L, null)))
+        )
         assertFalse(isRewindableUserRow(first.copy(attachmentNames = listOf("photo"))))
         assertFalse(isRewindableUserRow(first.copy(attachmentIds = listOf("file", "file"))))
-        val cut = mapHistory(listOf(SessionMessage("user", "partial", serverId = 9L, truncated = true))).single()
+        val cut = mapHistory(
+            listOf(SessionMessage("user", "partial", serverId = 9L, truncated = true))
+        ).single()
         assertFalse(isRewindableUserRow(cut))
     }
 
@@ -56,17 +64,21 @@ class RewindCandidatesTest {
         val notices = mutableListOf<String>()
         ctx.controller().editResend(
             session, "bot", hidden, "new", 1,
-            onReloadHistory = { error("no cut") }, onSubmitRewound = { _, _, _, _ -> error("no submit") },
+            onReloadHistory = {
+                error("no cut")
+            }, onSubmitRewound = { _, _, _, _ -> error("no submit") },
             onHint = { notices.add(it) }, onUnauthorized = { error("no request") },
-            attachmentsReady = true, finishEdit = { rejected = !it },
+            attachmentsReady = true, finishEdit = { rejected = !it }
         )
         assertTrue(rejected)
         assertTrue(notices.single().contains("附件"))
         ctx.controller().regenerateLast(
             session, "bot", answer, 1,
-            onReloadHistory = { error("no cut") }, onSubmitRewound = { _, _, _, _ -> error("no submit") },
+            onReloadHistory = {
+                error("no cut")
+            }, onSubmitRewound = { _, _, _, _ -> error("no submit") },
             onHint = { notices.add(it) }, onUnauthorized = { error("no request") },
-            resolveAttachments = { error("do not use earlier turns") },
+            resolveAttachments = { error("do not use earlier turns") }
         )
         assertEquals(2, notices.size)
         assertEquals(listOf(first, hidden, answer), session.messages)
@@ -74,7 +86,13 @@ class RewindCandidatesTest {
 
     @Test
     fun longHistoryUsesStableIdsAndRetainsEveryLaterTurnInTheWarning() {
-        val rows = List(5000) { first.copy(serverId = it + 1L, hasHiddenOriginalAttachments = it % 10 == 9) }
+        val rows = List(5000) {
+            first.copy(
+                serverId = it + 1L,
+                hasHiddenOriginalAttachments =
+                it % 10 == 9
+            )
+        }
         val timeline = rows.mapIndexed { index, row -> SubagentTimelineMessage(row, index) }
         val choices = rewindCandidatesById(rows, timeline, null)
         assertEquals(4500, choices.size)

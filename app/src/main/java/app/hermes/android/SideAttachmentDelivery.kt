@@ -25,26 +25,46 @@ internal suspend fun NativeGatewayConnection.sendSideText(
     sessionId: String,
     request: SelectedSideFiles,
     prepare: () -> Unit,
-    beforeSend: () -> Unit,
+    beforeSend: () -> Unit
 ): JSONObject {
     val binding = subscription
-    if (contract != NativeChatContract.SessionAuthority || !allowSessionControl ||
-        request.plainIssue() != null || binding?.sessionId != sessionId || binding.replayEpoch.isBlank()
-    ) throw NativeAttachmentInvalid("当前会话无法提交这条说明，原稿已保留")
+    if (contract != NativeChatContract.SessionAuthority ||
+        !allowSessionControl ||
+        request.plainIssue() != null ||
+        binding?.sessionId != sessionId ||
+        binding.replayEpoch.isBlank()
+    ) {
+        throw NativeAttachmentInvalid("当前会话无法提交这条说明，原稿已保留")
+    }
     verifyUploadOwner(owner)
     prepare()
-    return call(request.destination.method, JSONObject().put("session_id", sessionId).put("text", request.text)) {
+    return call(
+        request.destination.method,
+        JSONObject().put("session_id", sessionId).put("text", request.text)
+    ) {
         if (subscription != binding) throw NativeAttachmentInvalid("会话已变化，未提交")
         verifyUploadOwner(owner)
         beforeSend()
     }.also { it.requireSideOwner(sessionId, owner) }
 }
 
-internal fun NativeComposerActions.permits(draft: SideAttachmentDraft, selection: SelectedSideFiles): Boolean {
-    if (!owner.allowed() || state.current !== session || !supported.mediaInput || session.replacement.writing ||
-        !draft.matches(session) || !selection.belongsTo(draft.files)
-    ) return false
-    return !selection.destination.slash || reviewAvailable() && session.live == null && session.queue.entries.isEmpty()
+internal fun NativeComposerActions.permits(
+    draft: SideAttachmentDraft,
+    selection: SelectedSideFiles
+): Boolean {
+    if (!owner.allowed() ||
+        state.current !== session ||
+        !supported.mediaInput ||
+        session.replacement.writing ||
+        !draft.matches(session) ||
+        !selection.belongsTo(draft.files)
+    ) {
+        return false
+    }
+    return !selection.destination.slash ||
+        reviewAvailable() &&
+        session.live == null &&
+        session.queue.entries.isEmpty()
 }
 
 /** Only the selected items can leave the editor, and only on an explicit owner receipt.
@@ -52,7 +72,7 @@ internal fun NativeComposerActions.permits(draft: SideAttachmentDraft, selection
 internal class SideAttachmentDelivery(
     private val context: NativeComposerActions,
     private val draft: SideAttachmentDraft,
-    private val selection: SelectedSideFiles,
+    private val selection: SelectedSideFiles
 ) {
     private val owner = context.owner
     private val session = owner.session
@@ -63,52 +83,107 @@ internal class SideAttachmentDelivery(
     private var attached: NativeAttachment? = null
     val preflightError get() = if (session.sideImageDispatch == token &&
         (!submitted || !owner.prefs.contains(owner.sideReceiptKey))
-    ) session.sideImageOutcome else null
+    ) {
+        session.sideImageOutcome
+    } else {
+        null
+    }
 
     private fun permitted() = if (plain) {
-        owner.allowed() && context.state.current === session && !session.replacement.writing &&
-            draft.matches(session) && draft.files.isEmpty() && draft.initial == destination &&
-            SideDestination.parse(draft.input) == destination && draft.prompt == selection.text && selection.plainIssue() == null
-    } else context.permits(draft, selection)
+        owner.allowed() &&
+            context.state.current === session &&
+            !session.replacement.writing &&
+            draft.matches(session) &&
+            draft.files.isEmpty() &&
+            draft.initial == destination &&
+            SideDestination.parse(draft.input) == destination &&
+            draft.prompt == selection.text &&
+            selection.plainIssue() == null
+    } else {
+        context.permits(draft, selection)
+    }
 
     private fun valid() = session.sideImageDispatch == token && permitted()
 
     fun bind(current: NativeAttachment) {
-        if (destination.slash || submitted || attached != null || !valid() ||
-            current.contract != NativeChatContract.SessionAuthority || current.sessionId != owner.id ||
+        if (destination.slash ||
+            submitted ||
+            attached != null ||
+            !valid() ||
+            current.contract != NativeChatContract.SessionAuthority ||
+            current.sessionId != owner.id ||
             current.snapshot.nativeText("replay_epoch").isBlank() ||
-            (current.snapshot.nativeInteger("last_sequence") ?: -1) < 0 || context.sideRecords() == null
-        ) throw NativeAttachmentInvalid("无法核对任务归属，未提交，原稿已保留")
+            (current.snapshot.nativeInteger("last_sequence") ?: -1) < 0 ||
+            context.sideRecords() == null
+        ) {
+            throw NativeAttachmentInvalid("无法核对任务归属，未提交，原稿已保留")
+        }
         attached = current
     }
 
     fun start(): Boolean {
-        if (session.sideImageDispatch != null || owner.prefs.contains(owner.sideReceiptKey) ||
+        if (session.sideImageDispatch != null ||
+            owner.prefs.contains(owner.sideReceiptKey) ||
             !permitted()
-        ) return false
+        ) {
+            return false
+        }
         session.sideImageDispatch = token
         session.sideImageOutcome = null
-        if (!plain) owner.prefs.edit().putString(owner.key("side-note"), draft.remember(selection)).apply()
+        if (!plain) {
+            owner.prefs.edit().putString(
+                owner.key("side-note"),
+                draft.remember(selection)
+            ).apply()
+        }
         val auth = context.state.authGeneration
         when (destination) {
             SideDestination.Question ->
-                context.controller.sendBtw(session, owner.profile, selection.text, auth, context.onUnauthorized, this)
+                context.controller.sendBtw(
+                    session,
+                    owner.profile,
+                    selection.text,
+                    auth,
+                    context.onUnauthorized,
+                    this
+                )
             SideDestination.Background ->
-                context.wave.sendBackgroundPrompt(session, owner.profile, selection.text, auth, context.onUnauthorized, this)
+                context.wave.sendBackgroundPrompt(
+                    session,
+                    owner.profile,
+                    selection.text,
+                    auth,
+                    context.onUnauthorized,
+                    this
+                )
             SideDestination.Review, SideDestination.Refine -> context.state.appScope.launch {
                 try {
                     owner.attached(write = true) { connection, attached ->
-                        if (attached.queueHeld || attached.snapshot.opt("running") == true ||
+                        if (attached.queueHeld ||
+                            attached.snapshot.opt("running") == true ||
                             attached.snapshot.optJSONArray("pending")?.length() != 0
-                        ) throw NativeAttachmentInvalid("当前会话有未完成的任务，原稿已保留")
-                        submit(connection, destination, attached.sessionId, selection.text, owner::verify)
+                        ) {
+                            throw NativeAttachmentInvalid("当前会话有未完成的任务，原稿已保留")
+                        }
+                        submit(
+                            connection,
+                            destination,
+                            attached.sessionId,
+                            selection.text,
+                            owner::verify
+                        )
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    if (error is ApiException && error.httpCode == 401) owner.errorMessage(error, submitted)
+                    if (error is ApiException &&
+                        error.httpCode == 401
+                    ) {
+                        owner.errorMessage(error, submitted)
+                    }
                     if (owner.retainsAccess() && session.sideImageDispatch == token && !submitted) {
-                        session.sideImageOutcome = if (error is NativeAttachmentInvalid) error.message else "未能完成准备，原稿已保留"
+                        session.sideImageOutcome =
+                            if (error is NativeAttachmentInvalid) error.message else "未能完成准备，原稿已保留"
                     }
                 } finally {
                     finish()
@@ -123,35 +198,71 @@ internal class SideAttachmentDelivery(
         to: SideDestination,
         sessionId: String,
         text: String,
-        beforeSend: () -> Unit,
+        beforeSend: () -> Unit
     ): JSONObject {
-        if (to != destination || sessionId != owner.id || text != selection.text || !valid() || submitted) {
+        if (to != destination ||
+            sessionId != owner.id ||
+            text != selection.text ||
+            !valid() ||
+            submitted
+        ) {
             throw NativeAttachmentInvalid("任务目标已变化，原稿已保留")
         }
         fun prepare() {
             val epoch = attached?.snapshot?.nativeText("replay_epoch")
-            if (!to.slash && (epoch == null ||
-                connection.subscription != NativeGatewaySubscription(sessionId, epoch))
-            ) throw NativeAttachmentInvalid("会话已变化，请重新核对")
-            if (!valid() || owner.prefs.contains(owner.sideReceiptKey) ||
+            if (!to.slash &&
+                (
+                    epoch == null ||
+                        connection.subscription != NativeGatewaySubscription(sessionId, epoch)
+                    )
+            ) {
+                throw NativeAttachmentInvalid("会话已变化，请重新核对")
+            }
+            if (!valid() ||
+                owner.prefs.contains(owner.sideReceiptKey) ||
                 !owner.prefs.edit().putString(owner.sideReceiptKey, token).commit()
-            ) throw NativeAttachmentInvalid("请先核对上次操作，原稿已保留")
+            ) {
+                throw NativeAttachmentInvalid("请先核对上次操作，原稿已保留")
+            }
         }
         fun dispatch() {
             beforeSend()
             owner.verify()
-            if (submitted || !valid() || owner.prefs.getString(owner.sideReceiptKey, null) != token) {
+            if (submitted ||
+                !valid() ||
+                owner.prefs.getString(owner.sideReceiptKey, null) != token
+            ) {
                 throw NativeAttachmentInvalid("状态已变化，未提交")
             }
             submitted = true
         }
         val result = try {
-            if (plain) connection.sendSideText(context.uploadOwner, sessionId, selection, ::prepare, ::dispatch)
-            else connection.sendSideAttachments(
-                context.uploadOwner, sessionId, selection, context.store::read, ::valid, ::prepare, ::dispatch,
-            )
+            if (plain) {
+                connection.sendSideText(
+                    context.uploadOwner,
+                    sessionId,
+                    selection,
+                    ::prepare,
+                    ::dispatch
+                )
+            } else {
+                connection.sendSideAttachments(
+                    context.uploadOwner,
+                    sessionId,
+                    selection,
+                    context.store::read,
+                    ::valid,
+                    ::prepare,
+                    ::dispatch
+                )
+            }
         } catch (error: NativeAttachmentInvalid) {
-            if (!submitted && owner.retainsAccess() && session.sideImageDispatch == token) session.sideImageOutcome = error.message
+            if (!submitted &&
+                owner.retainsAccess() &&
+                session.sideImageDispatch == token
+            ) {
+                session.sideImageOutcome = error.message
+            }
             throw error
         } catch (error: Exception) {
             if (error.definitelyDeclined(NativeWrite.Side)) {
@@ -164,7 +275,9 @@ internal class SideAttachmentDelivery(
         }
         if (!owner.retainsAccess() || session.sideImageDispatch != token) return result
         if (!to.slash) {
-            val task = attached?.let { SideTaskReceipt.accepted(context.uploadOwner, it, token, selection, result) }
+            val task = attached?.let {
+                SideTaskReceipt.accepted(context.uploadOwner, it, token, selection, result)
+            }
             if (task == null || !rememberTask(task)) {
                 session.sideImageOutcome = "未能保存任务编号，请保留原稿并核对任务，勿重复提交"
                 throw NativeAttachmentInvalid("无法确认任务记录，原稿已保留")
@@ -173,17 +286,26 @@ internal class SideAttachmentDelivery(
             return result
         }
         val accepted = selection.acknowledged(result)
-        val note = sanitizeBtwResponse(result.nativeText("output"), null).first?.takeIf { it.isNotBlank() }?.take(500)
+        val note = sanitizeBtwResponse(result.nativeText("output"), null).first?.takeIf {
+            it.isNotBlank()
+        }?.take(500)
         val consumed = accepted == true && selection.confirmsMediaUse && valid()
         val saved = !consumed ||
-            session.saveComposer(session.queue, session.input, session.draftAttachments - selection.chosen.toSet())
+            session.saveComposer(
+                session.queue,
+                session.input,
+                session.draftAttachments - selection.chosen.toSet()
+            )
         if (accepted != null && saved) clearReceipt()
         if (accepted == true && saved) owner.prefs.edit().remove(owner.key("side-note")).apply()
         session.sideImageOutcome = when {
             !saved -> "服务已受理，但未能更新草稿，请勿重发"
             accepted == false -> listOfNotNull("${to.label}未取用所选附件，原稿已保留", note).joinToString("\n")
             consumed -> listOfNotNull("${to.label}已取用所选媒体，文字原稿已保留", note).joinToString("\n")
-            accepted == true -> listOfNotNull("${to.label}已受理，无法逐项确认读取，附件和原稿已保留", note).joinToString("\n")
+            accepted == true -> listOfNotNull(
+                "${to.label}已受理，无法逐项确认读取，附件和原稿已保留",
+                note
+            ).joinToString("\n")
             else -> "未能确认附件是否被取用，原稿已保留"
         }
         finish()
@@ -194,11 +316,24 @@ internal class SideAttachmentDelivery(
     private fun rememberTask(task: SideTaskReceipt): Boolean {
         if (owner.prefs.getString(owner.sideReceiptKey, null) != token) return false
         val records = context.sideRecords() ?: return false
-        if (records.any { it.token == token || it.epoch == task.epoch && it.taskId == task.taskId }) return false
-        val edit = owner.prefs.edit().putString(owner.sideHistoryKey, SideTaskReceipt.encode(records + task))
+        if (records.any {
+                it.token == token || it.epoch == task.epoch && it.taskId == task.taskId
+            }
+        ) {
+            return false
+        }
+        val edit = owner.prefs.edit().putString(
+            owner.sideHistoryKey,
+            SideTaskReceipt.encode(
+                records + task
+            )
+        )
             .remove(owner.sideReceiptKey)
         if (!plain) edit.remove(owner.key("side-note"))
-        val clear = plain && draft.sameEditor(session) && session.writeComposerCheckpoint(edit, session.queue, "")
+        val clear =
+            plain &&
+                draft.sameEditor(session) &&
+                session.writeComposerCheckpoint(edit, session.queue, "")
         if (!edit.commit()) {
             val restore = owner.prefs.edit().putString(owner.sideReceiptKey, token)
             if (clear) session.writeComposerCheckpoint(restore, session.queue)

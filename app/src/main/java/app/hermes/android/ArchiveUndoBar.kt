@@ -39,7 +39,7 @@ internal fun BoxScope.ArchiveUndoBar(
     actions: ShelfActions,
     session: SessionState,
     visible: Boolean,
-    list: Boolean,
+    list: Boolean
 ) {
     if (history.items.isEmpty()) return
     val invalid = history.items.filterNot(actions::retained)
@@ -50,7 +50,9 @@ internal fun BoxScope.ArchiveUndoBar(
     val latestIssue = if (latest.serverApplied) null else actions.issue(latest.row)
     var expanded by remember(history) { mutableStateOf(false) }
     val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
-        originalTimeoutMillis = 8000, containsText = true, containsControls = true,
+        originalTimeoutMillis = 8000,
+        containsText = true,
+        containsControls = true
     ) ?: 8000L
     if (latest.undo && latestIssue == null && !expanded) {
         WhileReaderFocused(history, latest, timeout) {
@@ -66,22 +68,50 @@ internal fun BoxScope.ArchiveUndoBar(
         color = colors.inverseSurface,
         contentColor = colors.inverseOnSurface,
         shape = MaterialTheme.shapes.medium,
-        shadowElevation = 4.dp,
+        shadowElevation = 4.dp
     ) {
-        Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             val prefix = if (notices.size == 1) "" else "${notices.size} 项 · "
             Text(
                 prefix + latest.summary,
-                modifier = Modifier.weight(1f).clickable(onClickLabel = "查看最近整理") { expanded = true },
-                style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).clickable(onClickLabel = "查看最近整理") {
+                    expanded = true
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-            TextButton(onClick = { if (latest.undo && latestIssue == null) actions.review(latest) else expanded = true }) {
-                Text(if (latest.undo && latestIssue == null) "撤销" else "查看", color = colors.inversePrimary)
+            TextButton(onClick = {
+                if (latest.undo &&
+                    latestIssue == null
+                ) {
+                    actions.review(latest)
+                } else {
+                    expanded = true
+                }
+            }) {
+                Text(
+                    if (latest.undo &&
+                        latestIssue == null
+                    ) {
+                        "撤销"
+                    } else {
+                        "查看"
+                    },
+                    color = colors.inversePrimary
+                )
             }
             if (notices.size > 1) {
-                TextButton(onClick = { expanded = true }) { Text("全部", color = colors.inverseOnSurface) }
+                TextButton(onClick = {
+                    expanded = true
+                }) { Text("全部", color = colors.inverseOnSurface) }
             } else {
-                TextButton(onClick = { history.remove(latest) }) { Text("收起", color = colors.inverseOnSurface) }
+                TextButton(onClick = {
+                    history.remove(latest)
+                }) { Text("收起", color = colors.inverseOnSurface) }
             }
         }
     }
@@ -90,16 +120,37 @@ internal fun BoxScope.ArchiveUndoBar(
             onDismissRequest = { expanded = false },
             title = { Text("最近整理") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     for (change in notices) {
                         Column(Modifier.fillMaxWidth()) {
                             Text(change.summary, style = MaterialTheme.typography.titleSmall)
-                            Text(change.target.profile, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                change.target.profile,
+                                style = MaterialTheme.typography.labelMedium
+                            )
                             change.failure?.let { Text(it, color = colors.error) }
-                            val restriction = if (change.serverApplied) null else actions.issue(change.row)
-                            if (restriction != null) Text(restriction.reason, style = MaterialTheme.typography.bodySmall)
+                            val restriction = if (change.serverApplied) {
+                                null
+                            } else {
+                                actions.issue(
+                                    change.row
+                                )
+                            }
+                            if (restriction !=
+                                null
+                            ) {
+                                Text(
+                                    restriction.reason,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                             Row {
-                                TextButton(enabled = restriction == null, onClick = { actions.review(change) }) {
+                                TextButton(enabled = restriction == null, onClick = {
+                                    actions.review(change)
+                                }) {
                                     Text(if (change.undo) "撤销归档" else "重试")
                                 }
                                 TextButton(onClick = { history.remove(change) }) { Text("关闭提示") }
@@ -108,7 +159,7 @@ internal fun BoxScope.ArchiveUndoBar(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { expanded = false }) { Text("完成") } },
+            confirmButton = { TextButton(onClick = { expanded = false }) { Text("完成") } }
         )
     }
 }

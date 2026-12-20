@@ -1,11 +1,11 @@
 package app.hermes.android
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlinx.coroutines.runBlocking
 
 class ArchiveChangesTest {
     private val store = ArchiveChanges()
@@ -13,9 +13,14 @@ class ArchiveChangesTest {
     private fun row(id: String, bot: String = "alpha"): SessionSidebarItem {
         val live = profileSessionKey(bot, "live-$id")
         val stored = profileSessionKey(bot, id)
-        val entry = DirectorySession(live, setOf(stored), "相同标题", 1L, false, storedSessionId = stored)
-        return SessionSidebarItem("session:$live", entry.title, null, false, 1L, { error("do not navigate") },
-            entry, entry.allKnownKeys(), profileName = bot)
+        val entry =
+            DirectorySession(live, setOf(stored), "相同标题", 1L, false, storedSessionId = stored)
+        return SessionSidebarItem(
+            "session:$live", entry.title, null, false, 1L, {
+                error("do not navigate")
+            },
+            entry, entry.allKnownKeys(), profileName = bot
+        )
     }
 
     private fun archive(id: String, bot: String = "alpha") =
@@ -23,11 +28,15 @@ class ArchiveChangesTest {
 
     @Test fun offlineOrDeniedShelvesAreVisibleButNeitherSwipeNorAccessibilityRunsThem() {
         val item = row("a").copy(sourceChannel = "cli")
-        for (problem in listOf(ControlIssue.Offline, ControlIssue.Denied, ControlIssue.Unsupported)) {
+        for (problem in listOf(
+            ControlIssue.Offline,
+            ControlIssue.Denied,
+            ControlIssue.Unsupported
+        )) {
             val callbacks = SidebarMutationCallbacks(
                 onCloudArchive = { _, _ -> error("disabled") },
                 onCloudPin = { _, _ -> error("disabled") },
-                shelfIssue = { problem },
+                shelfIssue = { problem }
             )
             val menu = resolveSidebarRowActionPolicy(item, true, callbacks, null)
             val swipe = resolveSidebarRowSwipePolicy(item, true, callbacks, null)
@@ -61,8 +70,13 @@ class ArchiveChangesTest {
 
     @Test fun aMissingSessionDoesNotCountAsAnUnsupportedService() = runBlocking {
         suspend fun patch(code: Int) = SessionWriteCoordinator().runSerializedMutation<Unit>(
-            SessionWriteKey("test", "alpha", "a"), true, execute = { throw ApiException("missing", code) },
-            refreshOnce = { null }, missingReason = "missing",
+            SessionWriteKey("test", "alpha", "a"),
+            true,
+            execute = {
+                throw ApiException("missing", code)
+            },
+            refreshOnce = { null },
+            missingReason = "missing"
         )
         assertTrue(patch(404) is SessionMutationOutcome.Rejected)
         assertEquals(SessionMutationOutcome.Unavailable, patch(405))
@@ -121,7 +135,10 @@ class ArchiveChangesTest {
         assertFalse(store.applied(a))
         assertTrue(store.applied(b))
         val beta = store.notices.single()
-        val reader = SessionState("chat").apply { sessionId = "same"; botProfile = "alpha" }
+        val reader = SessionState("chat").apply {
+            sessionId = "same"
+            botProfile = "alpha"
+        }
         assertFalse(beta.names(reader))
         reader.botProfile = "beta"
         assertTrue(beta.names(reader))
@@ -132,7 +149,8 @@ class ArchiveChangesTest {
 
     @Test fun groupUndoKeepsPreviousLocalPinAndDoesNotConsumePrivateChanges() {
         val room = HostedGroupRoom("alpha", "a", "相同标题", emptyList(), true, 1)
-        val group = SessionSidebarItem(room.key, room.name, null, false, 1, {}, profileName = room.profile)
+        val group =
+            SessionSidebarItem(room.key, room.name, null, false, 1, {}, profileName = room.profile)
         val action = requireNotNull(store.begin(group, ShelfAction.Archive, 3, SessionShelf.Pinned))
         store.applied(action)
         store.forget("alpha")

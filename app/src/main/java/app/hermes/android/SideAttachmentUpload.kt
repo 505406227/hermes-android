@@ -1,11 +1,11 @@
 package app.hermes.android
 
+import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Base64
 
 /**
  * Receipts are confined to this request. No ordinary checkpoint can inherit a staged file,
@@ -18,13 +18,16 @@ internal suspend fun NativeGatewayConnection.stageSideAttachments(
     read: (ComposerAttachment) -> ByteArray,
     onDevice: Boolean,
     verify: () -> Unit,
-    rpc: suspend (String, JSONObject) -> JSONObject,
+    rpc: suspend (String, JSONObject) -> JSONObject
 ): JSONObject {
     verifyExplicitStaging(selection.destination.slash, verify)
     val files = selection.chosen
     val office = files.filter { it.sideKind() == SideFileKind.Office }
     if (office.isNotEmpty()) {
-        if (selection.destination != SideDestination.Background || onDevice && owner.profile != "default") {
+        if (selection.destination != SideDestination.Background ||
+            onDevice &&
+            owner.profile != "default"
+        ) {
             throw NativeAttachmentInvalid("本机 Office 附件仅支持默认 Bot 的后台任务，附件已保留")
         }
         if (!onDevice && office.any { it.sideExtension == "pptx" }) {
@@ -60,12 +63,23 @@ internal suspend fun NativeGatewayConnection.stageSideAttachments(
     }
     for (item in files) {
         verify()
-        withContext(Dispatchers.IO) { verifiedBytes(item); Unit }
+        withContext(Dispatchers.IO) {
+            verifiedBytes(item)
+            Unit
+        }
     }
     verify()
     val images = files.filter { it.isImage }
-    val photos = if (images.isEmpty()) JSONArray() else {
-        stageVerifiedImages(owner, sessionId, images, ::verifiedBytes, verify).explicitImageReceipts(owner, sessionId)
+    val photos = if (images.isEmpty()) {
+        JSONArray()
+    } else {
+        stageVerifiedImages(
+            owner,
+            sessionId,
+            images,
+            ::verifiedBytes,
+            verify
+        ).explicitImageReceipts(owner, sessionId)
     }
     val references = mutableListOf<String>()
     val media = JSONArray()
@@ -84,25 +98,37 @@ internal suspend fun NativeGatewayConnection.stageSideAttachments(
             val answer = withContext(Dispatchers.IO) {
                 val data = Base64.getEncoder().encodeToString(verifiedBytes(file))
                 val params = JSONObject().put("session_id", sessionId)
-                if (clip) params.put("filename", name).put("content_base64", data)
-                else params.put("name", name).put("data_url", "data:${file.mime};base64,$data")
+                if (clip) {
+                    params.put("filename", name).put("content_base64", data)
+                } else {
+                    params.put("name", name).put("data_url", "data:${file.mime};base64,$data")
+                }
                 verify()
                 rpc(method, params)
             }
             verify()
             answer.requireSideOwner(sessionId, owner)
-            if (clip) answer.checkedClip(file) else {
+            if (clip) {
+                answer.checkedClip(file)
+            } else {
                 references += answer.checkedSideRef(name)
                 continue
             }
         }
-        if (!paths.add(entry.nativeText("path")) || !validPromptAttachmentPath(entry.nativeText("path"))) {
+        if (!paths.add(entry.nativeText("path")) ||
+            !validPromptAttachmentPath(entry.nativeText("path"))
+        ) {
             throw NativeAttachmentInvalid("媒体回执无法核对，任务未提交")
         }
         media.put(entry)
     }
 
-    val prompt = if (references.isEmpty()) selection.text else selection.text + "\n\n" + references.joinToString("\n")
+    val prompt = if (references.isEmpty()) {
+        selection.text
+    } else {
+        selection.text + "\n\n" +
+            references.joinToString("\n")
+    }
     if (!prompt.validSideText()) throw NativeAttachmentInvalid("说明和文件引用合计超过 4000 字，请缩短说明或减少附件")
     val target = selection.destination
     return JSONObject().put("session_id", sessionId).apply {

@@ -41,12 +41,12 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 internal val LocalPhotoPositions = staticCompositionLocalOf<PhotoPositions?> { null }
 private val imageReads = Dispatchers.IO.limitedParallelism(2)
@@ -56,7 +56,7 @@ internal fun LocalPhotoReader(
     uri: Uri,
     name: String,
     modifier: Modifier = Modifier,
-    onLongPress: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val id = remember(uri) { phoneTextDigest("photo:$uri") }
@@ -70,7 +70,7 @@ internal fun PhotoReader(
     modifier: Modifier,
     label: Color,
     onLongPress: (() -> Unit)? = null,
-    load: suspend () -> PhotoPixels,
+    load: suspend () -> PhotoPixels
 ) {
     key(id) {
         var failed by remember { mutableStateOf(false) }
@@ -91,7 +91,12 @@ internal fun PhotoReader(
             }
         }
         var window by remember { mutableStateOf(IntSize.Zero) }
-        Box(modifier.clipToBounds().onSizeChanged { window = it }, contentAlignment = Alignment.Center) {
+        Box(
+            modifier.clipToBounds().onSizeChanged {
+                window = it
+            },
+            contentAlignment = Alignment.Center
+        ) {
             val picture = source
             if (picture != null && window.width > 0 && window.height > 0) {
                 val positions = LocalPhotoPositions.current ?: remember { PhotoPositions() }
@@ -99,7 +104,8 @@ internal fun PhotoReader(
             } else {
                 Text(
                     if (failed) "暂时无法预览，请重新打开或重选原图" else "正在打开图片…",
-                    color = label, style = MaterialTheme.typography.bodyMedium,
+                    color = label,
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
         }
@@ -114,10 +120,12 @@ private fun PhotoCanvas(
     source: PhotoStrips,
     window: IntSize,
     label: Color,
-    onLongPress: (() -> Unit)?,
+    onLongPress: (() -> Unit)?
 ) {
     val size = source.size
-    var position by remember(positions, id) { mutableStateOf(positions.get(id, longPhoto(size.width, size.height))) }
+    var position by remember(positions, id) {
+        mutableStateOf(positions.get(id, longPhoto(size.width, size.height)))
+    }
     val frame = PhotoFrame(size, window, position)
     fun change(focus: Offset, scale: Float, delta: Offset = Offset.Zero): Float {
         val before = PhotoFrame(size, window, position)
@@ -126,7 +134,8 @@ private fun PhotoCanvas(
         return PhotoFrame(size, window, position).top - before.top
     }
     val gestures = rememberTransformableState { point, zoom, pan, _ -> change(point, zoom, pan) }
-    val scroll = rememberScrollableState { delta -> change(Offset.Unspecified, 1f, Offset(0f, delta)) }
+    val scroll =
+        rememberScrollableState { delta -> change(Offset.Unspecified, 1f, Offset(0f, delta)) }
     val accessibility = Modifier.semantics {
         contentDescription = name
         stateDescription = "缩放 ${(frame.zoom * 100).roundToInt()}%"
@@ -135,13 +144,48 @@ private fun PhotoCanvas(
             scrollBy { _, y -> change(Offset.Unspecified, 1f, Offset(0f, -y)) != 0f }
         }
         customActions = buildList {
-            if (frame.zoom < 4f) add(CustomAccessibilityAction("放大") { change(Offset.Unspecified, 2f); true })
-            if (frame.zoom > 1f) add(CustomAccessibilityAction("恢复大小") { change(Offset.Unspecified, .25f); true })
-            if (frame.scrollRange > 0f) {
-                add(CustomAccessibilityAction("回到图首") { change(Offset.Unspecified, 1f, Offset(0f, frame.height)); true })
-                add(CustomAccessibilityAction("查看图尾") { change(Offset.Unspecified, 1f, Offset(0f, -frame.height)); true })
+            if (frame.zoom <
+                4f
+            ) {
+                add(
+                    CustomAccessibilityAction("放大") {
+                        change(Offset.Unspecified, 2f)
+                        true
+                    }
+                )
             }
-            onLongPress?.let { add(CustomAccessibilityAction("图片操作") { it(); true }) }
+            if (frame.zoom >
+                1f
+            ) {
+                add(
+                    CustomAccessibilityAction("恢复大小") {
+                        change(Offset.Unspecified, .25f)
+                        true
+                    }
+                )
+            }
+            if (frame.scrollRange > 0f) {
+                add(
+                    CustomAccessibilityAction("回到图首") {
+                        change(Offset.Unspecified, 1f, Offset(0f, frame.height))
+                        true
+                    }
+                )
+                add(
+                    CustomAccessibilityAction("查看图尾") {
+                        change(Offset.Unspecified, 1f, Offset(0f, -frame.height))
+                        true
+                    }
+                )
+            }
+            onLongPress?.let {
+                add(
+                    CustomAccessibilityAction("图片操作") {
+                        it()
+                        true
+                    }
+                )
+            }
         }
     }
     Box(
@@ -149,11 +193,27 @@ private fun PhotoCanvas(
             .pointerInput(window, onLongPress != null) {
                 detectTapGestures(
                     onLongPress = onLongPress?.let { action -> { _ -> action() } },
-                    onDoubleTap = { point -> change(point, if (position.zoom > 1f) .25f else 2.5f) },
+                    onDoubleTap = { point ->
+                        change(
+                            point,
+                            if (position.zoom >
+                                1f
+                            ) {
+                                .25f
+                            } else {
+                                2.5f
+                            }
+                        )
+                    }
                 )
             }.transformable(gestures, canPan = { position.zoom > 1f })
-            .scrollable(scroll, Orientation.Vertical, enabled = frame.scrollRange > 0f && position.zoom == 1f),
-        contentAlignment = Alignment.Center,
+            .scrollable(
+                scroll,
+                Orientation.Vertical,
+                enabled =
+                frame.scrollRange > 0f && position.zoom == 1f
+            ),
+        contentAlignment = Alignment.Center
     ) {
         for (index in frame.visibleStrips(source.stripHeight)) {
             key(index) { PhotoStrip(source, index, frame, label) }
@@ -183,8 +243,11 @@ private fun PhotoStrip(source: PhotoStrips, index: Int, frame: PhotoFrame, label
         drawImage(
             image,
             dstOffset = IntOffset(frame.left.roundToInt(), top),
-            dstSize = IntSize(frame.width.roundToInt().coerceAtLeast(1), (bottom - top).coerceAtLeast(1)),
-            filterQuality = FilterQuality.Low,
+            dstSize = IntSize(
+                frame.width.roundToInt().coerceAtLeast(1),
+                (bottom - top).coerceAtLeast(1)
+            ),
+            filterQuality = FilterQuality.Low
         )
     }
 }

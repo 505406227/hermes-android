@@ -30,44 +30,65 @@ internal data class DraftReplacement(
         fromEditor -> owner.rewriteReply
         recovery != null -> recovery.reply
         else -> original?.rewriteReply(owner)
-    },
+    }
 ) {
-    val needsConfirmation get() = existing.isNotEmpty() || files.isNotEmpty() || references != null || reply != null
+    val needsConfirmation get() = existing.isNotEmpty() ||
+        files.isNotEmpty() ||
+        references != null ||
+        reply != null
 }
 
 internal fun SessionState.replaceDraft(
     approved: DraftReplacement,
-    files: List<ComposerAttachment> = emptyList(),
+    files: List<ComposerAttachment> = emptyList()
 ): Boolean {
-    if (previewUnavailable || directoryViewOnly ||
+    if (previewUnavailable ||
+        directoryViewOnly ||
         approved != DraftReplacement(
-            this, approved.incoming, approved.recovery, fromEditor = approved.fromEditor, original = approved.original,
+            this,
+            approved.incoming,
+            approved.recovery,
+            fromEditor = approved.fromEditor,
+            original = approved.original
         ) ||
         approved.original?.let { row ->
             !isRewindableUserRow(row) || row !in messages || row.plainText != approved.incoming
         } == true ||
         approved.incomingReply?.matches(botProfile, sessionId) == false ||
-        approved.fromEditor && (rewriteText != approved.incoming || rewrite != null) ||
+        approved.fromEditor &&
+        (rewriteText != approved.incoming || rewrite != null) ||
         approved.recovery?.canCheckProgressOnly == true ||
         approved.recovery?.attachmentIds.orEmpty() != files.map { it.id } ||
-        approved.incoming.isBlank() && files.isEmpty()
+        approved.incoming.isBlank() &&
+        files.isEmpty()
     ) {
         queueNotice = "草稿或会话已变化，未替换。请重新核对"
         return false
     }
     val next = queue.clearSources().copy(draftReply = approved.incomingReply)
-    if (!fitsComposerAttachments(files) || !saveComposer(next, approved.incoming, files)) return false
+    if (!fitsComposerAttachments(files) ||
+        !saveComposer(next, approved.incoming, files)
+    ) {
+        return false
+    }
     if (approved.fromEditor) finishRewrite(null, handedOff = true)
     return true
 }
 
 @Composable
-internal fun DraftReplacementDialog(request: DraftReplacement, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun DraftReplacementDialog(
+    request: DraftReplacement,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("替换当前草稿？") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text("当前草稿", style = MaterialTheme.typography.titleSmall)
                 if (request.existing.isNotEmpty()) Text(request.existing)
                 for (file in request.files) Text("附件 · ${file.name}")
@@ -76,7 +97,17 @@ internal fun DraftReplacementDialog(request: DraftReplacement, onDismiss: () -> 
                 Text("将带入的草稿", style = MaterialTheme.typography.titleSmall)
                 if (request.incoming.isNotEmpty()) Text(request.incoming)
                 request.incomingReply?.let {
-                    Text(if (it.matches(request.owner.botProfile, request.owner.sessionId)) "引用 · ${it.excerpt}" else "引用待核实")
+                    Text(
+                        if (it.matches(
+                                request.owner.botProfile,
+                                request.owner.sessionId
+                            )
+                        ) {
+                            "引用 · ${it.excerpt}"
+                        } else {
+                            "引用待核实"
+                        }
+                    )
                 }
                 val count = request.recovery?.attachmentIds.orEmpty().size
                 if (count > 0) {
@@ -87,6 +118,6 @@ internal fun DraftReplacementDialog(request: DraftReplacement, onDismiss: () -> 
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("替换草稿") } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("替换草稿") } }
     )
 }

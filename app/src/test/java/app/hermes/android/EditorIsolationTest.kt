@@ -24,7 +24,12 @@ class EditorIsolationTest {
     @Test fun threeSeparateEditorsAndTheirModelChoicesSurviveARejectedFirstMessage() {
         val fresh = NewChatDraft(ComposerQueue(firstTurn = selected), "同一句", listOf(active))
         val pending = NewChatDraft(ComposerQueue(firstTurn = choice), "第二句", emptyList())
-        val merged = fresh.recover(pending, "submit", QueuedPrompt("submit", "同一句", listOf(old)), false)
+        val merged = fresh.recover(
+            pending,
+            "submit",
+            QueuedPrompt("submit", "同一句", listOf(old)),
+            false
+        )
         assertEquals("同一句", merged.text)
         assertEquals(listOf(active), merged.files)
         assertEquals(selected, merged.queue.firstTurn)
@@ -71,9 +76,14 @@ class EditorIsolationTest {
     }
 
     @Test fun aLegacyEditRequiresAnExplicitDestinationAndClearsExactlyOneSlotAfterCommit() {
-        val first = PendingDraft("同一句", "", 2, "legacy", attachments = listOf(old), botProfile = "one")
-        val pending = PendingDraft("同一句", "request", 1, "request", native = true, botProfile = "one")
-        prefs.edit().putString(KEY_DRAFT, encodeDraftTable(listOf(first, pending)).toString()).commit()
+        val first =
+            PendingDraft("同一句", "", 2, "legacy", attachments = listOf(old), botProfile = "one")
+        val pending =
+            PendingDraft("同一句", "request", 1, "request", native = true, botProfile = "one")
+        prefs.edit().putString(
+            KEY_DRAFT,
+            encodeDraftTable(listOf(first, pending)).toString()
+        ).commit()
         val one = editor()
         val other = editor("two")
         assertNull(other.legacyDraftOffer())
@@ -93,21 +103,37 @@ class EditorIsolationTest {
         assertTrue(item.draftOnly)
         assertEquals(listOf(old), item.attachments)
         assertNotEquals("request", item.id)
-        assertFalse(draftAlreadySaved(first, listOf(SavedSession("sid", botProfile = "one", pendingText = first.text))))
-        assertFalse(draftAlreadyShown(first, listOf(SessionState("sid").apply {
-            botProfile = "one"
-            pendingText = first.text
-        })))
+        assertFalse(
+            draftAlreadySaved(
+                first,
+                listOf(SavedSession("sid", botProfile = "one", pendingText = first.text))
+            )
+        )
+        assertFalse(
+            draftAlreadyShown(
+                first,
+                listOf(
+                    SessionState("sid").apply {
+                        botProfile = "one"
+                        pendingText = first.text
+                    }
+                )
+            )
+        )
     }
 
     @Test fun aFailedWriteLeavesTheOlderAccountDraftRecoverableAndDoesNotExposeItToAnotherOwner() {
         var success = true
         val memory = ChatReadingPositionStoreTest.InMemoryReadingPrefs { success }
         val drafts = ComposerDraftStore(memory)
-        memory.edit().putString(KEY_DRAFT, encodeDraft(PendingDraft("旧版文字", "")).toString()).commit()
+        memory.edit().putString(
+            KEY_DRAFT,
+            encodeDraft(PendingDraft("旧版文字", "")).toString()
+        ).commit()
         val one = editor(drafts = drafts)
         val offer = requireNotNull(one.legacyDraftOffer())
-        val elsewhere = editor(drafts = ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()))
+        val elsewhere =
+            editor(drafts = ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()))
         assertFalse(elsewhere.recoverLegacyDraft(offer))
         success = false
         assertFalse(one.recoverLegacyDraft(offer))
@@ -124,7 +150,8 @@ class EditorIsolationTest {
         val other = editor("two").apply { input = "其他 Bot" }
         assertFalse(store.move(source.composerSlot, other.composerSlot))
         assertFalse(source.transferQueuedComposerTo(other))
-        val remote = editor(drafts = ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()))
+        val remote =
+            editor(drafts = ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()))
         assertFalse(source.transferQueuedComposerTo(remote))
         assertEquals("保留", editor().input)
         assertEquals("其他 Bot", editor("two").input)

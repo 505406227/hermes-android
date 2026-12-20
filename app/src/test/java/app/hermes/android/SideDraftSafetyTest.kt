@@ -3,7 +3,11 @@ package app.hermes.android
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SideDraftSafetyTest {
@@ -39,7 +43,11 @@ class SideDraftSafetyTest {
         assertNull(draft.copy(input = "另一个问题").restoreEditing(raw))
         assertNull(draft.copy(files = listOf(photo.copy(size = 1024L))).restoreEditing(raw))
         assertNull(draft.copy(accessRevision = 1L).restoreEditing(raw))
-        assertNull(draft.restoreEditing(JSONObject(raw).put("ids", JSONArray(listOf("photo", "photo"))).toString()))
+        assertNull(
+            draft.restoreEditing(
+                JSONObject(raw).put("ids", JSONArray(listOf("photo", "photo"))).toString()
+            )
+        )
     }
 
     @Test fun plainCommandsValidateUnicodeAndNeverAcquireAttachmentsOrContext() {
@@ -60,8 +68,15 @@ class SideDraftSafetyTest {
             try {
                 var prepared = false
                 var writes = 0
-                suspend fun attempt(value: SelectedSideFiles = request, owner: NativeUploadOwner = f.owner) =
-                    runCatching { c.sendSideText(owner, "a", value, { prepared = true }, { assertTrue(prepared); writes++ }) }
+                suspend fun attempt(
+                    value: SelectedSideFiles = request,
+                    owner: NativeUploadOwner = f.owner
+                ) = runCatching {
+                    c.sendSideText(owner, "a", value, { prepared = true }, {
+                        assertTrue(prepared)
+                        writes++
+                    })
+                }
                 assertTrue(attempt(request.copy(text = "B".repeat(4001))).isFailure)
                 assertTrue(attempt(owner = f.owner.copy(accountKey = "other")).isFailure)
                 assertFalse(prepared)
@@ -73,10 +88,14 @@ class SideDraftSafetyTest {
                 assertFalse(params.has("attachments"))
                 assertFalse(params.has("reply_to"))
                 f.errorFor = { JSONObject().put("code", -32602) }
-                assertTrue((attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side))
+                assertTrue(
+                    (attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side)
+                )
                 f.errorFor = { null }
                 f.dropReply = target.method
-                assertFalse((attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side))
+                assertFalse(
+                    (attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side)
+                )
                 assertEquals(3, f.methods.count { it == target.method })
             } finally {
                 c.close()

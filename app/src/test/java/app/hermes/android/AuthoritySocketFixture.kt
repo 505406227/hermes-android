@@ -11,7 +11,7 @@ import org.json.JSONObject
 /** Frames pass through the production socket and RPC allowlists. No TCP connection or credentials. */
 internal class AuthoritySocketFixture(
     onDevice: Boolean = false,
-    private val reply: (String, JSONObject) -> JSONObject = { _, _ -> JSONObject() },
+    private val reply: (String, JSONObject) -> JSONObject = { _, _ -> JSONObject() }
 ) : WebSocket {
     val frames = mutableListOf<JSONObject>()
     val methods get() = frames.map { it.getString("method") }
@@ -26,10 +26,15 @@ internal class AuthoritySocketFixture(
     var onBackgroundSignal: (BackgroundCompleteSignal) -> Unit = {}
     val owner = NativeUploadOwner("synthetic", "default")
     val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
-    val socket = NativeGatewaySocket(5_000, onUnused = { if (!it.hasConsumers()) it.close() },
+    val socket = NativeGatewaySocket(
+        5_000,
+        onUnused = { if (!it.hasConsumers()) it.close() },
         onBtwEvent = { _, signal -> onBtwSignal(signal) },
         onBackgroundEvent = { _, signal -> onBackgroundSignal(signal) },
-        profile = owner.profile, accountIdentity = owner.accountKey, onDevice = onDevice)
+        profile = owner.profile,
+        accountIdentity = owner.accountKey,
+        onDevice = onDevice
+    )
     private val request = Request.Builder().url("http://localhost/").build()
     override fun request() = request
     override fun queueSize() = 0L
@@ -42,19 +47,42 @@ internal class AuthoritySocketFixture(
         if (type != "gateway.ready") {
             event.put("session_id", source?.sessionId ?: target.sessionId).put("seq", seq)
                 .put("replay_epoch", source?.epoch ?: target.epoch)
-            if (source != null) event.put("admission_id", source.admission.id).put("execution_generation", source.admission.generation)
+            if (source !=
+                null
+            ) {
+                event.put(
+                    "admission_id",
+                    source.admission.id
+                ).put("execution_generation", source.admission.generation)
+            }
         }
-        socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("method", "event").put("params", event).toString())
+        socket.onMessage(
+            this,
+            JSONObject().put(
+                "jsonrpc",
+                "2.0"
+            ).put("method", "event").put("params", event).toString()
+        )
     }
 
     suspend fun attach(
         receivePrompts: Boolean = true,
         control: Boolean = false,
-        resumedHandshake: Boolean = false,
+        resumedHandshake: Boolean = false
     ): NativeGatewayConnection {
-        socket.onOpen(this, Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-            .code(101).message("Switching Protocols").header("Sec-WebSocket-Protocol", "hermes-gateway-v1").build())
-        event("gateway.ready", JSONObject().put("session_authority", true).put("resumed_handshake", resumedHandshake))
+        socket.onOpen(
+            this,
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(
+                    101
+                ).message(
+                    "Switching Protocols"
+                ).header("Sec-WebSocket-Protocol", "hermes-gateway-v1").build()
+        )
+        event(
+            "gateway.ready",
+            JSONObject().put("session_authority", true).put("resumed_handshake", resumedHandshake)
+        )
         socket.sendHello()
         return socket.acquire(receivePrompts = receivePrompts, allowSessionControl = control).also {
             it.call("session.resume", JSONObject().put("session_id", target.sessionId))
@@ -71,28 +99,56 @@ internal class AuthoritySocketFixture(
             return true
         }
         errorFor(method)?.let { problem ->
-            socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("id", frame.get("id"))
-                .put("error", problem).toString())
+            socket.onMessage(
+                this,
+                JSONObject().put("jsonrpc", "2.0").put("id", frame.get("id"))
+                    .put("error", problem).toString()
+            )
             return true
         }
         val params = frame.getJSONObject("params")
         val answer = when (method) {
-            "session.resume" -> resumeSnapshot ?: JSONObject().put("session_id", target.sessionId).put("replay_epoch", target.epoch)
-                .put("last_sequence", 0L).put("subscription_id", "sub").put("running", true)
-                .put("execution_generation", target.admission.generation)
-                .put("pending", JSONArray().put(JSONObject().put("ref", JSONObject().put("session_id", target.sessionId))
-                    .put("admission_id", target.admission.id).put("execution_generation", target.admission.generation)
-                    .put("status", "started")))
+            "session.resume" ->
+                resumeSnapshot
+                    ?: JSONObject().put(
+                        "session_id",
+                        target.sessionId
+                    ).put("replay_epoch", target.epoch)
+                        .put("last_sequence", 0L).put("subscription_id", "sub").put("running", true)
+                        .put("execution_generation", target.admission.generation)
+                        .put(
+                            "pending",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "ref",
+                                    JSONObject().put("session_id", target.sessionId)
+                                )
+                                    .put(
+                                        "admission_id",
+                                        target.admission.id
+                                    ).put("execution_generation", target.admission.generation)
+                                    .put("status", "started")
+                            )
+                        )
             "session.detach" -> JSONObject().put("detached", true)
             "runtime.describe" -> {
                 beforeDescribe()
                 val base = if (durable) listOf("durable-admission-v1") else emptyList()
                 JSONObject().put("capabilities", JSONArray(base + extraCapabilities))
             }
-            "image.attach_bytes" -> JSONObject().put("attached", true).put("path", "/cache/staged.png").put("mime", "image/png")
+            "image.attach_bytes" -> JSONObject().put(
+                "attached",
+                true
+            ).put("path", "/cache/staged.png").put("mime", "image/png")
             else -> reply(method, params)
         }
-        socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("id", frame.get("id")).put("result", answer).toString())
+        socket.onMessage(
+            this,
+            JSONObject().put(
+                "jsonrpc",
+                "2.0"
+            ).put("id", frame.get("id")).put("result", answer).toString()
+        )
         return true
     }
 }

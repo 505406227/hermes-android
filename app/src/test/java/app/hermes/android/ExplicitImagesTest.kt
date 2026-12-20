@@ -14,21 +14,34 @@ class ExplicitImagesTest {
     @Test
     fun sendsOneExplicitImageOnlyToTheRunningGeneration() = runBlocking {
         val fixture = AuthoritySocketFixture { _, params ->
-            JSONObject().put("status", "queued").put("text", params.getString("text")).put("execution_generation", 4)
+            JSONObject().put(
+                "status",
+                "queued"
+            ).put("text", params.getString("text")).put("execution_generation", 4)
         }
         val connection = fixture.attach()
         try {
-            val staged = connection.stageExplicitImages(fixture.owner, "a", files, { byteArrayOf(1, 2, 3) }) { true }
+            val staged = connection.stageExplicitImages(fixture.owner, "a", files, {
+                byteArrayOf(1, 2, 3)
+            }) { true }
             val receipt = connection.steerImages(fixture.owner, fixture.target, "", staged) {}
             assertEquals(SteerDelivery.Accepted, receipt.steerDelivery("a", 4, ""))
-            assertEquals(listOf("session.resume", "runtime.describe", "image.attach_bytes", "session.steer"), fixture.methods)
+            assertEquals(
+                listOf("session.resume", "runtime.describe", "image.attach_bytes", "session.steer"),
+                fixture.methods
+            )
             val params = fixture.frames.last().getJSONObject("params")
             assertEquals("a", params.getString("session_id"))
             assertEquals("default", params.getString("profile"))
             assertEquals(4, params.getInt("execution_generation"))
-            assertEquals("/cache/staged.png", params.getJSONArray("attachments").getJSONObject(0).getString("path"))
+            assertEquals(
+                "/cache/staged.png",
+                params.getJSONArray("attachments").getJSONObject(0).getString("path")
+            )
             assertFalse(params.has("submission_id"))
-        } finally { connection.close() }
+        } finally {
+            connection.close()
+        }
     }
 
     @Test
@@ -36,17 +49,52 @@ class ExplicitImagesTest {
         val f = AuthoritySocketFixture()
         val connection = f.attach()
         try {
-            val staged = connection.stageExplicitImages(f.owner, "a", files, { byteArrayOf(1, 2, 3) }) { true }
-            assertTrue(runCatching { connection.steerImages(f.owner.copy(accountKey = "b"), f.target, "text", staged) {} }.isFailure)
-            assertTrue(runCatching { connection.steerImages(f.owner, f.target.copy(sessionId = "b"), "text", staged) {} }.isFailure)
-            assertTrue(runCatching { connection.call("session.steer", staged.imageSteerParams(f.owner, f.target, "text")) }.isFailure)
+            val staged = connection.stageExplicitImages(f.owner, "a", files, {
+                byteArrayOf(1, 2, 3)
+            }) { true }
+            assertTrue(
+                runCatching {
+                    connection.steerImages(
+                        f.owner.copy(accountKey = "b"),
+                        f.target,
+                        "text",
+                        staged
+                    ) {
+                    }
+                }.isFailure
+            )
+            assertTrue(
+                runCatching {
+                    connection.steerImages(
+                        f.owner,
+                        f.target.copy(sessionId = "b"),
+                        "text",
+                        staged
+                    ) {
+                    }
+                }.isFailure
+            )
+            assertTrue(
+                runCatching {
+                    connection.call(
+                        "session.steer",
+                        staged.imageSteerParams(f.owner, f.target, "text")
+                    )
+                }.isFailure
+            )
             assertTrue(connection.ownsExecution(f.target))
             f.event("message.complete", JSONObject().put("status", "completed"))
             assertFalse(connection.ownsExecution(f.target))
-            assertTrue(runCatching { connection.steerImages(f.owner, f.target, "text", staged) {} }.isFailure)
+            assertTrue(
+                runCatching {
+                    connection.steerImages(f.owner, f.target, "text", staged) {}
+                }.isFailure
+            )
             assertFalse("session.steer" in f.methods)
             assertFalse("prompt.submit" in f.methods)
-        } finally { connection.close() }
+        } finally {
+            connection.close()
+        }
     }
 
     @Test
@@ -55,23 +103,42 @@ class ExplicitImagesTest {
         val connection = f.attach()
         try {
             val invalid = listOf(image.copy(mime = "application/pdf"))
-            assertTrue(runCatching { connection.stageExplicitImages(f.owner, "a", invalid, { ByteArray(3) }) { true } }.isFailure)
-            assertTrue(runCatching { connection.stageExplicitImages(f.owner, "a", files, { ByteArray(3) }) { false } }.isFailure)
+            assertTrue(
+                runCatching {
+                    connection.stageExplicitImages(f.owner, "a", invalid, { ByteArray(3) }) { true }
+                }.isFailure
+            )
+            assertTrue(
+                runCatching {
+                    connection.stageExplicitImages(f.owner, "a", files, { ByteArray(3) }) { false }
+                }.isFailure
+            )
             assertEquals(listOf("session.resume"), f.methods)
-            val transfer = SteeringPrompt(QueuedPrompt("once", "caption", files), null, keptDraft = true)
+            val transfer =
+                SteeringPrompt(QueuedPrompt("once", "caption", files), null, keptDraft = true)
             val queue = ComposerQueue.decode(ComposerQueue(steering = transfer).encode())
             assertEquals(transfer, queue.steering)
             val recovered = queue.settleSteer(SteerDelivery.Unknown, "caption")
             assertEquals("caption", recovered.draft)
             assertEquals(ComposerQueue(), recovered.queue)
-            val inFlight = ComposerQueue.decode(ComposerQueue(steering = transfer.copy(keptDraft = false)).encode())
+            val inFlight = ComposerQueue.decode(
+                ComposerQueue(steering = transfer.copy(keptDraft = false)).encode()
+            )
             val uncertain = inFlight.settleSteer(SteerDelivery.Unknown, "new draft")
             assertEquals("new draft", uncertain.draft)
             assertTrue(uncertain.queue.paused)
             assertTrue(uncertain.queue.awaitingReview)
             assertEquals(files, uncertain.queue.entries.single().attachments)
-            assertEquals(ComposerAction.AttachmentsQueue, runningAction(ComposerQueue(), true, true, true, RunningInput.Interject, false))
-            assertEquals(ComposerAction.ImageChoice, runningAction(ComposerQueue(), true, true, true, RunningInput.Interject, true))
-        } finally { connection.close() }
+            assertEquals(
+                ComposerAction.AttachmentsQueue,
+                runningAction(ComposerQueue(), true, true, true, RunningInput.Interject, false)
+            )
+            assertEquals(
+                ComposerAction.ImageChoice,
+                runningAction(ComposerQueue(), true, true, true, RunningInput.Interject, true)
+            )
+        } finally {
+            connection.close()
+        }
     }
 }

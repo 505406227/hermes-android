@@ -19,14 +19,14 @@ import androidx.compose.ui.unit.dp
 internal class PausedCronOption(
     val target: PausedCronTarget? = null,
     val reason: String = "",
-    val retry: (() -> Unit)? = null,
+    val retry: (() -> Unit)? = null
 )
 
 @Composable
 internal fun rememberPausedCronOption(
     client: ScheduledTaskClient?,
     slot: ScheduledDraftStore.Slot,
-    onUnauthorized: () -> Unit,
+    onUnauthorized: () -> Unit
 ): PausedCronOption {
     if (client == null) return PausedCronOption(reason = "请先选择有权限的 Bot")
     var revision by remember(client, slot) { mutableIntStateOf(0) }
@@ -53,16 +53,25 @@ internal fun rememberPausedCronOption(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PausedCronPicker(option: PausedCronOption, install: String?, editable: Boolean, select: (String?) -> Unit) {
+internal fun PausedCronPicker(
+    option: PausedCronOption,
+    install: String?,
+    editable: Boolean,
+    select: (String?) -> Unit
+) {
     val target = option.target
     val changed = install != null && target != null && install != target.installId
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("保存方式", style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HermesFilterChip("创建并启用", selected = install == null, enabled = editable, onClick = { select(null) })
+            HermesFilterChip("创建并启用", selected = install == null, enabled = editable, onClick = {
+                select(null)
+            })
             HermesFilterChip(
-                "先保存，暂不执行", selected = install != null, enabled = editable && target != null,
-                onClick = { if (target != null) select(target.installId) },
+                "先保存，暂不执行",
+                selected = install != null,
+                enabled = editable && target != null,
+                onClick = { if (target != null) select(target.installId) }
             )
         }
         val instruction = when {
@@ -73,8 +82,14 @@ internal fun PausedCronPicker(option: PausedCronOption, install: String?, editab
             else -> "将保存到 ${target.profile}。请在该 Bot 的管理端核对并启用，手机不会自动启动任务。"
         }
         if (instruction.isNotBlank()) {
-            Text(instruction, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                instruction,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-        option.retry?.let { retry -> TextButton(onClick = retry, enabled = editable) { Text("重新检查") } }
+        option.retry?.let { retry ->
+            TextButton(onClick = retry, enabled = editable) { Text("重新检查") }
+        }
     }
 }

@@ -19,20 +19,30 @@ class ReportExportsTest {
     private val markdown = "# Summary\n"
     private val hash = phoneTextDigest(markdown)
     private val tool = SessionMessage(
-        "tool", """{"resolved_path":"$source","files_modified":["$source"],"bytes_written":${markdown.length}}""",
-        serverId = 7L, toolName = "write_file", toolCallId = "write",
+        "tool",
+        """{"resolved_path":"$source","files_modified":["$source"],"bytes_written":${markdown.length}}""",
+        serverId = 7L,
+        toolName = "write_file",
+        toolCallId = "write"
     )
     private val original = requireNotNull(ServerDelivery.from(tool))
     private val item = requireNotNull(original.artifact("rose", "s1", "Test", 1L))
-    private val formats = """{"formats":{"md":{"available":true},"docx":{"available":false,"reason":"documents_env_missing"},"pdf":{"available":false,"reason":"libreoffice_missing"}}}"""
+    private val formats = """{"formats":{"md":{"available":true},""" +
+        """"docx":{"available":false,"reason":"documents_env_missing"},""" +
+        """"pdf":{"available":false,"reason":"libreoffice_missing"}}}"""
     private val memory = mutableMapOf<String, String>()
     private var authorized = true
 
-    private fun json(text: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(text)
-    private fun result() = JSONObject().put("ok", true).put("out_dir", folder).put("snapshot_sha256", hash)
-        .put("requested", JSONArray().put("md"))
-        .put("formats", JSONObject("""{"md":{"available":true}}"""))
-        .put("outputs", JSONObject("""{"md":{"path":"$folder/demo.md","verified":true,"images":0}}"""))
+    private fun json(text: String) =
+        MockResponse().setHeader("Content-Type", "application/json").setBody(text)
+    private fun result() =
+        JSONObject().put("ok", true).put("out_dir", folder).put("snapshot_sha256", hash)
+            .put("requested", JSONArray().put("md"))
+            .put("formats", JSONObject("""{"md":{"available":true}}"""))
+            .put(
+                "outputs",
+                JSONObject("""{"md":{"path":"$folder/demo.md","verified":true,"images":0}}""")
+            )
 
     private val versions = mutableMapOf<String, String>()
 
@@ -42,10 +52,20 @@ class ReportExportsTest {
                 if (revokeAfterPost && chain.request().method == "POST") authorized = false
             }
         }.build()
-        val files = ServerDeliveryClient(server.url("/"), transport, { _, _, _, verify ->
-            verify()
-            ExpandedMessageResult.Loaded(tool)
-        }, { _, _ -> { authorized } }, DeliveryVersions(versions::get) { key, value -> versions[key] = value; true })
+        val files = ServerDeliveryClient(
+            server.url("/"),
+            transport,
+            { _, _, _, verify ->
+                verify()
+                ExpandedMessageResult.Loaded(tool)
+            },
+            { _, _ -> { authorized } },
+            DeliveryVersions(versions::get) { key, value ->
+                versions[key] =
+                    value
+                true
+            }
+        )
         val ledger = ReportLedger({ memory[it] }) { key, record ->
             if (record == null) memory.remove(key) else memory[key] = record
             true
@@ -54,10 +74,19 @@ class ReportExportsTest {
     }
 
     private fun MockWebServer.file(path: String = source, content: String = markdown) {
-        enqueue(json("""{"root":"/opt/data","locked_root":"/opt/data","path":"/opt/data","can_change_path":false}"""))
+        enqueue(
+            json(
+                """{"root":"/opt/data","locked_root":"/opt/data","path":"/opt/data","can_change_path":false}"""
+            )
+        )
         val stat = """{"path":"$path","stamp":"v1","size":${content.length}}"""
         enqueue(json(stat))
-        enqueue(MockResponse().setHeader("Content-Disposition", "attachment; filename=\"demo.md\"").setBody(content))
+        enqueue(
+            MockResponse().setHeader(
+                "Content-Disposition",
+                "attachment; filename=\"demo.md\""
+            ).setBody(content)
+        )
         enqueue(json(stat))
     }
 
@@ -66,10 +95,18 @@ class ReportExportsTest {
         assertNull(reasons[ReportFormat.Markdown])
         assertEquals("服务端缺少文档组件", reasons[ReportFormat.Word])
         assertEquals("服务端缺少 LibreOffice", reasons[ReportFormat.Pdf])
-        assertEquals(3, reportUnavailable(JSONObject("""{"formats":{"md":{"available":"true"}}}""")).size)
-        assertEquals("当前远程工作区不支持导出", reportUnavailable(JSONObject(
-            """{"formats":{"md":{"available":false,"reason":"remote_workspace"}}}""",
-        ))[ReportFormat.Markdown])
+        assertEquals(
+            3,
+            reportUnavailable(JSONObject("""{"formats":{"md":{"available":"true"}}}""")).size
+        )
+        assertEquals(
+            "当前远程工作区不支持导出",
+            reportUnavailable(
+                JSONObject(
+                    """{"formats":{"md":{"available":false,"reason":"remote_workspace"}}}"""
+                )
+            )[ReportFormat.Markdown]
+        )
         MockWebServer().use { server ->
             server.start(InetAddress.getLoopbackAddress(), 0)
             server.file()
@@ -120,7 +157,10 @@ class ReportExportsTest {
             val reopened = service(server)
             val restored = requireNotNull(reopened.receipt(preview, ReportFormat.Markdown))
             assertEquals(delivered.marker, restored.marker)
-            assertEquals(delivered.marker, reopened.export(preview, ReportFormat.Markdown, false).marker)
+            assertEquals(
+                delivered.marker,
+                reopened.export(preview, ReportFormat.Markdown, false).marker
+            )
             assertEquals(10, server.requestCount)
             server.file("$folder/demo.md")
             assertEquals(markdown, reopened.retrieve(preview, restored).decodeToString())
@@ -136,21 +176,34 @@ class ReportExportsTest {
 
     @Test fun wrongPathsSnapshotOrFormatAndUnverifiedFilesNeverBecomeReceipts() {
         val preview = ReportPreview(item, DeliveryLease { true }, markdown, hash, emptyMap())
-        fun issue() = requireNotNull(PublishedReport.verified(result(), original, preview, ReportFormat.Markdown))
+        fun issue() = requireNotNull(
+            PublishedReport.verified(result(), original, preview, ReportFormat.Markdown)
+        )
         val first = issue()
         val regenerated = issue()
         assertEquals(first.folder, regenerated.folder)
         assertTrue(first.marker != regenerated.marker)
         assertNull(PublishedReport.restore(item, ReportFormat.Markdown, "v2::0:bad"))
-        assertEquals("demo-export", PublishedReport.restore(item, ReportFormat.Markdown, "v1::0")?.folder)
+        assertEquals(
+            "demo-export",
+            PublishedReport.restore(item, ReportFormat.Markdown, "v1::0")?.folder
+        )
         fun checkReply(response: JSONObject) =
             assertNull(PublishedReport.verified(response, original, preview, ReportFormat.Markdown))
         checkReply(result().put("ok", false))
         checkReply(result().put("snapshot_sha256", "wrong"))
         checkReply(result().put("requested", JSONArray().put("pdf")))
         checkReply(result().put("out_dir", "/opt/data/work/demo-export-../outside"))
-        checkReply(result().apply { getJSONObject("outputs").getJSONObject("md").put("verified", "true") })
-        checkReply(result().apply { getJSONObject("outputs").getJSONObject("md").put("path", "/opt/data/work/other.md") })
+        checkReply(
+            result().apply {
+                getJSONObject("outputs").getJSONObject("md").put("verified", "true")
+            }
+        )
+        checkReply(
+            result().apply {
+                getJSONObject("outputs").getJSONObject("md").put("path", "/opt/data/work/other.md")
+            }
+        )
         checkReply(result().apply { getJSONObject("outputs").put("docx", JSONObject()) })
         assertNull(PublishedReport.restore(item, ReportFormat.Word, "v1:../outside:0"))
     }
@@ -198,7 +251,11 @@ class ReportExportsTest {
             server.enqueue(json(result().toString()))
             val format = ReportFormat.Markdown
             val saved = client.export(original, format, false)
-            server.enqueue(json("""{"root":"/opt/data","locked_root":"/opt/data","path":"/opt/data","can_change_path":false}"""))
+            server.enqueue(
+                json(
+                    """{"root":"/opt/data","locked_root":"/opt/data","path":"/opt/data","can_change_path":false}"""
+                )
+            )
             server.enqueue(MockResponse().setResponseCode(404))
             assertTrue(runCatching { client.retrieve(original, saved) }.isFailure)
             assertEquals(markdown, original.content)
@@ -221,15 +278,25 @@ class ReportExportsTest {
             server.enqueue(json(formats))
             val preview = client.preview(item) { true }
             server.file(content = "# Changed\n")
-            assertTrue(runCatching { client.export(preview, ReportFormat.Markdown, false) }.isFailure)
+            assertTrue(
+                runCatching {
+                    client.export(preview, ReportFormat.Markdown, false)
+                }.isFailure
+            )
             assertEquals(9, server.requestCount)
             server.file()
             server.enqueue(json(result().put("snapshot_sha256", "wrong").toString()))
-            val failure = runCatching { client.export(preview, ReportFormat.Markdown, false) }.exceptionOrNull()
+            val failure = runCatching {
+                client.export(preview, ReportFormat.Markdown, false)
+            }.exceptionOrNull()
             assertTrue(failure is ApiException && failure.maybeAccepted)
             assertTrue(service(server).uncertain(preview, ReportFormat.Markdown))
             assertNull(client.receipt(preview, ReportFormat.Markdown))
-            assertTrue(runCatching { client.export(preview, ReportFormat.Markdown, false) }.isFailure)
+            assertTrue(
+                runCatching {
+                    client.export(preview, ReportFormat.Markdown, false)
+                }.isFailure
+            )
             assertEquals(14, server.requestCount)
             server.file()
             server.enqueue(json(result().toString()))

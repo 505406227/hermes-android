@@ -47,30 +47,48 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
         }
         val report = preview
         val palette = MaterialTheme.colorScheme
-        Column(Modifier.fillMaxWidth().testTag("report-preview"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier.fillMaxWidth().testTag("report-preview"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             if (report != null) {
-                Text(sanitizeLibraryTextPayload(report.content.take(4096)), Modifier.hermesSegmentedCard(0, 1).padding(12.dp),
-                    maxLines = 12, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    sanitizeLibraryTextPayload(report.content.take(4096)),
+                    Modifier.hermesSegmentedCard(0, 1).padding(12.dp),
+                    maxLines = 12,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium
+                )
                 Text("导出完整报告", style = MaterialTheme.typography.titleSmall)
                 Text("预览的是当前路径中的内容。首次取回前被覆盖的历史版本无法还原。", style = MaterialTheme.typography.bodySmall)
                 Text("文件生成在服务端原报告旁的新文件夹中，可再单独保存到手机。", style = MaterialTheme.typography.bodySmall)
             } else if (failure == null) {
                 Text("正在核实报告与可用格式…")
             }
-            failure?.let { Text(it, color = palette.error, style = MaterialTheme.typography.bodyMedium) }
+            failure?.let {
+                Text(it, color = palette.error, style = MaterialTheme.typography.bodyMedium)
+            }
             for (format in ReportFormat.entries) {
                 val existing = report?.let { exports.receipt(it, format) }
                 if (report != null && existing != null) {
-                    key(format, existing.marker) { PublishedFileRow(actions, exports, report, existing) }
+                    key(format, existing.marker) {
+                        PublishedFileRow(actions, exports, report, existing)
+                    }
                 }
                 val unavailable = report?.unavailable?.get(format)
                 val uncertain = report != null && exports.uncertain(report, format)
                 val retry = uncertain || existing != null
                 val confirm = retry && confirmRetry == format
                 if (uncertain) {
-                    Text("上次${format.label}导出尚未确认，请先核对原工作区。再次导出可能生成第二份。", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "上次${format.label}导出尚未确认，请先核对原工作区。再次导出可能生成第二份。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 } else if (existing != null && confirm) {
-                    Text("请先检查原工作区。重新生成会另建导出文件夹，之前的文件会保留。", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "请先检查原工作区。重新生成会另建导出文件夹，之前的文件会保留。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
                 HermesButton(
                     text = when {
@@ -81,7 +99,11 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                         else -> "导出 ${format.label}"
                     },
                     style = HermesButtonStyle.Tonal,
-                    enabled = report != null && unavailable == null && working == null && actions.canRead(item),
+                    enabled =
+                    report != null &&
+                        unavailable == null &&
+                        working == null &&
+                        actions.canRead(item),
                     modifier = Modifier.fillMaxWidth().testTag("report-export-${format.extension}"),
                     onClick = {
                         if (report != null && working == null && actions.canRead(item)) {
@@ -104,9 +126,17 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                                 }
                             }
                         }
-                    },
+                    }
                 )
-                if (unavailable != null) Text(unavailable, color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (unavailable !=
+                    null
+                ) {
+                    Text(
+                        unavailable,
+                        color = palette.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 if (confirm) TextButton(onClick = { confirmRetry = null }) { Text("取消") }
             }
             if (failure != null || report?.unavailable?.isNotEmpty() == true) {
@@ -121,29 +151,41 @@ private fun PublishedFileRow(
     actions: LibraryActions,
     exports: ReportExports,
     report: ReportPreview,
-    published: PublishedReport,
+    published: PublishedReport
 ) {
     val context = LocalContext.current
     val item = report.item
     val client = actions.deliveries ?: return
     var saveFailure by remember(published.marker) { mutableStateOf<String?>(null) }
     val save = rememberDeliverySaver(
-        owner = "${actions.owner}:${item.id}:${report.digest}:${published.name}:${published.marker}",
+        owner = "${actions.owner}:${item.id}:${report.digest}:" +
+            "${published.name}:${published.marker}",
         allowed = { actions.canRead(item) },
         capture = { actions.capture(item.profile, item.sessionId) },
-        recheck = { client.source(item, report.lease) },
+        recheck = { client.source(item, report.lease) }
     ) {
         saveFailure = it?.takeUnless { message -> message == "文件已保存" }
         if (it != null) Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
     }
-    Text("上次导出位置 · ${published.folder} / ${published.name}", style = MaterialTheme.typography.bodyMedium)
-    saveFailure?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    Text(
+        "上次导出位置 · ${published.folder} / ${published.name}",
+        style = MaterialTheme.typography.bodyMedium
+    )
+    saveFailure?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
     if (published.images > 0) {
         Text("只保存 Markdown 正文。配图保留在服务端的导出文件夹中。", style = MaterialTheme.typography.bodySmall)
     }
     HermesButton(
-        text = "保存 ${published.format.label} 到手机", style = HermesButtonStyle.Tonal,
-        leadingIcon = AppIconName.Download, modifier = Modifier.fillMaxWidth(),
-        onClick = { save(published.name, published.mime) { exports.retrieve(report, published) } },
+        text = "保存 ${published.format.label} 到手机",
+        style = HermesButtonStyle.Tonal,
+        leadingIcon = AppIconName.Download,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = { save(published.name, published.mime) { exports.retrieve(report, published) } }
     )
 }

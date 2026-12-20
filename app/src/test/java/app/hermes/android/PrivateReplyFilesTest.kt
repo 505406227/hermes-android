@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
@@ -11,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
 
 class PrivateReplyFilesTest {
     private fun officeReplyRows(history: List<ChatMsg>, live: List<Part>? = null) =
@@ -21,29 +21,59 @@ class PrivateReplyFilesTest {
     private val id = "a".repeat(32)
     private val second = "b".repeat(32)
     private val fence = "```hermes-file\n$id\n```"
-    private val tool = Part.Tool("call", "phone_office", "completed", "", """{"id":"$id","format":"docx"}""", 1, false)
+    private val tool = Part.Tool(
+        "call",
+        "phone_office",
+        "completed",
+        "",
+        """{"id":"$id","format":"docx"}""",
+        1,
+        false
+    )
 
     @Test fun completeDuplicateMissingAndBrokenFencesProduceOneLookupPerId() {
-        for (body in listOf(fence, "$fence\n\n$fence", "已完成", fence.dropLast(3), "hermes-file $id")) {
+        for (body in listOf(
+            fence,
+            "$fence\n\n$fence",
+            "已完成",
+            fence.dropLast(3),
+            "hermes-file $id"
+        )) {
             assertEquals(listOf(id), referencedOfficeFiles(listOf(tool, Part.Text(body), tool)))
         }
         assertEquals(listOf(id), referencedOfficeFiles(listOf(Part.Text("$fence\n\n$fence"))))
-        assertEquals(listOf(id, second), referencedOfficeFiles(listOf(tool, Part.Text(fence.replace(id, second)))))
-        assertTrue(referencedOfficeFiles(listOf(Part.Text("hermes-file $id"), Part.Text(fence.dropLast(3)))).isEmpty())
+        assertEquals(
+            listOf(id, second),
+            referencedOfficeFiles(listOf(tool, Part.Text(fence.replace(id, second))))
+        )
+        assertTrue(
+            referencedOfficeFiles(
+                listOf(Part.Text("hermes-file $id"), Part.Text(fence.dropLast(3)))
+            ).isEmpty()
+        )
         for (invalid in listOf(
-            tool.copy(failed = true), tool.copy(status = "started"), tool.copy(truncated = true),
-            tool.copy(name = "terminal"), tool.copy(result = """{"id":"$id","error":"denied"}"""),
-            tool.copy(result = """{"id":"../$id"}"""),
-        )) assertTrue(referencedOfficeFiles(listOf(invalid)).isEmpty())
+            tool.copy(failed = true),
+            tool.copy(status = "started"),
+            tool.copy(truncated = true),
+            tool.copy(name = "terminal"),
+            tool.copy(result = """{"id":"$id","error":"denied"}"""),
+            tool.copy(result = """{"id":"../$id"}""")
+        )) {
+            assertTrue(referencedOfficeFiles(listOf(invalid)).isEmpty())
+        }
     }
 
     @Test fun flatToolHistoryAndTheFinalLiveOrSavedAnswerShareOneCard() {
-        val rows = listOf(ChatMsg("user", listOf(Part.Text("文档"))), ChatMsg("assistant", listOf(tool)))
+        val rows =
+            listOf(ChatMsg("user", listOf(Part.Text("文档"))), ChatMsg("assistant", listOf(tool)))
         val body = listOf(Part.Text("好了\n\n$fence\n\n$fence"))
         val expected = mapOf(2 to listOf(id))
         assertEquals(expected, officeReplyRows(rows, body))
         assertEquals(expected, officeReplyRows(rows + ChatMsg("assistant", body)))
-        assertEquals(expected, officeReplyRows(rows + ChatMsg("assistant", listOf(Part.Text("好了")))))
+        assertEquals(
+            expected,
+            officeReplyRows(rows + ChatMsg("assistant", listOf(Part.Text("好了"))))
+        )
         assertEquals(mapOf(1 to listOf(id)), officeReplyRows(rows))
         assertTrue(officeReplyRows(listOf(ChatMsg("user", body))).isEmpty())
     }
@@ -84,9 +114,29 @@ class PrivateReplyFilesTest {
     }
 
     @Test fun deniedPrivateSessionAliasesAndGroupKeysCannotBackFileAccess() {
-        fun permitted(session: String) = privateLibrarySourceAllowed("rose", session,
-            denied = { _, id -> id == "revoked" }, aliases = { _, id -> if (id == "alias") setOf("revoked") else emptySet() })
+        fun permitted(session: String) = privateLibrarySourceAllowed(
+            "rose",
+            session,
+            denied = { _, id -> id == "revoked" },
+            aliases = { _, id ->
+                if (id ==
+                    "alias"
+                ) {
+                    setOf("revoked")
+                } else {
+                    emptySet()
+                }
+            }
+        )
         assertTrue(permitted("one"))
-        for (id in listOf("alias", "revoked", "group:chat", "mo-bot/lily/one", "")) assertFalse(permitted(id))
+        for (id in listOf(
+            "alias",
+            "revoked",
+            "group:chat",
+            "mo-bot/lily/one",
+            ""
+        )) {
+            assertFalse(permitted(id))
+        }
     }
 }

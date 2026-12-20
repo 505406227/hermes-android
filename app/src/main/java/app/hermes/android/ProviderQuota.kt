@@ -13,17 +13,21 @@ internal data class QuotaWindow(
     val label: String,
     val used: Double,
     val reset: Long?,
-    val modelOnly: Boolean,
+    val modelOnly: Boolean
 )
 
-internal data class QuotaAccount(val state: String, val reset: Long?, val windows: List<QuotaWindow>)
+internal data class QuotaAccount(
+    val state: String,
+    val reset: Long?,
+    val windows: List<QuotaWindow>
+)
 
 internal data class LastQuota(
     val at: Long,
     val expires: Long,
     val retry: Long?,
     val throttled: Boolean,
-    val windows: List<QuotaWindow>,
+    val windows: List<QuotaWindow>
 )
 
 internal data class ProviderQuota(
@@ -32,7 +36,7 @@ internal data class ProviderQuota(
     val unavailable: Boolean,
     val windows: List<QuotaWindow>,
     val accounts: List<QuotaAccount>,
-    val last: LastQuota?,
+    val last: LastQuota?
 ) {
     // Never export account identifiers, labels, endpoints or raw model.options payloads.
     override fun toString() = "ProviderQuota(onDemand=$onDemand, accounts=${accounts.size})"
@@ -52,12 +56,19 @@ internal data class ProviderQuota(
     }.filter { it > now }.minOrNull()
 
     fun describe(now: Long): List<String> = buildList {
-        fun time(at: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(at))
+        fun time(at: Long) =
+            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(at))
         fun addWindows(rows: List<QuotaWindow>): Boolean {
             val visible = rows.filter { it.reset == null || it.reset > now }
             visible.forEach { row ->
                 val left = (100.0 - row.used).coerceIn(0.0, 100.0)
-                val amount = if (left > 0 && left < 0.1) "<0.1" else String.format(Locale.ROOT, "%.1f", left).removeSuffix(".0")
+                val amount = if (left > 0 &&
+                    left < 0.1
+                ) {
+                    "<0.1"
+                } else {
+                    String.format(Locale.ROOT, "%.1f", left).removeSuffix(".0")
+                }
                 val reset = row.reset?.let { " · ${time(it)} 重置" }.orEmpty()
                 val kind = if (row.modelOnly) "仅该模型 · " else ""
                 add("$kind${row.label} · 剩余 $amount%$reset")
@@ -68,10 +79,15 @@ internal data class ProviderQuota(
         if (last != null) {
             val retry = last.retry?.takeIf { it > now }?.let { " · ${time(it)} 后可重试" }.orEmpty()
             add((if (last.throttled) "读取受限" else "更新失败") + retry)
-            if (last.at <= now && now < last.expires && last.windows.any { it.reset == null || it.reset > now }) {
+            if (last.at <= now &&
+                now < last.expires &&
+                last.windows.any { it.reset == null || it.reset > now }
+            ) {
                 add("上次读数 · ${time(last.at)}，仅供参考")
                 addWindows(last.windows)
-            } else add("暂无有效读数")
+            } else {
+                add("暂无有效读数")
+            }
             return@buildList
         }
         if (now < readAt || now >= readAt + QUOTA_MAX_AGE_MS) {
@@ -114,7 +130,14 @@ private fun JSONObject.quotaWindows(): List<QuotaWindow> {
             val row = rows.optJSONObject(index) ?: continue
             val label = row.nativeText("label").trim()
             val used = (row.opt("used_percent") as? Number)?.toDouble() ?: continue
-            if (!used.isFinite() || used < 0 || label.isEmpty() || label.length > 120 || label.any(Char::isISOControl)) continue
+            if (!used.isFinite() ||
+                used < 0 ||
+                label.isEmpty() ||
+                label.length > 120 ||
+                label.any(Char::isISOControl)
+            ) {
+                continue
+            }
             val scope = row.opt("scope") ?: "account"
             if (scope != "account" && scope != "model") continue
             val reset = row.isoTime("resets_at")
@@ -128,10 +151,19 @@ private fun JSONObject.lastQuota(): LastQuota? {
     val asOf = isoTime("as_of") ?: return null
     val expires = isoTime("expires_at") ?: return null
     if (asOf >= expires || opt("reason") !in setOf("throttled", "failed")) return null
-    return LastQuota(asOf, expires, isoTime("retry_at"), opt("reason") == "throttled", quotaWindows())
+    return LastQuota(
+        asOf,
+        expires,
+        isoTime("retry_at"),
+        opt("reason") == "throttled",
+        quotaWindows()
+    )
 }
 
-internal fun JSONObject.providerQuota(at: Long = System.currentTimeMillis(), fromPicker: Boolean = false): ProviderQuota? {
+internal fun JSONObject.providerQuota(
+    at: Long = System.currentTimeMillis(),
+    fromPicker: Boolean = false
+): ProviderQuota? {
     if (opt("is_user_defined") == true || opt("authenticated") == false) return null
     val raw = optJSONObject("usage") ?: return null
     val pool = raw.optJSONArray("accounts")
@@ -143,17 +175,29 @@ internal fun JSONObject.providerQuota(at: Long = System.currentTimeMillis(), fro
         if (id.isBlank() || !ids.add(id)) return null
         val state = row.nativeText("state")
         if (state !in setOf("ready", "limited", "unknown", "unavailable")) return null
-        QuotaAccount(state, row.isoTime("resets_at"),
-            if (state == "ready" || state == "limited") row.quotaWindows() else emptyList())
+        QuotaAccount(
+            state,
+            row.isoTime("resets_at"),
+            if (state == "ready" || state == "limited") row.quotaWindows() else emptyList()
+        )
     }
     val onDemand = !fromPicker && accounts.isEmpty() && raw.opt("on_demand") == true
     val single = accounts.isEmpty() && !onDemand
     val windows = if (single) raw.quotaWindows() else emptyList()
-    val last = if (single && windows.isEmpty()) raw.optJSONObject("last_known")?.lastQuota() else null
+    val last = if (single &&
+        windows.isEmpty()
+    ) {
+        raw.optJSONObject("last_known")?.lastQuota()
+    } else {
+        null
+    }
     return ProviderQuota(at, onDemand, raw.opt("unavailable") == true, windows, accounts, last)
 }
 
-internal fun JSONObject.pickerQuotas(profile: String, requested: Set<String>): Map<String, ProviderQuota> {
+internal fun JSONObject.pickerQuotas(
+    profile: String,
+    requested: Set<String>
+): Map<String, ProviderQuota> {
     if (has("profile") && opt("profile") != profile) return emptyMap()
     val rows = optJSONArray("providers") ?: return emptyMap()
     val now = System.currentTimeMillis()
@@ -163,7 +207,12 @@ internal fun JSONObject.pickerQuotas(profile: String, requested: Set<String>): M
             val row = rows.optJSONObject(index) ?: continue
             val slug = row.nativeText("slug")
             if (slug !in requested) continue
-            if (!seen.add(slug) || row.has("profile") && row.opt("profile") != profile) return emptyMap()
+            if (!seen.add(slug) ||
+                row.has("profile") &&
+                row.opt("profile") != profile
+            ) {
+                return emptyMap()
+            }
             row.providerQuota(now, fromPicker = true)?.let { put(slug, it) }
         }
     }

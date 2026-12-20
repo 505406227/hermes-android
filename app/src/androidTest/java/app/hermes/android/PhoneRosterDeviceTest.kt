@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -13,7 +14,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.UUID
 
 /** Synthetic folder records only. No picker, media or real account permissions are requested. */
 class PhoneRosterDeviceTest {
@@ -26,8 +26,10 @@ class PhoneRosterDeviceTest {
         val iris = PhoneFolders.key(owner, "iris")
         val lily = PhoneFolders.key(owner, "lily")
         val other = PhoneFolders.key(another, "iris")
-        fun record(account: String) =
-            JSONObject().put("owner", phoneTextDigest(account)).put("tree", "content://test.invalid/$account").toString()
+        fun record(account: String) = JSONObject().put(
+            "owner",
+            phoneTextDigest(account)
+        ).put("tree", "content://test.invalid/$account").toString()
 
         var removed = false
         var missingBeforeFailure = false
@@ -45,7 +47,12 @@ class PhoneRosterDeviceTest {
         }.build()
         val gateway = NativeGateway("https://test.invalid/".toHttpUrl(), client) { owner }
         try {
-            check(store.edit().putString(iris, record(owner)).putString(lily, record(owner)).putString(other, record(another)).commit())
+            check(
+                store.edit().putString(
+                    iris,
+                    record(owner)
+                ).putString(lily, record(owner)).putString(other, record(another)).commit()
+            )
             gateway.installPhoneAccess(context, active = true)
             gateway.profileDirectory()
             assertTrue(store.contains(iris))

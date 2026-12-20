@@ -19,8 +19,11 @@ internal fun PromptSuggestionChip(actions: NativeComposerActions, editorFocus: F
     val session = actions.session
     val candidate = session.suggestion ?: return
     val text = candidate.text ?: return
-    fun allowed() = actions.owner.allowed() && actions.state.current === session && session.suggestion === candidate &&
-        session.acceptsSuggestion() && candidate.valid(text)
+    fun allowed() = actions.owner.allowed() &&
+        actions.state.current === session &&
+        session.suggestion === candidate &&
+        session.acceptsSuggestion() &&
+        candidate.valid(text)
     if (!allowed()) return
     fun dismiss() {
         if (session.suggestion === candidate) session.suggestion = null
@@ -35,10 +38,14 @@ internal fun PromptSuggestionChip(actions: NativeComposerActions, editorFocus: F
                 }
             },
             modifier = Modifier.weight(1f).testTag("prompt-suggestion")
-                .semantics { contentDescription = "将下一句建议填入草稿，$text" },
+                .semantics { contentDescription = "将下一句建议填入草稿，$text" }
         ) {
-            Text("建议 · $text", style = MaterialTheme.typography.bodyMedium, maxLines = 2,
-                overflow = TextOverflow.Ellipsis)
+            Text(
+                "建议 · $text",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         TextButton(onClick = ::dismiss) { Text("隐藏") }
     }

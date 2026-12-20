@@ -3,7 +3,11 @@ package app.hermes.android
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class ProjectSharingTest {
@@ -12,7 +16,8 @@ class ProjectSharingTest {
         .put("id", "stored-1").put("slug", "tasks").put("name", "示例")
         .put("folders", JSONArray()).put("archived", false).put("created_at", 12L)
         .put("agents", JSONArray(agents.toList()))
-    private fun roster(vararg agents: String) = JSONObject().put("projects", JSONArray().put(row(*agents)))
+    private fun roster(vararg agents: String) =
+        JSONObject().put("projects", JSONArray().put(row(*agents)))
     private val record = row("beta", "alpha").projectRecord("alpha")!!
     private fun share(vararg selected: String) =
         ProjectChange.share(record, ProjectSharing.review(record, selected.toList(), grants)!!)
@@ -20,9 +25,13 @@ class ProjectSharingTest {
     @Test fun neverGuessAFailedOrPartialRosterFromTheCurrentBot() {
         assertEquals(listOf("alpha", "beta"), record.agents)
         for (raw in listOf(
-            row(), row("alpha", "alpha"), row("alpha", "BadName"), row("alpha").put("partial", true),
-            row("alpha").put("agents_complete", false), row("alpha").put("agents", JSONArray().put(22)),
-            row("alpha").apply { remove("agents") },
+            row(),
+            row("alpha", "alpha"),
+            row("alpha", "BadName"),
+            row("alpha").put("partial", true),
+            row("alpha").put("agents_complete", false),
+            row("alpha").put("agents", JSONArray().put(22)),
+            row("alpha").apply { remove("agents") }
         )) {
             val original = raw.projectRecord("alpha")!!
             assertNull(original.agents)
@@ -47,8 +56,15 @@ class ProjectSharingTest {
         assertFalse(sharing.permits(grants + ("beta" to 5L)))
         val access = NativeWorkspaceAccess.ProjectWrite(change)
         assertTrue(access.allows("projects.set_agents", change.params()))
-        assertFalse(NativeWorkspaceAccess.Profile("alpha").allows("projects.set_agents", change.params()))
-        assertFalse(access.allows("projects.set_agents", change.params().put("agents", JSONArray().put("other"))))
+        assertFalse(
+            NativeWorkspaceAccess.Profile("alpha").allows("projects.set_agents", change.params())
+        )
+        assertFalse(
+            access.allows(
+                "projects.set_agents",
+                change.params().put("agents", JSONArray().put("other"))
+            )
+        )
         assertFalse(access.allows("projects.set_agents", change.params().put("profile", "alpha")))
         assertFalse(access.allows("projects.set_agents", change.params().put("id", "other")))
         assertFalse(access.allows("projects.delete", change.params()))
@@ -56,7 +72,10 @@ class ProjectSharingTest {
 
     @Test fun simultaneousChangeBlocksWriteEvenWhenTheProjectTitleIsTheSame() = runBlocking {
         val attempt = ProjectAttempt(share("alpha", "other"))
-        val outcome = attempt.applyOnce(read = { roster("alpha", "beta", "other") }) { fail("changed roster"); JSONObject() }
+        val outcome = attempt.applyOnce(read = { roster("alpha", "beta", "other") }) {
+            fail("changed roster")
+            JSONObject()
+        }
         assertEquals(ProjectOutcome.Changed, outcome)
         assertFalse(attempt.dispatched)
     }
@@ -72,7 +91,10 @@ class ProjectSharingTest {
                 verifies++
                 roster("other").put("profile", it)
             },
-            write = { writes++; JSONObject().put("project", row("other")) },
+            write = {
+                writes++
+                JSONObject().put("project", row("other"))
+            }
         )
         assertEquals("other", (submit() as ProjectOutcome.Saved).record.profile)
         assertTrue(submit() is ProjectOutcome.Saved)

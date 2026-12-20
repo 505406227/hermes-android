@@ -12,12 +12,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import kotlin.math.roundToInt
 
 /** A block is identified by its Markdown source offset, a character by its displayed UTF-16 offset. */
-internal data class ReadingLine(
-    val block: Int,
-    val character: Int,
-    val top: Int,
-    val height: Int,
-) {
+internal data class ReadingLine(val block: Int, val character: Int, val top: Int, val height: Int) {
     fun target(oldScrollInPart: Int, now: ReadingLine): Int {
         val clipped = (oldScrollInPart - top).coerceIn(0, height - 1)
         return now.top + (clipped.toLong() * now.height / height).toInt()

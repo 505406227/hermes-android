@@ -10,17 +10,21 @@ internal data class PromptActionReceipt(
     val submission: String,
     val original: String = "",
     val admission: String = "",
-    val status: ActionStatus = ActionStatus.Unknown,
+    val status: ActionStatus = ActionStatus.Unknown
 ) {
     val label get() = status.label
 
     fun withReceipt(row: JSONObject): PromptActionReceipt = withReceipt(row, liveRead = false)
 
     private fun withReceipt(row: JSONObject, liveRead: Boolean): PromptActionReceipt {
-        if (status.terminal || row.hasReceiptError() || row.optJSONObject("ref")?.opt("session_id") != session ||
+        if (status.terminal ||
+            row.hasReceiptError() ||
+            row.optJSONObject("ref")?.opt("session_id") != session ||
             !row.matchesExpectedSubmissionId("input_id", submission) ||
             !row.matchesExpectedSubmissionId("submission_id", submission)
-        ) return this
+        ) {
+            return this
+        }
         val id = row.nativeText("admission_id")
         if (id.isBlank() || id == original || admission.isNotBlank() && id != admission) return this
         val state = when (row.opt("status")) {
@@ -40,9 +44,18 @@ internal data class PromptActionReceipt(
         }
         // An undelivered steer can return to the queue. Only a fresh receipt read on this
         // exact admission can establish that, never an older pending snapshot or replay.
-        val returned = liveRead && original.isNotBlank() && id == admission &&
-            status == ActionStatus.Started && state == ActionStatus.Queued
-        return if (!returned && state.ordinal < status.ordinal) this else copy(admission = id, status = state)
+        val returned = liveRead &&
+            original.isNotBlank() &&
+            id == admission &&
+            status == ActionStatus.Started &&
+            state == ActionStatus.Queued
+        return if (!returned &&
+            state.ordinal < status.ordinal
+        ) {
+            this
+        } else {
+            copy(admission = id, status = state)
+        }
     }
 
     private fun pending(payload: JSONObject): PromptActionReceipt {
@@ -56,14 +69,25 @@ internal data class PromptActionReceipt(
         if (data.opt("replay_epoch") == epoch) pending(data) else this
 
     fun replay(page: JSONObject): PromptActionReceipt {
-        if (status.terminal || page.optBoolean("snapshot_required") || page.optBoolean("truncated") ||
-            page.has("replay_epoch") && page.opt("replay_epoch") != epoch
-        ) return this
+        if (status.terminal ||
+            page.optBoolean("snapshot_required") ||
+            page.optBoolean("truncated") ||
+            page.has("replay_epoch") &&
+            page.opt("replay_epoch") != epoch
+        ) {
+            return this
+        }
         val events = page.optJSONArray("events") ?: return this
         var result = this
         for (index in 0 until events.length()) {
             val event = events.optJSONObject(index)?.let(NativeEvent::read) ?: continue
-            if (event.sessionId != session || event.epoch != epoch || event.seq <= sequence || event.type != "session.info") continue
+            if (event.sessionId != session ||
+                event.epoch != epoch ||
+                event.seq <= sequence ||
+                event.type != "session.info"
+            ) {
+                continue
+            }
             val match = pending(event.payload)
             if (match.admission.isBlank()) continue
             if (result.admission.isNotBlank() && result.admission != match.admission) return this
@@ -75,11 +99,14 @@ internal data class PromptActionReceipt(
     suspend fun refresh(
         connection: NativeGatewayConnection,
         attached: NativeAttachment,
-        checkOwner: () -> Unit,
+        checkOwner: () -> Unit
     ): PromptActionReceipt {
-        if (status.terminal || session != attached.sessionId ||
+        if (status.terminal ||
+            session != attached.sessionId ||
             attached.snapshot.opt("replay_epoch") != epoch
-        ) return this
+        ) {
+            return this
+        }
         fun guard() {
             checkOwner()
             if (connection.subscription != NativeGatewaySubscription(session, epoch)) {
@@ -90,13 +117,21 @@ internal data class PromptActionReceipt(
         var updated = snapshot(attached.snapshot)
         val params = JSONObject().put("session_id", session)
         if (updated.admission.isBlank() && attached.snapshot.optLong("last_sequence") > sequence) {
-            val page = connection.call("session.events.since", JSONObject(params.toString())
-                .put("replay_epoch", epoch).put("last_sequence", sequence), ::guard)
+            val page = connection.call(
+                "session.events.since",
+                JSONObject(params.toString())
+                    .put("replay_epoch", epoch).put("last_sequence", sequence),
+                ::guard
+            )
             updated = updated.replay(page)
         }
         if (updated.admission.isNotBlank() && !updated.status.terminal) {
             try {
-                val row = connection.call("prompt.receipt", params.put("admission_id", updated.admission), ::guard)
+                val row = connection.call(
+                    "prompt.receipt",
+                    params.put("admission_id", updated.admission),
+                    ::guard
+                )
                 updated = updated.withReceipt(row, liveRead = true)
             } catch (error: NativeGatewayRpcException) {
                 if (error.reason != "not_found") throw error
@@ -107,26 +142,52 @@ internal data class PromptActionReceipt(
     }
 
     fun json() = JSONObject().put("session", session).put("epoch", epoch).put("sequence", sequence)
-        .put("submission", submission).put("original", original).put("admission", admission).put("status", status.name)
+        .put(
+            "submission",
+            submission
+        ).put("original", original).put("admission", admission).put("status", status.name)
 
     companion object {
-        fun start(attachment: NativeAttachment, submission: String, original: String = ""): PromptActionReceipt? {
+        fun start(
+            attachment: NativeAttachment,
+            submission: String,
+            original: String = ""
+        ): PromptActionReceipt? {
             val epoch = attachment.snapshot.nativeText("replay_epoch")
             val sequence = attachment.snapshot.nativeInteger("last_sequence") ?: return null
-            if (attachment.contract != NativeChatContract.SessionAuthority || epoch.isBlank() || sequence < 0 ||
-                submission.isBlank() || attachment.sessionId.isBlank()
-            ) return null
+            if (attachment.contract != NativeChatContract.SessionAuthority ||
+                epoch.isBlank() ||
+                sequence < 0 ||
+                submission.isBlank() ||
+                attachment.sessionId.isBlank()
+            ) {
+                return null
+            }
             return PromptActionReceipt(attachment.sessionId, epoch, sequence, submission, original)
         }
 
         fun decode(row: JSONObject?): PromptActionReceipt? = runCatching {
             if (row == null) return null
-            PromptActionReceipt(row.getString("session"), row.getString("epoch"), row.getLong("sequence"),
-                row.getString("submission"), row.getString("original"), row.getString("admission"),
-                ActionStatus.valueOf(row.getString("status"))).takeIf {
-                it.session.isNotBlank() && it.epoch.isNotBlank() && it.sequence >= 0 && it.submission.isNotBlank() &&
-                    (it.status == ActionStatus.Unknown && it.admission.isEmpty() ||
-                        it.status != ActionStatus.Unknown && it.admission.isNotBlank() && it.admission != it.original)
+            PromptActionReceipt(
+                row.getString("session"),
+                row.getString("epoch"),
+                row.getLong("sequence"),
+                row.getString("submission"),
+                row.getString("original"),
+                row.getString("admission"),
+                ActionStatus.valueOf(row.getString("status"))
+            ).takeIf {
+                it.session.isNotBlank() &&
+                    it.epoch.isNotBlank() &&
+                    it.sequence >= 0 &&
+                    it.submission.isNotBlank() &&
+                    (
+                        it.status == ActionStatus.Unknown &&
+                            it.admission.isEmpty() ||
+                            it.status != ActionStatus.Unknown &&
+                            it.admission.isNotBlank() &&
+                            it.admission != it.original
+                        )
             }
         }.getOrNull()
     }
@@ -143,5 +204,5 @@ internal enum class ActionStatus(val label: String, val terminal: Boolean = fals
     Cancelled("已取消", true),
     Refused("服务已拒绝执行", true),
     Failed("执行失败", true),
-    Ended("已结束，原因未确认", true),
+    Ended("已结束，原因未确认", true)
 }

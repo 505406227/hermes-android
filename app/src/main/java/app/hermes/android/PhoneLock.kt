@@ -29,7 +29,12 @@ internal class AndroidPhoneLock(context: Context) : PhoneLock {
                 if (intent.action == Intent.ACTION_SCREEN_OFF) onLock()
             }
         }
-        ContextCompat.registerReceiver(app, receiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(
+            app,
+            receiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         return AutoCloseable { app.unregisterReceiver(receiver) }
     }
 }

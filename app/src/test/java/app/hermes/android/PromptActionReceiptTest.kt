@@ -3,20 +3,38 @@ package app.hermes.android
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PromptActionReceiptTest {
     private val trace = PromptActionReceipt("a", "epoch", 13, "my-command", "prior")
-    private fun row(status: String = "queued", outcome: String? = null, id: String = "new") = JSONObject()
-        .put("ref", JSONObject().put("session_id", "a")).put("admission_id", id).put("input_id", trace.submission)
-        .put("status", status).put("outcome", outcome).put("text", "重复正文")
+    private fun row(status: String = "queued", outcome: String? = null, id: String = "new") =
+        JSONObject()
+            .put(
+                "ref",
+                JSONObject().put("session_id", "a")
+            ).put("admission_id", id).put("input_id", trace.submission)
+            .put("status", status).put("outcome", outcome).put("text", "重复正文")
     private fun snapshot(vararg rows: JSONObject) = JSONObject().put("replay_epoch", "epoch")
         .put("pending", JSONArray(rows.toList())).put("last_sequence", 19)
-    private fun page(item: JSONObject, session: String = "a", epoch: String = "epoch", seq: Int = 14) =
-        JSONObject().put("replay_epoch", "epoch").put("events", JSONArray().put(
-            JSONObject().put("profile", "default").put("session_id", session).put("replay_epoch", epoch).put("seq", seq)
-                .put("type", "session.info").put("payload", snapshot(item))))
+    private fun page(
+        item: JSONObject,
+        session: String = "a",
+        epoch: String = "epoch",
+        seq: Int = 14
+    ) = JSONObject().put("replay_epoch", "epoch").put(
+        "events",
+        JSONArray().put(
+            JSONObject().put(
+                "profile",
+                "default"
+            ).put("session_id", session).put("replay_epoch", epoch).put("seq", seq)
+                .put("type", "session.info").put("payload", snapshot(item))
+        )
+    )
 
     @Test fun coldQueueEditUsesOnlyItsOwnReplacementIdentity() {
         val before = ServerQueueEdit("prior", "重复正文", trace.submission, true, trace, "epoch")
@@ -32,12 +50,18 @@ class PromptActionReceiptTest {
         assertEquals(record, record.withReceipt(row(id = "prior")))
         assertEquals(record, record.withReceipt(row().put("submission_id", "other")))
         assertEquals(record, record.snapshot(snapshot(row()).put("replay_epoch", "new")))
-        assertEquals(record, record.withReceipt(row().put("ref", JSONObject().put("session_id", "b"))))
+        assertEquals(
+            record,
+            record.withReceipt(row().put("ref", JSONObject().put("session_id", "b")))
+        )
         val started = record.snapshot(snapshot(row("started")))
         assertEquals(ActionStatus.Started, started.status)
         assertEquals(started, started.withReceipt(row()))
         assertEquals(started, started.withReceipt(row("terminal", "completed", "other")))
-        assertEquals(ActionStatus.Completed, started.withReceipt(row("terminal", "completed")).status)
+        assertEquals(
+            ActionStatus.Completed,
+            started.withReceipt(row("terminal", "completed")).status
+        )
     }
 
     @Test fun sameEpochReplayAndExactReceiptRecoverAnEditAfterItLeftTheQueue() = runBlocking {
@@ -62,11 +86,16 @@ class PromptActionReceiptTest {
             assertEquals("new", after.admission)
             assertEquals(after, PromptActionReceipt.decode(after.json()))
             assertEquals(after, after.refresh(handle, NativeAttachment("a", "a", snapshot())) {})
-            assertEquals(listOf("session.resume", "session.events.since", "prompt.receipt"), fixture.methods)
-        } finally { handle.close() }
+            assertEquals(
+                listOf("session.resume", "session.events.since", "prompt.receipt"),
+                fixture.methods
+            )
+        } finally {
+            handle.close()
+        }
     }
 
-    @Test fun aTransferredEditMaySettleAsSteeredOrReturnToTheQueueOnTheNextExactRead() = runBlocking {
+    @Test fun theNextExactReadCanConfirmSteeringOrReturnToQueue() = runBlocking {
         val running = trace.withReceipt(row("started"))
         val steered = running.withReceipt(row("terminal", "steered"))
         assertEquals(ActionStatus.Steered, steered.status)
@@ -81,7 +110,9 @@ class PromptActionReceiptTest {
             if (method == "prompt.receipt") {
                 assertEquals("new", params.getString("admission_id"))
                 fresh
-            } else JSONObject()
+            } else {
+                JSONObject()
+            }
         }
         val handle = fixture.attach(receivePrompts = false, control = true)
         try {
@@ -92,13 +123,21 @@ class PromptActionReceiptTest {
             assertEquals(goal, goal.refresh(handle, attached) {})
             assertEquals(steered, steered.refresh(handle, attached) {})
             assertEquals(3, fixture.methods.count { it == "prompt.receipt" })
-        } finally { handle.close() }
+        } finally {
+            handle.close()
+        }
     }
 
     @Test fun wrongOrIncompleteReplayDoesNotGuessOrRetry() {
-        for (replay in listOf(page(row(), epoch = "other"), page(row(), session = "other"), page(row(), seq = 13),
-                page(row()).put("truncated", true), page(row()).put("snapshot_required", true),
-                page(row().put("input_id", "other")), page(row(id = "prior")))) {
+        for (replay in listOf(
+            page(row(), epoch = "other"),
+            page(row(), session = "other"),
+            page(row(), seq = 13),
+            page(row()).put("truncated", true),
+            page(row()).put("snapshot_required", true),
+            page(row().put("input_id", "other")),
+            page(row(id = "prior"))
+        )) {
             assertEquals(trace, trace.replay(replay))
         }
         assertNull(PromptActionReceipt.decode(trace.json().put("sequence", -1)))
@@ -107,7 +146,17 @@ class PromptActionReceiptTest {
 
     @Test fun resumeTicketRemainsLockedAfterAdmissionAndDistinguishesLaterCancellation() {
         val record = trace.copy(original = "").withReceipt(row())
-        val prompt = GoalContinuation("epoch", "revision", "标题", "正文", "token", trace.submission, true, record)
+        val prompt =
+            GoalContinuation(
+                "epoch",
+                "revision",
+                "标题",
+                "正文",
+                "token",
+                trace.submission,
+                true,
+                record
+            )
         val afterRestart = GoalContinuation.decode(prompt.encode())!!
         assertTrue(afterRestart.attempted)
         assertEquals(ActionStatus.Queued, afterRestart.receipt!!.status)
@@ -117,7 +166,9 @@ class PromptActionReceiptTest {
         assertEquals(cancelled, cancelled.withReceipt(row("started")))
         assertEquals(ActionStatus.Refused, record.withReceipt(row("terminal", "refused")).status)
         assertEquals(ActionStatus.Failed, record.withReceipt(row("terminal", "failed")).status)
-        val malformed = JSONObject(prompt.encode()).put("receipt", trace.json().put("submission", "not-mine")).put("attempted", false)
+        val malformed = JSONObject(
+            prompt.encode()
+        ).put("receipt", trace.json().put("submission", "not-mine")).put("attempted", false)
         val damaged = GoalContinuation.decode(malformed.toString())!!
         assertTrue(damaged.attempted)
         assertNull(damaged.receipt)

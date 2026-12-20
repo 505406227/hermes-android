@@ -20,14 +20,25 @@ class PausedCronTest {
     private val install = "a".repeat(32)
     private val draftId = UUID.fromString("13c91ebe-c99a-4a48-b161-8a2ade158280")
     private val id = "1234567890ab"
-    private val input = JSONObject("""{"name":"Daily","prompt":"Summarize","schedule":"0 8 * * *","deliver":"local"}""")
+    private val input =
+        JSONObject(
+            """{"name":"Daily","prompt":"Summarize","schedule":"0 8 * * *","deliver":"local"}"""
+        )
     private val target = """{"install_id":"$install","profile":"rose"}"""
     private val job = """{"id":"$id","profile":"rose","profile_name":"rose","name":"Daily","prompt":"Summarize",
         "deliver":"local","schedule":{"kind":"cron","expr":"0 8 * * *"},"enabled":false,"state":"paused",
-        "next_run_at":null,"last_run_at":null,"paused_draft":{"id":"$draftId","digest":"${"a".repeat(64)}"}}"""
-    private fun json(text: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(text)
+        "next_run_at":null,"last_run_at":null,"paused_draft":{"id":"$draftId","digest":"${"a".repeat(
+        64
+    )}"}}"""
+    private fun json(text: String) =
+        MockResponse().setHeader("Content-Type", "application/json").setBody(text)
     private fun client(server: MockWebServer, profile: String = "rose", guard: () -> Unit = {}) =
-        ScheduledTaskClient(server.url("/"), OkHttpClient(), profile, writeGuard = NativeWriteGuard(guard))
+        ScheduledTaskClient(
+            server.url("/"),
+            OkHttpClient(),
+            profile,
+            writeGuard = NativeWriteGuard(guard)
+        )
 
     @Test fun pausedCreationBindsDraftProfileInstallAndNeverEnablesTheJob() = runBlocking {
         MockWebServer().use { server ->
@@ -64,11 +75,15 @@ class PausedCronTest {
             server.start(InetAddress.getLoopbackAddress(), 0)
             val api = client(server)
             val cases = listOf(
-                MockResponse().setResponseCode(404), MockResponse().setResponseCode(403),
-                MockResponse().setResponseCode(307).setHeader("Location", server.url("/api/cron/jobs")),
-                json(target.replace("rose", "other")), json(target.replace(install, "")),
+                MockResponse().setResponseCode(404),
+                MockResponse().setResponseCode(403),
+                MockResponse().setResponseCode(
+                    307
+                ).setHeader("Location", server.url("/api/cron/jobs")),
+                json(target.replace("rose", "other")),
+                json(target.replace(install, "")),
                 json(target.dropLast(1) + ",\"profile\":\"rose\"}"),
-                json(target.dropLast(1) + ",\"error\":\"denied\"}"),
+                json(target.dropLast(1) + ",\"error\":\"denied\"}")
             )
             for (response in cases) {
                 server.enqueue(response)
@@ -77,7 +92,11 @@ class PausedCronTest {
                 assertEquals("GET", read.method)
                 assertTrue(read.path.orEmpty().startsWith("/api/cron/jobs/paused/"))
             }
-            assertTrue(runCatching { api.create(JSONObject(input.toString()).put("paused", true)) }.isFailure)
+            assertTrue(
+                runCatching {
+                    api.create(JSONObject(input.toString()).put("paused", true))
+                }.isFailure
+            )
             assertEquals(cases.size, server.requestCount)
         }
     }
@@ -90,7 +109,11 @@ class PausedCronTest {
             server.enqueue(json(target))
             val verified = api.pausedTarget(draftId)
             assertTrue(runCatching { client(server).createPaused(input, verified) }.isFailure)
-            assertTrue(runCatching { client(server, "lily").createPaused(input, verified) }.isFailure)
+            assertTrue(
+                runCatching {
+                    client(server, "lily").createPaused(input, verified)
+                }.isFailure
+            )
             current = false
             assertTrue(runCatching { api.createPaused(input, verified) }.isFailure)
             assertTrue(runCatching { api.pausedTarget(draftId) }.isFailure)
@@ -106,14 +129,28 @@ class PausedCronTest {
             val verified = api.pausedTarget(draftId)
             val cases = listOf(
                 JSONObject(job).put("enabled", true), JSONObject(job).put("enabled", "false"),
-                JSONObject(job).put("state", "scheduled"), JSONObject(job).put("next_run_at", "2035-01-01"),
-                JSONObject(job).put("last_run_at", "2020-01-01"), JSONObject(job).put("profile", "other"),
-                JSONObject(job).put("install_id", "b".repeat(32)), JSONObject(job).put("prompt", "different"),
+                JSONObject(
+                    job
+                ).put("state", "scheduled"),
+                JSONObject(job).put("next_run_at", "2035-01-01"),
+                JSONObject(
+                    job
+                ).put("last_run_at", "2020-01-01"),
+                JSONObject(job).put("profile", "other"),
+                JSONObject(
+                    job
+                ).put("install_id", "b".repeat(32)),
+                JSONObject(job).put("prompt", "different"),
                 JSONObject(job).apply { remove("paused_draft") },
-                JSONObject(job).apply { getJSONObject("paused_draft").put("id", UUID.randomUUID().toString()) },
+                JSONObject(job).apply {
+                    getJSONObject("paused_draft").put("id", UUID.randomUUID().toString())
+                },
                 JSONObject(job).apply { getJSONObject("paused_draft").put("digest", "wrong") },
-                JSONObject(job).put("deliver", "email"), JSONObject(job).put("schedule", JSONObject()),
-                JSONObject(job).apply { getJSONObject("schedule").put("expr", "0 9 * * *") },
+                JSONObject(
+                    job
+                ).put("deliver", "email"),
+                JSONObject(job).put("schedule", JSONObject()),
+                JSONObject(job).apply { getJSONObject("schedule").put("expr", "0 9 * * *") }
             )
             for (response in cases) {
                 server.enqueue(json(response.toString()))
@@ -121,9 +158,18 @@ class PausedCronTest {
                 assertTrue(failure is ApiException && failure.maybeAccepted)
             }
             server.enqueue(MockResponse().setResponseCode(409))
-            assertEquals(409, (runCatching { api.createPaused(input, verified) }.exceptionOrNull() as ApiException).httpCode)
+            assertEquals(
+                409,
+                (
+                    runCatching {
+                        api.createPaused(input, verified)
+                    }.exceptionOrNull() as ApiException
+                    ).httpCode
+            )
             assertEquals(cases.size + 2, server.requestCount)
-            repeat(server.requestCount) { assertTrue(server.takeRequest().path.orEmpty().startsWith("/api/cron/jobs/paused/")) }
+            repeat(server.requestCount) {
+                assertTrue(server.takeRequest().path.orEmpty().startsWith("/api/cron/jobs/paused/"))
+            }
         }
     }
 
@@ -136,8 +182,9 @@ class PausedCronTest {
             val form = ScheduledDraft(
                 "rose", "Daily", "Summarize", CronScheduleKind.DAILY,
                 LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), timezone = "Asia/Shanghai",
-                model = "test-model", provider = "test-provider", repeat = "3", catchUp = true, grace = 60,
-                pausedInstall = install,
+                model = "test-model", provider = "test-provider", repeat = "3",
+                catchUp = true, grace = 60,
+                pausedInstall = install
             )
             assertTrue(slot.edit(form))
             val fields = form.creationFields()
@@ -145,8 +192,14 @@ class PausedCronTest {
             assertTrue(slot.reserve("rose", bound, fields))
             val restored = store.open("rose", false, null)
             val native = JSONObject(job.replace(draftId.toString(), restored.draftId.toString()))
-                .put("timezone", "Asia/Shanghai").put("model", "test-model").put("provider", "test-provider")
-                .put("repeat", JSONObject().put("times", 3).put("completed", 0)).put("catch_up", true).put("grace_minutes", 60)
+                .put(
+                    "timezone",
+                    "Asia/Shanghai"
+                ).put("model", "test-model").put("provider", "test-provider")
+                .put(
+                    "repeat",
+                    JSONObject().put("times", 3).put("completed", 0)
+                ).put("catch_up", true).put("grace_minutes", 60)
             fun replies(rows: String, after: String = target) {
                 server.enqueue(json(target))
                 server.enqueue(json(rows))
@@ -155,9 +208,14 @@ class PausedCronTest {
             replies("[$native]")
             assertEquals(id, (api.recoverPaused(restored) as PausedDraftLookup.Matched).task.id)
             val mismatches = listOf(
-                "timezone" to "Europe/Paris", "model" to "other", "provider" to "other",
-                "repeat" to 2, "repeat" to JSONObject().put("times", 3).put("completed", 1),
-                "catch_up" to false, "grace_minutes" to 90, "enabled" to true,
+                "timezone" to "Europe/Paris",
+                "model" to "other",
+                "provider" to "other",
+                "repeat" to 2,
+                "repeat" to JSONObject().put("times", 3).put("completed", 1),
+                "catch_up" to false,
+                "grace_minutes" to 90,
+                "enabled" to true
             )
             for ((key, value) in mismatches) {
                 val changed = JSONObject(native.toString()).put(key, value)
@@ -177,7 +235,9 @@ class PausedCronTest {
             assertTrue(runCatching { api.recoverPaused(restored) }.isFailure)
             repeat(server.requestCount) { assertEquals("GET", server.takeRequest().method) }
             assertTrue(restored.stillPending(bound.draftId))
-            server.enqueue(json(JSONObject(native.toString()).put("timezone", "Europe/Paris").toString()))
+            server.enqueue(
+                json(JSONObject(native.toString()).put("timezone", "Europe/Paris").toString())
+            )
             val error = runCatching { api.createPaused(fields, bound) }.exceptionOrNull()
             assertTrue(error is ApiException && error.maybeAccepted)
             assertEquals("POST", server.takeRequest().method)
@@ -198,7 +258,9 @@ class PausedCronTest {
             val api = client(server)
             val bound = PausedCronTarget(api, draftId, "rose", install)
             suspend fun submit(code: Int, detail: Any): Throwable? {
-                server.enqueue(json(JSONObject().put("detail", detail).toString()).setResponseCode(code))
+                server.enqueue(
+                    json(JSONObject().put("detail", detail).toString()).setResponseCode(code)
+                )
                 return runCatching { api.createPaused(input, bound) }.exceptionOrNull()
             }
             val prewrite = submit(409, "The target machine or profile has changed.")
@@ -206,8 +268,13 @@ class PausedCronTest {
             val store = ScheduledDraftStore()
             val slot = store.open("rose", false, null)
             val form = ScheduledDraft(
-                "rose", "Daily", "Summarize", CronScheduleKind.DAILY,
-                LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), pausedInstall = install,
+                "rose",
+                "Daily",
+                "Summarize",
+                CronScheduleKind.DAILY,
+                LocalDate.of(2034, 5, 8),
+                LocalTime.of(8, 0),
+                pausedInstall = install
             )
             assertTrue(slot.edit(form))
             assertTrue(slot.reserve("rose", PausedCronTarget(api, slot.draftId, "rose", install)))
@@ -215,14 +282,24 @@ class PausedCronTest {
             val returned = store.open("rose", false, null)
             assertEquals(form, returned.draft)
             assertFalse(returned.submitted)
-            assertFalse(returned.reserve("rose", PausedCronTarget(api, returned.draftId, "rose", "b".repeat(32))))
+            assertFalse(
+                returned.reserve(
+                    "rose",
+                    PausedCronTarget(api, returned.draftId, "rose", "b".repeat(32))
+                )
+            )
             val conflict = submit(409, "This draft already exists.")
             assertTrue(conflict is ScheduledDraftConflict && conflict.maybeAccepted)
             assertNull((submit(424, "unknown") as ScheduledCreateRetryForbidden).savedId)
-            val saved = JSONObject().put("job_id", id).put("job_saved", true).put("retry_create", false)
+            val saved = JSONObject().put(
+                "job_id",
+                id
+            ).put("job_saved", true).put("retry_create", false)
                 .put("scheduler_registered", false).put("profile", "rose")
             assertEquals(id, (submit(424, saved) as ScheduledCreateRetryForbidden).savedId)
-            assertNull((submit(424, saved.put("profile", "lily")) as ScheduledCreateRetryForbidden).savedId)
+            assertNull(
+                (submit(424, saved.put("profile", "lily")) as ScheduledCreateRetryForbidden).savedId
+            )
             assertEquals(5, server.requestCount)
         }
     }
@@ -241,11 +318,22 @@ class PausedCronTest {
 
     @Test fun hiddenDateAndWeekdayChangesCannotEvadeTheSamePendingJobAcrossSurfaces() {
         val store = ScheduledDraftStore()
-        val client = ScheduledTaskClient(okhttp3.HttpUrl.Builder().scheme("http").host("localhost").build(), OkHttpClient(), "rose")
+        val client =
+            ScheduledTaskClient(
+                okhttp3.HttpUrl.Builder().scheme("http").host("localhost").build(),
+                OkHttpClient(),
+                "rose"
+            )
         val slot = store.open("rose", false, null)
         val form = ScheduledDraft(
-            "rose", " Daily ", "Summarize", CronScheduleKind.DAILY,
-            LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), timezone = "Asia/Shanghai", pausedInstall = install,
+            "rose",
+            " Daily ",
+            "Summarize",
+            CronScheduleKind.DAILY,
+            LocalDate.of(2034, 5, 8),
+            LocalTime.of(8, 0),
+            timezone = "Asia/Shanghai",
+            pausedInstall = install
         )
         assertTrue(slot.edit(form))
         val route = PausedCronTarget(client, slot.draftId, "rose", install)
@@ -253,7 +341,8 @@ class PausedCronTest {
         assertTrue(slot.reserve("rose", route, fields))
         val hidden = form.copy(
             title = "Daily", date = form.date.plusDays(1), day = 15, weekdays = setOf(3, 4),
-            grace = 90, interval = 45, pausedInstall = null, deliver = "local", phoneZone = "Europe/Paris",
+            grace = 90, interval = 45, pausedInstall = null,
+            deliver = "local", phoneZone = "Europe/Paris"
         )
         val all = store.open("rose", true, "seed")
         assertTrue(all.edit(hidden))
@@ -273,30 +362,56 @@ class PausedCronTest {
         val store = ScheduledDraftStore()
         val first = store.open("rose", false, null)
         val form = ScheduledDraft(
-            "rose", "Daily", "Summarize", CronScheduleKind.INTERVAL,
-            LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), interval = 2, unit = CronIntervalUnit.HOURS,
+            "rose",
+            "Daily",
+            "Summarize",
+            CronScheduleKind.INTERVAL,
+            LocalDate.of(2034, 5, 8),
+            LocalTime.of(8, 0),
+            interval = 2,
+            unit = CronIntervalUnit.HOURS
         )
         assertTrue(first.edit(form))
         assertTrue(first.reserve("rose"))
         val second = store.open("rose", true, null)
-        assertTrue(second.edit(form.copy(interval = 120, unit = CronIntervalUnit.MINUTES, catchUp = true)))
+        assertTrue(
+            second.edit(form.copy(interval = 120, unit = CronIntervalUnit.MINUTES, catchUp = true))
+        )
         assertFalse(second.reserve("rose"))
     }
 
     @Test fun draftIdAndPausedChoicePersistAcrossReopenButCannotTransferOrBecomeAnOrdinaryWrite() {
         val store = ScheduledDraftStore()
-        val client = ScheduledTaskClient(okhttp3.HttpUrl.Builder().scheme("http").host("localhost").build(), OkHttpClient(), "rose")
+        val client =
+            ScheduledTaskClient(
+                okhttp3.HttpUrl.Builder().scheme("http").host("localhost").build(),
+                OkHttpClient(),
+                "rose"
+            )
         val slot = store.open("rose", false, null)
-        val draft = ScheduledDraft("rose", "Daily", "Summarize", CronScheduleKind.ONCE,
-            LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), pausedInstall = install)
+        val draft = ScheduledDraft(
+            "rose",
+            "Daily",
+            "Summarize",
+            CronScheduleKind.ONCE,
+            LocalDate.of(2034, 5, 8),
+            LocalTime.of(8, 0),
+            pausedInstall = install
+        )
         assertTrue(slot.edit(draft))
         val restored = store.open("rose", false, null)
         assertEquals(slot.draftId, restored.draftId)
         assertEquals(install, restored.draft?.pausedInstall)
         assertFalse(restored.reserve("rose"))
-        assertFalse(restored.reserve("rose", PausedCronTarget(client, UUID.randomUUID(), "rose", install)))
-        assertFalse(restored.reserve("rose", PausedCronTarget(client, slot.draftId, "rose", "b".repeat(32))))
-        assertTrue(restored.reserve("rose", PausedCronTarget(client, slot.draftId, "rose", install)))
+        assertFalse(
+            restored.reserve("rose", PausedCronTarget(client, UUID.randomUUID(), "rose", install))
+        )
+        assertFalse(
+            restored.reserve("rose", PausedCronTarget(client, slot.draftId, "rose", "b".repeat(32)))
+        )
+        assertTrue(
+            restored.reserve("rose", PausedCronTarget(client, slot.draftId, "rose", install))
+        )
         assertTrue(store.open("rose", false, null).submitted)
         assertFalse(slot.edit(draft.copy(pausedInstall = null)))
         val overview = store.open("rose", true, null)

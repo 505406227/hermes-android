@@ -3,7 +3,11 @@ package app.hermes.android
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class SelectedImagesTest {
@@ -16,8 +20,11 @@ class SelectedImagesTest {
     @Test fun dispatchesOnlyTheSelectedItemsThroughTheBoundControlHandle() = runBlocking {
         for (target in SideDestination.entries) {
             val f = AuthoritySocketFixture { _, _ ->
-                if (target.slash) JSONObject().put("type", "exec").put("attachments_used", true)
-                else JSONObject().put("task_id", "task")
+                if (target.slash) {
+                    JSONObject().put("type", "exec").put("attachments_used", true)
+                } else {
+                    JSONObject().put("task_id", "task")
+                }
             }
             f.extraCapabilities = listOf(SLASH_MEDIA_CAPABILITY)
             val connection = f.attach(receivePrompts = false, control = true)
@@ -25,17 +32,37 @@ class SelectedImagesTest {
                 val selected = selection(target)
                 assertTrue(selected.belongsTo(listOf(other, note, image)))
                 var prepared = false
-                val reply = connection.sendSideAttachments(f.owner, "a", selected,
-                    read = { assertEquals(image, it); header }, allowed = { true },
-                    prepare = { prepared = true }, beforeSend = { assertTrue(prepared) })
+                val reply = connection.sendSideAttachments(
+                    f.owner,
+                    "a",
+                    selected,
+                    read = {
+                        assertEquals(image, it)
+                        header
+                    },
+                    allowed = { true },
+                    prepare = { prepared = true },
+                    beforeSend = { assertTrue(prepared) }
+                )
                 assertEquals(true, selected.acknowledged(reply))
-                assertEquals(listOf("session.resume", "runtime.describe", "image.attach_bytes", target.method), f.methods)
+                assertEquals(
+                    listOf(
+                        "session.resume",
+                        "runtime.describe",
+                        "image.attach_bytes",
+                        target.method
+                    ),
+                    f.methods
+                )
                 val params = f.frames.last().getJSONObject("params")
                 assertEquals("a", params.getString("session_id"))
                 assertEquals("default", params.getString("profile"))
                 assertEquals(1, params.getJSONArray("attachments").length())
-                if (target.slash) assertEquals(target.command(selected.text), params.getString("command"))
-                else assertEquals(selected.text, params.getString("text"))
+                if (target.slash) {
+                    assertEquals(target.command(selected.text), params.getString("command"))
+                } else {
+                    assertEquals(selected.text, params.getString("text"))
+                }
             } finally {
                 connection.close()
             }
@@ -47,12 +74,21 @@ class SelectedImagesTest {
         val connection = f.attach(receivePrompts = false, control = true)
         suspend fun attempt(to: SideDestination, owner: NativeUploadOwner = f.owner) = runCatching {
             var allowed = true
-            connection.sendSideAttachments(owner, "a", selection(to), { header }, { allowed },
-                { allowed = false }, { fail("revoked") })
+            connection.sendSideAttachments(
+                owner,
+                "a",
+                selection(to),
+                { header },
+                { allowed },
+                { allowed = false },
+                { fail("revoked") }
+            )
         }
         assertTrue(attempt(SideDestination.Review).isFailure)
         assertEquals(listOf("session.resume", "runtime.describe"), f.methods)
-        assertTrue(attempt(SideDestination.Question, f.owner.copy(accountKey = "elsewhere")).isFailure)
+        assertTrue(
+            attempt(SideDestination.Question, f.owner.copy(accountKey = "elsewhere")).isFailure
+        )
         assertTrue(attempt(SideDestination.Background).isFailure)
         assertFalse(f.methods.any { it.startsWith("prompt.") || it == "slash.exec" })
         connection.close()
@@ -62,7 +98,9 @@ class SelectedImagesTest {
         val review = selection(SideDestination.Review)
         val question = selection(SideDestination.Question)
         assertNull(review.acknowledged(JSONObject().put("task_id", "x")))
-        assertNull(review.acknowledged(JSONObject().put("type", "send").put("attachments_used", true)))
+        assertNull(
+            review.acknowledged(JSONObject().put("type", "send").put("attachments_used", true))
+        )
         assertEquals(false, review.acknowledged(JSONObject().put("attachments_used", false)))
         assertNull(question.acknowledged(JSONObject().put("attachments_used", true)))
         assertFalse(review.copy(chosen = listOf(image, image)).belongsTo(listOf(image)))
@@ -72,7 +110,13 @@ class SelectedImagesTest {
         assertEquals(SideDestination.Question, SideDestination.parse("/btw 你好"))
         assertEquals(SideDestination.Background, SideDestination.parse("/bg 你好"))
         assertNull(SideDestination.parse("/review_other 你好"))
-        val draft = SideAttachmentDraft(null, "/review 原文", listOf(image, other, note), SideDestination.Review)
+        val draft =
+            SideAttachmentDraft(
+                null,
+                "/review 原文",
+                listOf(image, other, note),
+                SideDestination.Review
+            )
         val stored = draft.remember(review)
         assertEquals(review, draft.restore(stored))
         assertNull(draft.copy(input = "新草稿").restore(stored))
@@ -83,15 +127,29 @@ class SelectedImagesTest {
     @Test fun rawSideMediaAndUnrelatedSlashesAreRejected() = runBlocking {
         val f = AuthoritySocketFixture()
         val connection = f.attach()
-        val files = JSONArray().put(JSONObject().put("path", "/cache/staged.png").put("mime", "image/png"))
+        val files = JSONArray().put(
+            JSONObject().put("path", "/cache/staged.png").put("mime", "image/png")
+        )
         val raw = JSONObject().put("session_id", "a").put("attachments", files)
         for (target in SideDestination.entries) {
             assertTrue(runCatching { connection.call(target.method, raw) }.isFailure)
         }
         for (bad in listOf("/goal do", "/reviewed do", "/review", "/shell do", "/review  do")) {
-            assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "slash.exec", raw.put("command", bad)))
+            assertFalse(
+                chatCallAllowed(
+                    NativeChatContract.SessionAuthority,
+                    "slash.exec",
+                    raw.put("command", bad)
+                )
+            )
         }
-        assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "slash.exec", raw.put("command", "/review ok")))
+        assertFalse(
+            chatCallAllowed(
+                NativeChatContract.PlainDesktop,
+                "slash.exec",
+                raw.put("command", "/review ok")
+            )
+        )
         assertEquals(listOf("session.resume"), f.methods)
         connection.close()
     }

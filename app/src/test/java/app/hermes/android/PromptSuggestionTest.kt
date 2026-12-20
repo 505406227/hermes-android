@@ -8,7 +8,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PromptSuggestionTest {
@@ -20,8 +23,10 @@ class PromptSuggestionTest {
     private fun suggestion(turn: String = "current", text: String = "再核对一次") =
         JSONObject().put("turn_id", turn).put("text", text)
 
-    private fun pending(vararg ids: String): JSONObject = JSONObject().put("pending",
-        JSONArray(ids.map { id -> JSONObject().put("admission_id", id).put("status", "queued") }))
+    private fun pending(vararg ids: String): JSONObject = JSONObject().put(
+        "pending",
+        JSONArray(ids.map { id -> JSONObject().put("admission_id", id).put("status", "queued") })
+    )
 
     @Test fun aRemoteQueueBlocksSuggestionsBeforeDuringAndAfterCompletion() = runBlocking {
         for (position in 0..2) {
@@ -45,12 +50,18 @@ class PromptSuggestionTest {
                 val next = connection.suggestionLease(fixture.target)!!
                 assertEquals("再核对一次", next.current())
                 next.close()
-            } finally { connection.close() }
+            } finally {
+                connection.close()
+            }
         }
     }
 
     @Test fun resumedQueueAndHoldBlockTheTurnWhileItsOwnActiveAdmissionDoesNot() = runBlocking {
-        for (state in listOf(pending("turn", "other"), pending("other"), pending().put("queue_held", true))) {
+        for (state in listOf(
+            pending("turn", "other"),
+            pending("other"),
+            pending().put("queue_held", true)
+        )) {
             val fixture = AuthoritySocketFixture()
             fixture.resumeSnapshot = state.put("session_id", "a").put("replay_epoch", "epoch")
                 .put("last_sequence", 0L).put("subscription_id", "sub").put("running", false)
@@ -58,7 +69,9 @@ class PromptSuggestionTest {
             try {
                 fixture.complete()
                 assertNull(connection.suggestionLease(fixture.target))
-            } finally { connection.close() }
+            } finally {
+                connection.close()
+            }
         }
         val fixture = AuthoritySocketFixture()
         val connection = fixture.attach()
@@ -70,7 +83,9 @@ class PromptSuggestionTest {
             fixture.event("session.info", pending("other"), 4, null)
             assertNull(lease.current())
             lease.close()
-        } finally { connection.close() }
+        } finally {
+            connection.close()
+        }
     }
 
     @Test fun lateSuggestionSurvivesTheOriginalViewerAndOnlyFillsAnEmptyDraft() = runBlocking {
@@ -98,7 +113,11 @@ class PromptSuggestionTest {
             session.input = " "
             assertFalse(session.fillSuggestion(candidate, text))
             session.input = ""
-            session.saveComposer(session.queue, "", listOf(ComposerAttachment("pic", "x.png", "image/png", 4)))
+            session.saveComposer(
+                session.queue,
+                "",
+                listOf(ComposerAttachment("pic", "x.png", "image/png", 4))
+            )
             assertFalse(session.fillSuggestion(candidate, text))
             session.saveComposer(session.queue, "", emptyList())
             assertTrue(session.fillSuggestion(candidate, text))
@@ -143,8 +162,18 @@ class PromptSuggestionTest {
         assertNull(connection.suggestionLease(fixture.target.copy(sessionId = "another")))
         val lease = connection.suggestionLease(fixture.target)!!
         try {
-            fixture.event("prompt.suggestion", suggestion(), 3, fixture.target.copy(sessionId = "other"))
-            fixture.event("prompt.suggestion", suggestion(), 4, fixture.target.copy(admission = NativeAdmission("other", 5)))
+            fixture.event(
+                "prompt.suggestion",
+                suggestion(),
+                3,
+                fixture.target.copy(sessionId = "other")
+            )
+            fixture.event(
+                "prompt.suggestion",
+                suggestion(),
+                4,
+                fixture.target.copy(admission = NativeAdmission("other", 5))
+            )
             fixture.event("prompt.suggestion", suggestion(text = "/bg run"), 5, null)
             assertNull(lease.current())
             fixture.event("approval.request", JSONObject(), 6)
@@ -166,7 +195,13 @@ class PromptSuggestionTest {
         for (status in listOf("failed", "completed")) {
             val fixture = AuthoritySocketFixture()
             val connection = fixture.attach()
-            val start = if (status == "failed") JSONObject().put("turn_id", "current") else JSONObject()
+            val start = if (status ==
+                "failed"
+            ) {
+                JSONObject().put("turn_id", "current")
+            } else {
+                JSONObject()
+            }
             fixture.event("message.start", start, 1)
             fixture.event("message.complete", JSONObject().put("status", status), 2)
             assertNull(connection.suggestionLease(fixture.target))

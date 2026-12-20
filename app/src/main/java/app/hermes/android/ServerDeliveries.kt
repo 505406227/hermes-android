@@ -16,14 +16,16 @@ private val generatedTypes = mapOf(
     "pdf" to "application/pdf",
     "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 )
 
-internal fun generatedMime(name: String): String? = generatedTypes[name.substringAfterLast('.', "").lowercase()]
+internal fun generatedMime(name: String): String? =
+    generatedTypes[name.substringAfterLast('.', "").lowercase()]
 
 private val drivePath = Regex("[A-Za-z]:\\\\.*")
 private val hiddenDirection = Regex("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-private val forbiddenSegments = setOf("etc", "proc", "sys", "private", "windows", "credentials", "secrets")
+private val forbiddenSegments =
+    setOf("etc", "proc", "sys", "private", "windows", "credentials", "secrets")
 
 /** Only native tool receipts may supply a path. Do not resolve, expand or URL-decode model text. */
 internal fun deliverySegments(path: String): List<String>? {
@@ -36,24 +38,48 @@ internal fun deliverySegments(path: String): List<String>? {
     // A Windows development workspace such as C:\Dev is unrelated to the Unix device tree.
     if (path.startsWith('/') && parts.firstOrNull().equals("dev", ignoreCase = true)) return null
     if (parts.any { part ->
-            part.isBlank() || part != part.trim() || part.endsWith('.') || part.length > 255 ||
-                (part.startsWith('.') && part != ".hermes") || part.lowercase() in forbiddenSegments ||
+            part.isBlank() ||
+                part != part.trim() ||
+                part.endsWith('.') ||
+                part.length > 255 ||
+                (part.startsWith('.') && part != ".hermes") ||
+                part.lowercase() in forbiddenSegments ||
                 part.any { it.isISOControl() || it in "%?:#*|\"<>" }
-        }) return null
+        }
+    ) {
+        return null
+    }
     return parts
 }
 
 private val serverRef = Regex("delivery:(media|file):([0-9]{1,9}):([0-9a-f]{64})")
 
-internal class DeliveryReference(val media: Boolean, val size: Long, val mime: String, val pathKey: String)
+internal class DeliveryReference(
+    val media: Boolean,
+    val size: Long,
+    val mime: String,
+    val pathKey: String
+)
 
 /** A persisted reference contains no server path, URL, credential or tool output. */
 internal fun SafeLibraryArtifact.deliveryReference(): DeliveryReference? {
-    if (kind != LibraryArtifactKind.ATTACHMENT || group != null || picture != null || safeHttpsUrl != null ||
-        manual || previewOnly || messageId == null || messageId <= 0 || !nativeProfileName.matches(profile) ||
-        profile in setOf("all", "current") || sessionId.startsWith("group:") || validatePhysicalSessionIdForMutation(sessionId) != null ||
-        safeAttachmentBasename(title) != title || hiddenDirection.containsMatchIn(title)
-    ) return null
+    if (kind != LibraryArtifactKind.ATTACHMENT ||
+        group != null ||
+        picture != null ||
+        safeHttpsUrl != null ||
+        manual ||
+        previewOnly ||
+        messageId == null ||
+        messageId <= 0 ||
+        !nativeProfileName.matches(profile) ||
+        profile in setOf("all", "current") ||
+        sessionId.startsWith("group:") ||
+        validatePhysicalSessionIdForMutation(sessionId) != null ||
+        safeAttachmentBasename(title) != title ||
+        hiddenDirection.containsMatchIn(title)
+    ) {
+        return null
+    }
     val match = serverRef.matchEntire(payloadText) ?: return null
     val media = match.groupValues[1] == "media"
     val size = match.groupValues[2].toLongOrNull() ?: return null
@@ -66,7 +92,8 @@ internal fun SafeLibraryArtifact.deliveryReference(): DeliveryReference? {
     return DeliveryReference(media, size, mime, pathKey)
 }
 
-private fun receiptId(pathKey: String, row: Long) = phoneTextDigest("delivery-row\u0000$pathKey\u0000$row").take(24)
+private fun receiptId(pathKey: String, row: Long) =
+    phoneTextDigest("delivery-row\u0000$pathKey\u0000$row").take(24)
 
 private fun deliveryId(profile: String, session: String, digest: String) =
     phoneTextDigest("delivery\u0000$profile\u0000$session\u0000$digest").take(24)
@@ -77,12 +104,17 @@ internal class ServerDelivery private constructor(
     val row: Long,
     val media: Boolean,
     val size: Long,
-    val name: String,
+    val name: String
 ) {
     private val digest = phoneTextDigest(path)
     private val marker = "delivery:${if (media) "media" else "file"}:$size:$digest"
 
-    fun artifact(profile: String, session: String, title: String, time: Long): SafeLibraryArtifact? {
+    fun artifact(
+        profile: String,
+        session: String,
+        title: String,
+        time: Long
+    ): SafeLibraryArtifact? {
         val record = SafeLibraryArtifact(
             id = receiptId(deliveryId(profile, session, digest), row),
             kind = LibraryArtifactKind.ATTACHMENT,
@@ -93,37 +125,64 @@ internal class ServerDelivery private constructor(
             sessionId = session,
             sessionTitle = sanitizeLibraryTextPayload(title).take(120),
             messageId = row,
-            timestampMs = time,
+            timestampMs = time
         )
         return record.takeIf { it.deliveryReference() != null }
     }
 
-    fun matches(item: SafeLibraryArtifact): Boolean =
-        item.messageId == row && item.title == name && item.payloadText == marker && item.deliveryReference() != null
+    fun matches(item: SafeLibraryArtifact): Boolean = item.messageId == row &&
+        item.title == name &&
+        item.payloadText == marker &&
+        item.deliveryReference() != null
 
     companion object {
         fun from(part: Part.Tool): ServerDelivery? {
-            if (part.failed || part.status != "completed" || part.truncated || part.device != null ||
-                part.awaitsDevice && part.name == "write_file"
-            ) return null
+            if (part.failed ||
+                part.status != "completed" ||
+                part.truncated ||
+                part.device != null ||
+                part.awaitsDevice &&
+                part.name == "write_file"
+            ) {
+                return null
+            }
             return parse(part.name, part.result, part.serverMessageId)
         }
 
         fun from(message: SessionMessage): ServerDelivery? {
-            if (message.role != "tool" || message.isInternalNotification || message.truncated || message.toolFailed == true ||
-                message.toolDevice != null || message.delegationNotice != null
-            ) return null
+            if (message.role != "tool" ||
+                message.isInternalNotification ||
+                message.truncated ||
+                message.toolFailed == true ||
+                message.toolDevice != null ||
+                message.delegationNotice != null
+            ) {
+                return null
+            }
             return parse(message.toolName, message.content, message.serverId)
         }
 
         private fun parse(tool: String?, content: String, row: Long?): ServerDelivery? {
-            if (row == null || row <= 0L || tool !in setOf("image_generate", "write_file") ||
+            if (row == null ||
+                row <= 0L ||
+                tool !in setOf("image_generate", "write_file") ||
                 content.length !in 2..65_536
-            ) return null
-            val data = runCatching { StrictJsonReader(content, maxDepth = 16, maxKeys = 128).read() as? JSONObject }.getOrNull() ?: return null
-            if (data.has("error") || data.opt("success") == false || data.opt("verified") == false ||
-                data.opt("device") != null || data.opt("is_error") == true
-            ) return null
+            ) {
+                return null
+            }
+            val data =
+                runCatching {
+                    StrictJsonReader(content, maxDepth = 16, maxKeys = 128).read() as? JSONObject
+                }.getOrNull()
+                    ?: return null
+            if (data.has("error") ||
+                data.opt("success") == false ||
+                data.opt("verified") == false ||
+                data.opt("device") != null ||
+                data.opt("is_error") == true
+            ) {
+                return null
+            }
             val media = tool == "image_generate"
             val path = data.nativeText(if (media) "image" else "resolved_path")
             val parts = deliverySegments(path) ?: return null
@@ -131,14 +190,21 @@ internal class ServerDelivery private constructor(
             val name = parts.last().takeIf { safeAttachmentBasename(it) == it } ?: return null
             val mime = generatedMime(name) ?: return null
             val size = if (media) {
-                if (data.opt("success") != true || !mime.startsWith("image/") ||
+                if (data.opt("success") != true ||
+                    !mime.startsWith("image/") ||
                     parts.dropLast(1).none { it in setOf("images", "screenshots", "cache") }
-                ) return null
+                ) {
+                    return null
+                }
                 0L
             } else {
                 val changed = data.optJSONArray("files_modified") ?: return null
                 if (changed.length() != 1 || changed.opt(0) != path) return null
-                data.nativeInteger("bytes_written")?.takeIf { it in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong() } ?: return null
+                data.nativeInteger("bytes_written")?.takeIf {
+                    it in
+                        1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()
+                }
+                    ?: return null
             }
             return ServerDelivery(path, row, media, size, name)
         }

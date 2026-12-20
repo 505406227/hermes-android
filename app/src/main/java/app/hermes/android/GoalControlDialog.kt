@@ -32,15 +32,19 @@ internal fun GoalControlDialog(
     owner: SessionActionOwner,
     features: HermesFeatures,
     onStarted: () -> Unit,
-    dismiss: () -> Unit,
+    dismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val available by rememberUpdatedState(features)
     val onTurn by rememberUpdatedState(onStarted)
     val draftKey = owner.key("goal-edit")
     val nextKey = owner.key("goal-next")
-    var draft by remember(owner) { mutableStateOf(GoalDraft.decode(owner.prefs.getString(draftKey, null))) }
-    var next by remember(owner) { mutableStateOf(GoalContinuation.decode(owner.prefs.getString(nextKey, null))) }
+    var draft by remember(owner) {
+        mutableStateOf(GoalDraft.decode(owner.prefs.getString(draftKey, null)))
+    }
+    var next by remember(owner) {
+        mutableStateOf(GoalContinuation.decode(owner.prefs.getString(nextKey, null)))
+    }
     var view by remember(owner) { mutableStateOf<SessionGoalSnapshot?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -54,14 +58,22 @@ internal fun GoalControlDialog(
     }
 
     fun saveNext(value: GoalContinuation?): Boolean {
-        if (!owner.retainsAccess() || GoalContinuation.decode(owner.prefs.getString(nextKey, null)) != next) return false
+        if (!owner.retainsAccess() ||
+            GoalContinuation.decode(owner.prefs.getString(nextKey, null)) != next
+        ) {
+            return false
+        }
         if (!owner.prefs.edit().putString(nextKey, value?.encode()).commit()) return false
         next = value
         return true
     }
 
     fun idle() = owner.session.run {
-        live == null && nativePending == null && !preparingPhonePrompt && queue.entries.isEmpty() && queue.steering == null
+        live == null &&
+            nativePending == null &&
+            !preparingPhonePrompt &&
+            queue.entries.isEmpty() &&
+            queue.steering == null
     }
 
     fun request(change: GoalChange? = null, kickoff: GoalContinuation? = null) {
@@ -72,42 +84,75 @@ internal fun GoalControlDialog(
             var submitted = false
             var prepared: GoalContinuation? = null
             var replied = false
-            suspend fun read(connection: NativeGatewayConnection, attached: NativeAttachment): SessionGoalSnapshot? {
-                val reply = connection.call("session.control.read", JSONObject().put("session_id", owner.id), owner::verify)
+            suspend fun read(
+                connection: NativeGatewayConnection,
+                attached: NativeAttachment
+            ): SessionGoalSnapshot? {
+                val reply = connection.call(
+                    "session.control.read",
+                    JSONObject().put("session_id", owner.id),
+                    owner::verify
+                )
                 owner.verify()
-                return reply.sessionGoal(attached.snapshot.nativeText("replay_epoch")).also { view = it }
+                return reply.sessionGoal(attached.snapshot.nativeText("replay_epoch")).also {
+                    view =
+                        it
+                }
             }
             try {
-                val ok = owner.attached(write = change != null || kickoff != null) { connection, attached ->
+                val ok = owner.attached(write = change != null || kickoff != null) {
+                        connection,
+                        attached
+                    ->
                     if (change == null && kickoff == null) {
                         val stored = GoalContinuation.decode(owner.prefs.getString(nextKey, null))
                         next = stored
                         val receipt = stored?.receipt
-                        if (receipt != null && receipt.session == owner.id && !receipt.status.terminal) {
+                        if (receipt != null &&
+                            receipt.session == owner.id &&
+                            !receipt.status.terminal
+                        ) {
                             val updated = receipt.refresh(connection, attached, owner::verify)
                             if (updated != receipt) saveNext(stored.copy(receipt = updated))
                         }
                     }
                     val current = read(connection, attached) ?: return@attached false
                     if (kickoff != null) {
-                        if (kickoff != next || kickoff.attempted || !available.goalEdit || !current.accepts(kickoff)) {
+                        if (kickoff != next ||
+                            kickoff.attempted ||
+                            !available.goalEdit ||
+                            !current.accepts(kickoff)
+                        ) {
                             notice = "目标或服务能力已变化，未发送提示"
                             return@attached true
                         }
-                        if (!idle() || attached.queueHeld || attached.snapshot.opt("running") == true ||
+                        if (!idle() ||
+                            attached.queueHeld ||
+                            attached.snapshot.opt("running") == true ||
                             attached.snapshot.optJSONArray("pending")?.length() != 0
                         ) {
                             notice = "本会话还有未处理的任务，请等结束后再核对"
                             return@attached true
                         }
-                        val receipt = PromptActionReceipt.start(attached, kickoff.id) ?: return@attached false
+                        val receipt =
+                            PromptActionReceipt.start(attached, kickoff.id) ?: return@attached false
                         val locked = kickoff.copy(attempted = true, receipt = receipt)
-                        val reply = connection.startGoalContinuation(owner.id, current, kickoff, prepare = {
-                            owner.verify()
-                            if (!idle() || !available.goalEdit || next != kickoff) throw ApiException("目标已变化", 403)
-                            if (!saveNext(locked)) throw NativeAttachmentInvalid("未能保存发送记录")
-                            prepared = locked
-                        }) {
+                        val reply = connection.startGoalContinuation(
+                            owner.id,
+                            current,
+                            kickoff,
+                            prepare = {
+                                owner.verify()
+                                if (!idle() ||
+                                    !available.goalEdit ||
+                                    next != kickoff
+                                ) {
+                                    throw ApiException("目标已变化", 403)
+                                }
+                                if (!saveNext(locked)) throw NativeAttachmentInvalid("未能保存发送记录")
+                                prepared = locked
+                            }
+                        ) {
                             owner.verify()
                             if (!idle() || !available.goalEdit) throw ApiException("目标已变化", 403)
                             submitted = true
@@ -123,7 +168,8 @@ internal fun GoalControlDialog(
                         return@attached true
                     }
                     if (!current.accepts(change, available) ||
-                        change.action == GoalAction.Edit && draft?.text != change.text
+                        change.action == GoalAction.Edit &&
+                        draft?.text != change.text
                     ) {
                         notice = "目标已有变化，已刷新。没有提交修改"
                         return@attached true
@@ -162,9 +208,20 @@ internal fun GoalControlDialog(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (submitted && !replied &&
-                    error.definitelyDeclined(if (kickoff != null) NativeWrite.GoalPrompt else NativeWrite.Goal)
-                ) submitted = false
+                if (submitted &&
+                    !replied &&
+                    error.definitelyDeclined(
+                        if (kickoff !=
+                            null
+                        ) {
+                            NativeWrite.GoalPrompt
+                        } else {
+                            NativeWrite.Goal
+                        }
+                    )
+                ) {
+                    submitted = false
+                }
                 notice = owner.errorMessage(error, submitted)
                 if (submitted && change != null && owner.allowed()) {
                     // Refresh even on a concurrent edit. Never issue the original write a second time.
@@ -177,7 +234,12 @@ internal fun GoalControlDialog(
                     }
                 }
             } finally {
-                if (prepared != null && !submitted && kickoff != null && owner.retainsAccess() && next == prepared) {
+                if (prepared != null &&
+                    !submitted &&
+                    kickoff != null &&
+                    owner.retainsAccess() &&
+                    next == prepared
+                ) {
                     saveNext(kickoff)
                 }
                 busy = false
@@ -191,19 +253,36 @@ internal fun GoalControlDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text("当前目标") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (busy) Text("正在核对…")
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
                 val current = view
                 val goal = current?.goal
                 if (current != null) {
                     GoalReadout(current)
-                    if (goal != null && current.revision.isNotBlank() && goal.status in setOf("active", "paused")) {
+                    if (goal != null &&
+                        current.revision.isNotBlank() &&
+                        goal.status in setOf("active", "paused")
+                    ) {
                         FlowRow {
-                            val action = if (goal.status == "active") GoalAction.Pause else GoalAction.Resume
-                            TextButton(enabled = !busy, onClick = { confirm = GoalChange(current, action) }) { Text(action.label) }
-                            TextButton(enabled = available.goalEdit && !busy && draft == null,
-                                onClick = { save(GoalDraft(goal.title, goal.title)) }) {
+                            val action = if (goal.status ==
+                                "active"
+                            ) {
+                                GoalAction.Pause
+                            } else {
+                                GoalAction.Resume
+                            }
+                            TextButton(enabled = !busy, onClick = {
+                                confirm =
+                                    GoalChange(current, action)
+                            }) { Text(action.label) }
+                            TextButton(
+                                enabled = available.goalEdit && !busy && draft == null,
+                                onClick = { save(GoalDraft(goal.title, goal.title)) }
+                            ) {
                                 Text("修改目标")
                             }
                         }
@@ -215,17 +294,26 @@ internal fun GoalControlDialog(
                     val same = goal?.title == edit.original
                     if (!same) Text("原标题与当前目标不一致，草稿保留供复制")
                     OutlinedTextField(
-                        value = edit.text, onValueChange = { save(edit.copy(text = it)) },
-                        label = { Text("目标草稿") }, modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy, readOnly = !same || !available.goalEdit,
+                        value = edit.text,
+                        onValueChange = { save(edit.copy(text = it)) },
+                        label = { Text("目标草稿") },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                        readOnly = !same || !available.goalEdit
                     )
                     FlowRow {
                         val action = current?.let { GoalChange(it, GoalAction.Edit, edit.text) }
                         TextButton(
-                            enabled = !busy && same && action != null && current.accepts(action, available),
-                            onClick = { confirm = action },
+                            enabled =
+                            !busy &&
+                                same &&
+                                action != null &&
+                                current.accepts(action, available),
+                            onClick = { confirm = action }
                         ) { Text("核对修改") }
-                        TextButton(enabled = !busy, onClick = { discard = draftKey }) { Text("放弃草稿") }
+                        TextButton(enabled = !busy, onClick = {
+                            discard = draftKey
+                        }) { Text("放弃草稿") }
                     }
                 }
                 next?.let { prompt ->
@@ -235,7 +323,10 @@ internal fun GoalControlDialog(
                         prompt.attempted -> prompt.receipt?.takeIf { it.session == owner.id }?.label
                             ?: "这条提示可能已提交，请核对会话，不会自动重发"
                         current?.accepts(prompt) != true -> "目标已变化，保留上次内容供核对"
-                        !available.goalEdit || !prompt.params(owner.id).validGoalContinuation() -> "无法核实目标轮次，核对后可手动复制"
+                        !available.goalEdit ||
+                            !prompt.params(
+                                owner.id
+                            ).validGoalContinuation() -> "无法核实目标轮次，核对后可手动复制"
                         !idle() -> "等待当前任务完成后再核对"
                         else -> null
                     }
@@ -245,34 +336,57 @@ internal fun GoalControlDialog(
                         if (prompt.attempted) {
                             TextButton(enabled = !busy, onClick = { request() }) { Text("核对结果") }
                         } else {
-                            TextButton(enabled = !busy && reason == null, onClick = { confirmNext = prompt }) { Text("核对发送") }
+                            TextButton(enabled = !busy && reason == null, onClick = {
+                                confirmNext =
+                                    prompt
+                            }) { Text("核对发送") }
                         }
-                        TextButton(enabled = !busy, onClick = { discard = nextKey }) { Text("清除提示") }
+                        TextButton(enabled = !busy, onClick = {
+                            discard = nextKey
+                        }) { Text("清除提示") }
                     }
                 }
             }
         },
         confirmButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("关闭") } },
-        dismissButton = { TextButton(enabled = !busy, onClick = { request() }) { Text("刷新") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = { request() }) { Text("刷新") } }
     )
     confirm?.let { change ->
-        GoalConfirm(change.action.label, buildString {
-            append(change.before.goal?.title)
-            append("\n\n")
-            append(when (change.action) {
-                GoalAction.Pause -> "暂停后会清除等待条件，正在执行的本轮可能仍会完成。"
-                GoalAction.Resume -> "恢复目标并清除等待条件。若需发起新一轮，将单独确认。"
-                GoalAction.Edit -> "改为\n${change.text.trim()}\n\n此操作不会启动新任务。"
-            })
-        }, { confirm = null }) { confirm = null; request(change) }
+        GoalConfirm(
+            change.action.label,
+            buildString {
+                append(change.before.goal?.title)
+                append("\n\n")
+                append(
+                    when (change.action) {
+                        GoalAction.Pause -> "暂停后会清除等待条件，正在执行的本轮可能仍会完成。"
+                        GoalAction.Resume -> "恢复目标并清除等待条件。若需发起新一轮，将单独确认。"
+                        GoalAction.Edit -> "改为\n${change.text.trim()}\n\n此操作不会启动新任务。"
+                    }
+                )
+            },
+            { confirm = null }
+        ) {
+            confirm = null
+            request(change)
+        }
     }
     confirmNext?.let { prompt ->
-        GoalConfirm("发送继续提示", "将提示交给本会话执行，保留输入框的内容。\n\n${prompt.message}",
-            { confirmNext = null }) { confirmNext = null; request(kickoff = prompt) }
+        GoalConfirm(
+            "发送继续提示",
+            "将提示交给本会话执行，保留输入框的内容。\n\n${prompt.message}",
+            { confirmNext = null }
+        ) {
+            confirmNext = null
+            request(kickoff = prompt)
+        }
     }
     discard?.let { key ->
-        GoalConfirm(if (key == draftKey) "放弃草稿" else "清除提示", "只清除本机保留的内容，已提交的操作不受影响。",
-            { discard = null }) {
+        GoalConfirm(
+            if (key == draftKey) "放弃草稿" else "清除提示",
+            "只清除本机保留的内容，已提交的操作不受影响。",
+            { discard = null }
+        ) {
             discard = null
             if (key == draftKey) save(null) else saveNext(null)
         }
@@ -284,7 +398,9 @@ private fun GoalReadout(view: SessionGoalSnapshot) {
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val goal = view.goal
-            if (goal == null) Text("此会话暂无目标") else {
+            if (goal == null) {
+                Text("此会话暂无目标")
+            } else {
                 Text(goal.title, style = MaterialTheme.typography.titleMedium)
                 Text(goal.next, color = MaterialTheme.colorScheme.primary)
                 if (goal.reason.isNotBlank()) Text(goal.reason)
@@ -292,8 +408,14 @@ private fun GoalReadout(view: SessionGoalSnapshot) {
                 goal.details.forEach { Text(it) }
                 goal.criteria.forEach { Text("· $it") }
             }
-            view.loop?.let { HorizontalDivider(); Text("循环 · $it") }
-            view.heartbeat?.let { HorizontalDivider(); Text("心跳 · $it") }
+            view.loop?.let {
+                HorizontalDivider()
+                Text("循环 · $it")
+            }
+            view.heartbeat?.let {
+                HorizontalDivider()
+                Text("心跳 · $it")
+            }
             view.updated?.let { Text("更新时间 $it", style = MaterialTheme.typography.bodySmall) }
         }
     }
@@ -306,6 +428,6 @@ private fun GoalConfirm(title: String, message: String, cancel: () -> Unit, acce
         title = { Text(title) },
         text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = accept) { Text("确认$title") } },
-        dismissButton = { TextButton(onClick = cancel) { Text("返回") } },
+        dismissButton = { TextButton(onClick = cancel) { Text("返回") } }
     )
 }

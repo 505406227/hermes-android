@@ -21,8 +21,18 @@ internal class WorkflowState {
 
 internal fun SessionActionOwner.workflowRaw() = prefs.getString(key("workflow"), null)
 
-internal fun SessionActionOwner.saveWorkflow(expected: String?, value: WorkflowReview?, next: GoalContinuation? = null): Boolean {
-    if (!retainsAccess() || workflowRaw() != expected || next != null && prefs.contains(key("goal-next"))) return false
+internal fun SessionActionOwner.saveWorkflow(
+    expected: String?,
+    value: WorkflowReview?,
+    next: GoalContinuation? = null
+): Boolean {
+    if (!retainsAccess() ||
+        workflowRaw() != expected ||
+        next != null &&
+        prefs.contains(key("goal-next"))
+    ) {
+        return false
+    }
     val editor = prefs.edit().putString(key("workflow"), value?.encode())
     if (next != null) editor.putString(key("goal-next"), next.encode())
     if (!editor.commit()) return false
@@ -30,11 +40,23 @@ internal fun SessionActionOwner.saveWorkflow(expected: String?, value: WorkflowR
     return true
 }
 
-private fun SessionState.idleForWorkflow() = live == null && nativePending == null && !preparingPhonePrompt &&
-    !queue.paused && queue.entries.isEmpty() && queue.steering == null && !replacement.writing && sideImageDispatch == null
+private fun SessionState.idleForWorkflow() = live == null &&
+    nativePending == null &&
+    !preparingPhonePrompt &&
+    !queue.paused &&
+    queue.entries.isEmpty() &&
+    queue.steering == null &&
+    !replacement.writing &&
+    sideImageDispatch == null
 
-private suspend fun SessionActionOwner.goalSnapshot(connection: NativeGatewayConnection, epoch: String): SessionGoalSnapshot? =
-    connection.call("session.control.read", JSONObject().put("session_id", id), ::verify).sessionGoal(epoch)
+private suspend fun SessionActionOwner.goalSnapshot(
+    connection: NativeGatewayConnection,
+    epoch: String
+): SessionGoalSnapshot? = connection.call(
+    "session.control.read",
+    JSONObject().put("session_id", id),
+    ::verify
+).sessionGoal(epoch)
 
 internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
     val ui = session.workflow
@@ -45,7 +67,10 @@ internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
         request.resume && owner.prefs.contains(owner.key("goal-next")) -> "请先到当前目标核对上次继续提示"
         else -> request.unavailable()
     }
-    blocked()?.let { session.queueNotice = it; return }
+    blocked()?.let {
+        session.queueNotice = it
+        return
+    }
     ui.writing = true
     state.appScope.launch {
         var writing: WorkflowReview? = null
@@ -57,15 +82,22 @@ internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
                 val marker = request.copy(epoch = epoch, attempted = true)
                 fun clear() = owner.saveWorkflow(marker.encode(), null)
                 val result = controller.sessionControl.dispatchSafeWorkflowCommand(
-                    connection, owner.profile, owner.id, request.name, request.argument,
+                    connection,
+                    owner.profile,
+                    owner.id,
+                    request.name,
+                    request.argument,
                     connectionGeneration = connection.connectionGeneration,
                     beforeSend = {
                         owner.verify()
-                        if (blocked() != null || connection.subscription != NativeGatewaySubscription(owner.id, epoch) ||
+                        if (blocked() != null ||
+                            connection.subscription != NativeGatewaySubscription(owner.id, epoch) ||
                             !owner.saveWorkflow(null, marker)
-                        ) throw NativeAttachmentInvalid("无法记录本次指令，原稿已保留")
+                        ) {
+                            throw NativeAttachmentInvalid("无法记录本次指令，原稿已保留")
+                        }
                         writing = marker
-                    },
+                    }
                 )
                 if (!owner.retainsAccess()) return@attached false
                 when (result) {
@@ -81,15 +113,25 @@ internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
                             if (next != null && owner.saveWorkflow(retained.encode(), null, next)) {
                                 ui.openGoal = owner.allowed()
                             } else {
-                                owner.saveWorkflow(retained.encode(), marker.generated(result, goal))
+                                owner.saveWorkflow(
+                                    retained.encode(),
+                                    marker.generated(result, goal)
+                                )
                             }
                         }
-                        if (owner.allowed() && request.sameEditor(session)) session.saveComposer(session.queue, "")
+                        if (owner.allowed() &&
+                            request.sameEditor(session)
+                        ) {
+                            session.saveComposer(session.queue, "")
+                        }
                     }
                     is SafeWorkflowDispatchResult.OutputNotice -> {
                         accepted = true
                         clear()
-                        if (owner.allowed()) session.queueNotice = result.text.ifBlank { "指令已处理，请核对会话" }
+                        if (owner.allowed()) {
+                            session.queueNotice =
+                                result.text.ifBlank { "指令已处理，请核对会话" }
+                        }
                     }
                     is SafeWorkflowDispatchResult.Rejected -> {
                         clear()
@@ -109,7 +151,10 @@ internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
             if (!accepted && error.definitelyDeclined(NativeWrite.Workflow)) {
                 writing?.let { owner.saveWorkflow(it.encode(), null) }
             }
-            if (owner.retainsAccess()) session.queueNotice = owner.errorMessage(error, writing != null)
+            if (owner.retainsAccess()) {
+                session.queueNotice =
+                    owner.errorMessage(error, writing != null)
+            }
         } finally {
             if (owner.retainsAccess()) ui.writing = false
         }
@@ -118,7 +163,7 @@ internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
 
 internal fun NativeComposerActions.confirmGenerated(
     review: WorkflowReview,
-    start: suspend (WorkflowReview) -> Boolean,
+    start: suspend (WorkflowReview) -> Boolean
 ) {
     val ui = session.workflow
     if (ui.writing || review.copyOnly || review.attempted || !owner.allowed()) return
@@ -127,12 +172,22 @@ internal fun NativeComposerActions.confirmGenerated(
         try {
             val submitted = owner.attached { connection, attached ->
                 val epoch = attached.snapshot.nativeText("replay_epoch")
-                val goal = if (review.name == "goal") owner.goalSnapshot(connection, epoch) else null
+                val goal = if (review.name ==
+                    "goal"
+                ) {
+                    owner.goalSnapshot(connection, epoch)
+                } else {
+                    null
+                }
                 owner.verify()
-                if (!review.acceptsGenerated(epoch, goal) || !session.idleForWorkflow() ||
-                    attached.queueHeld || attached.snapshot.opt("running") == true ||
+                if (!review.acceptsGenerated(epoch, goal) ||
+                    !session.idleForWorkflow() ||
+                    attached.queueHeld ||
+                    attached.snapshot.opt("running") == true ||
                     attached.snapshot.optJSONArray("pending")?.length() != 0
-                ) return@attached false
+                ) {
+                    return@attached false
+                }
                 val locked = review.copy(attempted = true)
                 if (!owner.saveWorkflow(review.encode(), locked)) return@attached false
                 val started = start(review)

@@ -21,14 +21,19 @@ internal data class LegacyDraftOffer(
     val slot: String,
     val profile: String,
     val access: Long,
-    val draft: PendingDraft,
+    val draft: PendingDraft
 ) {
     override fun toString() = "LegacyDraftOffer"
 }
 
 @Composable
 internal fun LegacyDraftRecovery(session: SessionState) {
-    var current by remember(session, session.composerSlot, session.botProfile, session.accessRevision) {
+    var current by remember(
+        session,
+        session.composerSlot,
+        session.botProfile,
+        session.accessRevision
+    ) {
         mutableStateOf(session.legacyDraftOffer())
     }
     val offer = current ?: return
@@ -40,13 +45,26 @@ internal fun LegacyDraftRecovery(session: SessionState) {
         onDismissRequest = { show = false },
         title = { Text("取回到 ${offer.profile} 的新会话？") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (draft.botProfile == null) Text("旧版没有记录这份草稿的 Bot，请核对接收方。")
                 Text("仅保留为本机独立草稿。不会发送、替换当前输入或复用旧授权。")
-                if (draft.text.isNotBlank()) Text(draft.text, style = MaterialTheme.typography.bodyMedium)
+                if (draft.text.isNotBlank()) {
+                    Text(
+                        draft.text,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
                 draft.attachments.forEach { file ->
                     Text(file.name)
-                    if (file.processedCopy) Text(PROCESSED_PHOTO_NOTICE, style = MaterialTheme.typography.bodySmall)
+                    if (file.processedCopy) {
+                        Text(
+                            PROCESSED_PHOTO_NOTICE,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         },
@@ -54,13 +72,17 @@ internal fun LegacyDraftRecovery(session: SessionState) {
         confirmButton = {
             TextButton(onClick = {
                 if (!session.recoverLegacyDraft(offer)) {
-                    session.feedback.report(SessionIssue.DraftStore, "原稿或目标已变化，或本机保存失败。请重新核对", "legacy")
+                    session.feedback.report(
+                        SessionIssue.DraftStore,
+                        "原稿或目标已变化，或本机保存失败。请重新核对",
+                        "legacy"
+                    )
                 } else {
                     session.feedback.resolve(SessionIssue.DraftStore, "legacy")
                 }
                 show = false
                 current = session.legacyDraftOffer()
             }) { Text("取回草稿") }
-        },
+        }
     )
 }

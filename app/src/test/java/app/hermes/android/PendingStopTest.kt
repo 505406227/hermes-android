@@ -50,14 +50,17 @@ class PendingStopTest {
         val encoded = listOf(issue).encodeNotices()
         assertFalse(encoded.contains("新草稿"))
         assertFalse(encoded.contains("session.interrupt"))
-        val restored = requireNotNull(StopRecord.read(decodeSessionNotices(encoded).single().operation))
+        val restored =
+            requireNotNull(StopRecord.read(decodeSessionNotices(encoded).single().operation))
         assertEquals(stop, restored)
         assertTrue(restored.matchesReceipt(receipt()))
         assertFalse(restored.matchesReceipt(receipt().put("admission_id", "later")))
         assertFalse(restored.matchesReceipt(receipt().put("execution_generation", 5)))
         assertFalse(restored.matchesReceipt(receipt().put("replay_epoch", "new")))
         assertFalse(restored.matchesReceipt(receipt().put("submission_id", "other")))
-        assertFalse(restored.matchesReceipt(receipt().put("ref", JSONObject().put("session_id", "other"))))
+        assertFalse(
+            restored.matchesReceipt(receipt().put("ref", JSONObject().put("session_id", "other")))
+        )
         s.botProfile = "other"
         assertFalse(restored.belongsTo(s, turn))
     }
@@ -90,14 +93,20 @@ class PendingStopTest {
             native.connection = connection
             val stop = record()
             val explicit = requireNotNull(stop.verifiedExecution(s, turn, connection))
-            assertTrue(connection.interruptTurn("a", 4, holdQueue = true) {
-                check(stop.verifiedExecution(s, turn, connection) == explicit)
-            })
+            assertTrue(
+                connection.interruptTurn("a", 4, holdQueue = true) {
+                    check(stop.verifiedExecution(s, turn, connection) == explicit)
+                }
+            )
             assertTrue(wire.frames.last().getJSONObject("params").getBoolean("hold_queue"))
             s.lastCreateKey = "new"
             assertNull(stop.verifiedExecution(s, turn, connection))
             val failed = runCatching {
-                connection.interruptTurn("a", 4) { check(stop.verifiedExecution(s, turn, connection) == explicit) }
+                connection.interruptTurn("a", 4) {
+                    check(
+                        stop.verifiedExecution(s, turn, connection) == explicit
+                    )
+                }
             }
             assertTrue(failed.isFailure)
             assertEquals(1, wire.methods.count { it == "session.interrupt" })
@@ -122,7 +131,10 @@ class PendingStopTest {
         s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, record().key())
         assertTrue(s.enqueuePrompt("延后", consumeDraft = false))
         assertTrue(s.queue.paused)
-        val replacement = LiveTurn().also { it.native = NativeTurnStream(checkpoint.copy(admissionId = "other")) }
+        val replacement = LiveTurn().also {
+            it.native =
+                NativeTurnStream(checkpoint.copy(admissionId = "other"))
+        }
         s.live = replacement
         s.invalidateStaleStop(replacement)
         assertNull(s.feedback.pendingStop())

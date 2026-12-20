@@ -37,7 +37,7 @@ internal fun ProjectSharingSection(
     record: ProjectRecord,
     access: ProjectSessionAccess,
     enabled: Boolean,
-    onReview: (ProjectChange) -> Unit,
+    onReview: (ProjectChange) -> Unit
 ) {
     val grants = access.sharingGrants()
     val original = record.agents
@@ -66,17 +66,27 @@ internal fun ProjectSharingSection(
         onDismissRequest = { opened = false },
         title = { Text("选择共享成员") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(record.fields.name, style = MaterialTheme.typography.titleMedium)
                 Text("共享后，成员能看见项目资料及关联的服务器目录。至少保留一个 Bot。")
-                grants.keys.sortedWith(compareBy<String> { it !in original }.thenBy { it }).forEach { name ->
+                grants.keys.sortedWith(
+                    compareBy<String> {
+                        it !in original
+                    }.thenBy { it }
+                ).forEach { name ->
                     val checked = name in selected
                     Row(
-                        modifier = Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) { use ->
+                        modifier = Modifier.fillMaxWidth().toggleable(
+                            checked,
+                            role = Role.Checkbox
+                        ) { use ->
                             selected = if (use) selected + name else selected - name
                         }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Checkbox(checked, onCheckedChange = null)
                         Text(if (name == record.profile) "$name · 当前 Bot" else name)
@@ -93,7 +103,7 @@ internal fun ProjectSharingSection(
                 }
             }) { Text("核对变更") }
         },
-        dismissButton = { TextButton(onClick = { opened = false }) { Text("返回") } },
+        dismissButton = { TextButton(onClick = { opened = false }) { Text("返回") } }
     )
 }
 

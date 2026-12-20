@@ -18,15 +18,24 @@ internal class ReplacementState {
         private set
     var hint by mutableStateOf<String?>(null)
 
-    fun hasRecord(owner: SessionActionOwner): Boolean = owner.prefs.contains(owner.key("replacement"))
+    fun hasRecord(owner: SessionActionOwner): Boolean =
+        owner.prefs.contains(owner.key("replacement"))
 
     fun read(owner: SessionActionOwner): ReplacementRecord? =
         ReplacementRecord.decode(owner.prefs.getString(owner.key("replacement"), null))
             ?.takeIf { it.belongsTo(owner.profile, owner.id) }
 
     fun save(owner: SessionActionOwner, record: ReplacementRecord?): Boolean {
-        if (!owner.retainsAccess() || record != null && !record.belongsTo(owner.profile, owner.id)) return false
-        val stored = owner.prefs.edit().putString(owner.key("replacement"), record?.encode()).commit()
+        if (!owner.retainsAccess() ||
+            record != null &&
+            !record.belongsTo(owner.profile, owner.id)
+        ) {
+            return false
+        }
+        val stored = owner.prefs.edit().putString(
+            owner.key("replacement"),
+            record?.encode()
+        ).commit()
         revision++
         return stored
     }
@@ -35,14 +44,22 @@ internal class ReplacementState {
 internal class ReplacementReview(
     val turn: LiveTurn,
     val connection: NativeGatewayConnection,
-    val request: ReplacementRequest,
+    val request: ReplacementRequest
 ) {
     fun current(actions: NativeComposerActions): Boolean {
         val session = actions.session
-        return actions.supported.targetedReplacement && actions.owner.allowed() && actions.state.current === session &&
-            session.input == request.input && session.input.canReplaceTurn() && session.draftAttachments.isEmpty() &&
-            session.sideImageDispatch == null && !session.preparingPhonePrompt && !session.queue.hasSources &&
-            session.queue.entries.isEmpty() && !session.queue.paused && session.queue.steering == null &&
+        return actions.supported.targetedReplacement &&
+            actions.owner.allowed() &&
+            actions.state.current === session &&
+            session.input == request.input &&
+            session.input.canReplaceTurn() &&
+            session.draftAttachments.isEmpty() &&
+            session.sideImageDispatch == null &&
+            !session.preparingPhonePrompt &&
+            !session.queue.hasSources &&
+            session.queue.entries.isEmpty() &&
+            !session.queue.paused &&
+            session.queue.steering == null &&
             turn.native?.let { !it.queueHeld && !it.steering && !it.replayIncomplete } == true &&
             request.target.matches(session, turn, connection)
     }
@@ -53,7 +70,11 @@ internal class ReplacementReview(
             val turn = session.live ?: return null
             val connection = turn.native?.connection ?: return null
             val target = RunningTarget.capture(session) ?: return null
-            return ReplacementReview(turn, connection, ReplacementRequest(target, session.input, Api.newIdempotencyKey()))
+            return ReplacementReview(
+                turn,
+                connection,
+                ReplacementRequest(target, session.input, Api.newIdempotencyKey())
+            )
                 .takeIf { it.current(actions) }
         }
     }
@@ -61,7 +82,13 @@ internal class ReplacementReview(
 
 internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
     val tracker = session.replacement
-    if (tracker.writing || tracker.reading || tracker.hasRecord(owner) || !review.current(this)) return
+    if (tracker.writing ||
+        tracker.reading ||
+        tracker.hasRecord(owner) ||
+        !review.current(this)
+    ) {
+        return
+    }
     tracker.writing = true
     tracker.hint = null
     state.appScope.launch {
@@ -70,7 +97,10 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
         try {
             val request = review.request
             val record = owner.attached { _, attached -> request.confirmedAgainst(attached) }
-            if (record == null || !review.current(this@replaceCurrent) || tracker.hasRecord(owner)) {
+            if (record == null ||
+                !review.current(this@replaceCurrent) ||
+                tracker.hasRecord(owner)
+            ) {
                 session.queueNotice = "原任务、权限或草稿已改变，没有停止或发送"
                 return@launch
             }
@@ -81,7 +111,10 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
             }
             val reply = try {
                 review.connection.submitReplacement(request) {
-                    if (submitted || !review.current(this@replaceCurrent) || tracker.read(owner) != record) {
+                    if (submitted ||
+                        !review.current(this@replaceCurrent) ||
+                        tracker.read(owner) != record
+                    ) {
                         throw ApiException("原任务或草稿已变化", 403)
                     }
                     submitted = true
@@ -96,10 +129,16 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
                 tracker.hint = "暂时无法保存回执，请先核对"
                 return@launch
             }
-            if (after.next != ReplacementStatus.Unknown && after.next != ReplacementStatus.Failed &&
-                session.input == request.input && session.draftAttachments.isEmpty() && !session.queue.hasSources
+            if (after.next != ReplacementStatus.Unknown &&
+                after.next != ReplacementStatus.Failed &&
+                session.input == request.input &&
+                session.draftAttachments.isEmpty() &&
+                !session.queue.hasSources
             ) {
-                if (!session.saveComposer(session.queue, "", emptyList())) tracker.hint = "新消息已接收，草稿未能清除，请勿重发"
+                if (!session.saveComposer(session.queue, "", emptyList())) {
+                    tracker.hint =
+                        "新消息已接收，草稿未能清除，请勿重发"
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -108,7 +147,9 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
             if (owner.retainsAccess()) {
                 if (submitted) {
                     tracker.hint = "尚未核实新消息及原任务状态，请分别核对。$message"
-                } else session.queueNotice = "没有提交替代消息。$message"
+                } else {
+                    session.queueNotice = "没有提交替代消息。$message"
+                }
             }
         } finally {
             if (!submitted && prepared) tracker.save(owner, null)
@@ -118,8 +159,11 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
                 // Let the old turn settle through its normal lifecycle before observing a possible successor.
                 val idle = withTimeoutOrNull(90_000) {
                     snapshotFlow {
-                        state.current !== session || !owner.retainsAccess() ||
-                            session.live == null && session.runJob == null && session.nativePending == null
+                        state.current !== session ||
+                            !owner.retainsAccess() ||
+                            session.live == null &&
+                            session.runJob == null &&
+                            session.nativePending == null
                     }.first { it }
                 }
                 if (idle == true && owner.allowed() && state.current === session) {
@@ -139,30 +183,54 @@ internal fun NativeComposerActions.checkReplacement() {
     state.appScope.launch {
         try {
             val fresh = owner.attached { connection, attached ->
-                if (attached.snapshot.nativeText("replay_epoch") != record.target.epoch) return@attached null
+                if (attached.snapshot.nativeText("replay_epoch") !=
+                    record.target.epoch
+                ) {
+                    return@attached null
+                }
                 var current = record.pending(attached.snapshot)
                 fun guard() {
                     owner.verify()
-                    if (tracker.read(owner) != record || connection.subscription?.replayEpoch != record.target.epoch) {
+                    if (tracker.read(owner) != record ||
+                        connection.subscription?.replayEpoch != record.target.epoch
+                    ) {
                         throw ApiException("核对记录已变化", 403)
                     }
                 }
                 suspend fun receipt(id: String): JSONObject? = try {
-                    connection.call("prompt.receipt", JSONObject().put("session_id", owner.id).put("admission_id", id), ::guard)
+                    connection.call(
+                        "prompt.receipt",
+                        JSONObject().put("session_id", owner.id).put("admission_id", id),
+                        ::guard
+                    )
                 } catch (error: NativeGatewayRpcException) {
                     if (error.reason != "not_found") throw error
                     null
                 }
                 if (!current.old.terminal) {
-                    receipt(current.target.admission.id)?.let { current = current.withReceipt(it, original = true) }
+                    receipt(current.target.admission.id)?.let {
+                        current =
+                            current.withReceipt(it, original = true)
+                    }
                 }
-                if (current.newId == null && attached.snapshot.optLong("last_sequence") > current.firstSequence) {
-                    val replay = connection.call("session.events.since", JSONObject().put("session_id", owner.id)
-                        .put("last_sequence", current.firstSequence).put("replay_epoch", current.target.epoch), ::guard)
+                if (current.newId == null &&
+                    attached.snapshot.optLong("last_sequence") > current.firstSequence
+                ) {
+                    val replay = connection.call(
+                        "session.events.since",
+                        JSONObject().put("session_id", owner.id)
+                            .put(
+                                "last_sequence",
+                                current.firstSequence
+                            ).put("replay_epoch", current.target.epoch),
+                        ::guard
+                    )
                     current = current.replay(replay)
                 }
-                if (!current.next.terminal) current.newId?.let { id ->
-                    receipt(id)?.let { current = current.withReceipt(it) }
+                if (!current.next.terminal) {
+                    current.newId?.let { id ->
+                        receipt(id)?.let { current = current.withReceipt(it) }
+                    }
                 }
                 guard()
                 current
