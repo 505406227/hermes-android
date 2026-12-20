@@ -114,22 +114,28 @@ internal fun ReplyChoiceDialog(
     )
 }
 
-internal fun MessageReply.resolveRow(session: SessionState): Long? {
+internal fun MessageReply.resolveRow(session: SessionState, requireLoaded: Boolean = false): Long? {
     if (session.previewUnavailable || !valid) return null
     val target = rowId ?: session.messages.singleOrNull { it.messageUid == messageId && it.role == author }?.serverId ?: return null
-    val loaded = session.messages.firstOrNull { it.serverId == target }
-    if (loaded != null &&
-        (loaded.role != author || excerpt !in loaded.plainText ||
-            messageId != null && loaded.messageUid != null && messageId != loaded.messageUid)
-    ) return null
+    val rows = session.messages.filter { it.serverId == target }
+    if (rows.isEmpty()) return target.takeUnless { requireLoaded }
+    val loaded = rows.singleOrNull() ?: return null
+    if (loaded.role != author || excerpt !in loaded.plainText || messageId != null && messageId != loaded.messageUid) return null
     return target
+}
+
+internal fun MessageReply.location(session: SessionState): TimelineLocation? {
+    val target = resolveRow(session) ?: return null
+    val owner = DraftReply(session.botProfile ?: return null, session.sessionId ?: return null, this)
+    val history = session.historySessionId?.takeIf { it.isNotBlank() } ?: return null
+    return TimelineLocation(session.key, target, owner, history, session.historyEpoch).takeIf { it.belongsTo(session) }
 }
 
 @Composable
 internal fun ReplyHeader(
     message: MessageReply,
     session: SessionState,
-    jump: (Long) -> Unit,
+    jump: (TimelineLocation) -> Unit,
     draft: DraftReply? = null,
     features: HermesFeatures = HermesFeatures(),
 ) {
@@ -145,8 +151,8 @@ internal fun ReplyHeader(
                 text = if (!owner) "原消息引用待核实，请移除重选" else
                     (if (message.author == "user") "引用我的消息 · " else "引用助手 · ") + message.excerpt,
                 modifier = Modifier.weight(1f).clickable(enabled = owner, onClickLabel = "回到原消息") {
-                    val id = message.resolveRow(session)
-                    if (id == null) session.queueNotice = "原消息未保留，仍可查看引用内容" else jump(id)
+                    val location = message.location(session)
+                    if (location == null) session.queueNotice = "无法核实原消息，仍可查看引用内容" else jump(location)
                 }.padding(horizontal = 10.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,

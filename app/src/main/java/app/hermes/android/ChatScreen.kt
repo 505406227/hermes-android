@@ -65,6 +65,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 冷启动恢复已保存的阅读位置时，最多向前补拉的历史页数上限 */
 private const val MAX_RESTORE_PAGES = 6
@@ -100,8 +101,8 @@ internal fun ChatScreen(
     onBranch: (ChatMsg) -> Unit,
     locationSharingRoom: HostedGroupRoom? = null,
     forkingRow: Long? = null,
-    sourceRowToReveal: Long? = null,
-    onSourceRevealed: () -> Unit = {},
+    sourceToReveal: TimelineLocation? = null,
+    onSourceRevealed: (TimelineLocation) -> Unit = {},
     promptToReveal: InboxTarget.Prompt? = null,
     onPromptRevealed: () -> Unit = {},
     displayChoice: TranscriptDisplayChoice = LocalTranscriptDisplay.current,
@@ -123,7 +124,7 @@ internal fun ChatScreen(
     onQuote: (String) -> Boolean = session::appendToDraft,
     features: HermesFeatures = HermesFeatures(),
     nativeActions: NativeComposerActions? = null,
-    onReplyJump: (Long) -> Unit = {},
+    onReplyJump: (TimelineLocation) -> Unit = {},
     onRewriteAsNew: ((String, (Boolean) -> Unit) -> Boolean)? = null,
     groupHistory: HostedGroupHistory? = null,
     onRevealGroupEvent: (String) -> Unit = {},
@@ -268,7 +269,8 @@ internal fun ChatScreen(
     val reading = remember(session) { ChatReadingLayout() }
     if (editing == null) ResultReading(resultInbox, unreadResults, reading, scrollState)
     val switchFade = rememberSwitchFade(session.key)
-    val requestedSource by rememberUpdatedState(sourceRowToReveal)
+    val requestedSource by rememberUpdatedState(sourceToReveal)
+    val currentCachedMatch by rememberUpdatedState(visibleCachedMatch)
     val clearSourceRequest by rememberUpdatedState(onSourceRevealed)
     val clearPromptRequest by rememberUpdatedState(onPromptRevealed)
 
@@ -306,7 +308,7 @@ internal fun ChatScreen(
     val leavePx = with(density) { 48.dp.roundToPx() }
     val footerPaddingPx = with(density) { 16.dp.roundToPx() }
 
-    val following = remember(session) { mutableStateOf(session.readingPosition == null && sourceRowToReveal == null) }
+    val following = remember(session) { mutableStateOf(session.readingPosition == null && sourceToReveal == null) }
     var openingReply by remember(session) {
         mutableStateOf(following.value && live == null && (session.historySessionId != null || subagentTurns.any { it.parentFinished }))
     }
@@ -332,7 +334,7 @@ internal fun ChatScreen(
         userMovedScroll = true
         openingReply = false
         previewTurn = null
-        if (requestedSource != null) clearSourceRequest()
+        requestedSource?.let(clearSourceRequest)
         val d = scrollState.maxValue - scrollState.value
         when {
             d > leavePx || (direction > 0f && d > nearBottomPx) -> following.value = false
@@ -384,7 +386,7 @@ internal fun ChatScreen(
         previewTurn = null
         userMovedScroll = true
         openingReply = false
-        if (requestedSource != null) clearSourceRequest()
+        requestedSource?.let(clearSourceRequest)
         session.readingPosition = null
         following.value = true
         if (scrollState.isScrollInProgress) {
@@ -470,9 +472,9 @@ internal fun ChatScreen(
             session.awaitingEarlierReply -> ReopenedTranscriptEnd.EarlierPage
             else -> end
         }
-    LaunchedEffect(session, openingReply, confirmedEnd, session.serverLoaded, live, sourceRowToReveal) {
+    LaunchedEffect(session, openingReply, confirmedEnd, session.serverLoaded, live, sourceToReveal) {
         if (!openingReply) return@LaunchedEffect
-        if (live != null || sourceRowToReveal != null) {
+        if (live != null || sourceToReveal != null) {
             openingReply = false
         } else {
             when (confirmedEnd) {
@@ -618,35 +620,60 @@ internal fun ChatScreen(
             stick()
         }
     }
-    LaunchedEffect(session, sourceRowToReveal, allowHistory) {
-        val id = sourceRowToReveal ?: return@LaunchedEffect
-        if (!allowHistory) {
-            clearSourceRequest()
+    LaunchedEffect(session, sourceToReveal, allowHistory) {
+        val request = sourceToReveal ?: return@LaunchedEffect
+        val id = request.rowId
+        fun current() = requestedSource === request && allowHistory && request.belongsTo(session)
+        fun loaded() =
+            (request.reply == null && currentCachedMatch?.serverId == id) || session.messages.any { it.serverId == id }
+        if (!current()) {
+            clearSourceRequest(request)
             return@LaunchedEffect
         }
+
+        val previous = reading.capture(scrollState.value, scrollState.viewportSize) ?: session.readingPosition
+        val followed = following.value
         following.value = false
         pendingJump = false
-        while (visibleCachedMatch?.serverId != id && session.messages.none { it.serverId == id } && !session.noMore) {
+        while (current() && !loaded() && !session.noMore) {
             if (session.historyRetrying || session.loadingMore || session.directoryOpening) {
-                snapshotFlow { !session.historyRetrying && !session.loadingMore && !session.directoryOpening }.first { it }
+                snapshotFlow {
+                    !current() || !session.historyRetrying && !session.loadingMore && !session.directoryOpening
+                }.first { it }
             }
-            if (session.messages.any { it.serverId == id } || session.noMore) break
+            if (!current() || loaded() || session.noMore) break
             val old = session.serverLoaded
             loadMore()
             if (session.serverLoaded <= old) break
         }
-        if (visibleCachedMatch?.serverId == id || session.messages.any { it.serverId == id }) {
-            val top =
+
+        // A cached search hit cannot substantiate a different quote. Check the page we actually
+        // loaded, wait for it to replace any old layout, then check again before scrolling.
+        val top = if (current() && loaded() && request.canReveal(session)) {
+            withTimeoutOrNull(3_000L) {
+                withFrameNanos { }
+                withFrameNanos { }
                 snapshotFlow {
                     reading.revision
-                    if (scrollState.maxValue == Int.MAX_VALUE || scrollState.viewportSize <= 0) null else reading.source(id)
+                    if (scrollState.maxValue == Int.MAX_VALUE || scrollState.viewportSize <= 0) null
+                    else reading.source(id, request.reply?.message?.author)
                 }.filterNotNull().first()
-            scrollState.dispatchRawDelta((top.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
-            session.readingPosition = reading.capture(scrollState.value, scrollState.viewportSize)
-        } else {
-            session.queueNotice = "未能定位到原消息"
+            }
+        } else null
+        if (current()) {
+            if (top != null && loaded() && request.canReveal(session)) {
+                scrollState.dispatchRawDelta((top.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
+                session.readingPosition = reading.capture(scrollState.value, scrollState.viewportSize)
+            } else {
+                following.value = followed
+                session.readingPosition = if (followed) null else previous
+                previous?.let(reading::restore)?.let { before ->
+                    scrollState.dispatchRawDelta((before.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
+                }
+                session.queueNotice = if (request.reply == null) "未能定位到原消息" else "无法核实原消息，仍可查看引用内容"
+            }
         }
-        clearSourceRequest()
+        clearSourceRequest(request)
     }
 
     // A pinned request changes the card above the composer, never the transcript position.

@@ -118,7 +118,7 @@ internal fun ChatComposer(
     references: ConversationReferences? = null,
     features: HermesFeatures = HermesFeatures(),
     nativeActions: NativeComposerActions? = null,
-    onReplyJump: (Long) -> Unit = {},
+    onReplyJump: (TimelineLocation) -> Unit = {},
     onInsertInquiry: ((ScheduledInquiry) -> Unit)? = null,
     photoDrag: ComposerPhotoDrag? = null,
     locationSharingRoom: HostedGroupRoom? = null,

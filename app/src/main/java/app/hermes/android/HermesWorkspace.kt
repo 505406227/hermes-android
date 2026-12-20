@@ -85,7 +85,20 @@ internal fun rememberWorkspace(owner: String, auth: Int) =
 internal data class TimelineLocation(
     val sessionKey: String,
     val rowId: Long,
-)
+    val reply: DraftReply? = null,
+    val historyId: String? = null,
+    val historyEpoch: Long = 0,
+) {
+    fun belongsTo(session: SessionState): Boolean =
+        session.key == sessionKey && !session.previewUnavailable &&
+            (reply == null ||
+                reply.matches(session.botProfile, session.sessionId) && historyId == session.historySessionId &&
+                    historyEpoch == session.historyEpoch && session.hostedRoomKey == null)
+
+    fun canReveal(session: SessionState): Boolean =
+        belongsTo(session) &&
+            (reply == null || !session.showingPreview && reply.message.resolveRow(session, requireLoaded = true) == rowId)
+}
 
 @Composable
 internal fun WorkspaceLayer(

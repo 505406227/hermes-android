@@ -12,6 +12,57 @@ class MessageReplyTest {
     private val source = ChatMsg("assistant", listOf(Part.Text("前文\n\n具体数字")), serverId = 8, messageUid = "stable-8")
     private val reply = DraftReply("default", "chat-a", source.selectedReply("具体数字")!!)
 
+    @Test fun aPagedOutQuoteNeedsTheSameLoadedRowAndCannotUseACachedSearchHit() {
+        val session = SessionState("a").apply {
+            botProfile = "default"
+            sessionId = "chat-a"
+            messages = listOf(source.copy(serverId = 9L))
+        }
+        val location = requireNotNull(reply.message.location(session))
+        assertTrue(location.belongsTo(session))
+        assertFalse(location.canReveal(session))
+        session.cachedPreview = listOf(source)
+        assertFalse(location.canReveal(session))
+        session.messages = listOf(source.copy(messageUid = null))
+        assertFalse(location.canReveal(session))
+        session.messages = listOf(source.copy(messageUid = "replacement"))
+        assertFalse(location.canReveal(session))
+        session.messages = listOf(source.copy(parts = listOf(Part.Text("已压缩"))))
+        assertFalse(location.canReveal(session))
+        session.messages = listOf(source.copy(role = "user"))
+        assertFalse(location.canReveal(session))
+        session.messages = listOf(source, source)
+        assertFalse(location.canReveal(session))
+        session.messages = listOf(source)
+        assertTrue(location.canReveal(session))
+    }
+
+    @Test fun aJumpCannotFollowAChangedSessionProfileOrRevokedHistory() {
+        val session = SessionState("a").apply {
+            botProfile = "default"
+            sessionId = "chat-a"
+            storedSessionId = "physical"
+            messages = listOf(source)
+        }
+        val request = requireNotNull(reply.message.location(session))
+        assertTrue(request.canReveal(session))
+        session.storedSessionId = "different"
+        assertFalse(request.canReveal(session))
+        session.storedSessionId = "physical"
+        session.botProfile = "other"
+        assertFalse(request.canReveal(session))
+        session.botProfile = "default"
+        session.sessionId = "chat-b"
+        assertFalse(request.canReveal(session))
+        session.sessionId = "chat-a"
+        session.previewUnavailable = true
+        assertFalse(request.canReveal(session))
+        session.previewUnavailable = false
+        session.historyEpoch++
+        assertFalse(request.canReveal(session))
+        assertTrue(requireNotNull(reply.message.location(session)).canReveal(session))
+    }
+
     @Test fun shareDoesNotIncludeUnselectedSourceAndAChangedSourceCannotReceiveTheJump() {
         val row = ChatMsg("user", listOf(Part.Text("追问")), serverId = 9, replyTo = reply.message)
         assertEquals("追问", row.shareBody())

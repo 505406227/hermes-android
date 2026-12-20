@@ -195,7 +195,8 @@ internal class ChatReadingLayout {
     fun restore(position: ChatReadingPosition): Int? =
         position.restore(marks.values) { mark, line -> sections[mark]?.resolve(line) }
 
-    fun source(id: Long): Int? = marks.values.firstOrNull { it.row.server == id && it.part == null }?.top
+    fun source(id: Long, role: String? = null): Int? =
+        marks.values.firstOrNull { it.row.server == id && it.part == null && (role == null || role == it.row.role) }?.top
 
     fun source(row: ReadingRow): Int? = marks.values.firstOrNull { it.part == null && it.row.matches(row) }?.top
 
