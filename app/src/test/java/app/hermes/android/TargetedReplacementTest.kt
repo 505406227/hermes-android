@@ -30,8 +30,8 @@ class TargetedReplacementTest {
             assertEquals("new-input", sent.getString("submission_id"))
             assertEquals("换一项任务", sent.getString("text"))
             assertFalse(sent.has("queued"))
-            assertEquals(0, sent.getJSONArray("attachments").length())
-            assertEquals(listOf("session.resume", "prompt.submit"), f.methods)
+            assertFalse(sent.has("attachments"))
+            assertEquals(listOf("session.resume", "runtime.describe", "prompt.submit"), f.methods)
             val accepted = record().withReceipt(reply)
             assertEquals(ReplacementStatus.Queued, accepted.next)
             assertEquals(ReplacementStatus.Unknown, accepted.old)
@@ -54,8 +54,25 @@ class TargetedReplacementTest {
             assertTrue(runCatching { connection.submitReplacement(request) { throw ApiException("revoked", 403) } }.isFailure)
             f.event("message.complete", JSONObject().put("status", "completed"))
             assertTrue(runCatching { connection.submitReplacement(request) {} }.isFailure)
-            assertEquals(listOf("session.resume"), f.methods)
+            assertEquals(listOf("session.resume", "runtime.describe"), f.methods)
         } finally { connection.close() }
+    }
+
+    @Test fun requiresExplicitSelectionAndRechecksTheExecutionBeforeDispatch() = runBlocking {
+        for (unverified in listOf(true, false)) {
+            val fixture = AuthoritySocketFixture()
+            val connection = fixture.attach()
+            try {
+                fixture.durable = !unverified
+                if (!unverified) fixture.beforeDescribe = {
+                    fixture.event("message.complete", JSONObject().put("status", "completed"))
+                }
+                var dispatched = false
+                assertTrue(runCatching { connection.submitReplacement(request) { dispatched = true } }.isFailure)
+                assertFalse(dispatched)
+                assertEquals(listOf("session.resume", "runtime.describe"), fixture.methods)
+            } finally { connection.close() }
+        }
     }
 
     @Test fun freshSnapshotRequiresTheObservedRunningAdmissionAndNoQueueHold() {
@@ -69,6 +86,7 @@ class TargetedReplacementTest {
         assertFalse(request.params().put("api_text", "other").validReplacementSubmit())
         assertFalse(request.params().put("text", "/review now").validReplacementSubmit())
         assertFalse(request.params().put("attachments", JSONArray().put("stale")).validReplacementSubmit())
+        assertFalse(request.params().put("attachments", JSONArray()).validReplacementSubmit())
         assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "prompt.submit", request.params()))
     }
 

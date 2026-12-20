@@ -16,6 +16,8 @@ internal class AuthoritySocketFixture(
     val frames = mutableListOf<JSONObject>()
     val methods get() = frames.map { it.getString("method") }
     var extraCapabilities = emptyList<String>()
+    var durable = true
+    var beforeDescribe: () -> Unit = {}
     val owner = NativeUploadOwner("synthetic", "default")
     val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
     val socket = NativeGatewaySocket(5_000, onUnused = { if (!it.hasConsumers()) it.close() },
@@ -64,7 +66,11 @@ internal class AuthoritySocketFixture(
                     .put("admission_id", target.admission.id).put("execution_generation", target.admission.generation)
                     .put("status", "started")))
             "session.detach" -> JSONObject().put("detached", true)
-            "runtime.describe" -> JSONObject().put("capabilities", JSONArray(listOf("durable-admission-v1") + extraCapabilities))
+            "runtime.describe" -> {
+                beforeDescribe()
+                val base = if (durable) listOf("durable-admission-v1") else emptyList()
+                JSONObject().put("capabilities", JSONArray(base + extraCapabilities))
+            }
             "image.attach_bytes" -> JSONObject().put("attached", true).put("path", "/cache/staged.png").put("mime", "image/png")
             else -> reply(method, params)
         }

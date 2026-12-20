@@ -62,7 +62,7 @@ internal suspend fun NativeGatewayConnection.verifyExplicitStaging(requireSlash:
     val describe = call("runtime.describe", JSONObject(), verify)
     val capabilities = describe.optJSONArray("capabilities")
     if (capabilities == null || (0 until capabilities.length()).none { capabilities.opt(it) == "durable-admission-v1" }) {
-        throw NativeAttachmentInvalid("当前服务无法确认独立上传，附件已保留")
+        throw NativeAttachmentInvalid("当前连接无法确认本次输入范围，未提交，原稿已保留")
     }
     if (requireSlash && (0 until capabilities.length()).none { capabilities.opt(it) == SLASH_MEDIA_CAPABILITY }) {
         throw NativeAttachmentInvalid("当前服务不支持命令附件，原稿已保留")

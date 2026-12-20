@@ -75,6 +75,11 @@ internal class NativeGatewayConnection internal constructor(
         if (contract != NativeChatContract.SessionAuthority || !ownsExecution(request.target) || !params.validReplacementSubmit()) {
             throw NativeGatewayRpcException(4003, "permission_denied")
         }
+        // prompt.submit rejects attachments=[]. On this exact socket, runtime.describe
+        // disables implicit uploads for a field-free submit. Do not issue a separate stop.
+        verifyExplicitStaging(false) {
+            if (!ownsExecution(request.target)) throw NativeGatewayRpcException(4003, "permission_denied")
+        }
         return socket.call(this, "prompt.submit", params) {
             if (!ownsExecution(request.target)) throw NativeGatewayRpcException(4003, "permission_denied")
             beforeSend()
@@ -115,6 +120,7 @@ internal class NativeGatewayConnection internal constructor(
         sessionId: String,
         current: SessionGoalSnapshot,
         next: GoalContinuation,
+        prepare: () -> Unit = {},
         beforeSend: () -> Unit,
     ): JSONObject {
         val params = next.params(sessionId)
@@ -122,7 +128,17 @@ internal class NativeGatewayConnection internal constructor(
             subscription != NativeGatewaySubscription(sessionId, next.epoch) ||
             !current.accepts(next) || !params.validGoalContinuation()
         ) throw NativeGatewayRpcException(4003, "permission_denied")
-        return socket.call(this, "prompt.submit", params, beforeSend)
+        fun verify() {
+            if (subscription != NativeGatewaySubscription(sessionId, next.epoch)) {
+                throw NativeGatewayRpcException(4003, "permission_denied")
+            }
+        }
+        verifyExplicitStaging(false, ::verify)
+        prepare()
+        return socket.call(this, "prompt.submit", params) {
+            verify()
+            beforeSend()
+        }
     }
 
     suspend fun steerImages(

@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun String.canReplaceTurn(): Boolean =
@@ -14,8 +13,6 @@ internal data class ReplacementRequest(
     fun params(): JSONObject = JSONObject().put("session_id", target.sessionId)
         .put("text", input.trim()).put("submission_id", submissionId)
         .put("interrupt_admission_id", target.admission.id)
-        // queued=true is explicitly incompatible with interrupt_admission_id. [] forbids implicit uploads.
-        .put("attachments", JSONArray())
 
     fun confirmedAgainst(attached: NativeAttachment): ReplacementRecord? {
         val snapshot = attached.snapshot
@@ -29,9 +26,9 @@ internal data class ReplacementRequest(
 }
 
 internal fun JSONObject.validReplacementSubmit(): Boolean =
-    length() == 5 && nativeText("session_id").isNotBlank() && nativeText("text").canReplaceTurn() &&
+    length() == 4 && nativeText("session_id").isNotBlank() && nativeText("text").canReplaceTurn() &&
         nativeText("submission_id").isNotBlank() && nativeText("interrupt_admission_id").isNotBlank() &&
-        opt("submission_id") != opt("interrupt_admission_id") && optJSONArray("attachments")?.length() == 0
+        opt("submission_id") != opt("interrupt_admission_id")
 
 internal enum class ReplacementStatus(val label: String, val terminal: Boolean = false) {
     Unknown("待核对"),
