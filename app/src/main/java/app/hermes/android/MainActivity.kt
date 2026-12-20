@@ -667,6 +667,8 @@ class SessionState(
 
     internal fun holdForAccessLoss() {
         accessRevision++
+        sideImageDispatch = null
+        sideImageOutcome = null
         queueIdleConfirmed = false
         val held = queue.settleSteer(SteerDelivery.Unknown, input).queue.pauseWaiting()
         if (held != queue && !saveComposer(held)) queue = held
@@ -684,6 +686,8 @@ class SessionState(
         inputSlot?.let { inputDraftStore?.writeIssues(it, notices) }
     }
     internal val queueFeedback get() = feedback.current
+    internal var sideImageDispatch by mutableStateOf<String?>(null)
+    internal var sideImageOutcome by mutableStateOf<String?>(null)
     internal var queueNotice: String?
         get() = queueFeedback?.text
         set(value) { feedback.transient(value) }
@@ -8014,9 +8018,10 @@ internal fun Root(
                                                 !session.sessionId.isNullOrBlank()
                                             ) {
                                                 rememberComposerActions(
-                                                    sprint, session, state, activeChatProfile, uiAuth, prefs,
+                                                    sprint, wave2, session, state, activeChatProfile, uiAuth, prefs,
                                                     dashboardAccount?.storage?.identity ?: accountKey, attachmentStore, ::handle401,
                                                     features = { wave2.hermesFeatures(api) },
+                                                    canReview = { SLASH_MEDIA_CAPABILITY in activeChatRuntimeSummary?.capabilities.orEmpty() },
                                                     current = {
                                                         state.current === session && canChat(activeChatProfile) &&
                                                             !isSessionDenied(session) && canEditTarget(session) &&

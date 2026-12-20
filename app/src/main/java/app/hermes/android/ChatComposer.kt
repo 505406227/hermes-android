@@ -186,6 +186,8 @@ internal fun ChatComposer(
     var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
     var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
     var reviewImages by remember(session, nativeActions) { mutableStateOf<ImageSteerRequest?>(null) }
+    var sideDraft by remember(session, nativeActions) { mutableStateOf<SideImageDraft?>(null) }
+    val sideCommand = if (hasAttachments && locationSharingRoom == null) ImageDestination.parse(input, btwModeActive) else null
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key) { mutableStateOf<String?>(null) }
@@ -236,6 +238,7 @@ internal fun ChatComposer(
 
     val action =
         when {
+            sideCommand != null -> ComposerAction.Send
             btwModeActive && hasText -> ComposerAction.Send
             running && native != null -> runningAction(
                 queue, hasText, hasAttachments || importing, canSteer, runningInput,
@@ -249,7 +252,7 @@ internal fun ChatComposer(
             else -> ComposerAction.Send
         }
     val keyboard = LocalSoftwareKeyboardController.current
-    val separateStop = running && native != null && action.needsSeparateStop
+    val separateStop = running && native != null && (action.needsSeparateStop || sideCommand != null)
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     // The keyboard and suggestion list are independent layers. Dismissing either never
     // mutates the draft, and the next edit or cursor move can request suggestions again.
@@ -280,7 +283,7 @@ internal fun ChatComposer(
     val draftReply = queue.draftReply
     val canUseReply = draftReply == null ||
         (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
-    val enabled = (queue.steering?.keptDraft != true || action == ComposerAction.Stop) &&
+    val enabled = (queue.steering?.keptDraft != true && session.sideImageDispatch == null || action == ComposerAction.Stop) &&
         (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
         when (action) {
             ComposerAction.Clear -> queue.steering == null
@@ -290,7 +293,9 @@ internal fun ChatComposer(
             ComposerAction.ImageChoice, ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
             ComposerAction.Mic -> true
             ComposerAction.Send ->
-                if (btwModeActive) {
+                if (sideCommand != null) {
+                    writable && !importing && !session.preparingPhonePrompt
+                } else if (btwModeActive) {
                     writable && hasText && onSendBtw != null
                 } else {
                     writable &&
@@ -346,6 +351,14 @@ internal fun ChatComposer(
         }
     }
 
+    if (nativeActions != null && allowDraft && writable) {
+        SideImagePanel(nativeActions, !importing && !needsAnswer) {
+            sideDraft = SideImageDraft.capture(session, sideCommand)
+        }
+        sideDraft?.let { draft ->
+            SideImageDialog(nativeActions, draft, { sideDraft = null }, { onCancelBtwMode?.invoke() })
+        }
+    }
     reviewImages?.takeIf { allowDraft && writable }?.let { request ->
         ImageSteerDialog(
             session, request, features, runningInput, nativeActions,
@@ -623,6 +636,14 @@ internal fun ChatComposer(
                                             return@ComposerRightActionButton
                                         }
                                         val trimmed = input.trim()
+                                        if (sideCommand != null && action == ComposerAction.Send) {
+                                            if (nativeActions == null || !allowDraft || queue.hasSources || needsAnswer) {
+                                                session.queueNotice = "当前会话、待答问题或引用暂不允许发送所选附件，原稿已保留"
+                                            } else {
+                                                sideDraft = SideImageDraft.capture(session, sideCommand)
+                                            }
+                                            return@ComposerRightActionButton
+                                        }
                                         if (action == ComposerAction.Mic) {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             voiceAction?.start?.invoke()

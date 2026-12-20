@@ -955,9 +955,10 @@ internal class Wave2WorkspaceController(
         text: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        transfer: SideImageDelivery? = null,
     ) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return transfer?.finish() ?: Unit
         val capturedEpoch = boundaryEpoch
         val profileEpoch = sprint.captureProfileEpoch(profile)
         val sessionEpoch = sprint.captureSessionEpoch(session.key)
@@ -983,6 +984,7 @@ internal class Wave2WorkspaceController(
                             connectionGeneration = handle.connectionGeneration,
                             text = clean,
                             correlator = backgroundCorrelator,
+                            transfer = transfer,
                             beforeSend = {
                                 if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("账号已切换")
                             },
@@ -1017,6 +1019,8 @@ internal class Wave2WorkspaceController(
                         backgroundTasksBySession[session.key].orEmpty().filterNot { it.taskId == tempId }
                     onToast("无法确认后台任务是否已开始")
                 }
+            } finally {
+                transfer?.finish()
             }
         }
     }

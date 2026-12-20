@@ -2349,6 +2349,7 @@ internal class SessionControlClient(
         text: String,
         correlator: BtwCorrelator,
         timeoutMillis: Long = 30_000L,
+        transfer: SideImageDelivery? = null,
         beforeSend: () -> Unit = {},
     ): BtwExchange {
         if (connection.contract != NativeChatContract.SessionAuthority) {
@@ -2358,7 +2359,7 @@ internal class SessionControlClient(
         require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "临时提问限 1 至 4000 字" }
         val authGen = gateway.authenticationGeneration
         val ack =
-            connection.call(
+            transfer?.submit(connection, ImageDestination.Question, sessionId, trimmed, beforeSend) ?: connection.call(
                 "prompt.btw",
                 JSONObject().put("session_id", sessionId).put("text", trimmed),
                 beforeSend = beforeSend,
@@ -2378,6 +2379,7 @@ internal class SessionControlClient(
         text: String,
         correlator: BackgroundTaskCorrelator,
         timeoutMillis: Long = 60_000L,
+        transfer: SideImageDelivery? = null,
         beforeSend: () -> Unit = {},
     ): BackgroundTaskItem {
         if (connection.contract != NativeChatContract.SessionAuthority) {
@@ -2387,7 +2389,7 @@ internal class SessionControlClient(
         require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "后台任务须为 1 至 4000 字" }
         val authGen = gateway.authenticationGeneration
         val ack =
-            connection.call(
+            transfer?.submit(connection, ImageDestination.Background, sessionId, trimmed, beforeSend) ?: connection.call(
                 "prompt.background",
                 JSONObject().put("session_id", sessionId).put("text", trimmed),
                 beforeSend = beforeSend,

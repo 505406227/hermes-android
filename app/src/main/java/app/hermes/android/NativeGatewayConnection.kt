@@ -46,9 +46,10 @@ internal class NativeGatewayConnection internal constructor(
         params: JSONObject,
         beforeSend: () -> Unit = {},
     ): JSONObject {
-        if (method == "file.attach" || method == "image.attach_bytes" ||
+        if (method == "file.attach" || method == "image.attach_bytes" || method == "slash.exec" ||
             method == "prompt.submit" && (params.has("reply_to") || params.has("goal_resume")) ||
-            method in setOf("prompt.submit", "session.steer", "prompt.background", "command.dispatch") && params.has("attachments")
+            method in setOf("prompt.submit", "session.steer", "prompt.background", "prompt.btw", "command.dispatch") &&
+                params.has("attachments")
         ) {
             throw NativeGatewayRpcException(4003, "permission_denied")
         }
@@ -63,6 +64,30 @@ internal class NativeGatewayConnection internal constructor(
     }
 
     fun ownsExecution(target: RunningTarget): Boolean = socket.ownsExecution(this, target)
+
+    suspend fun sendSelectedImages(
+        owner: NativeUploadOwner,
+        sessionId: String,
+        selection: SelectedImages,
+        read: (ComposerAttachment) -> ByteArray,
+        allowed: () -> Boolean,
+        prepare: () -> Unit,
+        beforeSend: () -> Unit,
+    ): JSONObject {
+        if (contract != NativeChatContract.SessionAuthority || !allowSessionControl ||
+            !selection.belongsTo(selection.chosen)
+        ) throw NativeGatewayRpcException(4003, "permission_denied")
+        val binding = subscription ?: throw NativeGatewayRpcException(4003, "permission_denied")
+        fun valid() = binding == subscription && binding.sessionId == sessionId && binding.replayEpoch.isNotBlank() && allowed()
+        val staged = stageExplicitImages(owner, sessionId, selection.chosen, read, selection.destination.slash, ::valid)
+        val params = selection.params(sessionId, owner, staged)
+        prepare()
+        return socket.call(this, selection.destination.method, params) {
+            verifyUploadOwner(owner)
+            if (!valid()) throw NativeAttachmentInvalid("会话或图片已变化，未发送")
+            beforeSend()
+        }
+    }
 
     suspend fun startGoalContinuation(
         sessionId: String,
