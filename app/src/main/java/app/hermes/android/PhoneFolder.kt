@@ -227,6 +227,7 @@ internal class PhoneTree(
             check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING))
             buildList {
                 while (cursor.moveToNext()) {
+                    if (size % 128 == 0) guard()
                     if (size >= 8192) limit()
                     val basename = checkNotNull(cursor.getString(1))
                     val path = if (parent.path.isEmpty()) basename else "${parent.path}/$basename"
@@ -258,6 +259,7 @@ internal class PhoneTree(
             val bytes = ByteArrayOutputStream()
             while (true) {
                 if (Thread.currentThread().isInterrupted) throw IOException("Interrupted")
+                guard()
                 val count = input.read(buffer)
                 if (count < 0) break
                 if (bytes.size() + count > PHONE_FILE_LIMIT) limit()
@@ -335,7 +337,15 @@ internal class PhoneTree(
             check(load(temp).isEmpty())
             stage = temp
             guard()
-            checkNotNull(resolver.openOutputStream(created, "wt")).use { it.write(write.contents) }
+            checkNotNull(resolver.openOutputStream(created, "wt")).use { stream ->
+                var offset = 0
+                while (offset < write.contents.size) {
+                    guard()
+                    val size = minOf(32 * 1024, write.contents.size - offset)
+                    stream.write(write.contents, offset, size)
+                    offset += size
+                }
+            }
             val ready = verified(staging, created, write.contents)
             // Never truncate a user's document. A provider without rename support
             // fails here with the original still intact.

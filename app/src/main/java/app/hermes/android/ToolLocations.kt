@@ -26,7 +26,6 @@ import org.json.JSONObject
 /** "user" is a routing instruction, not evidence of the type of device that answered. */
 enum class ToolDevice(val zh: String, val en: String) {
     Phone("这台手机", "This phone"),
-    Computer("你的电脑", "Your computer"),
     User("用户设备", "Your device"),
 }
 
@@ -37,7 +36,7 @@ enum class ToolRoute(val wireName: String, val device: ToolDevice = ToolDevice.U
     WriteFile("write_file"),
     Patch("patch"),
     SearchFiles("search_files"),
-    ComputerUse("computer_use", ToolDevice.Computer),
+    ComputerUse("computer_use"),
     ;
 
     companion object {
@@ -214,7 +213,6 @@ internal class ToolLocations(
         val seen = targets.mapTo(mutableSetOf(), ::resolve)
         val device = when {
             ToolDevice.Phone in seen -> ToolDevice.Phone
-            ToolDevice.Computer in seen -> ToolDevice.Computer
             ToolDevice.User in seen -> ToolDevice.User
             else -> return null
         }
@@ -284,7 +282,6 @@ internal fun ToolDevice.label(english: Boolean, mixed: Boolean): String =
     } else {
         when (this) {
             ToolDevice.Phone -> if (english) "Includes phone" else "含手机操作"
-            ToolDevice.Computer -> if (english) "Includes computer" else "含电脑操作"
             ToolDevice.User -> if (english) "Includes device" else "含设备操作"
         }
     }

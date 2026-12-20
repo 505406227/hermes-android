@@ -35,7 +35,7 @@ class ToolLocationsDeviceTest {
     private val english = context.resources.configuration.locales[0].language == "en"
     private val tool = Part.Tool("same", "terminal", "completed", "", "ok", 0, false, device = ToolDevice.User)
     private val host = tool.copy(callId = "host", device = null)
-    private val computer = tool.copy(callId = "desktop", name = "computer_use", device = ToolDevice.Computer)
+    private val remote = tool.copy(callId = "remote", name = "computer_use", device = ToolDevice.User)
 
     private fun badge(device: ToolDevice, mixed: Boolean = false) =
         ui.onNodeWithText(device.label(english, mixed), useUnmergedTree = true)
@@ -79,7 +79,7 @@ class ToolLocationsDeviceTest {
     }
 
     @Test fun mixedSummaryFitsLargeTypeAndExpandsToIndividualLocations() {
-        val group = ProcessGroup("test", 0, 0, 3, true, "正在读取", listOf(tool.target(), host.target(), computer.target()))
+        val group = ProcessGroup("test", 0, 0, 3, true, "正在读取", listOf(tool.target(), host.target(), remote.target()))
         val open = mutableStateOf(false)
         val locations = ToolLocations { (id, name) -> id == tool.callId && name == tool.name }
         ui.setContent {
@@ -94,7 +94,7 @@ class ToolLocationsDeviceTest {
                         if (open.value) {
                             ToolBlock(p, tool) {}
                             ToolBlock(p, host) {}
-                            ToolBlock(p, computer) {}
+                            ToolBlock(p, remote) {}
                         }
                     }
                 }
@@ -104,7 +104,7 @@ class ToolLocationsDeviceTest {
         ui.onNodeWithText("执行过程", substring = true).performClick()
         ui.onAllNodesWithText(ToolDevice.Phone.label(english, true), useUnmergedTree = true).assertCountEquals(0)
         assertCompleteBadge(ToolDevice.Phone)
-        assertCompleteBadge(ToolDevice.Computer)
+        assertCompleteBadge(ToolDevice.User)
     }
 
     @Test fun receiptFollowsTheReadableAccountSessionAndExactToolWithoutAssistAccess() {

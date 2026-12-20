@@ -19,7 +19,7 @@ class ToolLocationsTest {
         assertEquals(ToolDevice.User, tool.device)
         assertEquals(ToolDevice.Phone, ToolLocations { (id, name) -> id == "1" && name == "terminal" }.resolve(tool.target()))
         assertEquals(ToolDevice.User, ToolLocations { (id) -> id == "2" }.resolve(tool.target()))
-        assertEquals(ToolDevice.Computer, deviceFromArguments("computer_use", """{"device":"user"}"""))
+        assertEquals(ToolDevice.User, deviceFromArguments("computer_use", """{"device":"user"}"""))
         assertNull(JSONObject("""{"name":"terminal","args":{"command":"device=user"},"result":{"device":"user"}}""").toolDevice())
         assertNull(deviceFromArguments("terminal", """{"device":"server"}"""))
     }
@@ -51,7 +51,7 @@ class ToolLocationsTest {
         assertNull(phone.resolve(server))
         assertEquals(ToolCoverage(ToolDevice.Phone, true), phone.summary(listOf(server, call.target())))
         assertEquals(ToolDevice.Phone, ToolLocations(true).resolve(server))
-        assertEquals(ToolCoverage(ToolDevice.Phone, true), phone.summary(listOf(call.target(), ToolTarget("c", "computer_use", ToolDevice.Computer))))
+        assertEquals(ToolCoverage(ToolDevice.Phone, true), phone.summary(listOf(call.target(), ToolTarget("c", "computer_use", ToolDevice.User))))
         assertEquals(ToolCoverage(ToolDevice.Phone, false), phone.summary(listOf(call.target())))
         assertNull(phone.summary(listOf(server)))
         assertNull(ToolLocations(true).resolve(ToolTarget("z", "phone_third_party", null)))
@@ -70,27 +70,26 @@ class ToolLocationsTest {
         assertNull(deviceFromArguments("plugin", fallback))
         assertNull(deviceFromArguments("search", fallback))
         assertNull(deviceFromArguments("phone_feed", fallback))
-        assertEquals(ToolDevice.Computer, deviceFromArguments("computer_use", fallback))
+        assertEquals(ToolDevice.User, deviceFromArguments("computer_use", fallback))
         assertEquals(ToolDevice.User, deviceFromArguments("search_files", fallback))
     }
 
-    @Test fun reusedIdsNeverOverrideAComputerServerOrDifferentTool() {
+    @Test fun computerUseIsGenericUntilAnExactPhoneReceiptIsPresent() {
         val claimed = ToolLocations { (id, name) -> id == "call" && name == "terminal" }
         val first = Part.Tool("call", "terminal", "completed", "", "ok", 0, false, device = ToolDevice.User)
         assertEquals(ToolDevice.Phone, claimed.resolve(first.target()))
         assertEquals(ToolDevice.User, claimed.resolve(first.copy(name = "patch").target()))
         assertNull(claimed.resolve(first.copy(device = null).target()))
-        assertEquals(ToolDevice.Computer, claimed.resolve(first.copy(device = ToolDevice.Computer).target()))
         val repeated = repeatedToolCalls(sequenceOf(first, first.copy(device = null), first.copy(name = "patch")))
         assertEquals(setOf("call" to "terminal"), repeated)
         val scoped = ToolLocations { (id, name) -> name == "terminal" && (id to name) !in repeated }
         assertEquals(ToolDevice.User, scoped.resolve(first.target()))
-        val capture = first.copy(name = "computer_use", device = ToolDevice.Computer)
-        assertEquals(ToolDevice.Computer, scoped.resolve(capture.target()))
-        assertEquals(ToolDevice.Computer, claimed.resolve(capture.target()))
+        val capture = first.copy(name = "computer_use")
+        assertEquals(ToolDevice.User, scoped.resolve(capture.target()))
+        assertEquals(ToolDevice.User, claimed.resolve(capture.target()))
         val phoneReceipt = ToolLocations { (id, name) -> id == "call" && name == "computer_use" }
         assertEquals(ToolDevice.Phone, phoneReceipt.resolve(capture.target()))
-        assertEquals(ToolDevice.Computer, phoneReceipt.resolve(capture.copy(callId = "other").target()))
+        assertEquals(ToolDevice.User, phoneReceipt.resolve(capture.copy(callId = "other").target()))
         assertNull(phoneReceipt.resolve(capture.copy(device = null).target()))
         assertEquals(ToolDevice.User, phoneReceipt.resolve(first.target()))
     }
@@ -115,7 +114,7 @@ class ToolLocationsTest {
         val restored = readHistoryRows(saved, fromPreview = true)
         assertEquals("reading", (restored[0].orderedParts.single() as Part.Interim).text)
         val parts = mapHistory(restored).flatMap { it.parts }.filterIsInstance<Part.Tool>()
-        assertEquals(listOf(ToolDevice.User, ToolDevice.Computer, ToolDevice.User), parts.map { it.device })
+        assertEquals(listOf(ToolDevice.User, ToolDevice.User, ToolDevice.User), parts.map { it.device })
         assertEquals(listOf("read_file", "computer_use", "terminal"), parts.map { it.name })
         assertTrue(parts.all { it.preview.isEmpty() })
         // The same text arriving on the wire cannot forge a local preview marker.

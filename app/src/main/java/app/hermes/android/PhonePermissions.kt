@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,17 +34,22 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal object PhonePermissions {
-    class Choice(val folder: PhoneFolder, val title: String, val detail: String, val action: String, val whole: Boolean = false) {
+    private class Choice(
+        val folder: PhoneFolder, val title: String, val detail: String, val action: String,
+        val deadline: Long, val whole: Boolean = false, val writing: Boolean = false,
+    ) {
+        val answerBy = minOf(SystemClock.elapsedRealtime() + 120_000L, deadline)
         val decision = CompletableDeferred<Boolean>()
     }
     private val pending = mutableStateListOf<Choice>()
 
-    suspend fun ask(folder: PhoneFolder, access: PhoneFileRequest): Boolean {
+    suspend fun ask(folder: PhoneFolder, access: PhoneFileRequest, deadline: Long): Boolean {
         val title = when (access.tool) {
             "terminal" -> "在这台手机上运行命令？"
             "search_files" -> "搜索这台手机上的文件？"
@@ -50,24 +57,25 @@ internal object PhonePermissions {
             "write_file", "patch" -> "准备修改手机文件？"
             else -> return false
         }
-        return request(Choice(folder, title, access.detail, "允许一次", whole = access.path == null))
+        return request(Choice(folder, title, access.detail, "允许一次", deadline, access.path == null))
     }
 
-    suspend fun save(folder: PhoneFolder, write: PhoneWrite): Boolean {
+    suspend fun save(folder: PhoneFolder, write: PhoneWrite, deadline: Long): Boolean {
         if (!folder.edit) return false
         val title = if (write.previous == null) "在手机上创建文件？" else "覆盖手机上的文件？"
         val text = runCatching { write.contents.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
         val body = text?.takeIf { '\u0000' !in it }?.let {
             if (it.length <= 8192) it else it.take(8192) + "\n…（仅显示开头）"
         } ?: "二进制文件"
-        return request(Choice(folder, title, "${write.path}  ·  ${write.contents.size} B\n\n$body", "保存"))
+        return request(Choice(folder, title, "${write.path}  ·  ${write.contents.size} B\n\n$body", "保存", deadline, writing = true))
     }
 
     private suspend fun request(choice: Choice) = withContext(Dispatchers.Main.immediate) {
         if (pending.size >= 6) return@withContext false
         pending.add(choice)
         try {
-            withTimeoutOrNull(120_000L) { choice.decision.await() } == true
+            withTimeoutOrNull(choice.answerBy - SystemClock.elapsedRealtime()) { choice.decision.await() } == true &&
+                SystemClock.elapsedRealtime() < choice.answerBy
         } finally {
             pending.remove(choice)
         }
@@ -95,6 +103,14 @@ internal object PhonePermissions {
         val choice = pending.firstOrNull { it.folder.owner == owner } ?: return
         key(choice) {
             val folder = choice.folder
+            var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+            LaunchedEffect(choice) {
+                while (now < choice.answerBy) {
+                    delay(1000L)
+                    now = SystemClock.elapsedRealtime()
+                }
+                choice.decision.complete(false)
+            }
             AlertDialog(
                 onDismissRequest = { choice.decision.complete(false) },
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
@@ -103,6 +119,14 @@ internal object PhonePermissions {
                     Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                         Text("${folder.profile} · $host", style = MaterialTheme.typography.labelLarge)
                         Text("文件夹「${folder.label}」", color = MaterialTheme.colorScheme.primary)
+                        val seconds = ((choice.deadline - now) / 1000L).coerceAtLeast(0)
+                        val answerSeconds = ((choice.answerBy - now) / 1000L).coerceAtLeast(0)
+                        val scope = when {
+                            choice.writing -> "只保存下方这份文件"
+                            folder.edit -> "仅允许本次工具调用，可含多个步骤，保存前会再确认"
+                            else -> "本次工具调用可含多个步骤，只能读取"
+                        }
+                        Text("$scope。请在 $answerSeconds 秒内确认，本次权限还剩 $seconds 秒，锁屏即停止。", style = MaterialTheme.typography.bodyMedium)
                         if (choice.whole) Text("本次可读取整个文件夹及子文件夹。", style = MaterialTheme.typography.bodyMedium)
                         if (choice.detail.isNotBlank()) {
                             Text(choice.detail, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
@@ -110,7 +134,7 @@ internal object PhonePermissions {
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { choice.decision.complete(true) }) { Text(choice.action) }
+                    TextButton(enabled = now < choice.answerBy, onClick = { choice.decision.complete(true) }) { Text(choice.action) }
                 },
                 dismissButton = { TextButton(onClick = { choice.decision.complete(false) }) { Text("拒绝") } },
             )
@@ -169,7 +193,10 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
                         return@launch
                     }
                 }
-                if (old != null) PhonePermissions.dismiss(old)
+                if (old != null) {
+                    PhonePermissions.dismiss(old)
+                    gateway.forgetPhoneAccess(profile)
+                }
                 withContext(NonCancellable + Dispatchers.IO) {
                     if (!unchanged(old)) return@withContext
                     next(old)

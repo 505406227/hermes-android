@@ -2,16 +2,11 @@ package app.hermes.android
 
 import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
-import android.app.KeyguardManager
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Display
 import android.view.WindowManager
@@ -21,7 +16,6 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.ContextCompat
 
 internal data class GuideWindow(val pkg: String, val id: Int)
 
@@ -69,14 +63,7 @@ class PhoneAssistService : AccessibilityService() {
             handler.postDelayed(this, 1000L)
         }
     }
-    private var registered = false
-    private val screenOff =
-        object : BroadcastReceiver() {
-            override fun onReceive(
-                context: Context,
-                intent: Intent,
-            ) = finishSession()
-        }
+    private var screenOff: AutoCloseable? = null
     private val shortcut =
         object : AccessibilityButtonController.AccessibilityButtonCallback() {
             override fun onClicked(controller: AccessibilityButtonController) {
@@ -98,10 +85,7 @@ class PhoneAssistService : AccessibilityService() {
         if (active !== this) active?.finishSession()
         active = this
         accessibilityButtonController.registerAccessibilityButtonCallback(shortcut, handler)
-        if (!registered) {
-            ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
-            registered = true
-        }
+        if (screenOff == null) screenOff = phoneLock.observe(::finishSession)
     }
 
     internal fun begin(
@@ -117,7 +101,7 @@ class PhoneAssistService : AccessibilityService() {
         val grant = client?.grant?.let { it.copy(apps = it.apps.toSet(), controls = it.controls.toSet()) }
         if (client == null && (target == null || !policy.permitsTask(reply))) return false
         if (client != null && (reply != null || client.source.account !== account)) return false
-        if (grant != null && (!grant.valid || Build.VERSION.SDK_INT < 30 || !unlocked())) return false
+        if (!unlocked() || grant != null && (!grant.valid || Build.VERSION.SDK_INT < 30)) return false
         // Check the component without loading and sorting labels for every installed app.
         val launchers = phoneAssistLaunchers(this)
         if (target != null) {
@@ -187,15 +171,15 @@ class PhoneAssistService : AccessibilityService() {
         policy: PhoneAssistPolicy = PhoneAssist.policy(this),
     ): Boolean =
         active === this &&
-            task === current &&
+            task === current && unlocked() &&
             DashboardSessions.get(this).account === current.owner &&
             current.owner.api.nativeGateway.authenticationGeneration == current.authentication &&
             (current.grant != null || policy.permitsTask(current.reply)) &&
             (current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }
-                ?: (unlocked() && current.grant != null && current.grant == current.client?.grant))
+                ?: (current.grant != null && current.grant == current.client?.grant))
 
-    private fun unlocked() = getSystemService(PowerManager::class.java).isInteractive &&
-        getSystemService(KeyguardManager::class.java).let { !it.isKeyguardLocked && !it.isDeviceLocked }
+    private val phoneLock by lazy { AndroidPhoneLock(this) }
+    private fun unlocked() = phoneLock.unlocked()
 
     internal fun permitsControl(client: ScreenGuideSession, step: PhoneStep, pkg: String, window: Int): Boolean {
         val current = task?.takeIf { it.client === client } ?: return false
@@ -279,10 +263,8 @@ class PhoneAssistService : AccessibilityService() {
             active = null
             accessibilityButtonController.unregisterAccessibilityButtonCallback(shortcut)
         }
-        if (registered) {
-            unregisterReceiver(screenOff)
-            registered = false
-        }
+        screenOff?.close()
+        screenOff = null
     }
 
     override fun onDestroy() {
