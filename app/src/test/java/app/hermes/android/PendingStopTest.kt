@@ -5,6 +5,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,6 +59,8 @@ class PendingStopTest {
         assertFalse(restored.matchesReceipt(receipt().put("execution_generation", 5)))
         assertFalse(restored.matchesReceipt(receipt().put("replay_epoch", "new")))
         assertFalse(restored.matchesReceipt(receipt().put("submission_id", "other")))
+        assertFalse(restored.matchesReceipt(receipt().put("session_id", "other")))
+        assertFalse(restored.matchesReceipt(receipt().put("profile", "other")))
         assertFalse(
             restored.matchesReceipt(receipt().put("ref", JSONObject().put("session_id", "other")))
         )
@@ -81,6 +84,41 @@ class PendingStopTest {
             assertNull(s.feedback.pendingStop())
             assertNull(s.stopAction(turn))
             assertEquals(listOf("session.resume"), wire.methods)
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test fun readingAnotherIssueCannotDropAnInFlightOrDisconnectedStop() = runBlocking {
+        val wire = AuthoritySocketFixture()
+        val original = record().key()
+        assertTrue(s.holdWaitingForStop(turn))
+        s.feedback.report(SessionIssue.Attachments, "另有图片需要检查")
+        s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, original)
+        val guard = requireNotNull(s.feedback.pendingStop())
+        native.stopping = true
+        s.dismissQueueNotice(guard)
+        assertEquals(SessionIssue.Attachments, s.queueFeedback?.issue)
+        assertSame(guard, s.feedback.pendingStop())
+        s.dismissQueueNotice(requireNotNull(s.queueFeedback))
+        s.dismissQueueNotice(guard)
+        assertSame(guard, s.queueFeedback)
+        assertFalse(s.canRequestStop(turn))
+        native.stopping = false
+        val connection = wire.attach()
+        try {
+            native.connection = connection
+            assertEquals("核对", s.stopAction(turn))
+            s.reviewStop(turn, connection, receipt())
+            assertEquals("重试停止", s.stopAction(turn))
+            s.dismissQueueNotice(guard)
+            s.dismissQueueNotice(requireNotNull(s.queueFeedback))
+            assertFalse(s.canRequestStop(turn))
+            assertEquals(STOP_RETRY, s.queueNotice)
+            assertEquals(listOf("session.resume"), wire.methods)
+            s.endStop(turn)
+            assertNull(s.feedback.pendingStop())
+            assertTrue(s.queue.paused)
         } finally {
             connection.close()
         }
