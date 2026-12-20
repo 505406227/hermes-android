@@ -157,10 +157,10 @@ private fun AssistantMarkdownBody(
                 key(fence.start) {
                     if (animateReveal && fence.start >= initialEnd) {
                         Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) {
-                            FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone)
+                            FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone, part.start)
                         }
                     } else {
-                        FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone)
+                        FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone, part.start)
                     }
                 }
                 fenceIndex++
@@ -172,6 +172,7 @@ private fun AssistantMarkdownBody(
                             AssistantProseBlock(
                                 p = p,
                                 block = block,
+                                sourceOffset = part.start,
                                 source = source,
                                 visible = visibleEnd,
                                 allowTableExport = allowTableExport,
@@ -184,6 +185,7 @@ private fun AssistantMarkdownBody(
                         AssistantProseBlock(
                             p = p,
                             block = block,
+                            sourceOffset = part.start,
                             source = source,
                             visible = visibleEnd,
                             allowTableExport = allowTableExport,
@@ -208,6 +210,7 @@ private fun FenceOrCard(
     visibleEnd: Int,
     calendarActions: Boolean,
     localZone: ZoneId,
+    sourceOffset: Int,
 ) {
     val complete = fence.closed && fence.endExclusive <= visibleEnd
     val raw = remember(source, fence, minOf(visibleEnd, fence.endExclusive)) {
@@ -237,7 +240,7 @@ private fun FenceOrCard(
         card != null -> AssistantCardView(p, card)
         mermaid != null -> MermaidDiagramCard(p = p, diagram = mermaid.second, rawCode = mermaid.first)
         else -> {
-            AssistantFencedCode(p, fence.language, raw, streaming = !complete)
+            AssistantFencedCode(p, fence.language, raw, streaming = !complete, readingStart = sourceOffset + fence.start)
         }
     }
 }
@@ -248,6 +251,7 @@ internal fun AssistantFencedCode(
     language: String,
     code: String,
     streaming: Boolean = false,
+    readingStart: Int? = null,
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
@@ -312,13 +316,16 @@ internal fun AssistantFencedCode(
                 },
             )
         }
+        val readingText = rememberReadingText(readingStart)
         Text(
             text = highlighted,
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 14.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 14.dp)
+                    .then(readingText?.modifier ?: Modifier),
+            onTextLayout = readingText?.onLayout ?: {},
             color = syntaxColors.plain,
             style = HermesCodeTextStyle,
             softWrap = false,

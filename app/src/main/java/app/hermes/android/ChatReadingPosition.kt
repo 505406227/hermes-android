@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
 internal data class ReadingRow(
@@ -51,16 +52,26 @@ internal data class ReadingMark(
     val part: String?,
     val top: Int,
     val height: Int,
+    val line: ReadingLine? = null,
 )
 
 internal data class ChatReadingPosition(
     val candidates: List<ReadingMark>,
     val scroll: Int,
 ) {
-    fun restore(current: Collection<ReadingMark>): Int? {
+    fun restore(
+        current: Collection<ReadingMark>,
+        resolve: (ReadingMark, ReadingLine) -> ReadingLine? = { _, _ -> null },
+    ): Int? {
         for (old in candidates) {
             val row = current.filter { old.row.matches(it.row) }
             val now = row.firstOrNull { old.part == it.part } ?: matchingBody(old.part, row) ?: continue
+            old.line?.let { line ->
+                val next = resolve(now, line)
+                if (next != null && next.block == line.block && next.height > 0 && line.height > 0) {
+                    return now.top + line.target(scroll - old.top, next)
+                }
+            }
             return scroll + now.top - old.top
         }
         return null
@@ -121,8 +132,11 @@ internal class ChatReadingLayout {
     private val children = mutableMapOf<Any, Pair<ReadingRow, String?>>()
     private val geometry = mutableMapOf<Any, LayoutCoordinates>()
     private val marks = mutableMapOf<Any, ReadingMark>()
+    private val sections = IdentityHashMap<ReadingMark, ReadingTextSection>()
     var revision by mutableIntStateOf(0)
         private set
+
+    fun textSection() = ReadingTextSection { revision++ }
 
     fun contentPlaced(coords: LayoutCoordinates) {
         val first = content !== coords
@@ -138,6 +152,7 @@ internal class ChatReadingLayout {
     ) {
         children[token] = row to part
         geometry[token] = coords
+        if (token is ReadingTextSection) token.root = coords
         update(token, coords)
     }
 
@@ -150,21 +165,35 @@ internal class ChatReadingLayout {
         val (row, part) = children[token] ?: return
         val top = origin.localPositionOf(coords, Offset.Zero).y.roundToInt()
         val mark = ReadingMark(row, part, top, coords.size.height)
-        if (marks.put(token, mark) != mark) revision++
+        val previous = marks[token]
+        if (previous == mark) return
+        if (previous != null) sections.remove(previous)
+        marks[token] = mark
+        if (token is ReadingTextSection) sections[mark] = token
+        revision++
     }
 
     fun remove(token: Any) {
         geometry.remove(token)
         children.remove(token)
-        if (marks.remove(token) != null) revision++
+        marks.remove(token)?.let {
+            sections.remove(it)
+            revision++
+        }
     }
 
     fun capture(
         scroll: Int,
         height: Int,
-    ) = captureReadingPosition(marks.values, scroll, height)
+    ): ChatReadingPosition? {
+        val position = captureReadingPosition(marks.values, scroll, height) ?: return null
+        val first = position.candidates.first()
+        val line = sections[first]?.capture(scroll - first.top) ?: return position
+        return position.copy(candidates = listOf(first.copy(line = line)) + position.candidates.drop(1))
+    }
 
-    fun restore(position: ChatReadingPosition): Int? = position.restore(marks.values)
+    fun restore(position: ChatReadingPosition): Int? =
+        position.restore(marks.values) { mark, line -> sections[mark]?.resolve(line) }
 
     fun source(id: Long): Int? = marks.values.firstOrNull { it.row.server == id && it.part == null }?.top
 
@@ -251,9 +280,13 @@ internal fun ReadingSection(
         content()
         return
     }
-    val token = remember { Any() }
+    val trackText = part?.startsWith("body:") == true || (part == null && anchor.row.role == "user")
+    val token = remember(anchor.layout, trackText) { if (trackText) anchor.layout.textSection() else Any() }
     DisposableEffect(anchor.layout, token) { onDispose { anchor.layout.remove(token) } }
-    Box(Modifier.fillMaxWidth().onGloballyPositioned { anchor.layout.placed(token, anchor.row, part, it) }) { content() }
+    Box(Modifier.fillMaxWidth().onGloballyPositioned { anchor.layout.placed(token, anchor.row, part, it) }) {
+        if (token is ReadingTextSection) CompositionLocalProvider(LocalReadingText provides token, content = content)
+        else content()
+    }
 }
 
 internal const val DEFAULT_READING_POSITION_CAP = 80
@@ -470,6 +503,9 @@ internal class ChatReadingPositionStore(
             if (admission != null) row.put("admission", admission)
             val part = mark.part?.takeIf { it.isNotEmpty() }
             if (part != null) row.put("part", part)
+            mark.line?.let {
+                row.put("line", JSONArray().put(it.block).put(it.character).put(it.top).put(it.height))
+            }
             marks.put(row)
         }
         return JSONObject()
@@ -500,7 +536,15 @@ internal class ChatReadingPositionStore(
                         val part = (obj.opt("part") as? String)?.takeIf { it.isNotEmpty() }
                         val top = obj.getInt("top")
                         val height = obj.getInt("height")
-                        add(ReadingMark(ReadingRow(role, server, admission, time), part, top, height))
+                        val line = obj.optJSONArray("line")?.let { parts ->
+                            val block = parts.optInt(0, -1)
+                            val character = parts.optInt(1, -1)
+                            val offset = parts.optInt(2, -1)
+                            val size = parts.optInt(3, 0)
+                            if (block < 0 || character < 0 || offset !in 0 until height || size !in 1..height) null
+                            else ReadingLine(block, character, offset, size)
+                        }
+                        add(ReadingMark(ReadingRow(role, server, admission, time), part, top, height, line))
                     }
                 }
             if (marks.isEmpty()) null else ChatReadingPosition(marks, scroll) to at

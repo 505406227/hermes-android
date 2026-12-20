@@ -62,6 +62,7 @@ internal fun AssistantProseBlock(
     source: String,
     visible: Int,
     allowTableExport: Boolean,
+    sourceOffset: Int = 0,
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
     allowedExternalRefKeys: Set<String>? = null,
@@ -186,9 +187,14 @@ internal fun AssistantProseBlock(
                         )
                     }
                 }
+                val readingText = rememberReadingText(sourceOffset + block.start)
                 Text(
                     text = text,
-                    modifier = Modifier.weight(1f).then(if (block.heading > 0) Modifier.semantics { heading() } else Modifier),
+                    modifier =
+                        Modifier.weight(1f)
+                            .then(if (block.heading > 0) Modifier.semantics { heading() } else Modifier)
+                            .then(readingText?.modifier ?: Modifier),
+                    onTextLayout = readingText?.onLayout ?: {},
                     color =
                         when {
                             taskChecked == true -> p.ink2
