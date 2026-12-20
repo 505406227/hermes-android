@@ -29,6 +29,7 @@ private const val REJECTED = "无法核实报告格式"
 private const val CHANGED_REPORT = "报告已变化，请重新打开预览"
 private const val PENDING = "pending"
 private val suffixPattern = Regex("(?:-[0-9a-f]{10})?")
+private val reportAttempt = Regex("[0-9a-f]{32}")
 
 internal class PublishedReport private constructor(
     val folder: String,
@@ -50,7 +51,9 @@ internal class PublishedReport private constructor(
         fun restore(item: SafeLibraryArtifact, format: ReportFormat, marker: String?): PublishedReport? {
             if (marker == null || item.deliveryReference()?.mime != "text/markdown") return null
             val parts = marker.split(':')
-            if (parts.size != 3 || parts[0] != "v1" || !suffixPattern.matches(parts[1])) return null
+            val legacy = parts.size == 3 && parts[0] == "v1"
+            val scoped = parts.size == 4 && parts[0] == "v2" && reportAttempt.matches(parts[3])
+            if ((!legacy && !scoped) || !suffixPattern.matches(parts[1])) return null
             val images = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
             val stem = item.title.substringBeforeLast('.')
             val name = "$stem.${format.extension}"
@@ -82,7 +85,10 @@ internal class PublishedReport private constructor(
             val images = if (format == ReportFormat.Markdown) {
                 output.nativeInteger("images")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: return null
             } else 0
-            val receipt = restore(preview.item, format, "v1:$suffix:$images") ?: return null
+            // Removing an export directory can make the next native export reuse that path.
+            // A newly confirmed export needs its own first-read fingerprint even in that case.
+            val attempt = java.util.UUID.randomUUID().toString().replace("-", "")
+            val receipt = restore(preview.item, format, "v2:$suffix:$images:$attempt") ?: return null
             return receipt.takeIf { it.resolve(original) == output.nativeText("path") }
         }
     }
@@ -100,7 +106,8 @@ internal class ReportLedger(
 
     fun key(preview: ReportPreview, format: ReportFormat): String {
         val item = preview.item
-        return "report." + phoneTextDigest("${item.id}:${item.messageId}:${preview.digest}:${format.extension}")
+        val path = item.deliveryReference()?.pathKey ?: item.id
+        return "report." + phoneTextDigest("$path:${item.messageId}:${preview.digest}:${format.extension}")
     }
 
     fun state(preview: ReportPreview, format: ReportFormat) = read(key(preview, format))
@@ -167,7 +174,7 @@ internal class ReportExports(
         val key = ledger.key(preview, format)
         if (!inFlight.add(key)) throw ApiException("正在导出，请稍候")
         try {
-            receipt(preview, format)?.let { return it }
+            if (!retryConfirmed) receipt(preview, format)?.let { return it }
             val previous = ledger.state(preview, format)
             if (previous == PENDING && !retryConfirmed) throw ApiException(UNCERTAIN, maybeAccepted = true)
             val item = preview.item
@@ -215,15 +222,17 @@ internal class ReportExports(
         val saved = receipt(preview, report.format)?.takeIf { it.marker == report.marker } ?: throw ApiException(CHANGED_REPORT)
         val original = files.source(preview.item, preview.lease)
         val bytes = files.readFile(preview.item, saved.resolve(original), expectedSize = null, preview.lease)
-        val verified = withContext(Dispatchers.Default) {
+        val verified = withContext(Dispatchers.IO) {
             when (saved.format) {
                 ReportFormat.Markdown -> bytes.toByteString().sha256().hex() == preview.digest
-                ReportFormat.Pdf -> bytes.take(5) == "%PDF-".encodeToByteArray().toList()
-                ReportFormat.Word -> bytes.take(4) == byteArrayOf(80, 75, 3, 4).toList()
+                ReportFormat.Pdf -> files.readablePdf(bytes)
+                ReportFormat.Word -> bytes.completeOffice("docx")
             }
         }
         preview.lease.verify()
         if (!verified) throw ApiException("导出文件不完整或格式不符，请回到原工作区核对")
+        if (receipt(preview, report.format)?.marker != saved.marker) throw ApiException(CHANGED_REPORT)
+        files.verifyVersion(preview.item, "report:${preview.digest}:${saved.format.extension}:${saved.marker}", bytes, preview.lease)
         return bytes
     }
 }

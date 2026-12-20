@@ -34,6 +34,8 @@ class ReportExportsTest {
         .put("formats", JSONObject("""{"md":{"available":true}}"""))
         .put("outputs", JSONObject("""{"md":{"path":"$folder/demo.md","verified":true,"images":0}}"""))
 
+    private val versions = mutableMapOf<String, String>()
+
     private fun service(server: MockWebServer, revokeAfterPost: Boolean = false): ReportExports {
         val transport = OkHttpClient.Builder().addInterceptor { chain ->
             chain.proceed(chain.request()).also {
@@ -43,7 +45,7 @@ class ReportExportsTest {
         val files = ServerDeliveryClient(server.url("/"), transport, { _, _, _, verify ->
             verify()
             ExpandedMessageResult.Loaded(tool)
-        }, { _, _ -> { authorized } })
+        }, { _, _ -> { authorized } }, DeliveryVersions(versions::get) { key, value -> versions[key] = value; true })
         val ledger = ReportLedger({ memory[it] }) { key, record ->
             if (record == null) memory.remove(key) else memory[key] = record
             true
@@ -134,6 +136,13 @@ class ReportExportsTest {
 
     @Test fun wrongPathsSnapshotOrFormatAndUnverifiedFilesNeverBecomeReceipts() {
         val preview = ReportPreview(item, DeliveryLease { true }, markdown, hash, emptyMap())
+        fun issue() = requireNotNull(PublishedReport.verified(result(), original, preview, ReportFormat.Markdown))
+        val first = issue()
+        val regenerated = issue()
+        assertEquals(first.folder, regenerated.folder)
+        assertTrue(first.marker != regenerated.marker)
+        assertNull(PublishedReport.restore(item, ReportFormat.Markdown, "v2::0:bad"))
+        assertEquals("demo-export", PublishedReport.restore(item, ReportFormat.Markdown, "v1::0")?.folder)
         fun checkReply(response: JSONObject) =
             assertNull(PublishedReport.verified(response, original, preview, ReportFormat.Markdown))
         checkReply(result().put("ok", false))
@@ -175,6 +184,32 @@ class ReportExportsTest {
             assertTrue(restored.uncertain(fresh, format))
             assertNull(restored.receipt(fresh, format))
             assertEquals(20, server.requestCount)
+        }
+    }
+
+    @Test fun missingDeliveryKeepsTheOriginalAndRequiresExplicitRegeneration() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val client = service(server)
+            server.file()
+            server.enqueue(json(formats))
+            val original = client.preview(item) { true }
+            server.file()
+            server.enqueue(json(result().toString()))
+            val format = ReportFormat.Markdown
+            val saved = client.export(original, format, false)
+            server.enqueue(json("""{"root":"/opt/data","locked_root":"/opt/data","path":"/opt/data","can_change_path":false}"""))
+            server.enqueue(MockResponse().setResponseCode(404))
+            assertTrue(runCatching { client.retrieve(original, saved) }.isFailure)
+            assertEquals(markdown, original.content)
+            assertEquals(saved.marker, client.export(original, format, false).marker)
+            assertEquals(12, server.requestCount)
+            server.file()
+            server.enqueue(json(result().toString().replace("0123456789", "1234567890")))
+            val next = client.export(original, format, true)
+            assertEquals("demo-export-1234567890", next.folder)
+            assertTrue(runCatching { client.retrieve(original, saved) }.isFailure)
+            assertEquals(17, server.requestCount)
         }
     }
 

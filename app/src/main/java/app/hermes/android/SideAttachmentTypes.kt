@@ -111,7 +111,7 @@ private fun ByteArray.matchesClipHeader(ext: String): Boolean {
 
 // Inspect container membership only. Limit both entry count and decompression work,
 // never extract a server-supplied archive path to the phone filesystem.
-private fun ByteArray.matchesOffice(ext: String): Boolean {
+internal fun ByteArray.matchesOffice(ext: String): Boolean {
     val required = when (ext) {
         "docx" -> "word/document.xml"
         "xlsx" -> "xl/workbook.xml"

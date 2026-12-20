@@ -48,6 +48,9 @@ internal class ServerDeliveryClient(
     transport: OkHttpClient,
     private val expand: suspend (String, String, Long, () -> Unit) -> ExpandedMessageResult,
     private val permission: (String, String) -> DeliveryPermission,
+    private val versions: DeliveryVersions,
+    private val currentReceipt: (SafeLibraryArtifact) -> Boolean = { true },
+    private val pdfReadable: (ByteArray) -> Boolean = { false },
 ) {
     private val http = transport.newBuilder()
         .cache(null)
@@ -64,6 +67,7 @@ internal class ServerDeliveryClient(
     suspend fun source(item: SafeLibraryArtifact, lease: DeliveryLease): ServerDelivery {
         lease.verify()
         if (item.deliveryReference() == null) throw ApiException("无效的文件来源")
+        if (!currentReceipt(item)) throw ApiException("同一路径已有较新的文件，请回原会话核对最新消息")
         val result = expand(item.profile, item.sessionId, requireNotNull(item.messageId), lease::verify)
         lease.verify()
         val message = when (result) {
@@ -101,7 +105,7 @@ internal class ServerDeliveryClient(
                 }
                 decoded
             }
-            lease.verify()
+            verifyVersion(item, "source", bytes, lease)
             bytes
         } else {
             readFile(item, file.path, file.size, lease)
@@ -157,9 +161,18 @@ internal class ServerDeliveryClient(
             bytes
         }
         if (stat(item, path, lease) != before) throw ApiException(CHANGED)
+        if (expectedSize != null) verifyVersion(item, "source", bytes, lease)
         lease.verify()
         return bytes
     }
+
+    suspend fun verifyVersion(item: SafeLibraryArtifact, variant: String, bytes: ByteArray, lease: DeliveryLease) {
+        lease.verify()
+        if (!currentReceipt(item)) throw ApiException(CHANGED)
+        versions.verify(item, variant, bytes, lease)
+    }
+
+    fun readablePdf(bytes: ByteArray) = pdfReadable(bytes)
 
     suspend fun json(
         url: HttpUrl,

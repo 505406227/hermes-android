@@ -45,7 +45,7 @@ internal fun deliverySegments(path: String): List<String>? {
 
 private val serverRef = Regex("delivery:(media|file):([0-9]{1,9}):([0-9a-f]{64})")
 
-internal class DeliveryReference(val media: Boolean, val size: Long, val mime: String)
+internal class DeliveryReference(val media: Boolean, val size: Long, val mime: String, val pathKey: String)
 
 /** A persisted reference contains no server path, URL, credential or tool output. */
 internal fun SafeLibraryArtifact.deliveryReference(): DeliveryReference? {
@@ -60,9 +60,13 @@ internal fun SafeLibraryArtifact.deliveryReference(): DeliveryReference? {
     val mime = generatedMime(title) ?: return null
     if (media && (size != 0L || !mime.startsWith("image/"))) return null
     if (!media && size !in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()) return null
-    if (id != deliveryId(profile, sessionId, match.groupValues[3])) return null
-    return DeliveryReference(media, size, mime)
+    val pathKey = deliveryId(profile, sessionId, match.groupValues[3])
+    // Prior builds used the path key alone. Keep those records readable and retain their dismissals.
+    if (id != pathKey && id != receiptId(pathKey, messageId)) return null
+    return DeliveryReference(media, size, mime, pathKey)
 }
+
+private fun receiptId(pathKey: String, row: Long) = phoneTextDigest("delivery-row\u0000$pathKey\u0000$row").take(24)
 
 private fun deliveryId(profile: String, session: String, digest: String) =
     phoneTextDigest("delivery\u0000$profile\u0000$session\u0000$digest").take(24)
@@ -80,10 +84,10 @@ internal class ServerDelivery private constructor(
 
     fun artifact(profile: String, session: String, title: String, time: Long): SafeLibraryArtifact? {
         val record = SafeLibraryArtifact(
-            id = deliveryId(profile, session, digest),
+            id = receiptId(deliveryId(profile, session, digest), row),
             kind = LibraryArtifactKind.ATTACHMENT,
             title = name,
-            subtitle = if (media) "生成的图片" else "生成的文件 · ${formatArtifactSize(size)}",
+            subtitle = if (media) "取回当前路径的图片" else "取回当前路径的文件 · ${formatArtifactSize(size)}",
             payloadText = marker,
             profile = profile,
             sessionId = session,

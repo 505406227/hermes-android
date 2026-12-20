@@ -571,13 +571,32 @@ internal class LibraryArtifactIndex internal constructor(
         val previous = items[delivery.id]
         if (previous?.group != null && previous.group != delivery.group) return false
         if (delivery.payloadText.startsWith("delivery:") && delivery.kind == LibraryArtifactKind.ATTACHMENT) {
-            if (delivery.deliveryReference() == null || (previous?.messageId ?: 0L) > (delivery.messageId ?: 0L)) return false
+            val ref = delivery.deliveryReference() ?: return false
+            if (ref.pathKey in dismissed) return false
+            val latest = latestReceipt(delivery, ref.pathKey)
+            if (latest != null && latest.id != delivery.id) {
+                if (requireNotNull(latest.messageId) >= requireNotNull(delivery.messageId)) return false
+                // Preserve the old pinned receipt. A new write at the same path must not inherit its star.
+                if (!latest.kept) items.remove(latest.id)
+            }
         }
         val updated =
             if (previous != null) delivery.copy(timestampMs = previous.timestampMs, kept = previous.kept) else delivery
         if (previous == updated) return false
         items[updated.id] = updated
         return true
+    }
+
+    private fun latestReceipt(item: SafeLibraryArtifact, pathKey: String): SafeLibraryArtifact? =
+        items.values.asSequence()
+            .filter { it.profile == item.profile && it.sessionId == item.sessionId && it.title == item.title }
+            .filter { it.deliveryReference()?.pathKey == pathKey }
+            .maxByOrNull { it.messageId ?: 0L }
+
+    fun currentReceipt(item: SafeLibraryArtifact): Boolean = synchronized(lock) {
+        val ref = item.deliveryReference() ?: return false
+        val latest = latestReceipt(item, ref.pathKey)
+        (latest?.messageId ?: 0L) <= requireNotNull(item.messageId)
     }
 
     init {

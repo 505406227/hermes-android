@@ -145,6 +145,9 @@ internal class Wave2WorkspaceController(
             sprint.sessionControl.expandMessage(profile, session, row, inlineImages = false, beforeSend = guard)
         },
         permission = ::captureDelivery,
+        versions = DeliveryVersions(appContext.accountPreferences("delivery_versions", accountKey)),
+        currentReceipt = libraryIndex::currentReceipt,
+        pdfReadable = { readableReportPdf(appContext.cacheDir, it) },
     )
 
     fun captureDelivery(profile: String, session: String): DeliveryPermission {
