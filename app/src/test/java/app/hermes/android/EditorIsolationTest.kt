@@ -88,6 +88,7 @@ class EditorIsolationTest {
             activeChat.saveComposer(held.copy(firstTurn = selected), "同一句", listOf(active))
             activeChat.feedback.report(SessionIssue.Sending, "旧稿待核对", retained.id)
             assertTrue(activeChat.onlySavedFirstDrafts)
+            assertTrue(activeChat.mobileDraftEligible())
             assertEquals(PhotoDropDelivery.Send, activeChat.photoDropDelivery())
             assertNull(activeChat.queueDispatch(true, NativeSessionActivity.Idle))
 
@@ -124,6 +125,7 @@ class EditorIsolationTest {
         )) {
             chat.saveComposer(ComposerQueue(entries = items, paused = true))
             assertFalse(chat.onlySavedFirstDrafts)
+            assertFalse(chat.mobileDraftEligible())
             assertEquals(PhotoDropDelivery.Queue, chat.photoDropDelivery())
             assertEquals(items.firstOrNull { !it.draftOnly }, chat.reviewedQueueHead())
         }
