@@ -1,15 +1,34 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AttachmentOwnerTest {
-    private val state = ChatState().apply { logged = true }
-    private val a = state.trackSession("sid", "alpha")
-    private val b = state.trackSession("sid", "beta")
+    private lateinit var state: ChatState
+    private lateinit var a: SessionState
+    private lateinit var b: SessionState
+
+    @Before fun prepare() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        state = ChatState().apply { logged = true }
+        a = state.trackSession("sid", "alpha")
+        b = state.trackSession("sid", "beta")
+    }
+
+    @After fun release() {
+        state.appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        Dispatchers.resetMain()
+    }
 
     @Test fun navigatingAwayLeavesAnAuthorizedImportAtTheOriginalOwner() {
         state.currentKey = a.key
