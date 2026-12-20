@@ -72,16 +72,31 @@ class InputReentryDeviceTest {
         ui.mainClock.autoAdvance = false
         try {
             ui.setContent {
-                if (open.value) HermesTheme {
-                    ChatScreen(
-                        LocalPalette.current, session, hint = null, allowHistory = allowed.value, allowChat = false,
-                        loadScope = rememberCoroutineScope(),
-                        loadPage = { _, _ -> null }, onSend = { error("Unexpected submission") }, onStop = ::pauseOffline,
-                        queue = session.queue, queueActions = queueActions,
-                        attachmentIntake = intake, onSendDroppedPhoto = { _, _ -> false },
-                        onBranch = {}, onApproval = { _, _, _ -> }, onClarify = { _, _, _ -> },
-                        onRetry = {}, onRetryHistory = {}, onTogglePart = { _, _ -> }, onSettled = {},
-                    )
+                if (open.value) {
+                    HermesTheme {
+                        ChatScreen(
+                            LocalPalette.current,
+                            session,
+                            hint = null,
+                            allowHistory = allowed.value,
+                            allowChat = false,
+                            loadScope = rememberCoroutineScope(),
+                            loadPage = { _, _ -> null },
+                            onSend = { error("Unexpected submission") },
+                            onStop = ::pauseOffline,
+                            queue = session.queue,
+                            queueActions = queueActions,
+                            attachmentIntake = intake,
+                            onSendDroppedPhoto = { _, _ -> false },
+                            onBranch = {},
+                            onApproval = { _, _, _ -> },
+                            onClarify = { _, _, _ -> },
+                            onRetry = {},
+                            onRetryHistory = {},
+                            onTogglePart = { _, _ -> },
+                            onSettled = {},
+                        )
+                    }
                 }
             }
             ui.mainClock.advanceTimeBy(500)

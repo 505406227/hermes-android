@@ -23,10 +23,11 @@ internal class MobileReminderRoster(
 
     private fun saved(): Set<String>? = runCatching { prefs.getStringSet(key, null) }.getOrNull()
 
-    fun permits(owner: String): Boolean? = synchronized(prefs) {
-        val owners = saved() ?: return@synchronized null
-        owner in owners && evidence?.matches(owner, owner) != false
-    }
+    fun permits(owner: String): Boolean? =
+        synchronized(prefs) {
+            val owners = saved() ?: return@synchronized null
+            owner in owners && evidence?.matches(owner, owner) != false
+        }
 
     /** A first read can only remove owners. Reappearance before the active lookup succeeds
      * must not lift a denial, including after the process has been killed. */

@@ -44,7 +44,10 @@ internal class BotProfileCache(
         }.getOrElse { noGrants }
     }
 
-    fun saveDirectory(value: NativeProfileDirectory, complete: Boolean = true) {
+    fun saveDirectory(
+        value: NativeProfileDirectory,
+        complete: Boolean = true,
+    ) {
         if (!current) return
         if (complete) {
             value.profiles.forEach { approvals.grant(it, login) }

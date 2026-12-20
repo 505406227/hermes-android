@@ -25,6 +25,7 @@ internal class DashboardAccount(
     userId: String,
 ) {
     val reminderOwner = ResultReminderOwner(storage.key, api.origin.toString(), userId)
+
     init {
         api.nativeGateway.bindStorage(storage)
     }

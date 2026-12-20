@@ -163,11 +163,15 @@ internal class ComposerDraftStore(
         return true
     }
 
-    private fun ComposerQueue.dispatchIdentity(): String =
-        entries.joinToString("") { "${it.id.length}:${it.id}" }
+    private fun ComposerQueue.dispatchIdentity(): String = entries.joinToString("") { "${it.id.length}:${it.id}" }
 
-    fun dispatchPermitted(slot: String, queue: ComposerQueue): Boolean =
-        queue.paused || queue.entries.isEmpty() || queue.awaitingReview ||
+    fun dispatchPermitted(
+        slot: String,
+        queue: ComposerQueue,
+    ): Boolean =
+        queue.paused ||
+            queue.entries.isEmpty() ||
+            queue.awaitingReview ||
             delivery?.matches(slot, queue.dispatchIdentity()) != false
 
     fun readQueue(
@@ -183,31 +187,33 @@ internal class ComposerDraftStore(
     }
 
     /** Cover evicted sessions, Bot-specific new-chat slots and submissions waiting for their SID. */
-    fun pauseUnauthorizedQueues(allowed: Set<String>): Boolean = synchronized(prefs) {
-        val prefix = queueKey("")
-        val pending = readDraftTableWithout(prefs, "").associate { it.createKey to it.botProfile }
-        val pauses = linkedMapOf<String, String>()
-        for ((key, raw) in prefs.all) {
-            if (!key.startsWith(prefix) || raw !is String) continue
-            val slot = key.removePrefix(prefix)
-            val owner =
-                when {
-                    slot == "new" -> initialProfile
-                    slot.startsWith("pending:") -> pending[slot.removePrefix("pending:")]
-                    else -> slot.removePrefix("session:").removePrefix("archive:").sessionProfile()
+    fun pauseUnauthorizedQueues(allowed: Set<String>): Boolean =
+        synchronized(prefs) {
+            val prefix = queueKey("")
+            val pending = readDraftTableWithout(prefs, "").associate { it.createKey to it.botProfile }
+            val pauses = linkedMapOf<String, String>()
+            for ((key, raw) in prefs.all) {
+                if (!key.startsWith(prefix) || raw !is String) continue
+                val slot = key.removePrefix(prefix)
+                val owner =
+                    when {
+                        slot == "new" -> initialProfile
+                        slot.startsWith("pending:") -> pending[slot.removePrefix("pending:")]
+                        else -> slot.removePrefix("session:").removePrefix("archive:").sessionProfile()
+                    }
+                if (allowed.isNotEmpty() && (owner == null || owner in allowed)) continue
+                val stored = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                if ((stored.optJSONArray("entries")?.length() ?: 0) == 0) continue
+                delivery?.revoke(slot)
+                if (stored.optBoolean("paused")) continue
+                stored.put("paused", true).remove("resumedTurn")
+                pauses[key] = stored.toString()
+            }
+            pauses.isEmpty() ||
+                prefs.commitRevocation {
+                    for ((key, raw) in pauses) putString(key, raw)
                 }
-            if (allowed.isNotEmpty() && (owner == null || owner in allowed)) continue
-            val stored = runCatching { JSONObject(raw) }.getOrNull() ?: continue
-            if ((stored.optJSONArray("entries")?.length() ?: 0) == 0) continue
-            delivery?.revoke(slot)
-            if (stored.optBoolean("paused")) continue
-            stored.put("paused", true).remove("resumedTurn")
-            pauses[key] = stored.toString()
         }
-        pauses.isEmpty() || prefs.commitRevocation {
-            for ((key, raw) in pauses) putString(key, raw)
-        }
-    }
 
     fun readAttachments(slot: String): List<ComposerAttachment> =
         recoverEditableAttachments { prefs.getString(attachmentKey(slot), null)?.let(::JSONArray) }

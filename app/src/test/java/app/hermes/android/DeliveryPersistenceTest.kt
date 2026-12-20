@@ -52,15 +52,16 @@ class DeliveryPersistenceTest {
         ): SharedPreferences =
             open.getOrPut(name) {
                 lateinit var target: SharedPreferences
-                target = ChatReadingPositionStoreTest.InMemoryReadingPrefs {
-                    if (failures > 0) {
-                        failures--
-                        false
-                    } else {
-                        disk[name] = target.all
-                        true
+                target =
+                    ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                        if (failures > 0) {
+                            failures--
+                            false
+                        } else {
+                            disk[name] = target.all
+                            true
+                        }
                     }
-                }
                 disk[name]?.let { old ->
                     val edit = target.edit()
                     for ((key, value) in old) {
@@ -150,6 +151,7 @@ class DeliveryPersistenceTest {
         val notice = requireNotNull(TaskResult(source, 1L, "done", "answer").noticeFor(owner))
         for (method in listOf("clear", "retain", "remove", "clean")) {
             val device = Device(files.newFolder())
+
             fun links(device: Device) = ResultNoticeLinks(device, storage.key, device.getSharedPreferences("links", 0))
             val original = links(device)
             val ticket = requireNotNull(original.issue(notice))
@@ -171,7 +173,11 @@ class DeliveryPersistenceTest {
         val key = storage.key
         val name = "mo.bot-profiles." + UUID.nameUUIDFromBytes(key.encodeToByteArray())
         val raw = JSONObject().put("profiles", JSONArray(listOf("alpha", "beta"))).put("default_profile", "alpha")
-        device.getSharedPreferences(name, 0).edit().putString("directory", raw.toString()).commit()
+        device
+            .getSharedPreferences(name, 0)
+            .edit()
+            .putString("directory", raw.toString())
+            .commit()
         val cache = BotProfileCache(device, key)
         assertEquals(listOf("alpha", "beta"), cache.directory()?.profiles)
         device.failures = 100
@@ -184,56 +190,58 @@ class DeliveryPersistenceTest {
         assertEquals(emptyList<String>(), BotProfileCache(blank.reboot(), key).directory()?.profiles)
     }
 
-    @Test fun firstAuthoritativeResponseRestrictsBeforeActiveLookupEvenWithoutAnActivity() = runBlocking {
-        withDashboardTestApi { server, api ->
-            val device = Device(files.newFolder())
-            val account = DashboardAccount(api, AccountStorageScope.forAccount(api.origin, requireNotNull(api.identity)), "test-owner")
-            val scope = account.storage
-            val gateway = api.nativeGateway
-            gateway.installPhoneAccess(device, true)
-            val drafts = ComposerDraftStore(device, scope)
-            val state = ChatState(drafts).apply { logged = true }
-            val store = BotProfileStore(device, scope.key, gateway, null, state::holdUnauthorizedQueues)
+    @Test fun firstAuthoritativeResponseRestrictsBeforeActiveLookupEvenWithoutAnActivity() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val device = Device(files.newFolder())
+                val account = DashboardAccount(api, AccountStorageScope.forAccount(api.origin, requireNotNull(api.identity)), "test-owner")
+                val scope = account.storage
+                val gateway = api.nativeGateway
+                gateway.installPhoneAccess(device, true)
+                val drafts = ComposerDraftStore(device, scope)
+                val state = ChatState(drafts).apply { logged = true }
+                val store = BotProfileStore(device, scope.key, gateway, null, state::holdUnauthorizedQueues)
 
-            fun response(text: String) = server.enqueue(MockResponse().setBody(text))
-            fun directory() {
-                response("""{"profiles":[{"name":"alpha"},{"name":"beta"}]}""")
-                response("""{"current":"beta","active":"beta"}""")
-            }
-            try {
-                directory()
-                store.refreshDirectory()
-                assertTrue(drafts.save(alpha, queue, "private"))
-                assertTrue(drafts.save(beta, queue, "other"))
-                val loaded = state.trackSession("sid", "alpha")
-                val originalGrant = store.avatarGrant("alpha")
-                server.enqueue(MockResponse().setResponseCode(503))
-                assertTrue(runCatching { store.refreshDirectory() }.isFailure)
-                assertFalse(loaded.queue.paused)
-                assertEquals(originalGrant, store.avatarGrant("alpha"))
-                response("""{"profiles":[{"name":"beta"},{"name":"gamma"}]}""")
-                server.enqueue(MockResponse().setResponseCode(503))
-                assertTrue(runCatching { store.refreshDirectory() }.isFailure)
-                assertEquals(listOf("beta"), store.directory?.profiles)
-                assertNull(store.avatarGrant("alpha"))
-                assertTrue(loaded.queue.paused)
-                assertFalse(drafts.readQueue(beta).paused)
-                directory()
-                store.refreshDirectory()
-                assertTrue(store.canStartChat("alpha"))
-                assertTrue(ComposerDraftStore(device.reboot(), scope).readQueue(alpha).paused)
-                assertTrue(drafts.save(alpha, queue, "again"))
-                store.close()
-                response("""{"profiles":[{"name":"beta"}]}""")
-                server.enqueue(MockResponse().setResponseCode(503))
-                assertTrue(runCatching { gateway.profileDirectory() }.isFailure)
-                val cold = device.reboot()
-                assertEquals(listOf("beta"), BotProfileCache(cold, scope.key).directory()?.profiles)
-                assertTrue(ComposerDraftStore(cold, scope).readQueue(alpha).paused)
-                assertFalse(ComposerDraftStore(cold, scope).readQueue(beta).paused)
-            } finally {
-                store.close()
+                fun response(text: String) = server.enqueue(MockResponse().setBody(text))
+
+                fun directory() {
+                    response("""{"profiles":[{"name":"alpha"},{"name":"beta"}]}""")
+                    response("""{"current":"beta","active":"beta"}""")
+                }
+                try {
+                    directory()
+                    store.refreshDirectory()
+                    assertTrue(drafts.save(alpha, queue, "private"))
+                    assertTrue(drafts.save(beta, queue, "other"))
+                    val loaded = state.trackSession("sid", "alpha")
+                    val originalGrant = store.avatarGrant("alpha")
+                    server.enqueue(MockResponse().setResponseCode(503))
+                    assertTrue(runCatching { store.refreshDirectory() }.isFailure)
+                    assertFalse(loaded.queue.paused)
+                    assertEquals(originalGrant, store.avatarGrant("alpha"))
+                    response("""{"profiles":[{"name":"beta"},{"name":"gamma"}]}""")
+                    server.enqueue(MockResponse().setResponseCode(503))
+                    assertTrue(runCatching { store.refreshDirectory() }.isFailure)
+                    assertEquals(listOf("beta"), store.directory?.profiles)
+                    assertNull(store.avatarGrant("alpha"))
+                    assertTrue(loaded.queue.paused)
+                    assertFalse(drafts.readQueue(beta).paused)
+                    directory()
+                    store.refreshDirectory()
+                    assertTrue(store.canStartChat("alpha"))
+                    assertTrue(ComposerDraftStore(device.reboot(), scope).readQueue(alpha).paused)
+                    assertTrue(drafts.save(alpha, queue, "again"))
+                    store.close()
+                    response("""{"profiles":[{"name":"beta"}]}""")
+                    server.enqueue(MockResponse().setResponseCode(503))
+                    assertTrue(runCatching { gateway.profileDirectory() }.isFailure)
+                    val cold = device.reboot()
+                    assertEquals(listOf("beta"), BotProfileCache(cold, scope.key).directory()?.profiles)
+                    assertTrue(ComposerDraftStore(cold, scope).readQueue(alpha).paused)
+                    assertFalse(ComposerDraftStore(cold, scope).readQueue(beta).paused)
+                } finally {
+                    store.close()
+                }
             }
         }
-    }
 }
