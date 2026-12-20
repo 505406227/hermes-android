@@ -1038,7 +1038,7 @@ internal class Wave2WorkspaceController(
                 if (isCurrent(authGen, capturedEpoch)) {
                     backgroundTasksBySession[session.key] =
                         backgroundTasksBySession[session.key].orEmpty().filterNot { it.taskId == tempId }
-                    onToast("无法确认后台任务是否已开始")
+                    onToast(transfer?.preflightError ?: "无法确认后台任务是否已开始")
                 }
             } catch (_: Exception) {
                 if (isCurrent(authGen, capturedEpoch)) {

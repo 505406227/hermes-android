@@ -26,6 +26,7 @@ internal class SprintWorkspaceController(
     private val isLogged: () -> Boolean,
     private val isProfileAllowed: (String) -> Boolean = { true },
     private val sessionAliases: (String, String?) -> Set<String> = { _, _ -> emptySet() },
+    private val chatDraftPrefs: android.content.SharedPreferences? = null,
     private val onContractObserved: (String, NativeChatContract) -> Unit = { _, _ -> },
 ) {
     val capabilityCache = GatewayCapabilityCache()
@@ -224,6 +225,7 @@ internal class SprintWorkspaceController(
         val bodyKey = routineDraftKey(profile, raw)
         deliveryRevocations.revoke(profile, raw)
         deniedPhysicalSessions[canonical] = true
+        chatDraftPrefs?.dropSideSelections { it == canonical }
         deniedPhysicalPrefs.edit { putBoolean(canonical, true) }
         api.sentPhotos()?.forget(profile, setOf(raw))
         advanceRoutineBodyEpoch(bodyKey)
@@ -471,6 +473,7 @@ internal class SprintWorkspaceController(
 
     fun clearPrivateAuthorityCachesForProfile(profile: String) {
         deliveryRevocations.revoke(profile)
+        chatDraftPrefs?.dropSideSelections { it.sessionProfile() == profile }
         profileEpochs[profile] = (profileEpochs[profile] ?: 0L) + 1L
         writeCoordinator.invalidateProfile(accountKey, profile)
         modelCatalogs.remove(profile)
@@ -585,6 +588,7 @@ internal class SprintWorkspaceController(
 
     fun clearAll() {
         deliveryRevocations.reset()
+        chatDraftPrefs?.dropSideSelections { true }
         globalEpoch++
         profileEpochs.clear()
         sessionEpochs.clear()
@@ -636,6 +640,7 @@ internal class SprintWorkspaceController(
     fun clearRemoteState() = retainProfiles(emptySet())
 
     fun retainProfiles(allowed: Set<String>) {
+        if (lastRetainedProfiles != allowed) chatDraftPrefs?.dropSideSelections { it.sessionProfile() !in allowed }
         api.sentPhotos()?.retainProfiles(allowed)
         routinesInbox.retainProfiles(allowed)
         val knownProfiles =
@@ -2269,7 +2274,7 @@ internal class SprintWorkspaceController(
                     btwExchanges[sessionKey] =
                         btwExchanges[sessionKey].orEmpty().map { item ->
                             if (item.cardId == localId) {
-                                item.copy(pending = false, error = "暂时无法回答，请稍后再试")
+                                item.copy(pending = false, error = transfer?.preflightError ?: "结果未确认，请先核对原任务")
                             } else {
                                 item
                             }
@@ -2280,7 +2285,7 @@ internal class SprintWorkspaceController(
                     btwExchanges[sessionKey] =
                         btwExchanges[sessionKey].orEmpty().map { item ->
                             if (item.cardId == localId) {
-                                item.copy(pending = false, error = transfer?.preflightError ?: "暂时无法回答，请稍后再试")
+                                item.copy(pending = false, error = transfer?.preflightError ?: "结果未确认，请先核对原任务")
                             } else {
                                 item
                             }

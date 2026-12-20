@@ -154,7 +154,6 @@ internal fun ChatScreen(
     externalChannelLabel: String? = null,
     btwExchanges: List<BtwExchange> = emptyList(),
     onDismissBtw: ((String) -> Unit)? = null,
-    onSendBtw: ((String) -> Unit)? = null,
     slashCapabilities: SlashCommandCapabilities? = null,
     onSlashCommand: ((SlashCommandSpec) -> Unit)? = null,
     pendingRewindRecovery: PendingRewindRecovery? = null,
@@ -176,7 +175,6 @@ internal fun ChatScreen(
     onToggleReaction: ((rowId: Long, emoji: String?) -> Unit)? = null,
     backgroundTasks: List<BackgroundTaskItem> = emptyList(),
     onDismissBackgroundTask: ((String) -> Unit)? = null,
-    onSendBackground: ((String) -> Unit)? = null,
     onConfirmWorkflowTurn: (suspend (WorkflowReview) -> Boolean)? = null,
     handoffPlatforms: List<String> = emptyList(),
     handoffBusy: Boolean = false,
@@ -275,7 +273,9 @@ internal fun ChatScreen(
     val clearPromptRequest by rememberUpdatedState(onPromptRevealed)
 
     var localContextSheetOpen by remember(session.key) { mutableStateOf(false) }
-    var btwModeActive by remember(session.key) { mutableStateOf(false) }
+    // Persist the destination in the original composer so a restart never turns a side question into a normal send.
+    val btwModeActive = nativeActions != null && SideDestination.parse(session.input) == SideDestination.Question &&
+        session.input.trimStart().length > SideDestination.Question.prefix.length
     var undoDialogOpen by remember(session.key) { mutableStateOf(false) }
     var rewindSheetOpen by remember(session.key) { mutableStateOf(false) }
     var handoffDialogOpen by remember(session.key) { mutableStateOf(false) }
@@ -1339,8 +1339,7 @@ internal fun ChatScreen(
                         session.queueNotice = unavailable.reason
                     } else when (spec.id) {
                         SlashCommandId.Btw -> {
-                            btwModeActive = true
-                            session.input = ""
+                            session.input = "/btw "
                             focusAfterQuote++
                         }
                         SlashCommandId.Bg -> {
@@ -1466,8 +1465,11 @@ internal fun ChatScreen(
                 slashCapabilities = if (minimal) null else slashCapabilities,
                 onSlashCommand = if (minimal) null else handleSlashSelect,
                 btwModeActive = btwModeActive,
-                onCancelBtwMode = { btwModeActive = false },
-                onSendBtw = onSendBtw,
+                onCancelBtwMode = {
+                    if (SideDestination.parse(session.input) == SideDestination.Question) {
+                        session.input = session.input.trimStart().drop(SideDestination.Question.prefix.length).trimStart()
+                    }
+                },
                 pendingRewindRecovery = pendingRewindRecovery,
                 onRestorePendingRewind = onRestorePendingRewind,
                 onCheckPendingRewindProgress = onCheckPendingRewindProgress,
@@ -1492,7 +1494,6 @@ internal fun ChatScreen(
                 onRetryVoiceTranscribe = onRetryVoiceTranscribe,
                 onDiscardVoiceFailed = onDiscardVoiceFailed,
                 mentionCandidates = mentionCandidates,
-                onSendBackground = onSendBackground,
                 onConfirmWorkflowTurn = onConfirmWorkflowTurn,
                 onRequestHandoff =
                     if ((handoffPlatforms.isNotEmpty() || slashCapabilities?.handoffPlatforms?.isNotEmpty() == true) &&
