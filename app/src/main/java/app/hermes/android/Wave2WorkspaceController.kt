@@ -94,9 +94,9 @@ internal fun formatSplitPaneCollapsedSummary(
             val total = subagentRoster.size
             val running = subagentRoster.count { it.status.equals("running", ignoreCase = true) }
             when {
-                running > 0 -> "子代理 · $running/$total 运行中"
-                total > 0 -> "子代理 · 已完成 $total"
-                else -> "子代理"
+                running > 0 -> "${pane.label} · 子代理 $running/$total 运行中"
+                total > 0 -> "${pane.label} · 子代理 $total 项"
+                else -> pane.label
             }
         }
         SplitSecondaryPane.CRON -> "定时任务"

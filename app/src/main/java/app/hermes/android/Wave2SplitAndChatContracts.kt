@@ -12,7 +12,7 @@ internal enum class SplitSecondaryPane(
     val label: String,
 ) {
     KANBAN("看板"),
-    SUBAGENT("子代理"),
+    SUBAGENT("会话任务"),
     CRON("定时任务"),
     ROUTINES_INBOX("收件箱"),
     LIBRARY("产物"),

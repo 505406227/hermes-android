@@ -239,7 +239,7 @@ internal fun SubagentHistoryPane(
             if (section.isEmpty()) continue
             item(key = "section-$active") {
                 Text(
-                    (if (active) "进行中" else "历史记录") + "  ${section.size}",
+                    (if (active) "子代理 · 进行中" else "子代理 · 历史记录") + "  ${section.size}",
                     Modifier.padding(start = 6.dp, top = 9.dp, bottom = 3.dp),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold, color = colors.primary,
