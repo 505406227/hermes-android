@@ -159,6 +159,7 @@ internal fun MobileSharingControls(
     var status by remember { mutableStateOf(idleStatus()) }
     var operation by remember { mutableStateOf(SharingOperation.ListCalendars) }
     var availability by remember { mutableStateOf<SharingAvailability?>(null) }
+    var verifiedProfile by remember { mutableStateOf<PhoneProfileAccess?>(null) }
     var readAfterGrant by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
     var pending by remember { mutableStateOf<MobileConsent?>(null) }
@@ -183,6 +184,7 @@ internal fun MobileSharingControls(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 availability = null
+                verifiedProfile = null
                 stop()
             }
         }
@@ -201,12 +203,13 @@ internal fun MobileSharingControls(
         if (job != null || receipts.hasPending || registration.withdrawalPending) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             availability = null
-            val result = probeMobileSharing {
-                MobileSharingSession(context, account, profile, null, source).checkAvailability()
-            }
+            verifiedProfile = null
+            val session = MobileSharingSession(context, account, profile, null, source)
+            val result = probeMobileSharing(session::checkAvailability)
             ensureActive()
             if (job == null && lifecycle.currentState == Lifecycle.State.RESUMED) {
                 availability = result
+                verifiedProfile = session.verifiedProfile?.takeIf { result.readable && it.current }
                 if (status != null && SharingAvailability.entries.any { it.problem == status }) status = idleStatus()
                 if (!result.readable) {
                     calendars = emptyList()
@@ -409,7 +412,7 @@ internal fun MobileSharingControls(
         if (previous != null && !legacy.withdrawn) {
             TextButton(onClick = { showPrevious = true }) { Text("撤销旧版共享权限") }
         }
-        MobileReminderList(account, profile)
+        MobileReminderList(account, profile, verifiedProfile)
         MobilePushCheck(account, profile, availability == SharingAvailability.Ready) {
             MobileSharingSession(context, account, profile, null, source).checkServerPush()
         }

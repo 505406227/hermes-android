@@ -195,6 +195,7 @@ internal class LocalMobileActionDevice(
             )
             is MobileAction.Timer, is MobileAction.Alarm -> reminders.schedule(
                 owner,
+                profile,
                 action,
                 verify
             )

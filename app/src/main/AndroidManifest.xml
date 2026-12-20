@@ -79,6 +79,12 @@
             android:name=".MobileReminderReceiver"
             android:exported="false" />
 
+        <activity
+            android:name=".MobileReminderActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.mobileReminder" />
+
         <provider
             android:name=".ComposerFileProvider"
             android:authorities="${applicationId}.composer"

@@ -1,6 +1,10 @@
 package app.hermes.android
 
+import android.app.Notification
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -160,6 +164,50 @@ class MobileActionDeviceTest {
             )) {
                 app.deleteSharedPreferences(accountPreferenceName(feature, key))
             }
+        }
+    }
+
+    @Test fun localReminderReviewUsesOnlyAnOpaqueHandleAndRepeatedBroadcastsDoNotPostTwice() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val id = UUID.randomUUID().toString()
+        val isolated = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int) =
+                app.getSharedPreferences(if (name == "mobile-reminders-v1") id else name, mode)
+        }
+        val prefs = app.getSharedPreferences(id, Context.MODE_PRIVATE)
+        val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val entry = MobileReminder("a".repeat(64), id, "保密名称", true, 10L, boot, "rose")
+        val reminders = MobileReminders(isolated)
+        val notice = MobileReminderNotifications.notification(app, id)
+        try {
+            val intent = MobileReminderNotifications.intent(app, id)
+            assertNull(intent.extras)
+            assertEquals(id, MobileReminderNotifications.reviewId(intent))
+            intent.data = android.net.Uri.parse(intent.dataString + "#other")
+            assertNull(MobileReminderNotifications.reviewId(intent))
+            assertEquals(Notification.VISIBILITY_SECRET, notice.visibility)
+            assertEquals("应用提醒已到时间", notice.extras.getString(Notification.EXTRA_TITLE))
+            assertEquals("点按后在原账号中核对事项", notice.extras.getString(Notification.EXTRA_TEXT))
+            assertTrue(requireNotNull(notice.contentIntent).isImmutable)
+            assertTrue(prefs.edit().putString(id, entry.encode()).commit())
+            var submissions = 0
+            repeat(2) {
+                reminders.fire(id) {
+                    submissions++
+                    MobileReminderOutcome.Inactive
+                }
+            }
+            assertEquals(1, submissions)
+            assertTrue(reminders.current(entry.owner).isEmpty())
+            assertTrue(reminders.snapshot("b".repeat(64)).recent.isEmpty())
+            val recent = MobileReminders(isolated).snapshot(entry.owner).recent.single()
+            assertEquals("保密名称", recent.item.label)
+            assertEquals(MobileReminderOutcome.Inactive, recent.outcome)
+            assertEquals(id, reminders.review(id)?.item?.id)
+        } finally {
+            requireNotNull(notice.contentIntent).cancel()
+            app.deleteSharedPreferences(id)
         }
     }
 }
