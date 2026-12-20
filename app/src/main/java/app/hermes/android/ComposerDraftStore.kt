@@ -29,7 +29,7 @@ internal class ComposerDraftStore(
 
     init {
         synchronized(prefs) {
-            if (initialProfile != null && !listOf(key("new"), queueKey("new"), attachmentKey("new")).any(prefs::contains)) {
+            if (initialProfile != null && !listOf(key("new"), queueKey("new"), attachmentKey("new"), rewriteKey("new"), issuesKey("new")).any(prefs::contains)) {
                 prefs.edit().remove("mo_composer_initial_bot").apply()
             }
             val moves = readSavedSessionIndex(prefs).legacyArchiveDraftSlots.filterValues { !prefs.contains("mo_archive_split:$it") }
@@ -48,6 +48,19 @@ internal class ComposerDraftStore(
     }
 
     fun read(slot: String): String = prefs.getString(key(slot), null).orEmpty()
+
+    fun readIssues(slot: String) = decodeSessionNotices(prefs.getString(issuesKey(slot), null))
+
+    fun writeIssues(slot: String, notices: List<SessionNotice>) {
+        val editor = prefs.edit()
+        if (notices.isEmpty()) editor.remove(issuesKey(slot)) else editor.putString(issuesKey(slot), notices.encodeNotices())
+        editor.apply()
+    }
+
+    fun recordRecovery(slot: String, key: String, text: String) {
+        val recovery = SessionNotice(text, SessionIssue.Sending, key)
+        writeIssues(slot, listOf(recovery) + readIssues(slot).filterNot { it.key == recovery.key })
+    }
 
     fun bubble(profile: String, id: String?): BubbleDraftStore =
         BubbleDraftStore(prefs, "mo_bubble:${profile.length}:$profile:" + (id?.let { "session:$it" } ?: "new"))
@@ -146,7 +159,18 @@ internal class ComposerDraftStore(
             val editor = prefs.edit()
             val releasesInitial = from == "new" && initialProfile != null
             if (releasesInitial) editor.remove("mo_composer_initial_bot")
-            if (text.isEmpty() && files.isEmpty() && queue == ComposerQueue()) return@synchronized releasesInitial && editor.commit()
+            val issues = readIssues(from)
+            if (issues.isNotEmpty()) {
+                val moved = (issues + readIssues(to)).distinctBy { it.key }
+                editor.remove(issuesKey(from)).putString(issuesKey(to), moved.encodeNotices())
+            }
+            val rewrite = readRewrite(from)
+            if (rewrite != null && readRewrite(to).let { it == null || it == rewrite }) {
+                editor.remove(rewriteKey(from)).putString(rewriteKey(to), rewrite)
+            }
+            if (text.isEmpty() && files.isEmpty() && queue == ComposerQueue()) {
+                return@synchronized (releasesInitial || issues.isNotEmpty() || rewrite != null) && editor.commit()
+            }
 
             val target = read(to)
             val destination = readQueue(to)
@@ -184,6 +208,7 @@ internal class ComposerDraftStore(
         ): List<Pair<String, String>> =
             listOf(
                 key(from) to key(to),
+                issuesKey(from) to issuesKey(to),
                 rewriteKey(from) to rewriteKey(to),
                 queueKey(from) to queueKey(to),
                 attachmentKey(from) to attachmentKey(to),
@@ -192,6 +217,8 @@ internal class ComposerDraftStore(
         private fun key(slot: String): String = "mo_composer_draft:$slot"
 
         private fun rewriteKey(slot: String): String = "mo_rewrite_draft:$slot"
+
+        private fun issuesKey(slot: String): String = "mo_session_issues:$slot"
 
         private fun queueKey(slot: String): String = "mo_composer_queue:$slot"
 

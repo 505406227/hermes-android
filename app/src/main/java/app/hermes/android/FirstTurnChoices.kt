@@ -86,12 +86,12 @@ internal fun rememberFirstTurnChoices(
                     !next.allowed(profile, caps, sprint.modelCatalogs[profile])
             )
         ) {
-            session.queueNotice = "可选模型已变化，请重新选择"
+            session.feedback.report(SessionIssue.FirstTurn, "可选模型已变化，请重新选择")
             return
         }
         if (session.saveComposer(session.queue.copy(firstTurn = next))) {
             session.projectIssue = null
-            session.queueNotice = null
+            session.feedback.resolve(SessionIssue.FirstTurn)
         }
     }
     val loading = sprint.modelCatalogLoading[profile] == true

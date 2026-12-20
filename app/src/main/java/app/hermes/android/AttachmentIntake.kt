@@ -207,27 +207,28 @@ internal class AttachmentIntake(
                         val error = readSelected(uri, photoOnly = true, captured = false) { privateCopy = it }
                         if (!owns(owner)) return@withLock
                         if (error != null) {
-                            session.queueNotice = "图片未发送，$error"
+                            session.feedback.report(SessionIssue.Attachments, "图片未发送，$error")
                             return@withLock
                         }
                     }
                     val attachment = existing ?: checkNotNull(privateCopy)
                     try {
-                        session.queueNotice = null
+                        val previous = session.queueFeedback
                         if (onReady(session, attachment)) {
+                            session.feedback.resolve(SessionIssue.Attachments)
                             privateCopy = null
-                        } else if (session.queueNotice == null) {
-                            session.queueNotice = "图片未发送或加入待发队列，请重试"
+                        } else if (session.queueFeedback === previous) {
+                            session.feedback.report(SessionIssue.Attachments, "图片未发送或加入待发队列，请重试")
                         }
                     } catch (cancelled: CancellationException) {
                         // The sender can be cancelled after publishing its checkpoint.
                         privateCopy = null
-                        if (owns(owner)) session.queueNotice = "图片投递已中断，请检查本会话"
+                        if (owns(owner)) session.feedback.report(SessionIssue.Attachments, "图片投递已中断，请检查本会话")
                         throw cancelled
                     } catch (_: Exception) {
                         // A checkpoint may already reference this file. Normal pruning reconciles any unreferenced copy.
                         privateCopy = null
-                        session.queueNotice = "无法确认图片是否已发送，请检查本会话"
+                        session.feedback.report(SessionIssue.Attachments, "无法确认图片是否已发送，请检查本会话")
                     }
                 }
             } finally {

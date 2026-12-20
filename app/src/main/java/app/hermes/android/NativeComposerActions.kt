@@ -109,6 +109,8 @@ internal class NativeComposerActions(
                     )
                     if (!saved) {
                         session.queueNotice = if (delivered) "插话已接收，草稿未能清除，请勿重发" else "无法保存状态，请先核对原任务"
+                    } else if (submitted && status == SteerDelivery.Unknown) {
+                        session.feedback.report(SessionIssue.Interjection, "图片插话可能已送达，请点待核对卡片查看原稿", item.id)
                     } else if (!delivered) {
                         session.queueNotice = hint ?: if (status == SteerDelivery.Rejected) {
                             "图片插话被拒绝，原稿已保留，可选择排队"

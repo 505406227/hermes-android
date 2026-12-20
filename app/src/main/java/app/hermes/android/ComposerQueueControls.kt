@@ -112,7 +112,12 @@ internal fun SessionState.enqueuePrompt(
 private fun SessionState.resumeQueue(id: String): Boolean {
     if (!queue.paused || queue.awaitingReview || queue.entries.firstOrNull()?.id != id) return false
     val runningId = queueTurnId()?.takeIf { live?.finished == false }
-    return saveComposer(queue.copy(paused = false, resumedTurn = runningId)).also { if (it) desktopUnconfirmed = false }
+    return saveComposer(queue.copy(paused = false, resumedTurn = runningId)).also {
+        if (it) {
+            desktopUnconfirmed = false
+            feedback.resolve(SessionIssue.Receipt, "desktop")
+        }
+    }
 }
 
 private fun SessionState.returnPrompt(id: String) {
@@ -141,7 +146,7 @@ internal fun composerQueueActions(
     fun canSubmit(): Boolean {
         if (!ownsSession()) return false
         if (!allowSend()) {
-            state.hint = REVOKED_BOT_HISTORY_ERROR
+            session.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
             return false
         }
         return true
@@ -194,7 +199,7 @@ internal fun steerPrompt(
     allowSend: () -> Boolean = { true },
 ) {
     if (!allowSend()) {
-        state.hint = REVOKED_BOT_HISTORY_ERROR
+        session.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
         return
     }
     val native = turn.native ?: return
@@ -265,7 +270,7 @@ internal fun steerPrompt(
             if (!session.saveComposer(next, result.draft)) return@launch
             when (delivery) {
                 SteerDelivery.Rejected -> session.queueNotice = "插话未发出，原文已保留"
-                SteerDelivery.Unknown -> session.queueNotice = "插话可能已送达，请点待核对卡片查看原文"
+                SteerDelivery.Unknown -> session.feedback.report(SessionIssue.Interjection, "插话可能已送达，请点待核对卡片查看原文", item.id)
                 SteerDelivery.Accepted -> {
                     val now = System.currentTimeMillis()
                     session.localMessageActivityAt = now

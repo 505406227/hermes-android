@@ -680,17 +680,15 @@ class SessionState(
         // Keep pendingText, lastCreateKey and nativePending together. They are either the only copy
         // of pre-submit content or the identity required for a read-only receipt check on regrant.
     }
-    // Two distinct attempts can produce identical text. Only the visible attempt owns its timer.
-    internal class QueueNotice(val text: String)
-    internal var queueFeedback by mutableStateOf<QueueNotice?>(null)
-        private set
+    internal val feedback = SessionFeedback { notices ->
+        inputSlot?.let { inputDraftStore?.writeIssues(it, notices) }
+    }
+    internal val queueFeedback get() = feedback.current
     internal var queueNotice: String?
         get() = queueFeedback?.text
-        set(value) { queueFeedback = value?.let(::QueueNotice) }
+        set(value) { feedback.transient(value) }
 
-    internal fun dismissQueueNotice(shown: QueueNotice) {
-        if (queueFeedback === shown) queueFeedback = null
-    }
+    internal fun dismissQueueNotice(shown: SessionNotice) = feedback.acknowledge(shown)
 
     private var activeSteerId: String? = null
     var input: String
@@ -746,6 +744,7 @@ class SessionState(
         inputDraftStore = store
         inputSlot = slot
         if (store != null) {
+            feedback.bind(store.readIssues(slot))
             rewriteText = store.readRewrite(slot)
             inputText = store.read(slot)
             savedInput = inputText
@@ -754,7 +753,10 @@ class SessionState(
             val transfer = queue.steering
             if (transfer != null && transfer.prompt.id != activeSteerId) {
                 val recovered = queue.settleSteer(SteerDelivery.Unknown, inputText)
-                if (saveComposer(recovered.queue, recovered.draft)) queueNotice = "上次插话结果未确认，已保留原文"
+                if (saveComposer(recovered.queue, recovered.draft)) {
+                    if (transfer.keptDraft) queueNotice = "图片未提交，原稿已保留"
+                    else feedback.report(SessionIssue.Interjection, "上次插话可能已送达，请核对原会话", transfer.prompt.id)
+                }
             }
         }
     }
@@ -767,6 +769,7 @@ class SessionState(
         if (store == null || slot == null) return
         inputDraftStore = store
         inputSlot = slot
+        feedback.bind(store.readIssues(slot))
         inputText = store.read(slot)
         savedInput = inputText
         draftAttachments = store.readAttachments(slot)
@@ -781,6 +784,7 @@ class SessionState(
         rewriteText = null
         inputDraftStore = null
         inputSlot = null
+        feedback.bind(emptyList())
         unsavedQueueOrder = false
     }
 
@@ -791,9 +795,10 @@ class SessionState(
     ): Boolean {
         val slot = inputSlot
         if (slot != null && inputDraftStore?.save(slot, next, draft, attachments) == false) {
-            queueNotice = "待发消息未能保存"
+            feedback.report(SessionIssue.DraftStore, "待发消息未能保存，请检查手机存储", "queue")
             return false
         }
+        feedback.resolve(SessionIssue.DraftStore, "queue")
         setSavedComposer(next, draft, attachments)
         return true
     }
@@ -819,6 +824,9 @@ class SessionState(
         savedInput = draft
         draftAttachments = attachments
         queue = next
+        for (id in feedback.pendingReviewIds()) {
+            if (next.entries.none { it.uncertain && it.id == id }) feedback.resolve(SessionIssue.Interjection, id)
+        }
         activeSteerId = next.steering?.prompt?.id
         unsavedQueueOrder = false
     }
@@ -857,6 +865,7 @@ class SessionState(
             return false
         }
         target.setSavedComposer(store.readQueue(targetSlot), store.read(targetSlot), store.readAttachments(targetSlot))
+        target.feedback.bind(store.readIssues(targetSlot))
         setSavedComposer(ComposerQueue(), "", emptyList())
         return true
     }
@@ -1279,7 +1288,10 @@ class ChatState internal constructor(
                     null
                 }
             if (!committed) editor?.setSavedComposer(mergedQueue, mergedDraft, mergedFiles)
-            editor?.queueNotice = notice
+            if (notice.isNotBlank()) {
+                if (editor != null) editor.feedback.report(SessionIssue.Sending, notice, submissionId)
+                else store.recordRecovery(editorSlot, submissionId, notice)
+            }
             session.detachDraft()
             if (currentKey == session.key) {
                 currentKey = if (composer.botProfile == session.botProfile) composer.key else composerFor(session.botProfile).key
@@ -3301,6 +3313,7 @@ internal fun Root(
             }
         }
         val submissionId = s.lastCreateKey
+        s.feedback.resolve(SessionIssue.Receipt, submissionId)
         val tempDraft = s.input
         val tempFiles = s.draftAttachments
         var finishedQueue = s.queue.afterCompletion(result, s.queueTurnId())
@@ -3330,7 +3343,6 @@ internal fun Root(
                 }
             unsentTurnForNewSession = QueuedPrompt(submissionId, s.pendingText, returnedFiles, unsent.references, reply = unsent.reply)
             unsentFromQueueForNewSession = unsent.fromQueue || unsent.separateDraft
-            s.queueNotice = recoveredNotice
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
             native.userMessage = null
         } else if (hasUnsentContent) {
@@ -3339,7 +3351,7 @@ internal fun Root(
             draft = recovered.draft
             files = recovered.files
             recoveredNotice = recovered.notice
-            s.queueNotice = recovered.notice
+            s.feedback.report(SessionIssue.Sending, recovered.notice, submissionId)
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
             native.userMessage = null
         }
@@ -3395,7 +3407,7 @@ internal fun Root(
         val keep = recoverDesktopDraft(pending, s.lastCreateKey, s.pendingText, s.queue, s.input, s.draftAttachments)
         val paused = keep.queue
         s.desktopUnconfirmed = true
-        s.queueNotice = DESKTOP_DELIVERY_NOTICE
+        s.feedback.report(SessionIssue.Receipt, DESKTOP_DELIVERY_NOTICE, "desktop")
         val text = s.pendingText
         val key = s.lastCreateKey
         s.nativePending = null
@@ -3652,6 +3664,8 @@ internal fun Root(
                             ) { next ->
                                 if (!canReceive()) return@read false
                                 if (s.live === turn && next.admissionId.isNotBlank()) {
+                                    s.feedback.resolve(SessionIssue.Receipt, submissionId)
+                                    s.feedback.resolve(SessionIssue.Sending, submissionId)
                                     s.messages = s.messages.advanceNativeFailures(next.admissionId, native.generation)
                                     if (submissionId.isNotBlank()) {
                                         sprint.markRewindSubmissionAccepted(s, submissionId, next.admissionId)
@@ -3724,7 +3738,7 @@ internal fun Root(
                                 }
                             reportOutcome(Result.failure(preserveNativePermissionError(error, refusalMessage)))
                             finishNative(s, turn, NativeCompletion("failed", refusalMessage), refusal = error)
-                            if (s.queueNotice == null && state.current === s) state.hint = refusalMessage
+                            if (s.queueNotice == null) s.feedback.report(SessionIssue.Sending, refusalMessage, submissionId)
                             return@launch
                         }
                         if (reconnect.failed(retryableNativeFailure(error))) {
@@ -4059,7 +4073,7 @@ internal fun Root(
             return false
         }
         if (!canChat(s.botProfile)) {
-            if (!restoring) state.hint = "当前不可对话，草稿已保留"
+            if (!restoring) s.feedback.report(SessionIssue.Access, "当前不可对话，草稿已保留")
             return false
         }
         if (s.previewUnavailable ||
@@ -4069,20 +4083,22 @@ internal fun Root(
             s.placeholderSid ||
             !s.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
         ) {
-            if (consumeDraft && s.input.trim() != text.trim()) restoreInput(s, text)
-            state.hint = "此记录仅支持查看，请在绑定 Bot 的会话中发送"
+            s.feedback.report(SessionIssue.Access, "此记录仅支持查看，请在绑定 Bot 的会话中发送")
             return false
         }
+        s.feedback.resolve(SessionIssue.Access)
         if (!restoring && fromQueue && s.queue.awaitingReview) return false
         if (!restoring && consumeDraft && s.queue.steering?.keptDraft == true) {
             s.queueNotice = "图片插话还在核对中，请稍候"
             return false
         }
-        if (!restoring && !fromQueue && s.desktopUnconfirmed) s.desktopUnconfirmed = false
+        if (!restoring && !fromQueue && s.desktopUnconfirmed) {
+            s.desktopUnconfirmed = false
+            s.feedback.resolve(SessionIssue.Receipt, "desktop")
+        }
         if (!restoring) {
             if (s.nativePending != null) {
-                if (consumeDraft && s.input.trim() != text.trim()) restoreInput(s, text)
-                state.hint = "上一条消息还在等待确认"
+                s.feedback.report(SessionIssue.Receipt, "上一条消息还在等待确认，核对前请勿重发", s.lastCreateKey)
                 return false
             }
         }
@@ -4101,7 +4117,7 @@ internal fun Root(
             firstTurn != null &&
             (!newSession || !firstTurn.valid || firstTurn.profile != s.botProfile || s.hostedRoomKey != null)
         ) {
-            s.queueNotice = "请重新选择新会话模型，原稿已保留"
+            s.feedback.report(SessionIssue.FirstTurn, "请重新选择新会话模型，原稿已保留")
             return false
         }
         val sources =
@@ -4126,7 +4142,7 @@ internal fun Root(
             )
         ) {
             if (fromQueue) s.saveComposer(s.queue.copy(paused = true))
-            s.queueNotice = "未能核实原消息引用，草稿已保留。可改用文字引用"
+            s.feedback.report(SessionIssue.Sources, "未能核实原消息引用，草稿已保留。可改用文字引用")
             return false
         }
         if (!restoring &&
@@ -4140,7 +4156,7 @@ internal fun Root(
             )
         ) {
             if (fromQueue) s.saveComposer(s.queue.copy(paused = true))
-            s.queueNotice = "无法核实会话引用，请检查来源或移除引用后再发送"
+            s.feedback.report(SessionIssue.Sources, "无法核实会话引用，请检查来源或移除引用后再发送")
             return false
         }
         val resumingPausedComposer = fromQueue && newSession && state.composer === s
@@ -4156,12 +4172,12 @@ internal fun Root(
                     val settings = botPreferences.prompts(profile)
                     val snapshot = preparePhonePrompt(activity, settings, first = newSession || firstMessageInSession)
                     if (s.botProfile != profile || settings != botPreferences.prompts(profile)) {
-                        if (!restoring) state.hint = "目标或提示词设置已变更，请核对草稿"
+                        if (!restoring) s.feedback.report(SessionIssue.Sending, "目标或提示词设置已变更，请核对草稿")
                         return false
                     }
                     locationUse = snapshot.locationUse
                     if (!canDisplayProfile(s.botProfile) || !canChat(s.botProfile)) {
-                        if (!restoring) state.hint = REVOKED_BOT_HISTORY_ERROR
+                        if (!restoring) s.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
                         return false
                     }
                     val currentHead = s.queue.entries.firstOrNull()
@@ -4210,7 +4226,7 @@ internal fun Root(
             return false
         }
         if (!restoring && firstTurn != s.queue.firstTurn) {
-            s.queueNotice = "模型选择已变化，请重新发送"
+            s.feedback.report(SessionIssue.FirstTurn, "模型选择已变化，请重新发送")
             return false
         }
         if (!restoring && consumeDraft && !fromQueue && (sources != s.queue.draftReferences || reply != s.queue.draftReply)) return false
@@ -4330,12 +4346,11 @@ internal fun Root(
                 )
             ) {
                 rollbackDraftSessionSend(prefs, s, fromQueue, previousDraftTableRaw)
-                state.hint = "发送记录未能保存"
+                s.feedback.report(SessionIssue.DraftStore, "发送记录未能保存，请检查手机存储", "send")
                 return false
             }
             s.setSavedComposer(remaining, nextText, nextFiles)
         }
-        state.hint = null
         val now = System.currentTimeMillis()
         val visibleUserText =
             sources?.takeIf { it.valid }?.message(text)
@@ -4384,12 +4399,21 @@ internal fun Root(
         } else if (!newSession && !restoring) {
             if (!persist(sync = true, editComposer = writeEditor)) {
                 rollbackExistingSessionSend(prefs, s, fromQueue) { edit -> persist(sync = false, editComposer = edit) }
-                s.queueNotice = "发送记录未能保存"
+                s.feedback.report(SessionIssue.DraftStore, "发送记录未能保存，请检查手机存储", "send")
                 return false
             }
             s.setSavedComposer(remaining, nextText, nextFiles)
         }
         s.pendingInquiry = null
+        if (!restoring) {
+            s.feedback.resolve(SessionIssue.DraftStore, "send")
+            s.feedback.resolve(SessionIssue.FirstTurn)
+            if (consumeDraft) {
+                s.feedback.resolve(SessionIssue.Sources)
+                if (!fromQueue) s.feedback.draftSubmitted(s.queue.entries)
+                s.feedback.resolve(SessionIssue.Sending, key)
+            }
+        }
         if (!restoring) s.localMessageActivityAt = now
         if (attachments.isNotEmpty()) sprint.rememberSentAttachments(s.key, attachments, attachmentStore, s.botProfile)
         if (!restoring) s.updatedAt = now
@@ -4489,6 +4513,8 @@ internal fun Root(
                 val target = state.groupSession(confirmed.key, confirmed.profile, s)
                 if (wasCurrent) state.currentKey = target.key
                 groups.finishSend(confirmed.key)
+                s.feedback.resolve(SessionIssue.Group)
+                target.feedback.resolve(SessionIssue.Group)
                 if (wasCurrent && newSend && requestedGroupEvent == null && groups.reading(confirmed) == position) {
                     // Recomposition can replace the list when the reply banner and keyboard close.
                     // Clear the previous anchor before that new list takes its initial position.
@@ -4504,14 +4530,13 @@ internal fun Root(
                     if (error is ApiException && error.httpCode == 401) {
                         handle401(auth)
                     } else {
-                        s.queueNotice =
-                            groupAttachmentError(files)
+                        s.feedback.report(SessionIssue.Group, groupAttachmentError(files)
                                 ?: when (error.message) {
                                     "请选择群成员", "可邀请成员已变更，请重新选择群成员" -> "请重新选择群成员"
                                     "群聊已不可访问，消息草稿已保留" -> "无法访问这个群，草稿已保留"
                                     "原草稿未能更新，可重新确认发送" -> "请先核对群消息，避免重复发送"
                                     else -> "发送结果不确定，请先查看群消息"
-                                }
+                                })
                     }
                 }
             } finally {
@@ -4528,7 +4553,7 @@ internal fun Root(
     ): Boolean {
         if (!state.logged || (state.composer !== s && state.sessions[s.key] !== s)) return false
         if (!canDisplayProfile(s.botProfile)) {
-            state.hint = REVOKED_BOT_HISTORY_ERROR
+            s.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
             return false
         }
         if (roomSlot(s)?.let(groups::roomForDraft) != null) return sendGroup(s, "", listOf(file), false)
@@ -4552,7 +4577,7 @@ internal fun Root(
         fromEditor: Boolean = false,
     ) {
         if (s.queue.hasSources && (!fromEditor || roomSlot(s)?.let(groups::roomForDraft) != null)) {
-            s.queueNotice = "请先处理输入框中的会话引用"
+            s.feedback.report(SessionIssue.Sources, "请先处理输入框中的会话引用")
             return
         }
         if (roomSlot(s)?.let(groups::roomForDraft) != null) {
@@ -4560,7 +4585,7 @@ internal fun Root(
             return
         }
         if (!canChat(s.botProfile)) {
-            state.hint = "当前不可对话，草稿已保留"
+            s.feedback.report(SessionIssue.Access, "当前不可对话，草稿已保留")
             return
         }
         if (!s.canSubmitInDirectory() || s.queue.paused) return
@@ -5030,12 +5055,12 @@ internal fun Root(
                 s.nativePending = null
                 if (persist(sync = true) { s.writeComposerCheckpoint(it, held, keep.draft, keep.files) }) {
                     s.setSavedComposer(held, keep.draft, keep.files)
-                    s.queueNotice = keep.notice
+                    s.feedback.report(SessionIssue.Sending, keep.notice, key)
                 } else {
                     s.pendingText = original
                     s.lastCreateKey = key
                     s.nativePending = pending
-                    s.queueNotice = "原稿恢复尚未保存，请检查手机存储"
+                    s.feedback.report(SessionIssue.DraftStore, "原稿恢复尚未保存，请检查手机存储", "send")
                 }
             }
             return
@@ -5072,7 +5097,7 @@ internal fun Root(
             s.nativePending = null
             if (persist(sync = true) { s.writeComposerCheckpoint(it, keep.queue, keep.draft, keep.files) }) {
                 s.setSavedComposer(keep.queue, keep.draft, keep.files)
-                s.queueNotice = notice
+                s.feedback.report(SessionIssue.Sending, notice, key)
             } else {
                 s.pendingText = original
                 s.lastCreateKey = key
@@ -5157,7 +5182,7 @@ internal fun Root(
             if (item.desktopUnconfirmed) {
                 if (s.queue.entries.isNotEmpty() && !s.queue.paused) s.saveComposer(s.queue.copy(paused = true))
                 s.desktopUnconfirmed = true
-                s.queueNotice = DESKTOP_DELIVERY_NOTICE
+                s.feedback.report(SessionIssue.Receipt, DESKTOP_DELIVERY_NOTICE, "desktop")
             }
             if (item.directoryLegacy) s.directoryLegacy = true
             if (!item.sourceChannel.isNullOrBlank()) s.sourceChannel = item.sourceChannel
@@ -7219,7 +7244,7 @@ internal fun Root(
                                         profile = activeChatProfile,
                                         enable = !currentlyFast,
                                         authGen = uiAuth,
-                                        onHint = { state.hint = it },
+                                        onHint = { session.queueNotice = it },
                                         onUnauthorized = ::handle401,
                                     )
                                 }
@@ -7243,7 +7268,7 @@ internal fun Root(
                                             directoryPolling.changed(activeChatProfile)
                                             sprint.refreshContextSummary(session, activeChatProfile, uiAuth, ::handle401)
                                         },
-                                        onHint = { state.hint = it },
+                                        onHint = { session.queueNotice = it },
                                         onUnauthorized = ::handle401,
                                     )
                                 }
@@ -7838,7 +7863,7 @@ internal fun Root(
                                                 ) {
                                                     persist()
                                                 } else {
-                                                    state.hint = "无法插入问询，原有草稿已保留"
+                                                    session.feedback.report(SessionIssue.Sending, "无法插入问询，原有草稿已保留")
                                                 }
                                             },
                                             minimal = minimal,
@@ -8196,7 +8221,7 @@ internal fun Root(
                                                             onSubmitRewound = { subId, draft, submitFiles ->
                                                                 submitRewoundTurn(session, subId, draft, submitFiles)
                                                             },
-                                                            onHint = { session.queueNotice = it },
+                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,
                                                             attachments = files,
                                                             attachmentsReady = ready,
@@ -8220,7 +8245,7 @@ internal fun Root(
                                                                 applyLocalRewind(session, targetId, newHeadId)
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            onHint = { state.hint = it },
+                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,
                                                             expectedHistoryFingerprint = currentHistoryFingerprint,
                                                         )
@@ -8248,7 +8273,7 @@ internal fun Root(
                                                             onSubmitRewound = { subId, draft, submitFiles ->
                                                                 submitRewoundTurn(session, subId, draft, submitFiles)
                                                             },
-                                                            onHint = { state.hint = it },
+                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,
                                                             resolveAttachments = { targetMsg ->
                                                                 sprint.resolveRewindAttachments(session.key, targetMsg, attachmentStore)
@@ -8321,7 +8346,7 @@ internal fun Root(
                                                             onSubmitRewound = { subId, draft, submitFiles ->
                                                                 submitRewoundTurn(session, subId, draft, submitFiles)
                                                             },
-                                                            onHint = { state.hint = it },
+                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,
                                                             resolveAttachmentsByIds = { savedIds ->
                                                                 sprint.resolveRewindAttachmentsByIds(session, savedIds, attachmentStore)
@@ -8342,7 +8367,7 @@ internal fun Root(
                                                                 applyLocalRewind(session, targetId, newHeadId)
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            onHint = { state.hint = it },
+                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,
                                                         )
                                                     }
@@ -8374,7 +8399,7 @@ internal fun Root(
                                                             session = session,
                                                             profile = activeChatProfile,
                                                             authGen = uiAuth,
-                                                            onHint = { state.hint = it },
+                                                            onHint = { session.queueNotice = it },
                                                             onUnauthorized = ::handle401,
                                                         )
                                                     }

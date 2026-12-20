@@ -1074,6 +1074,7 @@ internal class SprintWorkspaceController(
         val profile = session.botProfile ?: return
         val recovery = pendingRecoveryFor(session) ?: return
         writeCoordinator.dismissPendingRecovery(SessionWriteKey(accountKey, profile, recovery.sessionId))
+        session.feedback.resolve(SessionIssue.Rewrite)
         rewindRecoveryRevision++
     }
 
@@ -3190,7 +3191,7 @@ internal class SprintWorkspaceController(
         onHint: (String) -> Unit,
     ) {
         when (outcome) {
-            is SessionMutationOutcome.Applied -> Unit
+            is SessionMutationOutcome.Applied -> session.feedback.resolve(SessionIssue.Rewrite)
             is SessionMutationOutcome.Conflict -> {
                 onReloadHistory()
                 onHint(outcome.reason)
