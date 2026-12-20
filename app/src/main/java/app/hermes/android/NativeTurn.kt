@@ -442,6 +442,7 @@ internal class NativeTurnStream(
     private val replySegments = NativeReplySegments()
     private var promptClaim: Pair<String, Long>? = null
     private var promptClaimGeneration = -1L
+    private var promptSnapshot: Pair<String, Long>? = null
     private val checkReceipt = Channel<Boolean>(Channel.CONFLATED)
     private var lastReceiptCheck = 0L
 
@@ -900,6 +901,12 @@ internal class NativeTurnStream(
         if (event.type in nativePromptEventTypes) {
             if (held != null && event.type != "clarify.settled") return null
             val execution = generation ?: return null
+            // A reconnect restores the owner's open requests atomically. Earlier replay
+            // rows may be missing their settlements or refer to a previous use of an id.
+            if (promptClaimGeneration > execution && held == null) return null
+            promptSnapshot?.let { (owner, cursor) ->
+                if (event.epoch == owner && event.seq <= cursor) return null
+            }
             if (event.payload.executionGeneration() == execution &&
                 (event.admissionId.isBlank() || event.admissionId == admissionId) &&
                 (event.generation == null || event.generation == execution)
@@ -1034,7 +1041,10 @@ internal class NativeTurnStream(
         if (event.type == "message.start") {
             promptClaimGeneration = execution
             promptClaim = claim
-            if (event.admissionId != admissionId || (generation != null && execution != generation)) expireBatchPrompts(turn)
+            if (event.admissionId != admissionId || (generation != null && execution != generation)) {
+                expireBatchPrompts(turn)
+                if (generation?.let { execution > it } == true) expireApprovals(turn)
+            }
         } else if (promptClaim == claim) {
             promptClaim = null
             expireBatchPrompts(turn)
@@ -1107,36 +1117,50 @@ internal class NativeTurnStream(
         }
     }
 
-    private fun restorePrompts(
+    private fun expireApprovals(turn: LiveTurn) {
+        for (part in turn.parts.filterIsInstance<Part.Approval>()) {
+            if (part.resolved == null) turn.resolveApproval(part.requestId, "invalid")
+        }
+    }
+
+    internal fun restorePrompts(
         turn: LiveTurn,
         attached: NativeAttachment,
     ) {
         val snapshot = attached.snapshot
         val fromSnapshot = snapshot.executionGeneration()
+        promptSnapshot = null
         promptClaimGeneration = fromSnapshot ?: -1L
         promptClaim = snapshot.activeAdmission(attached.sessionId, allowMissingOwner = true)?.let { it.id to it.generation }
         if (fromSnapshot != null && (fromSnapshot != generation || snapshot.opt("running") == false)) expireBatchPrompts(turn)
         val execution = generation ?: return
+        if ((fromSnapshot != null && fromSnapshot > execution) || held != null) expireApprovals(turn)
         if (fromSnapshot != execution && held == null) return
         if (held != null) expireBatchPrompts(turn)
         val array = snapshot.optJSONArray("prompts") ?: if (held != null) JSONArray() else return
+        val owner = snapshot.clean("replay_epoch")
+        val cursor = snapshot.nativeInteger("last_sequence")
+        if (owner.isNotBlank() && cursor != null && cursor >= 0L) promptSnapshot = owner to cursor
         val prompts = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter {
             it.executionGeneration() == execution && (held == null || it.opt("kind") == "clarify" && it.opt("restored") == true)
         }
-        val openIds = prompts.map { it.clean("prompt_id") }.toSet()
+        val questions = prompts.filter { it.opt("kind") == "clarify" }.associateWith(::nativeSingleClarification)
+        val openQuestions = questions.values.mapNotNullTo(mutableSetOf()) { it?.requestId }
+        val approvals = prompts.filter { it.opt("kind") == "approval" }.associateWith(::nativeApproval)
+        val openApprovals = approvals.values.mapNotNullTo(mutableSetOf()) { it?.requestId } - openQuestions
         for (part in turn.parts) {
             when {
-                part is Part.Approval && part.resolved == null && part.requestId !in openIds -> turn.resolveApproval(part.requestId, "已处理")
-                part is Part.Clarify && !part.batch && part.resolved == null && part.requestId !in openIds ->
+                part is Part.Approval && part.resolved == null && part.requestId !in openApprovals ->
+                    turn.resolveApproval(part.requestId, "invalid")
+                part is Part.Clarify && !part.batch && part.resolved == null && part.requestId !in openQuestions ->
                     turn.resolveClarification(part.requestId, "resolved")
             }
         }
-        for (payload in prompts) {
-            when (payload.clean("kind")) {
-                "approval" -> showApproval(turn, payload)
-                "clarify" -> nativeSingleClarification(payload)?.let(turn::showClarification)
-            }
+        for (row in prompts) {
+            approvals[row]?.takeIf { it.requestId in openApprovals }?.let(turn::addApproval)
+            questions[row]?.let(turn::showClarification)
         }
+        turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
         turn.expirePrompts()
     }
 

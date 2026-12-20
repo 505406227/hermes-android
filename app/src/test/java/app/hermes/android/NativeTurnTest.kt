@@ -428,6 +428,50 @@ class NativeTurnTest {
     }
 
     @Test
+    fun aRestoredQuestionCannotKeepAnApprovalWithTheSameIdAlive() {
+        val approval = JSONObject().put("prompt_id", "same").put("execution_generation", 7L)
+            .put("command", "inspect").put("choices", JSONArray(listOf("once", "deny")))
+        apply(5, "approval.request", approval)
+        assertTrue(turn.waitingApproval)
+        val question = JSONObject().put("prompt_id", "same").put("execution_generation", 7L)
+            .put("kind", "clarify").put("restored", true).put("question", "继续吗？")
+        val snapshot = JSONObject().put("replay_epoch", "epoch-1").put("last_sequence", 7L)
+            .put("prompts", JSONArray().put(question)).put("execution_generation", 7L)
+        stream.restorePrompts(turn, NativeAttachment("session-1", "session-1", snapshot))
+        assertFalse(turn.waitingApproval)
+        assertEquals("invalid", turn.parts.filterIsInstance<Part.Approval>().single().resolved)
+        assertTrue(turn.parts.filterIsInstance<Part.Clarify>().single().restored)
+        apply(6, "approval.request", approval.put("prompt_id", "lost"))
+        apply(7, "clarify.settled", question)
+        assertNull(turn.parts.filterIsInstance<Part.Clarify>().single().resolved)
+        assertFalse(turn.waitingApproval)
+        apply(8, "approval.request", approval.put("restored", true))
+        assertFalse(turn.waitingApproval)
+        apply(9, "approval.request", approval.put("restored", false))
+        assertTrue(turn.waitingApproval)
+        apply(10, "clarify.settled", question)
+        assertEquals("resolved", turn.parts.filterIsInstance<Part.Clarify>().single().resolved)
+    }
+
+    @Test
+    fun anOlderGatewayWithoutPromptSnapshotsKeepsLiveEventsButChangingGenerationClosesOldConsent() {
+        val snapshot = JSONObject().put("replay_epoch", "epoch-1").put("last_sequence", 8L)
+            .put("execution_generation", 7L)
+        val link = NativeAttachment("session-1", "session-1", snapshot)
+        stream.restorePrompts(turn, link)
+        val approval = JSONObject().put("prompt_id", "fresh").put("execution_generation", 7L)
+            .put("command", "inspect").put("choices", JSONArray(listOf("once", "deny")))
+        apply(6, "approval.request", approval)
+        assertTrue(turn.waitingApproval)
+        snapshot.put("execution_generation", 8L)
+        stream.restorePrompts(turn, link)
+        assertFalse(turn.waitingApproval)
+        assertEquals("invalid", turn.parts.filterIsInstance<Part.Approval>().single().resolved)
+        apply(7, "approval.request", approval.put("prompt_id", "stale"))
+        assertFalse(turn.waitingApproval)
+    }
+
+    @Test
     fun approvalsUseExactPayloadGenerationWithoutEnvelopeStamp() {
         val prompt =
             JSONObject()
