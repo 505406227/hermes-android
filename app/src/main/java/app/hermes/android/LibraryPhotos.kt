@@ -53,11 +53,14 @@ internal class LibraryPhotos {
             if (!actions.canRead(entry) || !actions.downloadable(entry)) return@withPermit null
             val edge = if (full) 1400 else 360
             val key = "${entry.id}:$edge"
-            previews.get(key)?.let { return@withPermit it }
+            val generated = entry.deliveryReference()
+            // Reopen server results through the original message, even if this item was seen before.
+            if (generated == null) previews.get(key)?.let { return@withPermit it }
             val bytes = actions.download(entry)
             val picture =
                 withContext(Dispatchers.Default) {
-                    require(bytes.size.toLong() == (entry.picture?.size ?: entry.group?.file?.size))
+                    val expected = entry.picture?.size ?: entry.group?.file?.size ?: generated?.size
+                    require(generated?.media == true || bytes.size.toLong() == expected)
                     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                     val side = maxOf(options.outWidth, options.outHeight)
@@ -68,7 +71,7 @@ internal class LibraryPhotos {
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                 }
             if (picture == null || !actions.canRead(entry)) return@withPermit null
-            previews.put(key, picture)
+            if (generated == null) previews.put(key, picture)
             picture
         }
 }
@@ -86,7 +89,7 @@ internal fun LibraryPicture(
     full: Boolean = false,
 ) {
     val available = actions.downloadable(entry)
-    val picture by produceState<PictureResult?>(null, entry.id, cache, full, available) {
+    val picture by produceState<PictureResult?>(null, entry, cache, full, available) {
         value = null
         value =
             try {

@@ -8,7 +8,7 @@ internal fun rememberGroupDownload(
     room: HostedGroupRoom,
     report: (String?) -> Unit,
 ): (HostedGroupEvent, HostedGroupFile) -> Unit {
-    val save = rememberDeliverySaver(groups.accountKey + "\u0000" + room.key, { groups.canReadRoom(room) }, report)
+    val save = rememberDeliverySaver(groups.accountKey + "\u0000" + room.key, { groups.canReadRoom(room) }, onMessage = report)
     return { event, file ->
         save(file.name, file.mime) {
             groups.download(room, event, file)

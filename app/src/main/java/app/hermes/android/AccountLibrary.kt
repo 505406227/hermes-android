@@ -18,6 +18,8 @@ internal class LibraryActions(
     val forward: ((SafeLibraryArtifact, LibraryTransferContent) -> Unit)? = null,
     val current: () -> Boolean = { false },
     val privateAllowed: (String, String) -> Boolean = { _, _ -> false },
+    val deliveries: ServerDeliveryClient? = null,
+    val confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
 )
 
 /** One permission check for workbench, split pane, search and all result callbacks. */
@@ -207,6 +209,7 @@ internal class AccountLibrary(
     }
 
     private fun downloadable(item: SafeLibraryArtifact): Boolean {
+        if (item.deliveryReference() != null) return canRead(item)
         if (item.picture != null) return canRead(item) && photos?.available(item) == true
         val file = item.group?.file ?: return false
         return file.size in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong() &&
@@ -216,6 +219,7 @@ internal class AccountLibrary(
 
     private suspend fun download(item: SafeLibraryArtifact): ByteArray {
         check(downloadable(item)) { "当前无法读取原件" }
+        if (item.deliveryReference() != null) return controller.serverDeliveries.download(item) { canRead(item) }
         if (item.picture != null) {
             val bytes = withContext(Dispatchers.IO) { requireNotNull(photos).read(item) }
             check(canRead(item)) { "文件来源已不可访问" }
@@ -244,6 +248,8 @@ internal class AccountLibrary(
         download = ::download,
         forward = forward,
         current = current,
+        deliveries = controller.serverDeliveries,
+        confirmed = controller.confirmedDeliveries::get,
         privateAllowed = { profile, session ->
             current() && canDisplay(profile) && privateLibrarySourceAllowed(profile, session, denied, aliases)
         },

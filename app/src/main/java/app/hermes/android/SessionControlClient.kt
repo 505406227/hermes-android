@@ -1737,6 +1737,7 @@ internal class SessionControlClient(
         sessionId: String,
         messageId: Long,
         inlineImages: Boolean = false,
+        beforeSend: () -> Unit = {},
     ): ExpandedMessageResult {
         checkProfile(profile)
         validatePhysicalSessionIdForMutation(sessionId)?.let {
@@ -1755,7 +1756,7 @@ internal class SessionControlClient(
                         .addQueryParameter("profile", profile)
                         .addQueryParameter("inline_images", inlineImages.toString())
                         .build()
-                executeStrictHttpJson(url, method = "GET")
+                executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend, guardRead = true)
             }
         return when (probed) {
             CachedProbeResult.Unsupported -> ExpandedMessageResult.Unsupported

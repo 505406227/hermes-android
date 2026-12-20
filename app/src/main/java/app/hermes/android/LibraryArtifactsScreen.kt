@@ -98,6 +98,9 @@ internal fun sanitizeLibraryArtifactForDisplay(artifact: SafeLibraryArtifact): S
     if (containsForbiddenHostPath(artifact.payloadText)) {
         return null
     }
+    if (artifact.kind == LibraryArtifactKind.ATTACHMENT && artifact.payloadText.startsWith("delivery:") &&
+        artifact.deliveryReference() == null
+    ) return null
     val safeUrl = artifact.safeHttpsUrl?.let(::safeLibraryHttpsUrl)
     if (artifact.kind == LibraryArtifactKind.LINK && safeUrl == null) {
         return null
@@ -432,8 +435,14 @@ private fun LibraryArtifactPreviewSheet(
     val safeUrl = remember(artifact.safeHttpsUrl) { safeLibraryHttpsUrl(artifact.safeHttpsUrl) }
     val save =
         rememberDeliverySaver(
-            owner = "${actions.owner}:${artifact.id}",
+            owner = "${actions.owner}:${artifact.id}:${artifact.messageId}",
             allowed = { actions.canRead(artifact) },
+            recheck = {
+                if (artifact.deliveryReference() != null) {
+                    val client = checkNotNull(actions.deliveries)
+                    client.source(artifact, client.lease(artifact) { actions.canRead(artifact) })
+                }
+            },
         ) { message ->
             if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
@@ -569,7 +578,7 @@ private fun LibraryArtifactPreviewSheet(
                         )
                     }
                     actions.downloadable(artifact) -> {
-                        val mime = artifact.picture?.mime ?: requireNotNull(artifact.group?.file).mime
+                        val mime = artifact.picture?.mime ?: artifact.deliveryReference()?.mime ?: requireNotNull(artifact.group?.file).mime
                         HermesButton(
                             text = if (artifact.picture == null) "保存原件" else "保存图片",
                             style = HermesButtonStyle.Tonal,
