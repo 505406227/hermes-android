@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -237,6 +238,8 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val available = remember { SpeechRecognizer.isRecognitionAvailable(context) }
+    val currentInput by rememberUpdatedState(value)
+    val writable by rememberUpdatedState(enabled)
     var voice by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var fallback by remember { mutableStateOf(false) }
     fun stop() {
@@ -246,9 +249,8 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
         active?.destroy()
     }
     fun listen() {
-        if (voice != null || !available) return
+        if (voice != null || !available || !writable) return
         fallback = false
-        val original = value
         runCatching {
             val mic = SpeechRecognizer.createSpeechRecognizer(context)
             voice = mic
@@ -270,7 +272,7 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
                     if (voice !== mic) return
                     val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                     stop()
-                    if (phrase.isNotEmpty()) change((original + phrase).take(4096)) else fallback = true
+                    if (phrase.isNotEmpty() && writable) change(appendBubbleDictation(currentInput, phrase)) else fallback = true
                 }
             })
             mic.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -306,7 +308,7 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
         value = value,
         enabled = enabled,
         onValueChange = {
-            if (voice == null && it.length <= 4096) {
+            if (voice == null) {
                 fallback = false
                 change(it)
             }
@@ -315,7 +317,11 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
         label = { Text(if (voice == null) "说点什么" else "正在听…") },
         minLines = 2,
         maxLines = 6,
-        supportingText = if (fallback) ({ Text("这次没能听写") }) else null,
+        supportingText = when {
+            fallback -> ({ Text("这次没能听写，原稿已保留") })
+            value.isLongBubbleText() -> ({ Text("已保留全部 ${value.codePointCount(0, value.length)} 字，请核对后提交") })
+            else -> null
+        },
         trailingIcon = if (available && enabled) {
             {
                 IconButton(onClick = { if (voice == null) start() else stop() }) {

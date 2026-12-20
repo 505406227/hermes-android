@@ -75,7 +75,9 @@ class SessionReplyActivity : ComponentActivity() {
                         val saved = draft.recovery
                         if (saved != null) {
                             Text(if (saved.uncertain) "上次发送结果待核对，请先查看原会话" else "有未发送的气泡草稿")
-                            Text(saved.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            SelectionContainer {
+                                Text(saved.text, Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState()))
+                            }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(onClick = { draft.resolveRecovery(false) }) { Text("丢弃") }
                                 TextButton(onClick = { draft.resolveRecovery(true) }) { Text("恢复到输入框") }
@@ -93,7 +95,7 @@ class SessionReplyActivity : ComponentActivity() {
                             Button(
                                 onClick = { host.send(ticket, action, turn) },
                                 enabled = action != null && !listening && !draft.sending && draft.text.isNotBlank() && blocked == null,
-                            ) { Text(action?.label ?: "暂不可发送") }
+                            ) { Text(action?.let { if (draft.text.isLongBubbleText()) "${it.label}全文" else it.label } ?: "暂不可发送") }
                         }
                     }
                 }

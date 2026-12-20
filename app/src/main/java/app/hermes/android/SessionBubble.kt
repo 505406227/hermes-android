@@ -26,6 +26,11 @@ internal class BubbleTarget(val session: SessionState) {
 
 internal data class BubbleRecovery(val text: String, val uncertain: Boolean)
 
+internal fun appendBubbleDictation(original: String, phrase: String): String = original + phrase
+
+/** This is a review cue, never a truncation or submission limit. */
+internal fun String.isLongBubbleText(): Boolean = length > 4096
+
 /** The preferences are account-local. Compare the exact revision so a closing host cannot erase a newer edit. */
 internal class BubbleDraftStore(
     private val prefs: SharedPreferences,
