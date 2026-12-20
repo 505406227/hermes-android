@@ -3540,6 +3540,7 @@ internal fun Root(
                                 recovery,
                                 saved,
                                 retry,
+                                onLive = reconnect::connected,
                                 readAttachment = attachmentStore::read,
                                 uploadOwner = NativeUploadOwner(dashboardAccount?.storage?.identity ?: accountKey, target),
                                 checkPlacement = { placement, afterUpload ->
@@ -3734,6 +3735,7 @@ internal fun Root(
         attached: NativeAttachment,
         checkpoint: NativeCheckpoint,
         active: NativeAdmission?,
+        onLive: () -> Unit,
         observeSessionEpoch: Long? = null,
     ) {
         val auth = state.authGeneration
@@ -3764,6 +3766,7 @@ internal fun Root(
                 connection,
                 attached,
                 turn,
+                onLive = onLive,
                 onSubagentEvent = { event ->
                     if (state.sessions[s.key] === s &&
                         s.live === turn &&
@@ -3959,7 +3962,7 @@ internal fun Root(
                             persist()
                             return@launch
                         }
-                        observeDirectoryTurn(s, connection, attached, checkpoint, active, observeSessionEpoch = observeSessionEpoch)
+                        observeDirectoryTurn(s, connection, attached, checkpoint, active, reconnect::connected, observeSessionEpoch)
                         return@launch
                     } catch (cancelled: CancellationException) {
                         throw cancelled

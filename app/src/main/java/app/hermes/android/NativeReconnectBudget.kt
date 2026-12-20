@@ -17,22 +17,61 @@ private const val MAX_DELAY_MS = 8_000L
 internal class NativeReconnectBudget(
     private val now: () -> Long,
 ) {
+    // The existing onLive callback returns Unit. Capture the attempt's clock only
+    // during that synchronous call; never keep thread-local state across suspension.
+    companion object {
+        private val liveListener = ThreadLocal<((NativeReconnectBudget) -> Unit)?>()
+
+        fun startLive(onLive: () -> Unit): NativeReconnectBudget? {
+            var budget: NativeReconnectBudget? = null
+            val previous = liveListener.get()
+            liveListener.set { budget = it }
+            try {
+                onLive()
+            } finally {
+                if (previous == null) liveListener.remove() else liveListener.set(previous)
+            }
+            return budget
+        }
+    }
+
+    private var checkStartedAt: Long? = null
     private var attempt = 0
     private var attemptStartedAt = now()
+    private var connectedAt: Long? = null
     private var outageStartedAt = -1L
 
     fun beginAttempt() {
         attemptStartedAt = now()
+        connectedAt = null
+        checkStartedAt = null
+    }
+
+    /** 进入实时接收时开始计时，不计入附着、回执和重放耗时。 */
+    fun connected() {
+        connectedAt = now()
+        liveListener.get()?.invoke(this)
+    }
+
+    fun checkingReceipt() {
+        checkStartedAt = now()
+    }
+
+    fun receiptChecked() {
+        checkStartedAt = null
     }
 
     /** 只在服务端明确拒绝或必须由用户决定是否重发时停止。 */
     fun failed(retryable: Boolean): Boolean {
         val t = now()
-        if (t - attemptStartedAt >= NATIVE_RECONNECT_STABLE_MS) {
+        val since = connectedAt
+        // Only a failed check cuts stability short. The outage window still uses actual failure time.
+        if (since != null && (checkStartedAt ?: t) - since >= NATIVE_RECONNECT_STABLE_MS) {
             attempt = 0
-            outageStartedAt = -1L
+            outageStartedAt = t
+        } else if (outageStartedAt < 0L) {
+            outageStartedAt = attemptStartedAt
         }
-        if (outageStartedAt < 0L) outageStartedAt = attemptStartedAt
         return !retryable
     }
 
