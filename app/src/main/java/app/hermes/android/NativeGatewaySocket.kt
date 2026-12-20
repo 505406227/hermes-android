@@ -1146,7 +1146,7 @@ internal class NativeGatewaySocket(
         if (previous?.epoch == epoch && previous.sequence > sequence) {
             route.sequence = previous.sequence
             route.execution = previous.execution
-        }
+        } else route.suggestions.observeQueue(snapshot)
         sessions[sessionId] = route
         if (binding.handle !in handles) {
             detachWhenUnused(sessionId)
