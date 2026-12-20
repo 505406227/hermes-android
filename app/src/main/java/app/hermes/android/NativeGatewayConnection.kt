@@ -47,7 +47,7 @@ internal class NativeGatewayConnection internal constructor(
         beforeSend: () -> Unit = {},
     ): JSONObject {
         if (method == "file.attach" || method == "image.attach_bytes" ||
-            method == "prompt.submit" && params.has("reply_to") ||
+            method == "prompt.submit" && (params.has("reply_to") || params.has("goal_resume")) ||
             method in setOf("prompt.submit", "session.steer", "prompt.background", "command.dispatch") && params.has("attachments")
         ) {
             throw NativeGatewayRpcException(4003, "permission_denied")
@@ -63,6 +63,20 @@ internal class NativeGatewayConnection internal constructor(
     }
 
     fun ownsExecution(target: RunningTarget): Boolean = socket.ownsExecution(this, target)
+
+    suspend fun startGoalContinuation(
+        sessionId: String,
+        current: SessionGoalSnapshot,
+        next: GoalContinuation,
+        beforeSend: () -> Unit,
+    ): JSONObject {
+        val params = next.params(sessionId)
+        if (contract != NativeChatContract.SessionAuthority || !allowSessionControl || next.attempted ||
+            subscription != NativeGatewaySubscription(sessionId, next.epoch) ||
+            !current.accepts(next) || !params.validGoalContinuation()
+        ) throw NativeGatewayRpcException(4003, "permission_denied")
+        return socket.call(this, "prompt.submit", params, beforeSend)
+    }
 
     suspend fun steerImages(
         owner: NativeUploadOwner,

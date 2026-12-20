@@ -396,10 +396,14 @@ internal fun chatCallAllowed(
         "ping", "runtime.describe" -> params.length() == 0
         "session.create" -> sessionCreateAllowed(authority, params, createId)
         "session.resume", "session.info" -> session()
+        "session.control.read" -> authority && session()
+        "session.control" -> authority && params.validGoalChange()
         "approval.pending" -> !authority && session()
         "approval.received" -> !authority && session("request_id") && text("request_id")
         "prompt.submit" ->
-            if (authority) {
+            if (authority && params.has("goal_resume")) {
+                params.validGoalContinuation()
+            } else if (authority) {
                 session("submission_id", "text", "api_text", "attachments", "clarify_batch", "queued", "reply_to") &&
                     text("submission_id") &&
                     text("text") &&

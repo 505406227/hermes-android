@@ -87,6 +87,8 @@ internal fun SessionActivityControls(
     auth: Int,
     prefs: SharedPreferences,
     onUnauthorized: (Int) -> Unit,
+    features: HermesFeatures,
+    onGoalStarted: () -> Unit,
     current: () -> Boolean,
 ) {
     val isCurrent by rememberUpdatedState(current)
@@ -96,9 +98,12 @@ internal fun SessionActivityControls(
     if (!owner.allowed()) return
     key(owner) {
         var queueOpen by remember { mutableStateOf(false) }
+        var goalOpen by remember { mutableStateOf(false) }
         FlowRow {
             TextButton(onClick = { queueOpen = true }) { Text("服务器队列") }
+            TextButton(onClick = { goalOpen = true }) { Text("当前目标") }
         }
         if (queueOpen) ServerQueueDialog(owner) { queueOpen = false }
+        if (goalOpen) GoalControlDialog(owner, features, onGoalStarted) { goalOpen = false }
     }
 }

@@ -1388,6 +1388,8 @@ private fun isAllowedSessionControlCall(
 ): Boolean =
     when (method) {
         "session.mutate" -> params.string("operation") in sessionControlMutateOperations
+        "session.control" -> params.validGoalChange()
+        "prompt.submit" -> params.validGoalContinuation()
         "config.set" -> params.string("key") == "service_tier"
         "prompt.btw",
         "prompt.background",
@@ -1426,6 +1428,7 @@ private val readOnlyCalls =
     unboundCalls.minus("session.create").minus("session.foreign.import") +
         setOf(
             "session.events.since",
+            "session.control.read",
             "subagent.list",
             "subagent.tail",
             "handoff.state",
