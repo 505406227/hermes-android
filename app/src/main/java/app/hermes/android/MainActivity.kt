@@ -2333,7 +2333,10 @@ internal fun Root(
     }
     val attachmentStore = remember(ctx.applicationContext) { ComposerAttachmentStore(ctx.applicationContext) }
     val attachmentIntake =
-        rememberComposerAttachmentIntake(state, attachmentStore, ::canEditTarget) { owner, files ->
+        rememberComposerAttachmentIntake(
+            state, attachmentStore, ::canEditTarget,
+            roomScope = { target -> roomSlot(target)?.let(groups::attachmentScope) },
+        ) { owner, files ->
             canEditTarget(owner) && owner.addDraftAttachments(files)
         }
     LaunchedEffect(attachmentStore, api, accountKey) {
@@ -9589,13 +9592,13 @@ internal fun Root(
                     return
                 }
                 if (batch !== request.batch || pendingLibraryDraft !== request || request.busy) return
-                val owner = AttachmentOwner(target, shareAuth)
+                val owner = attachmentIntake.dropOwner(target) ?: return
                 scope.launch {
                     val saved =
                         request.place(libraryActions, target, attachmentStore, { attachmentIntake.remainingPhotoSlots(target) }) {
                             pendingLibraryDraft === request &&
                                 activity.assistDraft == null &&
-                                owner.valid(state) &&
+                                attachmentIntake.owns(owner) &&
                                 canShareInto(target) &&
                                 stillSelected()
                         }

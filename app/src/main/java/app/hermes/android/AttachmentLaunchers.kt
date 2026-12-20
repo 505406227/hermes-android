@@ -38,13 +38,15 @@ internal fun rememberComposerAttachmentIntake(
     state: ChatState,
     store: ComposerAttachmentStore,
     canEdit: (SessionState) -> Boolean = { true },
+    roomScope: (SessionState) -> HostedGroups.AttachmentScope? = { null },
     onAdd: (SessionState, List<ComposerAttachment>) -> Boolean,
 ): AttachmentIntake {
     val append by rememberUpdatedState(onAdd)
     val editable by rememberUpdatedState(canEdit)
+    val currentRoom by rememberUpdatedState(roomScope)
     val intake =
         remember(state, store, state.authGeneration) {
-            AttachmentIntake(state, store, { editable(it) }) { session, files -> append(session, files) }
+            AttachmentIntake(state, store, { editable(it) }, { currentRoom(it) }) { session, files -> append(session, files) }
         }
     var waiting by rememberSaveable { mutableStateOf<String?>(null) }
     var capture by rememberSaveable { mutableStateOf<String?>(null) }
