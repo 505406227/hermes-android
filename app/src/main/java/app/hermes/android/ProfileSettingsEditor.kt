@@ -291,6 +291,7 @@ internal fun ProfileSettingsEditor(
     if (providerPickerOpen && modelCatalog != null) {
         ProviderCatalogPickerSheet(
             catalog = modelCatalog,
+            quotaWatch = modelCatalogWatch,
             selectedProviderSlug = provider,
             onSelect = { chosen ->
                 edit(value.takeIf { it in chosen.models }.orEmpty(), chosen.slug)
@@ -304,6 +305,7 @@ internal fun ProfileSettingsEditor(
         ModelCatalogPickerSheet(
             title = "选择模型",
             catalog = modelCatalog,
+            quotaWatch = modelCatalogWatch,
             selectedProvider = provider,
             selectedModel = value,
             providerSlugFilter = provider.takeIf { pSlug -> modelCatalog.providers.any { it.slug.equals(pSlug, ignoreCase = true) } },

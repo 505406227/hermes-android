@@ -2606,7 +2606,7 @@ internal fun Root(
             snapshot = sprint.modelCatalogs[owner],
             loading = sprint.modelCatalogLoading[owner] == true,
             failed = sprint.modelCatalogErrors[owner] != null,
-            watch = sprint.modelCatalogWatch(owner, auth),
+            watch = sprint.modelCatalogWatch(owner, auth, wave2.hermesFeatures(api), ::handle401),
         ) {
             if (state.logged && state.authGeneration == auth && profiles.directoryVerified && profiles.directory?.defaultProfile == owner) {
                 sprint.loadModelCatalog(owner, auth, force = true, onUnauthorized = ::handle401)
@@ -7304,6 +7304,7 @@ internal fun Root(
                                     isPrivateAuthority,
                                     activeChatRuntimeSummary,
                                     sprint,
+                                    wave2.hermesFeatures(api),
                                     profiles,
                                     uiAuth,
                                     networkRevision,
@@ -7320,7 +7321,7 @@ internal fun Root(
                                     catalog = sprint.modelCatalogs[activeChatProfile],
                                     catalogWatch =
                                         if (parameterMenu == SessionMenu.Models) {
-                                            sprint.modelCatalogWatch(activeChatProfile, uiAuth)
+                                            sprint.modelCatalogWatch(activeChatProfile, uiAuth, wave2.hermesFeatures(api), ::handle401)
                                         } else {
                                             null
                                         },
@@ -9019,7 +9020,9 @@ internal fun Root(
                             modelCatalog = settingsProfile?.let(sprint.modelCatalogs::get),
                             modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
                             modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),
-                            modelCatalogWatch = settingsProfile?.let { sprint.modelCatalogWatch(it, pageAuth) },
+                            modelCatalogWatch = settingsProfile?.let {
+                                sprint.modelCatalogWatch(it, pageAuth, wave2.hermesFeatures(api), ::handle401)
+                            },
                             onReloadModelCatalog = { target ->
                                 sprint.loadModelCatalog(target, pageAuth, force = true, onUnauthorized = ::handle401)
                             },

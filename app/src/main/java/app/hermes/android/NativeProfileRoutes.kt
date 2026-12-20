@@ -320,6 +320,8 @@ private fun modelOptionsParamsAllowed(
     params: JSONObject,
     allowSessionId: Boolean,
 ): Boolean {
+    // An open picker can request on-demand usage separately. Do not refresh the catalog or change a route.
+    if (params.has("picker_usage")) return !allowSessionId && params.length() == 1 && params.opt("picker_usage") == true
     val allowed =
         if (allowSessionId) {
             arrayOf("session_id", "include_unconfigured", "refresh", "explicit_only")

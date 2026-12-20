@@ -95,6 +95,7 @@ internal fun BotCreationModel(
                 ModelCatalogPickerSheet(
                     title = "选择默认模型",
                     catalog = choicesNow,
+                    quotaWatch = catalog.watch,
                     selectedProvider = provider,
                     selectedModel = model,
                     onSelect = onChange,

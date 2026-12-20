@@ -10,6 +10,7 @@ internal data class DesensitizedModelProvider(
     val isCurrent: Boolean = false,
     val authenticated: Boolean = true,
     val efforts: Map<String, List<String>> = emptyMap(),
+    val quota: ProviderQuota? = null,
 )
 
 @Immutable

@@ -420,7 +420,10 @@ private fun ModelList(
         }
     }
     Column(Modifier.width(width).padding(horizontal = 10.dp, vertical = 10.dp)) {
-        ModelSearch(search)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { ModelSearch(search) }
+            controls.catalog?.let { PickerQuotaButton(it, controls.catalogWatch) }
+        }
         controls.error?.let { Text(it, Modifier.padding(6.dp), style = MaterialTheme.typography.labelMedium, color = scheme.error) }
         androidx.compose.foundation.layout.Spacer(Modifier.height(5.dp))
         if (term.isEmpty() && (controls.resetFirstTurn != null || controls.toggleFast != null && state.canToggleFast)) {
