@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -356,18 +357,15 @@ internal class NativeGateway private constructor(
                 // Only a denial from the directory itself revokes every Bot. A session
                 // denial or a temporary transport failure has a narrower scope.
                 if (failure.httpCode in setOf(401, 403)) {
-                    val sockets = synchronized(poolLock) {
-                        if (family.generation != generation) throw failure
-                        family.phoneGrants.retain(emptySet())
-                        family.routes.values.mapNotNull { it.pooled?.connection }
-                    }
-                    sockets.forEach { it.revokePhoneAccess() }
-                    if (owner != null) {
-                        family.deviceContext?.let { app ->
-                            withContext(NonCancellable + Dispatchers.IO) {
-                                MobileReminderRoster(app, owner).record(emptySet(), complete = true)
-                            }
-                        }
+                    // A reminder refresh can be the only reader of a deny response. Apply it
+                    // here as well, before any foreground page can reuse a cached route.
+                    try {
+                        family.primary.restrictRoutes(generation, emptyList(), owner)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (cleanup: Exception) {
+                        // Keep the original denial visible even when device storage fails.
+                        failure.addSuppressed(cleanup)
                     }
                 }
                 throw failure
@@ -441,8 +439,11 @@ internal class NativeGateway private constructor(
                 // The directory mutex prevents a later restore from overtaking this owner-scoped
                 // removal, even if the caller leaves the page or switches accounts now.
                 withContext(NonCancellable + Dispatchers.IO) {
-                    MobileReminderRoster(app, owner).record(names, complete = false)
-                    PhoneFolders(app).retainProfiles(owner, names)
+                    try {
+                        PhoneFolders(app).retainProfiles(owner, names)
+                    } finally {
+                        MobileReminderRoster(app, owner).record(names, complete = names.isEmpty())
+                    }
                 }
             }
         }
