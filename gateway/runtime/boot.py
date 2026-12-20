@@ -1,4 +1,4 @@
-"""Bridge Android's private pipes to the two documented Hermes 1.0.4 gateway commands."""
+"""Bridge Android's private pipes to the two documented Hermes gateway commands."""
 import fcntl
 import json
 import os

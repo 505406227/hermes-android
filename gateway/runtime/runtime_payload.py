@@ -1,10 +1,23 @@
 """App-owned files in the packaged gateway, shared by assembly and prebuilt verification."""
 import argparse
+import json
 import tarfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
+VERSION = "1.0.8"
+REV = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
+STAMP = "app/install-stamp.json"
+
+
+def verify_stamp(stamp):
+    expected = {
+        "commit": REV, "baseVersion": VERSION, "displayVersion": VERSION,
+        "updateMechanism": "external",
+    }
+    if not isinstance(stamp, dict) or stamp.get("dirty") is not False or any(stamp.get(k) != v for k, v in expected.items()):
+        raise ValueError(f"Expected Hermes v{VERSION} at {REV}")
 
 
 def mobile_files():
@@ -17,10 +30,20 @@ def mobile_files():
 
 def verify(archive):
     expected = {path: source.read_bytes().replace(b"\r\n", b"\n") for path, source, _ in mobile_files()}
+    required = {STAMP, "app/hermes_secret_port/__init__.py", "app/hermes_cli/main.py"}
     seen = set()
     with tarfile.open(archive, mode="r|gz", bufsize=256 * 1024) as runtime:
         for item in runtime:
             name = item.name.removeprefix("./")
+            if name in required:
+                if name in seen or not item.isfile() or item.size == 0:
+                    raise ValueError(f"Unexpected upstream entry: {name}")
+                if name == STAMP:
+                    if item.size > 16384:
+                        raise ValueError("Oversized install stamp")
+                    verify_stamp(json.loads(runtime.extractfile(item).read()))
+                seen.add(name)
+                continue
             if name not in expected:
                 continue
             if name in seen or not item.isfile() or item.size > 2 * len(expected[name]):
@@ -28,7 +51,7 @@ def verify(archive):
             if runtime.extractfile(item).read().replace(b"\r\n", b"\n") != expected[name]:
                 raise ValueError(f"Stale mobile gateway file: {name}")
             seen.add(name)
-    if missing := expected.keys() - seen:
+    if missing := (expected.keys() | required) - seen:
         raise ValueError(f"Missing mobile gateway files: {', '.join(sorted(missing))}")
 
 

@@ -9,13 +9,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-REV = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
-SOURCE_DIRS = """acp_adapter agent approval bots browser cron gateway hermes_agent hermes_cli hermes_platform
+sys.path.insert(0, str(ROOT))
+from runtime_payload import REV, VERSION
+
+SOURCE_DIRS = """acp_adapter agent approval bots browser cron gateway hermes_agent hermes_cli hermes_platform hermes_secret_port
 locales persistence plugin-catalog plugins pm providers session_rules speech terminal_backends tools tui_gateway utils""".split()
 INDEX = "https://registry-1.docker.io/v2/library/python/"
 DIRS = {
@@ -127,6 +130,10 @@ def export_hermes(repo, work):
             loc.write_bytes(z.read(f))
     if not (work / "source/hermes_cli/main.py").is_file():
         raise ValueError("no CLI")
+    project = tomllib.loads((work / "source/pyproject.toml").read_text(encoding="utf-8"))
+    packages = project["tool"]["setuptools"]["packages"]["find"]["include"]
+    if missing := {p.split(".")[0] for p in packages} - set(SOURCE_DIRS):
+        raise ValueError(f"Unpackaged Hermes modules: {sorted(missing)}")
     # Packaged builds have no .git. Use the upstream install-stamp schema so
     # Hermes can identify this exact release and leave updates to Android.
     timestamp = int(subprocess.check_output([*git, "show", "-s", "--format=%ct", REV]))
@@ -137,8 +144,8 @@ def export_hermes(repo, work):
         "source": "local",
         "dirty": False,
         "updateMechanism": "external",
-        "baseVersion": "1.0.4",
-        "displayVersion": "1.0.4",
+        "baseVersion": VERSION,
+        "displayVersion": VERSION,
         "distance": 0,
         "payload": "bootstrap",
         "tag": None,
@@ -205,7 +212,7 @@ def export_wheels(work, sources, cache, offline):
 
 
 def upstream(cache, offline):
-    repo = cache / "hermes-v1.0.4"
+    repo = cache / f"hermes-v{VERSION}"
     if not repo.exists():
         if offline:
             raise SystemExit("Missing cached Hermes checkout. Supply --repo or build online first.")
@@ -213,14 +220,14 @@ def upstream(cache, offline):
             checkout = Path(scratch) / "source"
             subprocess.run(
                 [
-                    "git", "clone", "--depth=1", "--no-checkout", "--branch", "v1.0.4",
+                    "git", "clone", "--depth=1", "--no-checkout", "--branch", f"v{VERSION}",
                     "https://github.com/NousResearch/hermes-agent.git", str(checkout),
                 ],
                 check=True,
             )
             head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True)
             if head.strip() != REV:
-                raise SystemExit("Unexpected Hermes v1.0.4 commit")
+                raise SystemExit(f"Unexpected Hermes v{VERSION} commit")
             checkout.rename(repo)
     return repo
 
