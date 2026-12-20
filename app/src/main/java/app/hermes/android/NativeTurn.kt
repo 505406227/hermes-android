@@ -465,6 +465,7 @@ internal class NativeTurnStream(
         onSubmitAccepted: () -> Unit = {},
         checkReferences: suspend (ReferenceSelection) -> Unit = { throw ReferenceUnavailable() },
         checkPlacement: suspend (ProjectPlacement, Boolean) -> Unit = { _, _ -> throw ProjectOpeningError("项目归属未确认") },
+        onLive: () -> Unit = {},
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
         if (checkpoint.references != null && connection.contract != NativeChatContract.SessionAuthority) throw ReferenceUnavailable()
@@ -476,7 +477,7 @@ internal class NativeTurnStream(
             supportsHoldQueue = false
             queueHeld = false
             checkpoint.placement?.let { checkPlacement(it, false) }
-            return readDesktop(connection, attached, turn, text, checkpoint, allowSubmit, onSubmitAccepted, save)
+            return readDesktop(connection, attached, turn, text, checkpoint, allowSubmit, onSubmitAccepted, onLive, save)
         }
         supportsHoldQueue = attached.supportsHoldQueue
         queueHeld = attached.queueHeld
@@ -627,6 +628,7 @@ internal class NativeTurnStream(
         bindKnownClarifications(connection, attached.sessionId, turn)
         this.connection = connection
         notice = null
+        val budget = NativeReconnectBudget.startLive(onLive)
         while (true) {
             val params =
                 select {
@@ -635,15 +637,19 @@ internal class NativeTurnStream(
                 }
             if (params == null) {
                 // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
+                budget?.checkingReceipt()
                 val confirmed = getReceipt(includeResult = true)
                 if (confirmed.clean("status") == "terminal" &&
                     confirmed.clean("admission_id") == admissionId &&
                     confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId
                 ) {
-                    replay(connection, attached, turn, onSubagentEvent)?.let { return it }
+                    val completion = replay(connection, attached, turn, onSubagentEvent)
+                    budget?.receiptChecked()
+                    if (completion != null) return completion
                     markGap(turn)
                     return completeFromReceipt(turn, attached.sessionId, confirmed)
                 }
+                budget?.receiptChecked()
                 continue
             }
             if (params.opt("method") == "clarify") {
@@ -668,6 +674,7 @@ internal class NativeTurnStream(
         checkpoint: NativeCheckpoint,
         allowSubmit: () -> Boolean,
         onSubmitAccepted: () -> Unit,
+        onLive: () -> Unit,
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
         if (checkpoint.attachments.isNotEmpty() || checkpoint.uploads != NativeUploadState()) {
@@ -703,6 +710,7 @@ internal class NativeTurnStream(
         return coroutineScope {
             val polling = launch { link.pollDesktopApprovals(attached.sessionId, turn) }
             try {
+                onLive()
                 readDesktopEvents(link, attached, turn)
             } finally {
                 polling.cancel()
@@ -740,11 +748,17 @@ internal class NativeTurnStream(
         attached: NativeAttachment,
         turn: LiveTurn,
         onSubagentEvent: (NativeEvent) -> Unit = {},
+        onLive: () -> Unit = {},
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
         check(admissionId.isNotBlank() && epoch.isNotBlank())
         val checkpoint = NativeCheckpoint(epoch, sequence, admissionId, maybeAccepted = true)
-        return read(connection, attached, turn, "", "", true, checkpoint, onSubagentEvent = onSubagentEvent, save = save)
+        return read(
+            connection, attached, turn, "", "", true, checkpoint,
+            onSubagentEvent = onSubagentEvent,
+            onLive = onLive,
+            save = save,
+        )
     }
 
     private suspend fun replay(
