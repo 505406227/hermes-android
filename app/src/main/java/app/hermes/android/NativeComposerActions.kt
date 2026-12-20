@@ -132,7 +132,7 @@ internal class NativeComposerActions(
                             attachmentNames = item.attachments.map { it.name },
                         )
                         if (session.live === turn) session.reconcileLiveInput()
-                        session.queueNotice = if (unchanged) "图片已交给本轮任务" else "图片已交给本轮任务，修改过的草稿已保留"
+                        session.queueNotice = if (unchanged) "本轮已接收图片插话" else "本轮已接收图片插话，修改过的草稿已保留"
                     }
                 }
             }
