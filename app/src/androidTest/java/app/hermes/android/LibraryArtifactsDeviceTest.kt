@@ -55,6 +55,11 @@ class LibraryArtifactsDeviceTest {
             assertFalse(index.currentReceipt(older))
             assertTrue(index.all().single { it.messageId == 4L }.kept)
             assertFalse(index.all().single { it.messageId == 6L }.kept)
+            assertTrue(index.dismiss(index.all().single { it.messageId == 6L }))
+            val reopened = LibraryArtifactIndex(preferences, "synthetic")
+            assertTrue(reopened.all().single { it.messageId == 4L }.kept)
+            assertFalse(reopened.currentReceipt(older))
+            assertTrue(reopened.currentReceipt(loaded.single { it.messageId == 5L }))
             assertTrue(loaded.all { it.title == "周报.md" && it.deliveryReference() != null })
             assertTrue(LibraryArtifactIndex(preferences, "another").all().isEmpty())
         } finally {

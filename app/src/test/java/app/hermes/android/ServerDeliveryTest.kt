@@ -249,7 +249,8 @@ class ServerDeliveryTest {
     private fun client(
         server: MockWebServer,
         response: ExpandedMessageResult = message(receipt),
-        permitted: () -> Boolean = { true }
+        permitted: () -> Boolean = { true },
+        currentReceipt: (SafeLibraryArtifact) -> Boolean = { true }
     ) = ServerDeliveryClient(
         server.url("/"),
         OkHttpClient.Builder().addInterceptor { chain ->
@@ -264,11 +265,48 @@ class ServerDeliveryTest {
             response
         },
         permission = { _, _ -> permitted },
+        currentReceipt = currentReceipt,
         versions = DeliveryVersions(versionRecords::get) { key, value ->
             versionRecords[key] = value
             true
         }
     )
+
+    @Test fun hiddenReplacementStillBlocksFirstDownloadOfAnOlderFavoriteAfterRestart() = runBlocking {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val index = LibraryArtifactIndex(prefs, "account")
+        val older = item()
+        val replacement = item(receipt.copy(serverMessageId = 22))
+        assertTrue(index.recordDeliveries(listOf(older)))
+        assertTrue(index.setKept(older, true))
+        assertTrue(index.recordDeliveries(listOf(replacement)))
+        assertTrue(index.dismiss(replacement))
+        val reopened = LibraryArtifactIndex(prefs, "account")
+        assertFalse(reopened.recordDeliveries(listOf(older, replacement)))
+        assertTrue(reopened.all().single().kept)
+        assertFalse(reopened.currentReceipt(older))
+        assertTrue(reopened.currentReceipt(item(profile = "lily")))
+        assertTrue(reopened.currentReceipt(item(session = "s2")))
+        assertTrue(reopened.currentReceipt(item(receipt.copy(result = write("/opt/data/archive/周报.md")))))
+        assertTrue(LibraryArtifactIndex(prefs, "other").currentReceipt(older))
+        assertFalse(prefs.all.toString().contains("/opt/data"))
+        MockWebServer().use { server ->
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val client = client(server, currentReceipt = reopened::currentReceipt)
+            val error = runCatching { client.download(older) { true } }.exceptionOrNull()
+            assertTrue(error is ApiException && error.message.orEmpty().contains("较新的文件"))
+            assertEquals(0, server.requestCount)
+            assertTrue(versionRecords.isEmpty())
+        }
+        assertTrue(reopened.restoreDismissed(replacement))
+        reopened.clear()
+        val afterClear = LibraryArtifactIndex(prefs, "account")
+        assertFalse(afterClear.currentReceipt(older))
+        val latest = item(receipt.copy(serverMessageId = 23))
+        assertTrue(afterClear.recordDeliveries(listOf(latest)))
+        assertTrue(afterClear.currentReceipt(latest))
+        assertFalse(index.currentReceipt(replacement))
+    }
 
     @Test fun downloadsRecheckTheMessageDirectoryAndSnapshot() = runBlocking {
         MockWebServer().use { server ->

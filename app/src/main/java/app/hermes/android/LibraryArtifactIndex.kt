@@ -506,6 +506,8 @@ internal class LibraryArtifactIndex internal constructor(
     private val items = LinkedHashMap<String, SafeLibraryArtifact>()
     private val dismissalKey = botPreferencePrefix(accountKey) + "dismissed_v1"
     private val dismissed = hashSetOf<String>()
+    private val latestPrefix = botPreferencePrefix(accountKey) + "delivery_latest_v1:"
+    private val pendingReceipts = mutableMapOf<String, Long>()
 
     /** Manual additions can restore a dismissed source. Ordinary replay still respects dismissals. */
     fun keepFromMessage(item: SafeLibraryArtifact): Boolean =
@@ -565,21 +567,36 @@ internal class LibraryArtifactIndex internal constructor(
             true
         }
 
+    // A hidden receipt is still evidence that the server path was reused. The key is
+    // a digest scoped to this profile, physical session and path, never the path itself.
+    private fun savedReceipt(pathKey: String): Long =
+        runCatching { prefs.getLong(latestPrefix + pathKey, 0L) }.getOrDefault(Long.MAX_VALUE)
+
+    private fun latestKnown(pathKey: String): Long = maxOf(savedReceipt(pathKey), pendingReceipts[pathKey] ?: 0L)
+
+    private fun rememberReceipt(pathKey: String, row: Long): Boolean {
+        if (row <= latestKnown(pathKey)) return false
+        pendingReceipts[pathKey] = row
+        return true
+    }
+
     private fun recordLocked(delivery: SafeLibraryArtifact): Boolean {
         if (delivery.manual || delivery.picture != null || delivery.kind == LibraryArtifactKind.TEXT) return false
-        if (delivery.id in dismissed) return false
         val previous = items[delivery.id]
         if (previous?.group != null && previous.group != delivery.group) return false
         if (delivery.payloadText.startsWith("delivery:") && delivery.kind == LibraryArtifactKind.ATTACHMENT) {
             val ref = delivery.deliveryReference() ?: return false
-            if (ref.pathKey in dismissed) return false
+            val row = requireNotNull(delivery.messageId)
+            if (row < latestKnown(ref.pathKey)) return false
+            val advanced = rememberReceipt(ref.pathKey, row)
+            if (delivery.id in dismissed || ref.pathKey in dismissed) return advanced
             val latest = latestReceipt(delivery, ref.pathKey)
             if (latest != null && latest.id != delivery.id) {
                 if (requireNotNull(latest.messageId) >= requireNotNull(delivery.messageId)) return false
                 // Preserve the old pinned receipt. A new write at the same path must not inherit its star.
                 if (!latest.kept) items.remove(latest.id)
             }
-        }
+        } else if (delivery.id in dismissed) return false
         val updated =
             if (previous != null) delivery.copy(timestampMs = previous.timestampMs, kept = previous.kept) else delivery
         if (previous == updated) return false
@@ -595,8 +612,7 @@ internal class LibraryArtifactIndex internal constructor(
 
     fun currentReceipt(item: SafeLibraryArtifact): Boolean = synchronized(lock) {
         val ref = item.deliveryReference() ?: return false
-        val latest = latestReceipt(item, ref.pathKey)
-        (latest?.messageId ?: 0L) <= requireNotNull(item.messageId)
+        latestKnown(ref.pathKey) <= requireNotNull(item.messageId)
     }
 
     init {
@@ -876,11 +892,17 @@ internal class LibraryArtifactIndex internal constructor(
                     .put("timestamp_ms", item.timestampMs),
             )
         }
-        prefs
-            .edit()
-            .putString(storageKey, arr.toString())
-            .putString(dismissalKey, JSONArray(dismissed.toList()).toString())
-            .apply()
+        val edit =
+            prefs.edit()
+                .putString(storageKey, arr.toString())
+                .putString(dismissalKey, JSONArray(dismissed.toList()).toString())
+        synchronized(prefs) {
+            for ((pathKey, row) in pendingReceipts) {
+                if (row > savedReceipt(pathKey)) edit.putLong(latestPrefix + pathKey, row)
+            }
+            edit.apply()
+            pendingReceipts.clear()
+        }
     }
 
     private fun loadFromPrefs() {
@@ -968,9 +990,10 @@ internal class LibraryArtifactIndex internal constructor(
                 )
             if ((item.manual || item.picture != null || item.kind == LibraryArtifactKind.TEXT) && !item.isManualEntry()) continue
             val scoped = if (row.optInt("version", 1) == 1) item.withSource() else item
-            if (kind == LibraryArtifactKind.ATTACHMENT && safePayload.startsWith("delivery:") &&
-                scoped.deliveryReference() == null
-            ) continue
+            if (kind == LibraryArtifactKind.ATTACHMENT && safePayload.startsWith("delivery:")) {
+                val ref = scoped.deliveryReference() ?: continue
+                rememberReceipt(ref.pathKey, requireNotNull(scoped.messageId))
+            }
             if (scoped.id !in dismissed) items[scoped.id] = scoped
         }
     }
