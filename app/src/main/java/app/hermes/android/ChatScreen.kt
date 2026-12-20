@@ -1307,7 +1307,10 @@ internal fun ChatScreen(
         val handleSlashSelect: ((SlashCommandSpec) -> Unit)? =
             if (slashCapabilities != null) {
                 { spec ->
-                    when (spec.id) {
+                    val unavailable = slashCapabilities.issueFor(spec.id) ?: spec.issue
+                    if (unavailable != null) {
+                        session.queueNotice = unavailable.reason
+                    } else when (spec.id) {
                         SlashCommandId.Btw -> {
                             btwModeActive = true
                             session.input = ""

@@ -53,9 +53,10 @@ internal fun SideAttachmentPanel(
             }
         }
     }
-    if (!active && receipt == null && actions.supported.mediaInput && session.draftAttachments.isNotEmpty()) {
-        TextButton(enabled = enabled && !session.queue.hasSources && session.queue.steering == null, onClick = choose) {
-            Text(if (actions.reviewAvailable()) "选择附件用于后台、提问或审阅" else "选择附件用于后台或提问")
+    if (!active && receipt == null && session.draftAttachments.isNotEmpty()) {
+        val supported = actions.supported.mediaInput
+        TextButton(enabled = supported && enabled && !session.queue.hasSources && session.queue.steering == null, onClick = choose) {
+            Text(if (supported) "选择附件用于后台、提问或审阅" else "快捷操作附件 · ${actions.supported.unavailable}")
         }
     }
     if (confirm && receipt != null) {
@@ -116,9 +117,11 @@ internal fun SideAttachmentDialog(
                 if (draft.initial == null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (option in SideDestination.entries) {
-                            if (option.slash && !actions.reviewAvailable()) continue
-                            HermesFilterChip(label = option.label, selected = destination == option,
-                                enabled = true, onClick = { destination = option })
+                            val allowed = !option.slash || actions.reviewAvailable()
+                            HermesFilterChip(
+                                label = if (allowed) option.label else "${option.label} · 当前连接不支持",
+                                selected = destination == option, enabled = allowed, onClick = { destination = option },
+                            )
                         }
                     }
                 }

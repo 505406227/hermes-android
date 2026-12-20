@@ -1306,6 +1306,7 @@ internal class SprintWorkspaceController(
                             supportedServiceTiers = tierState?.options.orEmpty(),
                             canToggleFast = tierState?.canToggleFast == true,
                             fastIssue = tierRes.controlIssue(),
+                            contextIssue = contextRes.controlIssue(),
                             promptCacheHitPercent = computePromptCacheHitPercent(contextSummary),
                             promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
                             applying = false,
