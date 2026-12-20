@@ -49,6 +49,16 @@ internal class ComposerDraftStore(
 
     fun read(slot: String): String = prefs.getString(key(slot), null).orEmpty()
 
+    fun readRewrite(slot: String): String? = prefs.getString(rewriteKey(slot), null)
+
+    fun writeRewrite(slot: String, text: String?, sync: Boolean): Boolean {
+        val editor = prefs.edit()
+        if (text.isNullOrEmpty()) editor.remove(rewriteKey(slot)) else editor.putString(rewriteKey(slot), text)
+        if (sync) return editor.commit()
+        editor.apply()
+        return true
+    }
+
     fun readQueue(slot: String): ComposerQueue = ComposerQueue.decode(prefs.getString(queueKey(slot), null))
 
     fun readAttachments(slot: String): List<ComposerAttachment> =
@@ -147,11 +157,14 @@ internal class ComposerDraftStore(
         ): List<Pair<String, String>> =
             listOf(
                 key(from) to key(to),
+                rewriteKey(from) to rewriteKey(to),
                 queueKey(from) to queueKey(to),
                 attachmentKey(from) to attachmentKey(to),
             )
 
         private fun key(slot: String): String = "mo_composer_draft:$slot"
+
+        private fun rewriteKey(slot: String): String = "mo_rewrite_draft:$slot"
 
         private fun queueKey(slot: String): String = "mo_composer_queue:$slot"
 

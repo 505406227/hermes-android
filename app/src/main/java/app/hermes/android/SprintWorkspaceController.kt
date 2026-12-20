@@ -2539,6 +2539,7 @@ internal class SprintWorkspaceController(
                 !targetMsg.hasHiddenOriginalAttachments,
         expectedHistoryFingerprint: TranscriptFingerprint? = null,
         resolveAttachments: ((ChatMsg) -> Pair<List<ComposerAttachment>, Boolean>)? = null,
+        finishEdit: (Boolean) -> Unit = {},
     ) {
         val historyCurrent =
             !session.showingPreview &&
@@ -2552,13 +2553,15 @@ internal class SprintWorkspaceController(
             isPhysicalSessionDenied(profile, session.sessionId) ||
             isPhysicalSessionDenied(profile, session.storedSessionId)
         ) {
+            finishEdit(false)
             return
         }
-        val targetId = targetMsg.serverId?.takeIf { it > 0L } ?: return
+        val targetId = targetMsg.serverId?.takeIf { it > 0L } ?: return finishEdit(false)
         val verifiedTarget =
             session.messages.lastOrNull { it.serverId == targetId && it.role == "user" }
                 ?: run {
                     onHint("请稍后再编辑这条消息")
+                    finishEdit(false)
                     return
                 }
         val (resolvedFiles, resolvedReady) =
@@ -2583,7 +2586,7 @@ internal class SprintWorkspaceController(
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(session.key)
         if (isRegenerate) {
-            if (regeneratingSessionKey != null) return
+            if (regeneratingSessionKey != null) return finishEdit(false)
             regeneratingSessionKey = session.key
         }
         val attachmentIds =
@@ -2594,7 +2597,8 @@ internal class SprintWorkspaceController(
                     if (verifiedTarget.hasHiddenOriginalAttachments) listOf("hidden-original-attachment") else emptyList()
                 }
             }
-        scope.launch {
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            var transferred = false
             try {
                 withAttachedAuthoritySession(
                     session = session,
@@ -2673,6 +2677,7 @@ internal class SprintWorkspaceController(
                                 }
                                 onRewindConfirmed(targetId, confirmedNewHeadId)
                                 onSubmitRewound(submissionId, draft, resolvedFiles)
+                                transferred = true
                             },
                             refreshOnce = onReloadHistory,
                         )
@@ -2699,6 +2704,8 @@ internal class SprintWorkspaceController(
             } catch (error: Exception) {
                 if (isAllowedFor(authGen, profile, epoch)) onHint("编辑重发失败，原稿已保留")
             } finally {
+                val saved = if (isRegenerate) null else pendingRecoveryFor(session)
+                finishEdit(transferred || saved?.let { it.targetMessageId == targetId && it.draftText == newText.trim() } == true)
                 if (isRegenerate && regeneratingSessionKey == session.key) {
                     regeneratingSessionKey = null
                 }
