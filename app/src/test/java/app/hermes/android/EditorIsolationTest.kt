@@ -141,7 +141,8 @@ class EditorIsolationTest {
         val draft = QueuedPrompt("local", "草稿", draftOnly = true, firstTurn = choice)
         val reply = QueuedPrompt("wanted", "继续")
         val following = QueuedPrompt("following", "之后")
-        fun queue(first: QueuedPrompt) = ComposerQueue(listOf(first, reply, following), paused = true)
+        fun queue(first: QueuedPrompt) =
+            ComposerQueue(listOf(first, reply, following), paused = true)
         chat.saveComposer(queue(draft.copy(uncertain = true)))
         assertNull(chat.reviewedQueueHead())
         chat.saveComposer(queue(draft))

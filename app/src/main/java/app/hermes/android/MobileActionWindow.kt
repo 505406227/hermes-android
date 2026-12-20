@@ -27,7 +27,7 @@ internal fun mobileDiscoveryNotice(newChat: Boolean, registeredAt: Long?, now: L
 internal class MobileActionWindow(
     private val grant: PhoneProfileAccess,
     private val accepted: Long,
-    private val present: () -> Boolean,
+    private val present: () -> Boolean
 ) {
     val expires = accepted + 5 * 60_000L
     private val closed = AtomicBoolean()

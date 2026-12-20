@@ -10,13 +10,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A foreground reading lease never acknowledges a result or answers an approval. */
-internal class MobileReader(
-    val account: String,
-    val profile: String,
-    val session: String,
-) {
-    fun matches(account: String?, profile: String): Boolean =
-        this.account == account && this.profile == profile && session.isNotBlank() && session.length <= 256
+internal class MobileReader(val account: String, val profile: String, val session: String) {
+    fun matches(account: String?, profile: String): Boolean = this.account == account &&
+        this.profile == profile &&
+        session.isNotBlank() &&
+        session.length <= 256
 
     fun report(now: Long, inputAt: Long, alerts: Boolean): JSONObject =
         JSONObject().put("sessions", JSONArray().put(session))
@@ -38,13 +36,19 @@ internal fun ReadingPresence(
     account: String,
     store: ResultInboxStore,
     session: SessionState,
-    visible: Boolean,
+    visible: Boolean
 ) {
     val profile = session.botProfile ?: return
     val sid = session.sessionId?.takeIf { it.isNotBlank() && it.length <= 256 } ?: return
-    if (!visible || session.hostedRoomKey != null || session.placeholderSid || session.directoryLegacy ||
-        session.previewUnavailable || isExternalChannelSource(session.sourceChannel)
-    ) return
+    if (!visible ||
+        session.hostedRoomKey != null ||
+        session.placeholderSid ||
+        session.directoryLegacy ||
+        session.previewUnavailable ||
+        isExternalChannelSource(session.sourceChannel)
+    ) {
+        return
+    }
     val lock = remember(activity) { AndroidPhoneLock(activity) }
     WhileReaderFocused(gateway, account, session, profile, sid, session.accessRevision) {
         val reader = MobileReader(account, profile, sid)
@@ -58,14 +62,20 @@ internal fun ReadingPresence(
         try {
             var lastInput = -1L
             var lastAlert: Boolean? = null
-            while (currentCoroutineContext().isActive && !locked && lock.unlocked() &&
-                session.botProfile == profile && session.sessionId == sid && !session.previewUnavailable &&
+            while (currentCoroutineContext().isActive &&
+                !locked &&
+                lock.unlocked() &&
+                session.botProfile == profile &&
+                session.sessionId == sid &&
+                !session.previewUnavailable &&
                 gateway.authenticationGeneration == auth
             ) {
                 val online = gateway.readingSocket(reader, auth)
                 val input = activity.lastInteractionAt
                 val alerts = store.state.value.notificationsEnabled &&
-                    runCatching { notificationAvailable(activity, ResultReminders.CHANNEL) }.getOrDefault(false)
+                    runCatching {
+                        notificationAvailable(activity, ResultReminders.CHANNEL)
+                    }.getOrDefault(false)
                 if (current !== online) {
                     current?.withdrawReading(reader)
                     current = online

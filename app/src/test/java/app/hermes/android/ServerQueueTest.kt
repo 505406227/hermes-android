@@ -85,7 +85,9 @@ class ServerQueueTest {
         assertFalse(change.acknowledged(row("q")))
         assertFalse(change.acknowledged(row("new")))
         assertTrue(change.acknowledged(row("new").put("input_id", edit.submissionId)))
-        assertFalse(change.acknowledged(row("new").put("input_id", edit.submissionId).put("ok", false)))
+        assertFalse(
+            change.acknowledged(row("new").put("input_id", edit.submissionId).put("ok", false))
+        )
         assertFalse(
             change.acknowledged(row("new").put("ref", JSONObject().put("session_id", "foreign")))
         )

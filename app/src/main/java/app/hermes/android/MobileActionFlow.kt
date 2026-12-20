@@ -188,7 +188,7 @@ internal class MobileActionFlow(
     private val millis: () -> Long,
     private val now: () -> Instant = Instant::now,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
-    private val expires: Long = Long.MAX_VALUE,
+    private val expires: Long = Long.MAX_VALUE
 ) {
     suspend fun process(
         task: MobileTask,

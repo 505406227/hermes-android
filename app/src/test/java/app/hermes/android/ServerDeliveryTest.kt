@@ -272,7 +272,7 @@ class ServerDeliveryTest {
         }
     )
 
-    @Test fun hiddenReplacementStillBlocksFirstDownloadOfAnOlderFavoriteAfterRestart() = runBlocking {
+    @Test fun aHiddenNewerFileStillBlocksOldFavoriteDownloadsOnRestart() = runBlocking {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val index = LibraryArtifactIndex(prefs, "account")
         val older = item()
@@ -287,7 +287,9 @@ class ServerDeliveryTest {
         assertFalse(reopened.currentReceipt(older))
         assertTrue(reopened.currentReceipt(item(profile = "lily")))
         assertTrue(reopened.currentReceipt(item(session = "s2")))
-        assertTrue(reopened.currentReceipt(item(receipt.copy(result = write("/opt/data/archive/周报.md")))))
+        assertTrue(
+            reopened.currentReceipt(item(receipt.copy(result = write("/opt/data/archive/周报.md"))))
+        )
         assertTrue(LibraryArtifactIndex(prefs, "other").currentReceipt(older))
         assertFalse(prefs.all.toString().contains("/opt/data"))
         MockWebServer().use { server ->
