@@ -29,10 +29,7 @@ internal class SessionChoiceReviews(context: Context, account: String) {
         return try {
             val encoded = prefs.getString(key, null) ?: return null
             val row = JSONObject(encoded)
-            val effort = if (row.has(
-                    "effort"
-                )
-            ) {
+            val effort = if (row.has("effort")) {
                 row.opt("effort") as? String ?: return null
             } else {
                 null
@@ -118,9 +115,7 @@ internal class SessionChoiceReviews(context: Context, account: String) {
             val next =
                 when (result) {
                     is SessionMutationOutcome.Applied ->
-                        if (result.deferred ||
-                            result.value == true
-                        ) {
+                        if (result.deferred || result.value == true) {
                             target.copy(review = ChoiceReview.Waiting)
                         } else {
                             target

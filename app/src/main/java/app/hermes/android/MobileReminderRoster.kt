@@ -7,9 +7,12 @@ import android.content.SharedPreferences
  * last confirmed by a complete directory lookup, even if the next process starts offline. */
 internal class MobileReminderRoster(
     private val prefs: SharedPreferences,
-    private val account: String,
+    private val account: String
 ) {
-    constructor(context: Context, account: String) : this(context.accountPreferences("mobile_reminder_roster", account), account)
+    constructor(
+        context: Context,
+        account: String
+    ) : this(context.accountPreferences("mobile_reminder_roster", account), account)
 
     private val key = "confirmed_v1"
 

@@ -176,9 +176,7 @@ internal fun NativeComposerActions.confirmGenerated(
         try {
             val submitted = owner.attached { connection, attached ->
                 val epoch = attached.snapshot.nativeText("replay_epoch")
-                val goal = if (review.name ==
-                    "goal"
-                ) {
+                val goal = if (review.name == "goal") {
                     owner.goalSnapshot(connection, epoch)
                 } else {
                     null

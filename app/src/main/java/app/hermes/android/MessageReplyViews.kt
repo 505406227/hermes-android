@@ -96,13 +96,7 @@ internal fun ReplyChoiceDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    if (reply.message.author ==
-                        "user"
-                    ) {
-                        "我的消息"
-                    } else {
-                        "助手回复"
-                    },
+                    if (reply.message.author == "user") "我的消息" else "助手回复",
                     style = MaterialTheme.typography.labelLarge
                 )
                 Text(reply.excerpt, maxLines = 7, overflow = TextOverflow.Ellipsis)
@@ -150,10 +144,8 @@ internal fun MessageReply.resolveRow(session: SessionState, requireLoaded: Boole
     if (session.previewUnavailable || !valid) return null
     val target =
         rowId
-            ?: session.messages.singleOrNull { it.messageUid == messageId }?.serverId?.takeIf {
-                it >
-                    0
-            }
+            ?: session.messages.singleOrNull { it.messageUid == messageId }
+                ?.serverId?.takeIf { it > 0 }
             ?: return null
     val rows = session.messages.filter { it.serverId == target }
     if (rows.isEmpty()) return target.takeUnless { requireLoaded }

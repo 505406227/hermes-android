@@ -61,16 +61,8 @@ internal fun privateReplyRows(
     var answer = -1
     fun finish() {
         if (pending.isNotEmpty() || generated.isNotEmpty()) {
-            put(
-                if (answer >=
-                    0
-                ) {
-                    answer
-                } else {
-                    first
-                },
-                ReplyDocuments(pending.toList(), generated.values.toList())
-            )
+            val row = if (answer >= 0) answer else first
+            put(row, ReplyDocuments(pending.toList(), generated.values.toList()))
         }
         first = -1
         answer = -1

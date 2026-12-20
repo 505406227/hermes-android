@@ -24,7 +24,8 @@ class PhoneRosterDeviceTest {
         val owner = UUID.randomUUID().toString()
         val another = UUID.randomUUID().toString()
         val reminderPrefs = context.accountPreferences("mobile_reminder_roster", owner)
-        fun offlinePermission(bot: String) = MobileReminderRoster(context, owner).permits(mobileReminderOwner(owner, bot))
+        fun offlinePermission(bot: String) =
+            MobileReminderRoster(context, owner).permits(mobileReminderOwner(owner, bot))
         val iris = PhoneFolders.key(owner, "iris")
         val lily = PhoneFolders.key(owner, "lily")
         val other = PhoneFolders.key(another, "iris")
