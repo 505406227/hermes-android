@@ -67,12 +67,26 @@ class PhoneProfileAccessTest {
             status = 403
             assertTrue(runCatching { gateway.profileDirectory() }.isFailure)
             assertFalse(second.current || other.current)
+            assertEquals(emptyList<String>(), gateway.knownDirectory?.profiles)
+            assertEquals(null, gateway.currentProfile)
             status = 200
             gateway.profileDirectory()
             val third = gateway.phoneProfileAccess("iris")
             assertTrue(third.current)
-            gateway.invalidateAuthentication()
+            selection = 401
+            assertTrue(runCatching { gateway.profileDirectory() }.isFailure)
             assertFalse(third.current)
+            assertEquals(emptyList<String>(), gateway.knownDirectory?.profiles)
+            selection = 503
+            assertTrue(runCatching { gateway.profileDirectory() }.isFailure)
+            assertFalse(gateway.phoneProfileAccess("lily").current)
+            assertEquals(emptyList<String>(), gateway.knownDirectory?.profiles)
+            selection = 200
+            gateway.profileDirectory()
+            val fourth = gateway.phoneProfileAccess("iris")
+            assertTrue(fourth.current)
+            gateway.invalidateAuthentication()
+            assertFalse(fourth.current)
             assertEquals(1, stops)
         } finally {
             client.dispatcher.executorService.shutdown()

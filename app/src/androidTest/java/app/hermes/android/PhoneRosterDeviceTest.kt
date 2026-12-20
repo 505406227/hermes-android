@@ -80,6 +80,12 @@ class PhoneRosterDeviceTest {
             assertTrue(runCatching { gateway.profileDirectory() }.isFailure)
             assertEquals(false, offlinePermission("iris"))
             assertEquals(false, offlinePermission("lily"))
+            assertFalse(store.contains(lily))
+            assertEquals(record(another), store.getString(other, null))
+            denied = false
+            gateway.profileDirectory()
+            assertEquals(true, offlinePermission("lily"))
+            assertFalse(store.contains(lily))
         } finally {
             check(reminderPrefs.edit().clear().commit())
             check(store.edit().remove(iris).remove(lily).remove(other).commit())
