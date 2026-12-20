@@ -31,6 +31,11 @@ internal data class QueueEdit(
     val draft: String,
 )
 
+internal fun ComposerQueue.afterCompletion(result: NativeCompletion, turnId: String?): ComposerQueue {
+    val next = afterTurn(result.status, turnId)
+    return if (result.storageIssue != null && next.entries.isNotEmpty()) next.copy(paused = true) else next
+}
+
 internal data class ComposerQueue(
     val entries: List<QueuedPrompt> = emptyList(),
     val paused: Boolean = false,

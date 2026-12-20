@@ -20,10 +20,13 @@ internal fun JSONObject.declaredEfforts(models: List<String>): Map<String, List<
                     row.isNull("reasoning_efforts") -> allowedReasoningEfforts
                     else -> continue
                 }
-            if (allowed.none { it in allowedReasoningEfforts }) continue
+            val persistent = row.opt("persistent_reasoning") == true
+            if (!persistent && allowed.none { it in allowedReasoningEfforts }) continue
             val levels =
-                allowedReasoningEfforts.filter { level ->
-                    if (level == "none") {
+                sessionReasoningEfforts.filter { level ->
+                    if (level == PERSISTENT_EFFORT) {
+                        persistent
+                    } else if (level == "none") {
                         val flag = row.opt("can_disable_reasoning")
                         flag == true || row.isNull("can_disable_reasoning") && level in allowed
                     } else {
@@ -54,17 +57,34 @@ internal data class DeferredChoice(
     val provider: String,
     val model: String,
     val effort: String? = null,
+    val review: ChoiceReview = ChoiceReview.Waiting,
 ) {
-    val hint: String
-        get() = if (effort == null) "模型已提交，等待下一轮确认" else "思考等级已提交，等待下一轮确认"
+    val menu get() = if (effort == null) SessionMenu.Models else SessionMenu.Reasoning
 
-    fun confirmedBy(state: SessionParameterState?): Boolean =
-        when {
-            state == null || !state.visible || state.applying -> false
-            model.isEmpty() || state.model != model || !state.provider.equals(provider, ignoreCase = true) -> false
-            else -> effort == null || state.reasoningEffort == effort
+    val hint: String
+        get() {
+            val target = if (effort == null) "模型「${shortModelDisplayName(model).take(48)}」" else "思考等级「${reasoningEffortLabel(effort)}」"
+            return when (review) {
+                ChoiceReview.Waiting -> "已选$target，等当前任务结束后切换"
+                ChoiceReview.Unverified -> "$target 是否生效仍待确认，点此核对"
+                ChoiceReview.Different -> "$target 尚未生效，点此重新选择"
+            }
         }
+
+    /** A fallback profile model is not a readback of this session's active choice. */
+    fun afterRead(state: SessionParameterState, running: Boolean): DeferredChoice? {
+        if (!state.visible || state.applying || running) return this
+        if (state.provider.isBlank() || state.model.isBlank() || effort != null && state.reasoningEffort == null) {
+            return copy(review = ChoiceReview.Unverified)
+        }
+        if (state.model != model || !state.provider.equals(provider, true) || effort != null && state.reasoningEffort != effort) {
+            return copy(review = ChoiceReview.Different)
+        }
+        return null
+    }
 }
+
+internal enum class ChoiceReview { Waiting, Unverified, Different }
 
 /** A transport-level reply alone is insufficient evidence that a session setting was committed. */
 internal fun JSONObject.sessionMutationReceipt(
@@ -108,6 +128,18 @@ internal fun SessionState.controlsAvailable(profile: String): Boolean =
         !preparingPhonePrompt &&
         live?.finished != false &&
         observedNative == null
+
+/** Only model and reasoning mutations can be deferred by the owner. Other controls require idle. */
+internal fun SessionState.choiceAvailable(profile: String): Boolean {
+    if (controlsAvailable(profile)) return true
+    val turn = live?.takeUnless { it.finished } ?: return false
+    val native = turn.native ?: return false
+    val connection = native.connection ?: return false
+    return botProfile == profile && !sessionId.isNullOrBlank() && hostedRoomKey == null &&
+        !directoryViewOnly && !previewUnavailable && !preparingPhonePrompt && observedNative == null &&
+        native.canControl && !native.stopping && !native.steering && native.recoveryAction == null &&
+        connection.contract == NativeChatContract.SessionAuthority && connection.subscription?.sessionId == sessionId
+}
 
 internal fun SessionParameterState.forCatalog(catalog: ModelCatalogSnapshot?): SessionParameterState =
     copy(

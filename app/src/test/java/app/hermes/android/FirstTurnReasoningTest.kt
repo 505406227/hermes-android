@@ -41,6 +41,47 @@ class FirstTurnReasoningTest {
     }
 
     @Test
+    fun onlyAnExplicitCapabilityOnThisRouteCanOfferPersistentReasoning() {
+        val models = listOf("a", "b")
+        val remote = JSONObject().put("reasoning", true).put("persistent_reasoning", true)
+        val legacy = JSONObject().put("reasoning", true)
+        val provider = JSONObject().put("capabilities", JSONObject().put("a", remote).put("b", legacy))
+        val effort = FirstTurnModel("alpha", "one", "a", "persistent")
+        assertTrue(effort.valid)
+        assertFalse(effort.allowed("alpha", caps, catalog))
+        val offered = provider.declaredEfforts(models)
+        assertEquals(allowedReasoningEfforts.toList(), offered.getValue("b"))
+        assertTrue("persistent" in offered.getValue("a"))
+        val available = catalog.copy(providers = listOf(catalog.providers.first().copy(efforts = offered)))
+        assertTrue(effort.allowed("alpha", caps, available))
+        assertFalse(effort.copy(model = "b").allowed("alpha", caps, available))
+        assertFalse(effort.allowed("alpha", caps.copy(reasoning = false), available))
+        assertEquals("persistent", JSONObject().apply { effort.writeTo(this) }.getString("reasoning"))
+        remote.put("persistent_reasoning", "true").put("reasoning_efforts", org.json.JSONArray(listOf("high", "persistent")))
+        assertEquals(listOf("high"), provider.declaredEfforts(models)["a"])
+        remote.put("persistent_reasoning", true).put("reasoning", false)
+        assertNull(provider.declaredEfforts(models)["a"])
+        assertEquals("未知", reasoningEffortLabel(null))
+        assertEquals("关", reasoningEffortLabel("none"))
+        assertEquals("持久", reasoningEffortLabel("persistent"))
+    }
+
+    @Test
+    fun aDeferredChoiceNeedsAnIdleReadbackForTheIntendedModelAndLevel() {
+        val requested = DeferredChoice("one", "a", "medium")
+        val active = SessionParameterState(visible = true, provider = "ONE", model = "a", reasoningEffort = "medium")
+        assertNull(requested.afterRead(active, running = false))
+        assertEquals(requested, requested.afterRead(active, running = true))
+        assertEquals(requested, requested.afterRead(active.copy(applying = true), running = false))
+        assertEquals(ChoiceReview.Unverified, requested.afterRead(active.copy(reasoningEffort = null), false)?.review)
+        assertEquals(ChoiceReview.Unverified, requested.afterRead(active.copy(provider = ""), false)?.review)
+        assertEquals(ChoiceReview.Different, requested.afterRead(active.copy(reasoningEffort = "high"), false)?.review)
+        assertEquals(ChoiceReview.Different, requested.afterRead(active.copy(model = "b"), false)?.review)
+        assertEquals(ChoiceReview.Different, requested.afterRead(active.copy(provider = "two"), false)?.review)
+        assertNull(requested.copy(effort = null).afterRead(active.copy(reasoningEffort = null), false))
+    }
+
+    @Test
     fun defaultsNeverCrossRoutesOrBecomeUnsupportedChoices() {
         fun forChoice(provider: String, model: String) =
             firstTurnParameters("alpha", caps, catalog, FirstTurnModel("alpha", provider, model))

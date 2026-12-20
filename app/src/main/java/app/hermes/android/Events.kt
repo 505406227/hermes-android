@@ -95,6 +95,7 @@ sealed interface Part {
         val resolved: String? = null,
         val edit: ApprovalEditPreview? = null,
         val editUnavailable: Boolean = false,
+        val expiresAt: Long? = null,
     ) : Part
 
     data class Clarify(
@@ -103,6 +104,8 @@ sealed interface Part {
         val batch: Boolean,
         val lockedAnswers: Map<String, List<String>?> = emptyMap(),
         val resolved: String? = null,
+        val expiresAt: Long? = null,
+        val restored: Boolean = false,
     ) : Part
 
     data class Error(
@@ -241,6 +244,7 @@ data class ApprovalInfo(
     val choices: List<String>,
     val edit: ApprovalEditPreview? = null,
     val editUnavailable: Boolean = false,
+    val expiresAt: Long? = null,
 ) {
     fun toPart(resolved: String? = null): Part.Approval =
         Part.Approval(
@@ -251,6 +255,7 @@ data class ApprovalInfo(
             resolved = resolved,
             edit = edit,
             editUnavailable = editUnavailable,
+            expiresAt = expiresAt,
         )
 }
 

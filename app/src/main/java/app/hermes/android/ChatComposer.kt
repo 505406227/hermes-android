@@ -170,7 +170,7 @@ internal fun ChatComposer(
             lineHeight = 20.sp * messageScale,
             lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
         )
-    val nativeCanAct = native?.connection != null && native.generation != null && !native.stopping && !native.steering
+    val nativeCanAct = native?.canControl == true && native.generation != null && !native.stopping && !native.steering
     val canSteer =
         writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() && !session.directoryViewOnly
     val canStop = running && native?.canControl == true && !native.stopping && !session.directoryViewOnly

@@ -65,7 +65,7 @@ private fun driverTools(): String {
 }
 
 /**
- * Hermes 1.0.4 routes the driver's JSON through a device.exec POSIX envelope.
+ * Hermes 1.0.4 through 1.0.8 route the driver's JSON through a device.exec POSIX envelope.
  * Treat the envelope as inert data. There is no filesystem, eval, subprocess or terminal fallback here.
  * The high-level authorization and the driver call must agree before one mutation is admitted.
  */

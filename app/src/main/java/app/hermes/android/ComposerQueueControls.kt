@@ -198,7 +198,7 @@ internal fun steerPrompt(
         }
         return
     }
-    if (native.stopping || native.steering || session.queue.steering != null) return
+    if (!native.canControl || native.stopping || native.steering || session.queue.steering != null) return
     if (turn.parts.any { it.pendingQuestionOrApproval() }) return
     val connection = native.connection ?: return
     val generation = native.generation ?: return

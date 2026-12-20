@@ -46,7 +46,7 @@ internal data class FirstTurnModel(
             model.none(Char::isISOControl) &&
             model.codePointCount(0, model.length) <= 200 &&
             "://" !in model &&
-            (effort == null || effort in allowedReasoningEfforts)
+            (effort == null || effort in sessionReasoningEfforts)
 
     fun allowed(
         owner: String,

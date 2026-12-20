@@ -21,12 +21,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** Keep the active card outside transcript selection, scrolling and reading-position accounting. */
 @Composable
@@ -58,7 +61,7 @@ internal fun ChatWithPrompts(
         val index = requests.indexOfFirst { it.promptSection() == selected }.coerceAtLeast(0)
         val part = requests[index]
         val native = live.native
-        val connected = native?.canControl == true
+        val connected = native?.canAnswer(part) == true
         key(live, part.promptSection()) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // maxHeight is the space left after the composer, insets, and IME are measured.
@@ -79,6 +82,7 @@ internal fun ChatWithPrompts(
                         ) { Text("请求 ${index + 1} / ${requests.size} · 切换") }
                     }
                     val notice = notices.singleOrNull { it.time == live.startedAt && it.section == part.promptSection() }
+                    PromptTiming(part)
                     VisibleRequestCard(readState, notice) {
                         when (part) {
                             is Part.Approval -> key(native?.connection, native?.generation, part) {
@@ -103,7 +107,7 @@ internal fun ChatWithPrompts(
                             is Part.Clarify -> {
                                 val id = part.requestId
                                 val waiting = live.awaitingClarify[id]?.let { it === native?.connection } == true
-                                val enabled = connected && native.generation != null && busy == null && !waiting
+                                val enabled = connected && native.generation != null && !native.stopping && busy == null && !waiting
                                 ClarificationCard(
                                     p = p,
                                     part = part,
@@ -134,6 +138,28 @@ internal fun ChatWithPrompts(
             }
         }
     }
+}
+
+@Composable
+private fun PromptTiming(part: Part) {
+    val deadline = part.promptExpiry()
+    val restored = part is Part.Clarify && part.restored
+    if (deadline == null && !restored) return
+    val left by produceState("", deadline) {
+        if (deadline == null) return@produceState
+        while (true) {
+            val ms = deadline - System.currentTimeMillis()
+            if (ms <= 0L) break
+            val seconds = (ms - 1L) / 1000L + 1L
+            value = if (seconds > 60) "剩余约 ${(seconds + 59) / 60} 分钟" else "还剩 $seconds 秒"
+            delay(if (seconds > 60) (ms - 1L) % 60_000L + 1L else (ms - 1L) % 1_000L + 1L)
+        }
+    }
+    val text = listOfNotNull(
+        "服务已恢复，回答将作为下一条消息排队".takeIf { restored },
+        left.takeIf { it.isNotEmpty() },
+    ).joinToString(" · ")
+    if (text.isNotEmpty()) Text(text, style = MaterialTheme.typography.labelMedium)
 }
 
 @Composable

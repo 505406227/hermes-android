@@ -952,7 +952,7 @@ internal fun ChatScreen(
                             cardActions,
                             rememberToolLocations(
                                 toolAccount.takeIf {
-                                    allowHistory && !session.previewUnavailable && groupTimeline == null &&
+                                    allowHistory && !session.previewUnavailable &&
                                         locationSharingRoom == null && forkPreview.isEmpty()
                                 },
                                 session.botProfile,
@@ -1209,17 +1209,48 @@ internal fun ChatScreen(
             }
         }
 
-        if (hint != null && hint != historyError && hint != live?.native?.notice) {
+        val canShowFeedback = readState != null && editing == null && !handoffDialogOpen && !localContextSheetOpen &&
+            !undoDialogOpen && !rewindSheetOpen && moaSheetTarget == null && previewTurn == null &&
+            sessionChoices?.menu == null && sessionChoices?.confirmation == null
+        val pendingNotice = session.queueFeedback.takeIf { canShowFeedback }
+        val choice = sessionChoices?.takeIf {
+            canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
+        }
+        val visibleHint = pendingNotice?.text ?: hint ?: choice?.notice ?: choice?.pending?.hint
+        if (visibleHint != null && visibleHint != historyError && visibleHint != live?.native?.notice) {
+            if (pendingNotice != null) {
+                WhileReaderFocused(session, pendingNotice) {
+                    kotlinx.coroutines.delay(4_500L)
+                    session.dismissQueueNotice(pendingNotice)
+                }
+            }
             Box(
                 Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(scheme.surfaceContainerHigh)
+                    .then(
+                        if (choice != null && choice.notice == null && choice.pending != null) {
+                            Modifier.clickable {
+                                val pending = choice.pending
+                                if (pending.review == ChoiceReview.Unverified ||
+                                    pending.review == ChoiceReview.Waiting && !session.running ||
+                                    pending.menu == SessionMenu.Reasoning && choice.state.supportedReasoningEfforts.isEmpty()
+                                ) {
+                                    choice.checkChoice?.invoke()
+                                } else {
+                                    choice.open(pending.menu)
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(
-                    hint,
+                    visibleHint,
                     color = scheme.primary,
                     style = typography.labelMedium,
                 )

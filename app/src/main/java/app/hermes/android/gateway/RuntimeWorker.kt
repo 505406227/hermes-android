@@ -21,6 +21,7 @@ import kotlin.concurrent.thread
 /** One worker per bound Android service. Its home survives replacing the immutable runtime. */
 internal class RuntimeWorker(
     private val context: Context,
+    private val createRelay: (Provider) -> ModelRelay = { ModelRelay(it) },
 ) : Closeable {
     private val archiveId by lazy {
         val digest = context.assets.open("runtime.sha256").bufferedReader().use { it.readText().trim() }
@@ -84,13 +85,13 @@ internal class RuntimeWorker(
                 // Reserve every existing listener before allocating ports for new accounts.
                 val routes =
                     apiProfiles.sortedBy { it.route == null }.associate { entry ->
-                        entry.id to ModelRelay(entry).also(relays::add)
+                        entry.id to createRelay(entry).also(relays::add)
                     }
                 if (apiProfiles.any { it.route == null }) {
                     persist(profiles.map { it.copy(route = routes[it.id]?.route) })
                 }
                 // The document feed still needs an app-side endpoint for an OAuth-only home.
-                val proxy = routes[provider.id] ?: ModelRelay(provider).also(relays::add)
+                val proxy = routes[provider.id] ?: createRelay(provider).also(relays::add)
                 val choices =
                     apiProfiles.map { entry ->
                         val listener = routes.getValue(entry.id)

@@ -150,6 +150,7 @@ private fun GalleryAvatar(
 }
 
 /** Owns the platform drawable callback only while attached. A stopped clip can fade into its static photo. */
+@android.annotation.SuppressLint("AppCompatCustomView") // Compose hosts a framework drawable on API 34+, without an AppCompat theme.
 internal class AvatarImageView(
     context: Context,
 ) : ImageView(context) {

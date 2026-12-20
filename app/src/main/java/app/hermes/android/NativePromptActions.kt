@@ -7,8 +7,8 @@ import org.json.JSONObject
 
 internal fun Part.pendingQuestionOrApproval(): Boolean =
     when (this) {
-        is Part.Clarify -> resolved == null
-        is Part.Approval -> resolved == null
+        is Part.Clarify -> resolved == null && !promptExpired()
+        is Part.Approval -> resolved == null && !promptExpired()
         else -> false
     }
 
@@ -56,6 +56,9 @@ internal fun answerNativeClarification(
             fun current(): Boolean =
                 session.live === turn &&
                     !turn.finished &&
+                    !native.stopping &&
+                    !prompt.promptExpired() &&
+                    native.canAnswer(prompt) &&
                     native.connection === connection &&
                     native.generation == execution &&
                     connection.subscription?.sessionId == sid
@@ -112,7 +115,7 @@ private fun submitNativePrompt(
     val native = turn.native ?: return
     val connection = native.connection ?: return
     val generation = native.generation
-    if (!native.canControl) return
+    if (!native.canAnswer(prompt)) return
     val sid = connection.subscription?.sessionId ?: return
 
     fun stillAttached() =
@@ -122,7 +125,7 @@ private fun submitNativePrompt(
             native.connection === connection &&
             native.generation == generation
 
-    fun canDispatch() = stillAttached() && (prompt !is Part.Approval || !native.stopping)
+    fun canDispatch() = stillAttached() && !prompt.promptExpired() && !native.stopping && native.canAnswer(prompt)
 
     if (!canDispatch() ||
         session.approvalBusy != null ||

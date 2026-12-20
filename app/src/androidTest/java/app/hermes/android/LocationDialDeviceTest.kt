@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
@@ -28,7 +29,12 @@ class LocationDialDeviceTest {
         ui.onNodeWithText("最多沿用 5 分钟").assertIsDisplayed()
         ui.onNodeWithContentDescription("位置有效期").performTouchInput { swipe(center, centerRight) }
         ui.onNodeWithText("最多沿用 9 分钟").assertIsDisplayed()
-        ui.onNodeWithContentDescription("位置有效期").performTouchInput { swipe(centerRight.copy(x = width * .97f), centerLeft) }
+        // Material adds 10 dp to the semantic bounds on each side of this 18 dp thumb.
+        // On a 360 dp display, 97% of that expanded width starts outside the draggable track.
+        ui.onNodeWithContentDescription("位置有效期").performTouchInput {
+            val inset = 10.dp.toPx() + 9.dp.toPx()
+            swipe(center.copy(x = width - inset), center.copy(x = inset))
+        }
         ui.runOnIdle { assertEquals(0, minutes.intValue) }
         ui.onNodeWithText("每次重新定位").assertIsDisplayed()
         ui.onNodeWithContentDescription("刷新位置").performClick()
