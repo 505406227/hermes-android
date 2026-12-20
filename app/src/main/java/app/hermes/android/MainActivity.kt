@@ -2167,10 +2167,16 @@ internal fun Root(
 
     fun roomSlot(s: SessionState): String? = s.hostedRoomKey ?: if (s === state.composer) s.composerSlot else null
 
+    fun isSessionDenied(s: SessionState): Boolean =
+        s.previewUnavailable ||
+            sprint.isPhysicalSessionDenied(s.botProfile, s.sessionId) ||
+            sprint.isPhysicalSessionDenied(s.botProfile, s.storedSessionId) ||
+            sprint.isPhysicalSessionDenied(s.botProfile, s.confirmedRealSid)
+
     fun canEditTarget(s: SessionState): Boolean {
-        if (s.directoryViewOnly || !canDisplayProfile(s.botProfile)) return false
+        if (s.directoryViewOnly || isSessionDenied(s) || !canDisplayProfile(s.botProfile)) return false
         val room = roomSlot(s)?.let(groups::roomForDraft) ?: return s.hostedRoomKey == null
-        return room.members.isNotEmpty() && canDisplayProfile(room.profile)
+        return room.members.isNotEmpty() && canDisplayProfile(room.profile) && groups.canReadRoom(room)
     }
 
     fun hydrateReadingPosition(
@@ -2328,7 +2334,7 @@ internal fun Root(
     val attachmentStore = remember(ctx.applicationContext) { ComposerAttachmentStore(ctx.applicationContext) }
     val attachmentIntake =
         rememberComposerAttachmentIntake(state, attachmentStore, ::canEditTarget) { owner, files ->
-            owner.addDraftAttachments(files)
+            canEditTarget(owner) && owner.addDraftAttachments(files)
         }
     LaunchedEffect(attachmentStore, api, accountKey) {
         withContext(Dispatchers.IO) {
@@ -2697,12 +2703,6 @@ internal fun Root(
             fail = { prev, error -> failure(CapabilityPart.Memory, prev, error) },
         )
     }
-
-    fun isSessionDenied(s: SessionState): Boolean =
-        s.previewUnavailable ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.sessionId) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.storedSessionId) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.confirmedRealSid)
 
     fun evictUnavailableSessionArtifacts(sid: String) {
         sid.sessionProfile()?.let { archives.forget(it, sid.rawSessionId()) }

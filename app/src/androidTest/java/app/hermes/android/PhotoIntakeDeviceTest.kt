@@ -6,6 +6,11 @@ import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -13,6 +18,43 @@ import org.junit.Test
 
 class PhotoIntakeDeviceTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun cameraReadsKeepTheOriginalOwnerButNeverSurviveAccessRevocation() = runBlocking {
+        val state = ChatState().apply { logged = true }
+        val a = state.trackSession("same", "alpha")
+        val b = state.trackSession("same", "beta")
+        val store = ComposerAttachmentStore(context)
+        val received = mutableListOf<String>()
+        val intake = AttachmentIntake(state, store) { session, _ ->
+            received += session.key
+            false
+        }
+        try {
+            for (revoked in listOf(true, false)) {
+                val photo = store.newCapture()
+                val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+                requireNotNull(context.contentResolver.openOutputStream(photo)).use {
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it))
+                }
+                bitmap.recycle()
+                val jobs = withContext(Dispatchers.Main.immediate) {
+                    state.currentKey = a.key
+                    val owner = requireNotNull(intake.dropOwner(a))
+                    state.currentKey = b.key
+                    assertTrue(intake.accept(owner, listOf(photo), photoOnly = true, captured = true))
+                    if (revoked) {
+                        a.clearUnavailableHistory()
+                        a.previewUnavailable = false
+                    }
+                    state.appScope.coroutineContext.job.children.toList()
+                }
+                jobs.joinAll()
+                assertEquals(if (revoked) emptyList() else listOf(a.key), received)
+            }
+        } finally {
+            state.dispose()
+        }
+    }
 
     @Test fun lastRowsOfALongPngAreDecodedAtReadingWidth() {
         val bitmap = Bitmap.createBitmap(540, 9000, Bitmap.Config.ARGB_8888)

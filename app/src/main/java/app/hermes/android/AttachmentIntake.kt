@@ -22,11 +22,18 @@ internal enum class AttachmentSource { Camera, Photos, Files }
 internal data class AttachmentOwner(
     val session: SessionState,
     val auth: Int,
+    private val access: Long = session.accessRevision,
+    private val profile: String? = session.botProfile,
+    private val room: String? = session.hostedRoomKey,
 ) {
     fun valid(state: ChatState): Boolean =
         state.appScope.isActive &&
             state.logged &&
             state.authGeneration == auth &&
+            session.accessRevision == access &&
+            session.botProfile == profile &&
+            session.hostedRoomKey == room &&
+            !session.previewUnavailable &&
             !session.directoryViewOnly &&
             (state.composer === session || state.sessions[session.key] === session)
 }
