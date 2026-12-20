@@ -19,6 +19,14 @@ class MobileReadingGuideTest {
         assertTrue(preview.text.length < 1024)
         assertTrue("md:optional" in preview.text)
         assertTrue("""ask-each="calendar,location,folder,timer,alarm"""" in preview.text)
+        assertTrue("""audio-video="bg,btw,refine:optional"""" in preview.text)
+        assertTrue("""office="docx,xlsx:if-read_file|docx,xlsx,pptx:if-phone_office"""" in preview.text)
+        val withoutFiles = prompts.toggleReadingPart(ReadingPart.Files, false)
+        assertTrue("audio-video" !in withoutFiles.forTurn(first = true, now = now))
+        assertEquals(
+            withoutFiles.forTurn(first = true, now = now),
+            previewPhonePrompt(withoutFiles, first = true, snapshot = PhoneContextSnapshot(now)).text,
+        )
         listOf(CARD_CHOICES, CARD_CALLOUT, "html", "svg", "mermaid", "ics", "tool-result-only", "if-phone_feed", "computer_use", "som,ax,vision", "if-enabled,foreground").forEach {
             assertTrue(it in preview.text)
         }

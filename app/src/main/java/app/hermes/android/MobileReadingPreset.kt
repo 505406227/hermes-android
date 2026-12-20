@@ -8,21 +8,21 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Graphics(
         "网页和图表",
-        """<preview fences="html,svg,mermaid" html="self-contained,responsive" storage="localStorage" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
+        """<fences html="self-contained,responsive,localStorage" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
     ),
     Cards(
         "互动卡片",
         """<chat mode="private">
 <choices fence="$CARD_CHOICES" lines="2-6" header="title=" send="one"/>
 <callout fence="$CARD_CALLOUT" header="kind=" kinds="info,tip,warn,danger,success"/>
-<calendar fence="ics" event="VEVENT" fields="SUMMARY,DTSTART,DTEND"/>
+<calendar fence="ics" VEVENT="SUMMARY,DTSTART,DTEND"/>
 </chat>""",
     ),
     Files(
-        "图片和文件",
-        """<input images="10" files="yes" reply="if-supported" office="docx,xlsx,pptx:if-phone_office" group-limit="8 files/25MB"/>
+        "图片、音视频和文件",
+        """<input images="10" files="yes" reply="if-supported" office="docx,xlsx:if-read_file|docx,xlsx,pptx:if-phone_office" group-limit="8 files/25MB" audio-video="bg,btw,refine:optional"/>
 <output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="if-any" report="md:optional"/>
-<read url="https" formats="html,rss,atom,jsonfeed" tool="if-phone_feed"/>""",
+<read https="html,rss,atom,jsonfeed" tool="if-phone_feed"/>""",
     ),
     Device(
         "手机操作",
