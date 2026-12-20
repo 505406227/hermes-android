@@ -1,7 +1,12 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -58,6 +63,49 @@ class MobileConnectorClientTest {
                 }
             }
         }
+
+    @Test
+    fun refreshingTheSameAddressSeparatesPermissionsReadOnlyAndUnsupportedVersions() = runBlocking {
+        withDashboardTestApi { server, api ->
+            val client = api.mobileConnector("lab")
+            val cases = listOf(
+                MockResponse().setResponseCode(503) to SharingAvailability.Offline,
+                MockResponse().setResponseCode(403) to SharingAvailability.Denied,
+                json(setup.replace("lab", "other")) to SharingAvailability.Unlisted,
+                json(setup.replace("ready", "pending")) to SharingAvailability.Starting,
+                json(setup.replace("2.0.3", "2.0.2")) to SharingAvailability.ReadOnly,
+                json(setup.replace("2.0.3", "2.0.4")) to SharingAvailability.Ready,
+                json(setup.replace("2.0.3", "2.1.0")) to SharingAvailability.UnverifiedVersion,
+                json(setup.replace("\"lab\"", "\"lab\",\"lab\"")) to SharingAvailability.InvalidScope,
+                json(setup.replace("version\":2", "version\":1")) to SharingAvailability.Incompatible,
+                MockResponse().setResponseCode(404) to SharingAvailability.NotSupported,
+                json(setup) to SharingAvailability.Ready,
+            )
+            for ((response, expected) in cases) {
+                server.enqueue(response)
+                val actual = probeMobileSharing(client::setup)
+                assertEquals(expected, actual)
+                assertEquals(expected == SharingAvailability.ReadOnly || expected == SharingAvailability.Ready, actual.readable)
+                assertEquals("GET", server.takeRequest().method)
+            }
+            assertEquals(cases.size, server.requestCount)
+        }
+    }
+
+    @Test
+    fun expiredProbeCannotOverwriteTheNextForegroundCheck() = runBlocking {
+        var state: SharingAvailability? = null
+        val stale = CompletableDeferred<String>()
+        val probe = launch(start = CoroutineStart.UNDISPATCHED) {
+            state = probeMobileSharing { withContext(NonCancellable) { stale.await() } }
+        }
+        probe.cancel()
+        state = probeMobileSharing { throw ApiException("sensitive detail", 403) }
+        stale.complete("2.0.4")
+        probe.join()
+        assertEquals(SharingAvailability.Denied, state)
+        assertTrue("sensitive" !in state.problem.orEmpty())
+    }
 
     @Test
     fun writesHaveTheirOwnVersionGateAndNoReadOrLocationScope() = runBlocking {

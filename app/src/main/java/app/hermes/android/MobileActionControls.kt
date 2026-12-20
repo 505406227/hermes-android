@@ -82,14 +82,19 @@ internal class MobileActionConsent {
 }
 
 @Composable
-internal fun MobileActionControls(enabled: Boolean, select: (MobileActionScope) -> Unit) {
+internal fun MobileActionControls(
+    enabled: Boolean,
+    checking: Boolean = false,
+    select: (MobileActionScope) -> Unit,
+) {
     val context = LocalContext.current
     val resume = rememberProfileResumeRevision()
     val scope = rememberCoroutineScope()
     val reminders = remember(context) { MobileReminders(context) }
     var message by remember { mutableStateOf<String?>(null) }
-    var calendars by remember(resume) { mutableStateOf<List<WritableCalendar>>(emptyList()) }
-    var reading by remember(resume) { mutableStateOf(false) }
+    var calendars by remember(resume, enabled) { mutableStateOf<List<WritableCalendar>>(emptyList()) }
+    var reading by remember(resume, enabled) { mutableStateOf(false) }
+    var readAfterGrant by remember { mutableStateOf(false) }
     var permissionsChanged by remember { mutableIntStateOf(0) }
     val notifications =
         remember(resume, permissionsChanged) {
@@ -115,16 +120,20 @@ internal fun MobileActionControls(enabled: Boolean, select: (MobileActionScope) 
     }
     val calendarRequest =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            if (context.canWriteMobileCalendar()) load() else message = "未允许日历读写。聊天日程卡仍可打开系统编辑器。"
+            if (context.canWriteMobileCalendar()) readAfterGrant = true else message = "未允许日历读写。聊天日程卡仍可打开系统编辑器。"
         }
+    LaunchedEffect(readAfterGrant, enabled, checking) {
+        if (readAfterGrant && !checking) {
+            readAfterGrant = false
+            if (enabled && context.canWriteMobileCalendar()) load()
+        }
+    }
     val notificationRequest = rememberNotificationRequest(MOBILE_REMINDER_CHANNEL) {
         permissionsChanged++
         message = if (it) "已允许通知，请再核对定时权限。" else "没有通知权限，不能接收应用计时请求。"
     }
     SettingsSectionHeader("逐次确认的手机操作")
-    if (!enabled) {
-        Text("当前服务或连接器不支持这些操作。", style = MaterialTheme.typography.bodySmall)
-    } else {
+    if (enabled) {
         Text("系统授权只给本应用。选择目标后还要确认 Bot 的申请范围，每次操作会再询问。", style = MaterialTheme.typography.bodySmall)
     }
     OutlinedButton(enabled = enabled && !reading, onClick = {
