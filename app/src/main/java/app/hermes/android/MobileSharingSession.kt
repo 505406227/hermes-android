@@ -1,17 +1,18 @@
 package app.hermes.android
 
 import android.Manifest
-import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.util.UUID
 
@@ -76,13 +77,21 @@ internal class MobileSharingSession(
     private val source: MobileCalendarSource,
     private val location: MobileLocationFlow? = null,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
+    private val actionScope: MobileActionScope? = null,
+    private val confirmAction: (suspend (MobileActionReview) -> Boolean)? = null,
+    private val actionStatus: (String) -> Unit = {},
 ) {
     @Volatile private var deadline = Long.MAX_VALUE
-    private val listening = calendar != null || location != null
+    private val listening = calendar != null || location != null || actionScope != null
+    private val phone = AndroidPhoneLock(context)
+
+    init {
+        require(actionScope == null || calendar == null && location == null && confirmAction != null)
+    }
 
     private fun checkAccess() {
         check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
-        check(!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked)
+        check(phone.unlocked())
         check(calendar == null || source.permitted())
         check(location == null || location.permitted())
         location?.checkTransfer()
@@ -97,12 +106,13 @@ internal class MobileSharingSession(
     private val receipts = MobileReceiptLog(context, account.storage, profile)
 
     /** Read-only. Never opens the keystore, asks for OS permissions or publishes a device. */
-    suspend fun checkAvailability() {
+    suspend fun checkAvailability(): String {
         require(!listening)
         checkAccess()
-        account.api.mobileConnector(profile, ::checkAccess).setup()
+        val version = account.api.mobileConnector(profile, ::checkAccess).setup()
         checkProfile()
         checkAccess()
+        return version
     }
 
     /** No OS permissions, new grants, claim or report are needed to check a prior receipt. */
@@ -133,7 +143,7 @@ internal class MobileSharingSession(
         require(!withdrawPrevious || !listening)
         val enrollment = MobileRegistration(context, account.storage, profile, withdrawPrevious)
         val client = account.api.mobileConnector(profile, ::checkAccess)
-        val alias = calendar?.let { UUID.randomUUID().toString() }
+        val alias = if (calendar != null || actionScope?.calendar != null) UUID.randomUUID().toString() else null
         // Replacing the registered scopes invalidates old remote results. Never race it with a pending lookup.
         check(!listening || !receipts.hasPending)
         checkAccess()
@@ -161,14 +171,55 @@ internal class MobileSharingSession(
         // A withdrawal is a local decision even when setup cannot reach the server.
         // Conversely a fresh registration must never create its key before profile verification.
         val withdrawing = if (!listening) prepareBinding() else null
-        client.setup()
+        val version = client.setup()
+        if (actionScope != null && !supportsMobileActions(version)) {
+            throw MobileSetupProblem("当前版本不支持逐次确认的写入请求")
+        }
         checkProfile()
         checkAccess()
         val binding = withdrawing ?: prepareBinding()
+        if (actionScope != null) {
+            val device = LocalMobileActionDevice(context, account, profile, binding, actionScope)
+            check(device.permitted())
+            val flow = MobileActionFlow(actionScope, device, requireNotNull(confirmAction), clock)
+            // Allow only revocation in cleanup, even if the screen is already locked.
+            val revoker = account.api.mobileConnector(profile) {
+                check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
+            }
+            try {
+                withContext(Dispatchers.IO) { enrollment.temporary(binding.id) }
+                checkAccess()
+                client.register(binding, alias, write = actionScope.grant)
+                withTimeoutOrNull(5 * 60_000L) {
+                    listen(client, binding, alias, status, confirm, flow)
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching {
+                        enrollment.prepare(binding.id, withdrawing = true)
+                        revoker.register(binding, null)
+                        enrollment.acknowledge(binding.id, withdrawn = true)
+                    }
+                }
+            }
+            return@use
+        }
         client.register(binding, alias, location != null)
         withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = !listening) }
         checkAccess()
         if (!listening) return@use
+        listen(client, binding, alias, status, confirm, null)
+    }
+
+    private suspend fun listen(
+        client: MobileConnectorClient,
+        binding: MobileBinding,
+        alias: String?,
+        status: (String?) -> Unit,
+        confirm: suspend (MobileCalendarReview) -> Boolean,
+        actions: MobileActionFlow?,
+    ) {
+        val effects = actions?.let { MobileEffectLedger(context, account.storage, profile) }
         val processor =
             MobileRequestProcessor(alias, clock, ::checkAccess, confirm, location) { range ->
                 checkProfile()
@@ -188,16 +239,38 @@ internal class MobileSharingSession(
                     continue
                 }
                 try {
-                    val result = processor.process(task, started, ::checkProfile)
-                    checkAccess()
+                    val result = if (actions != null) {
+                        actions.process(task, alias, started, ::checkAccess) {
+                            checkProfile()
+                            client.verifyActive(binding, task)
+                        }
+                    } else processor.process(task, started, ::checkProfile)
                     val succeeded = result.get("status") == "succeeded"
+                    val writing = actions != null && task.operation != "alarms.list"
+                    val outcome = if (!succeeded) result.nativeText("error").ifBlank { "本次未执行" } else when (task.operation) {
+                        "calendar.create" -> "已在所选日历核对新增日程"
+                        "alarms.cancel" -> "已取消所选应用提醒"
+                        "alarms.list" -> "已共享本次提醒列表"
+                        else -> "已设置应用提醒，实际通知受系统设置影响"
+                    }
+                    if (writing) actionStatus("$outcome。服务器回执待核对。")
+                    checkAccess()
                     if (succeeded) checkProfile()
                     checkAccess()
                     val receipt = withContext(Dispatchers.IO) { receipts.prepare(binding, task, result) }
                     checkAccess()
                     client.complete(binding, task, result)
-                    withContext(Dispatchers.IO) { receipts.settle(binding, receipt) }
-                    status(if (result.get("status") == "failed") "未能读取所选日历" else null)
+                    withContext(Dispatchers.IO) {
+                        receipts.settle(binding, receipt)
+                        if (writing && succeeded) check(requireNotNull(effects).settle(binding.effectKey(profile, task)))
+                    }
+                    if (actions != null) actionStatus(outcome)
+                    status(when {
+                        actions != null -> null
+                        result.get("status") == "failed" -> "未能读取所选日历"
+                        else -> null
+                    })
+                    if (effects?.unconfirmed != null) return
                 } finally {
                     location?.finish()
                 }

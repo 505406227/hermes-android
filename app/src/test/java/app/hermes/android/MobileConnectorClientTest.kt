@@ -60,6 +60,67 @@ class MobileConnectorClientTest {
         }
 
     @Test
+    fun writesHaveTheirOwnVersionGateAndNoReadOrLocationScope() = runBlocking {
+        withDashboardTestApi { server, api ->
+            val client = api.mobileConnector("lab")
+            val binding = MobileBinding("phone", "t".repeat(43))
+            listOf("2.0.2" to false, "2.0.3" to true, "2.0.4" to true).forEach { (version, supported) ->
+                server.enqueue(json(setup.replace("2.0.3", version)))
+                assertEquals(supported, supportsMobileActions(client.setup()))
+                assertEquals("GET", server.takeRequest().method)
+            }
+            assertTrue(!supportsMobileActions("2.1.0"))
+            assertTrue(runCatching { client.register(binding, "a", true, MobileActionGrant.Calendar) }.isFailure)
+            assertTrue(runCatching { client.register(binding, "a", write = MobileActionGrant.Reminders) }.isFailure)
+            assertEquals(3, server.requestCount)
+            for ((grant, wire) in listOf(MobileActionGrant.Calendar to "calendar.write", MobileActionGrant.Reminders to "alarms.manage")) {
+                server.enqueue(json("""{"status":"registered"}"""))
+                val calendar = grant == MobileActionGrant.Calendar
+                client.register(binding, "opaque".takeIf { calendar }, write = grant)
+                val put = server.takeRequest()
+                assertEquals("PUT", put.method)
+                assertTrue(put.path!!.endsWith("/devices/phone?profile=lab"))
+                val payload = JSONObject(put.body.readUtf8())
+                assertEquals("""["$wire"]""", payload.getJSONArray("grants").toString())
+                val calendars = payload.getJSONObject("scope").getJSONArray("calendars")
+                assertEquals(if (calendar) 1 else 0, calendars.length())
+                if (calendar) {
+                    assertTrue(calendars.getJSONObject(0).getBoolean("writable"))
+                    assertEquals("opaque", calendars.getJSONObject(0).getString("id"))
+                    assertEquals("指定日历", calendars.getJSONObject(0).getString("title"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun afterConsentOnlyTheUnmodifiedRunningRequestForThisBotAndDeviceCanProceed() = runBlocking {
+        withDashboardTestApi { server, api ->
+            val client = api.mobileConnector("lab")
+            val binding = MobileBinding("phone", "t".repeat(43))
+            val request = JSONObject(row).put("operation", "timers.start").put("arguments", JSONObject().put("duration_seconds", 60))
+            server.enqueue(json("""{"requests":[$request]}"""))
+            val task = client.claim(binding).single()
+            server.takeRequest()
+            request.remove("lease")
+            server.enqueue(json(request.toString()))
+            client.verifyActive(binding, task)
+            assertTrue(server.takeRequest().path!!.endsWith("/requests/r1?profile=lab"))
+            for ((key, value) in mapOf(
+                "status" to "cancelled", "profile" to "other", "device_id" to "other", "id" to "r2",
+                "operation" to "alarms.cancel", "expires_at" to 1767225901.5, "result" to JSONObject(),
+                "arguments" to JSONObject().put("duration_seconds", 120),
+            )) {
+                server.enqueue(json(JSONObject(request.toString()).put(key, value).toString()))
+                assertTrue(key, runCatching { client.verifyActive(binding, task) }.isFailure)
+                val get = server.takeRequest()
+                assertEquals("GET", get.method)
+                assertNull(get.getHeader(DEVICE_HEADER))
+            }
+        }
+    }
+
+    @Test
     fun calendarRoundTrip() =
         runBlocking {
             withDashboardTestApi { server, api ->

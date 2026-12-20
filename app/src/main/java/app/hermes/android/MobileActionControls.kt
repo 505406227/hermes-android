@@ -1,0 +1,254 @@
+package app.hermes.android
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.AlarmClock
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal class MobileActionConsent {
+    private class Request(
+        val review: MobileActionReview,
+        val decision: CompletableDeferred<Boolean> = CompletableDeferred()
+    )
+    private var pending by mutableStateOf<Request?>(null)
+
+    fun stop() {
+        pending?.decision?.complete(false)
+        pending = null
+    }
+
+    suspend fun confirm(review: MobileActionReview): Boolean {
+        check(pending == null)
+        val request = Request(review)
+        pending = request
+        return try {
+            request.decision.await()
+        } finally {
+            if (pending === request) pending = null
+        }
+    }
+
+    @Composable
+    fun Dialog(host: String, profile: String) {
+        val request = pending ?: return
+        val seconds = secondsRemaining(request.review.deadline)
+        AlertDialog(
+            onDismissRequest = { request.decision.complete(false) },
+            title = { Text(request.review.title) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("$host · $profile\n${request.review.details}")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { request.decision.complete(false) }) { Text("拒绝") }
+            },
+            confirmButton = {
+                TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) {
+                    Text("仅允许这次 · $seconds 秒")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun MobileActionControls(enabled: Boolean, select: (MobileActionScope) -> Unit) {
+    val context = LocalContext.current
+    val resume = rememberProfileResumeRevision()
+    val scope = rememberCoroutineScope()
+    val reminders = remember(context) { MobileReminders(context) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var calendars by remember(resume) { mutableStateOf<List<WritableCalendar>>(emptyList()) }
+    var reading by remember(resume) { mutableStateOf(false) }
+    var permissionsChanged by remember { mutableIntStateOf(0) }
+    val notifications =
+        remember(resume, permissionsChanged) {
+            notificationAvailable(context, MOBILE_REMINDER_CHANNEL)
+        }
+    val precise = remember(resume, permissionsChanged) { reminders.exactAllowed() }
+
+    fun load() {
+        if (reading || !enabled) return
+        reading = true
+        scope.launch {
+            try {
+                calendars = withContext(Dispatchers.IO) { context.writableMobileCalendars() }
+                message = if (calendars.isEmpty()) "没有可写入的日历。也可以从聊天日程卡打开系统编辑器。" else null
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                message = "无法核实可写日历。也可以从聊天日程卡打开系统编辑器。"
+            } finally {
+                reading = false
+            }
+        }
+    }
+    val calendarRequest =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            if (context.canWriteMobileCalendar()) load() else message = "未允许日历读写。聊天日程卡仍可打开系统编辑器。"
+        }
+    val notificationRequest = rememberNotificationRequest(MOBILE_REMINDER_CHANNEL) {
+        permissionsChanged++
+        message = if (it) "已允许通知，请再核对定时权限。" else "没有通知权限，不能接收应用计时请求。"
+    }
+    SettingsSectionHeader("逐次确认的手机操作")
+    if (!enabled) {
+        Text("当前服务或连接器不支持这些操作。", style = MaterialTheme.typography.bodySmall)
+    } else {
+        Text("系统授权只给本应用。选择目标后还要确认 Bot 的申请范围，每次操作会再询问。", style = MaterialTheme.typography.bodySmall)
+    }
+    OutlinedButton(enabled = enabled && !reading, onClick = {
+        if (context.canWriteMobileCalendar()) {
+            load()
+        } else {
+            calendarRequest.launch(
+                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+            )
+        }
+    }) { Text("选择可写日历 · 仅新增日程") }
+    for (calendar in calendars) {
+        OutlinedButton(enabled = enabled, onClick = {
+            select(MobileActionScope(calendar))
+        }) { Text(calendar.label) }
+    }
+    Text(
+        "单次提醒与倒计时使用本应用的通知，不更改系统闹钟。静音、关机、重启或撤销权限可能影响提醒。",
+        style = MaterialTheme.typography.bodySmall
+    )
+    if (enabled && !notifications) {
+        TextButton(onClick = {
+            reminders.prepareChannel()
+            notificationRequest()
+        }) { Text("允许本应用发送提醒通知") }
+    } else if (enabled && !precise) {
+        TextButton(onClick = {
+            try {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                )
+            } catch (_: Exception) {
+                message = "无法打开系统定时授权页，请在系统设置中检查闹钟和提醒。"
+            }
+        }) { Text("检查系统的闹钟和提醒权限") }
+    }
+    OutlinedButton(enabled = enabled && notifications && precise, onClick = {
+        reminders.prepareChannel()
+        if (reminders.permitted()) select(MobileActionScope()) else message = "当前手机无法设置提醒"
+    }) { Text("接收应用提醒与倒计时请求") }
+    if (enabled && (!notifications || !precise)) {
+        TextButton(onClick = {
+            try {
+                context.startActivity(Intent(AlarmClock.ACTION_SHOW_TIMERS))
+            } catch (_: Exception) {
+                message = "没有可用的系统计时器，可直接打开手机时钟。"
+            }
+        }) { Text("自己在系统时钟里设置") }
+    }
+    message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+}
+
+/** Manual cancellation remains local and available even without a working connector. */
+@Composable
+internal fun MobileReminderList(account: DashboardAccount, profile: String) {
+    val context = LocalContext.current
+    val owner = remember(account, profile) { mobileReminderOwner(account, profile) }
+    val reminders = remember(context) { MobileReminders(context) }
+    val scope = rememberCoroutineScope()
+    val resume = rememberProfileResumeRevision()
+    var items by remember(owner, resume) { mutableStateOf(emptyList<MobileReminder>()) }
+    var selected by remember(owner, resume) { mutableStateOf<String?>(null) }
+    var revision by remember(owner) { mutableIntStateOf(0) }
+    var problem by remember(owner) { mutableStateOf<String?>(null) }
+    fun current() = account.api.reminderOwner(account.storage.key) == account.reminderOwner
+    LaunchedEffect(owner, resume, revision) {
+        while (current()) {
+            try {
+                items = withContext(Dispatchers.IO) { reminders.current(owner) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                items = emptyList()
+                problem = "无法核对本应用的提醒，请稍后重试。"
+                break
+            }
+            val next =
+                items.minOfOrNull {
+                    it.atMillis(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+                }
+                    ?: break
+            delay((next - System.currentTimeMillis()).coerceIn(1_000L, 60_000L))
+        }
+    }
+    if (!current()) return
+    problem?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (items.isEmpty()) return
+    SettingsSectionHeader("此 Bot 的应用提醒")
+    for (item in items) {
+        val description = item.summary(
+            ZoneId.systemDefault(),
+            System.currentTimeMillis(),
+            SystemClock.elapsedRealtime()
+        )
+        Text(description)
+        TextButton(onClick = { selected = item.id }) { Text("取消这条提醒") }
+        if (selected == item.id) {
+            AlertDialog(
+                title = { Text("取消这条提醒？") },
+                text = { Text(description) },
+                onDismissRequest = { selected = null },
+                dismissButton = { TextButton(onClick = { selected = null }) { Text("保留") } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        selected = null
+                        scope.launch {
+                            val cancelled = try {
+                                withContext(Dispatchers.IO) {
+                                    reminders.cancel(owner, item.id) { check(current()) }
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                false
+                            }
+                            problem = if (cancelled) null else "未能确认取消，该提醒可能已经到期。"
+                            revision++
+                        }
+                    }) { Text("确认取消") }
+                }
+            )
+        }
+    }
+}
