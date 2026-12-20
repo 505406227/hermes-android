@@ -116,6 +116,10 @@ internal class SprintWorkspaceController(
         }
     }
 
+    /** A recheck starts with denied keys. Only the revocation generations can be reused here. */
+    fun captureSessionRecheck(profile: String, keys: Set<String>): () -> Boolean =
+        deliveryRevocations.capture(profile, keys.mapTo(mutableSetOf()) { it.rawSessionId() })
+
     init {
         deniedPhysicalPrefs.all.keys.forEach { key ->
             if (key.isNotBlank()) deniedPhysicalSessions[key] = true

@@ -38,6 +38,7 @@ internal class MessageHomeActions(
     val settings: () -> Unit,
     val sites: ServerSwitcher,
     val pending: @Composable () -> Unit,
+    val recheck: @Composable () -> Unit = {},
 )
 
 @Composable
@@ -133,6 +134,7 @@ internal fun MobileHome(
                         if (!archived) TextButton(onClick = home.settings) { Text("设置") }
                     }
                     if (minimal) home.pending()
+                    if (!archived) home.recheck()
                     PullToRefreshBox(
                         isRefreshing = directory.manualRefreshing || home.fetchingRooms,
                         onRefresh = home.refresh,
@@ -211,6 +213,7 @@ internal fun MobileHome(
                             onTemplates = { navigation.page = HomePage.Templates },
                             sites = home.sites,
                         )
+                        if (!navigation.groups && filter == null) home.recheck()
                         state.hint?.let { hint ->
                             Text(
                                 hint,

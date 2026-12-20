@@ -342,8 +342,9 @@ internal class SessionHistoryLoader(
         val profile = sid.sessionProfile() ?: return SessionMessagesOutcome.Failure("本地旧记录缺少 Bot 身份", retryable = false)
         if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure(REVOKED_BOT_HISTORY_ERROR, false, 403)
         val search = localSearch
-        val read = search.beginHistoryRead(sid, offset)
         val resolved = historyEntry(sid)?.storedSessionId ?: sid
+        val read = search.beginHistoryRead(resolved, offset)
+        val resolvedVersion = unavailableVersion(resolved)
 
         fun sameTranscript() = (historyEntry(sid)?.storedSessionId ?: sid) == resolved
 
@@ -384,7 +385,7 @@ internal class SessionHistoryLoader(
                         return SessionMessagesOutcome.Failure("此会话已不可访问", false, 404)
                     }
                     val activeSearch = localSearch
-                    val rows = activeSearch.restoreKnownNotices(sid, out.messages)
+                    val rows = activeSearch.restoreKnownNotices(resolved, out.messages)
                     if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure("此 Bot 已不可访问", false, 403)
                     if (!sameTranscript()) return changedTranscript()
                     if (unavailableVersion(sid) != startUnavailable) {
@@ -396,9 +397,11 @@ internal class SessionHistoryLoader(
                                 if (state.logged &&
                                     gen == state.authGeneration &&
                                     unavailableVersion(sid) == startUnavailable &&
+                                    unavailableVersion(resolved) == resolvedVersion &&
                                     sameTranscript()
                                 ) {
-                                    onSessionAvailable(sid)
+                                    // The GET verified the physical row, not every alias in its lineage.
+                                    onSessionAvailable(resolved)
                                     true
                                 } else {
                                     false
@@ -408,7 +411,7 @@ internal class SessionHistoryLoader(
                             if (!sameTranscript()) return changedTranscript()
                             return SessionMessagesOutcome.Failure("此会话已不可访问", false, 404)
                         }
-                        activeSearch.recordHistory(sid, rows, latestPageHasMore = out.hasMore, read = read)
+                        activeSearch.recordHistory(resolved, rows, latestPageHasMore = out.hasMore, read = read)
                         return out.copy(messages = rows)
                     }
                 }
