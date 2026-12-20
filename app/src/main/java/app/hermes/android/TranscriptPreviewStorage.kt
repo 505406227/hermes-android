@@ -113,6 +113,7 @@ internal fun SessionMessage.previewRow(): JSONObject =
         }
         if (hasHiddenOriginalAttachments) {
             put("mo_hidden_original_attachments", true)
+            if (role == "user" && displayKind == "steer") put("mo_steer_files_digest", inputFilesDigest)
         }
         delegationNotice?.let { notice ->
             put("display_kind", "async_delegation_complete")
@@ -345,11 +346,13 @@ internal fun SessionSearchDb.readTranscriptPreview(id: String): HistoryPage? =
                         } else {
                             message.hasHiddenOriginalAttachments
                         }
+                    val hiddenSteer = message.role == "user" && message.displayKind == "steer" &&
+                        (message.hasHiddenOriginalAttachments || restoredHidden)
                     message.copy(
-                        structuredSearchText = text ?: message.structuredSearchText,
+                        structuredSearchText = if (hiddenSteer) message.structuredSearchText else text ?: message.structuredSearchText,
                         attachmentNames = restoredNames,
                         attachmentIds = restoredIds,
-                        hasHiddenOriginalAttachments = restoredHidden,
+                        hasHiddenOriginalAttachments = restoredHidden || message.hasHiddenOriginalAttachments,
                     )
                 }
             HistoryPage(messages, page.getBoolean("has_more"))

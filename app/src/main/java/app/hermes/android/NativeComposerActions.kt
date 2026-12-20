@@ -68,9 +68,11 @@ internal class NativeComposerActions(
             val dispatched = transfer.copy(keptDraft = false)
             var submitted = false
             var status = SteerDelivery.Unknown
+            var uploadIdentity: String? = null
             var hint: String? = null
             try {
                 val staged = connection.stageExplicitImages(uploadOwner, target.sessionId, item.attachments, store::read, ::valid)
+                uploadIdentity = staged.uploadDigest()
                 val response = connection.steerImages(uploadOwner, target, text, staged) {
                     if (!valid()) throw NativeAttachmentInvalid("当前任务或草稿已变化，图片未发送")
                     if (!session.saveComposer(session.queue.copy(steering = dispatched), "", emptyList())) {
@@ -128,6 +130,8 @@ internal class NativeComposerActions(
                             sentAt = now,
                             localInterjectionOf = target.admission.id,
                             interjectionAfterRow = afterRow,
+                            inputFilesDigest = uploadIdentity,
+                            hasHiddenOriginalAttachments = true,
                             attachmentIds = item.attachments.map { it.id },
                             attachmentNames = item.attachments.map { it.name },
                         )
