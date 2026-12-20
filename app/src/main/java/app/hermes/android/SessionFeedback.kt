@@ -102,7 +102,12 @@ internal class SessionFeedback(private val save: (List<SessionNotice>) -> Unit) 
         if (message.isBlank()) return
         val next = SessionNotice(message, issue, operation)
         brief = null
-        update(listOf(next) + issues.filterNot { it.key == next.key })
+        // A receipt may add the admission and execution IDs to a submission-only
+        // stop record. Replace the old target in the same persisted snapshot.
+        val others = issues.filterNot {
+            it.key == next.key || (issue == SessionIssue.Stop && it.issue == issue)
+        }
+        update(listOf(next) + others)
     }
 
     fun resolve(issue: SessionIssue, operation: String? = null) {
@@ -115,10 +120,16 @@ internal class SessionFeedback(private val save: (List<SessionNotice>) -> Unit) 
     }
 
     fun acknowledge(shown: SessionNotice) {
-        if (shown === brief) {
-            brief = null
-        } else {
-            update(issues.filterNot { it === shown })
+        when {
+            shown === brief -> brief = null
+            shown.issue == SessionIssue.Stop -> {
+                // "Next" only rotates a pending stop. Its identity also guards a write
+                // already in flight and must survive review, reconnect and process death.
+                if (issues.firstOrNull() === shown && issues.size > 1) {
+                    update(issues.drop(1) + shown)
+                }
+            }
+            else -> update(issues.filterNot { it === shown })
         }
     }
 
@@ -139,7 +150,11 @@ internal fun SessionIssueRow(
 ) {
     var expanded by remember(notice) { mutableStateOf(false) }
     val count = feedback.count
-    val label = if (count > 1) "下一条 · $count" else "知道了"
+    val label = when {
+        count > 1 -> "下一条 · $count"
+        notice.issue == SessionIssue.Stop -> null
+        else -> "知道了"
+    }
     Row(
         Modifier.fillMaxWidth().testTag("session-issue"),
         verticalAlignment = Alignment.CenterVertically
@@ -153,7 +168,7 @@ internal fun SessionIssueRow(
             overflow = TextOverflow.Ellipsis
         )
         if (action != null) TextButton(onClick = onReview) { Text(action) }
-        TextButton(onClick = { feedback.acknowledge(notice) }) { Text(label) }
+        if (label != null) TextButton(onClick = { feedback.acknowledge(notice) }) { Text(label) }
     }
     if (expanded) {
         AlertDialog(
@@ -161,7 +176,17 @@ internal fun SessionIssueRow(
             text = { Text(notice.text, Modifier.verticalScroll(rememberScrollState())) },
             dismissButton = { TextButton(onClick = { expanded = false }) { Text("返回") } },
             confirmButton = {
-                TextButton(onClick = { feedback.acknowledge(notice) }) { Text(label) }
+                if (label != null) {
+                    TextButton(onClick = {
+                        expanded = false
+                        feedback.acknowledge(notice)
+                    }) { Text(label) }
+                } else if (action != null) {
+                    TextButton(onClick = {
+                        expanded = false
+                        onReview()
+                    }) { Text(action) }
+                }
             }
         )
     }

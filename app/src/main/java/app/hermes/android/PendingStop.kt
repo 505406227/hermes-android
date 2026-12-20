@@ -77,7 +77,7 @@ internal data class StopRecord(
         return ref.takeIf { connection.ownsExecution(it) }
     }
 
-    fun matchesReceipt(receipt: JSONObject): Boolean = !receipt.hasReceiptError() &&
+    fun matchesReceipt(receipt: JSONObject): Boolean = receipt.matchesActionOwner(profile, sid) &&
         receipt.optJSONObject("ref")?.opt("session_id") == sid &&
         receipt.opt("admission_id") == admission &&
         admission.isNotBlank() &&
@@ -163,7 +163,6 @@ internal fun SessionState.reviewStop(
         receipt.opt("status") in setOf("started", "running")
     ) {
         connection.stopPhoneWork(target)
-        feedback.resolve(SessionIssue.Stop, issue.operation)
         native.stopCheckedOn = connection
         feedback.report(SessionIssue.Stop, STOP_RETRY, current.key())
     } else if (receipt.opt("status") != "terminal") {

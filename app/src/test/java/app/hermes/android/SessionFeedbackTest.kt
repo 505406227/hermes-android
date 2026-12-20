@@ -50,6 +50,27 @@ class SessionFeedbackTest {
         assertEquals("other", store.readIssues("session:one").single().operation)
     }
 
+    @Test fun cyclingStopNoticesSurvivesColdOpenAndRefinementNeverClearsTheGuard() {
+        val chat = session()
+        val stop = StopRecord("alpha", "same", "epoch", "", null, "submit")
+        chat.feedback.report(SessionIssue.Sending, "旧提示", "first")
+        chat.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, stop.key())
+        chat.dismissQueueNotice(requireNotNull(chat.queueFeedback))
+        val cold = session()
+        assertEquals("旧提示", cold.queueNotice)
+        assertNull(session("beta").feedback.pendingStop())
+        assertEquals(stop.key(), cold.feedback.pendingStop()?.operation)
+        cold.dismissQueueNotice(requireNotNull(cold.queueFeedback))
+        cold.dismissQueueNotice(requireNotNull(cold.queueFeedback))
+        assertEquals(STOP_UNKNOWN, session().queueNotice)
+        val writes = mutableListOf<List<SessionNotice>>()
+        val feedback = SessionFeedback { writes.add(it) }
+        feedback.bind(listOf(requireNotNull(cold.queueFeedback)))
+        val refined = stop.copy(admission = "run", generation = 2)
+        feedback.report(SessionIssue.Stop, STOP_RETRY, refined.key())
+        assertEquals(refined.key(), writes.single().single().operation)
+    }
+
     @Test fun oldTimersAndUnrelatedSuccessCannotEraseAnActionableIssue() {
         val s = session()
         s.queueNotice = "success"
