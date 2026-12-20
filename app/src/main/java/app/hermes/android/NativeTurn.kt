@@ -108,7 +108,25 @@ internal data class NativeCompletion(
     val assistantRowId: Long? = null,
     val delegated: List<NativeSubagentDispatch> = emptyList(),
     val persistedRowIds: List<Long> = emptyList(),
+    val storageIssue: ReplyStorageIssue? = null,
 )
+
+internal enum class ReplyStorageIssue(val notice: String) {
+    Unsaved("回复未写入会话历史，请先复制保存。检查 Hermes 存储后再继续。"),
+    DiskFull("Hermes 存储空间已满，回复未写入历史。请先复制保存，清理空间后再继续。"),
+    Settlement("回复已保存。Hermes 存储空间已满，任务结束状态待补记，无需重发。"),
+}
+
+/** A missing row alone is normal on older gateways. Do not display raw storage paths. */
+internal fun JSONObject.replyStorageIssue(savedRow: Long?): ReplyStorageIssue? {
+    val diskFull = opt("failure_reason") == "disk_full" || nativeText("storage_warning").isNotBlank()
+    return when {
+        diskFull && savedRow != null -> ReplyStorageIssue.Settlement
+        diskFull -> ReplyStorageIssue.DiskFull
+        savedRow == null && nativeText("unsaved").isNotBlank() -> ReplyStorageIssue.Unsaved
+        else -> null
+    }
+}
 
 internal fun nativeOutcome(outcome: String): String? =
     when (outcome) {
@@ -385,8 +403,19 @@ internal class NativeTurnStream(
     var connection by mutableStateOf<NativeGatewayConnection?>(null)
     var notice by mutableStateOf<String?>(null)
     var recoveryAction by mutableStateOf<NativeRecoveryAction?>(null)
+    var held by mutableStateOf<NativeHeldTurn?>(null)
+        private set
     val canControl: Boolean
-        get() = connection?.let { it.contract == NativeChatContract.PlainDesktop || generation != null } == true
+        get() = held == null && connection?.let { it.contract == NativeChatContract.PlainDesktop || generation != null } == true
+
+    fun canAnswer(prompt: Part): Boolean =
+        if (held == null) canControl else prompt is Part.Clarify && prompt.restored && connection != null
+
+    fun reviewHeldTurn(): Boolean {
+        if (held == null || connection == null) return false
+        checkReceipt.trySend(true)
+        return true
+    }
     var stopping by mutableStateOf(false)
     var steering by mutableStateOf(false)
     var supportsHoldQueue by mutableStateOf(false)
@@ -399,7 +428,7 @@ internal class NativeTurnStream(
     private val replySegments = NativeReplySegments()
     private var promptClaim: Pair<String, Long>? = null
     private var promptClaimGeneration = -1L
-    private val checkReceipt = Channel<Unit>(Channel.CONFLATED)
+    private val checkReceipt = Channel<Boolean>(Channel.CONFLATED)
     private var lastReceiptCheck = 0L
 
     fun checkAfterSilence(
@@ -409,7 +438,7 @@ internal class NativeTurnStream(
         if (turn.finished || connection == null || admissionId.isBlank()) return
         if (now - maxOf(turn.lastEventAt, turn.startedAt, lastReceiptCheck) < 45_000L) return
         lastReceiptCheck = now
-        checkReceipt.trySend(Unit)
+        checkReceipt.trySend(false)
     }
 
     val confirmedInputRow: Long? get() = completion?.userRowId ?: submittedRowId
@@ -603,10 +632,16 @@ internal class NativeTurnStream(
                         (ref == null || ref.matchesExpectedSubmissionId("input_id", submissionId)) &&
                         (ref == null || ref.matchesExpectedSubmissionId("submission_id", submissionId))
                 )
+        val pendingHold = if (receiptStatus == "unknown" && (recovery || checkpoint.maybeAccepted)) {
+            attached.heldTurn(receiptAdmissionId, receipt.executionGeneration())
+        } else {
+            null
+        }
         if (target.isEmpty() ||
             target != attached.sessionId ||
             receipt.hasReceiptError() ||
-            receiptStatus !in positiveAuthorityReceiptStatuses ||
+            (pendingHold == null && receiptStatus !in positiveAuthorityReceiptStatuses) ||
+            (pendingHold != null && generation != null && generation != pendingHold.generation) ||
             !receiptIdsValid ||
             receiptAdmissionId.isBlank() ||
             (admissionId.isNotBlank() && admissionId != receiptAdmissionId)
@@ -614,36 +649,58 @@ internal class NativeTurnStream(
             throw NativeTurnUnconfirmed()
         }
         bind(receiptAdmissionId, receipt.executionGeneration(), queued = receiptStatus == "queued")
+        held = pendingHold
+        if (pendingHold != null) {
+            // A restored question belongs to the current snapshot, even when the owner restarted.
+            // Keep the saved origin for a later replay, but listen for settlements on this subscription.
+            val attachedEpoch = attached.snapshot.clean("replay_epoch")
+            val cursor = attached.snapshot.nativeInteger("last_sequence")
+            if (attachedEpoch.isNotBlank() && cursor != null && cursor >= 0L && (epoch != attachedEpoch || sequence < cursor)) {
+                markGap(turn)
+                beginAt(attachedEpoch, cursor)
+            }
+        }
         save(submitCheckpoint.copy(admissionId = admissionId, maybeAccepted = true, inputQueued = inputQueued))
         onSubmitAccepted()
         restorePrompts(turn, attached)
-        restoreBatches(connection, attached.sessionId, turn, attached.snapshot)
-        if (recovery || receiptStatus == "terminal") {
+        if (held == null) restoreBatches(connection, attached.sessionId, turn, attached.snapshot)
+        if (held == null && (recovery || receiptStatus == "terminal")) {
             replay(connection, attached, turn, onSubagentEvent)?.let { return it }
         }
         if (receiptStatus == "terminal") {
             markGap(turn)
             return completeFromReceipt(turn, attached.sessionId, getReceipt(includeResult = true))
         }
-        bindKnownClarifications(connection, attached.sessionId, turn)
+        if (held == null) bindKnownClarifications(connection, attached.sessionId, turn)
         this.connection = connection
-        notice = null
+        notice = pendingHold?.notice
+        recoveryAction = if (pendingHold == null) null else NativeRecoveryAction.Reconnect
         val budget = NativeReconnectBudget.startLive(onLive)
         while (true) {
             val params =
                 select {
                     connection.events.onReceiveCatching { it.getOrNull() ?: throw NativeReconnectNeeded() }
-                    checkReceipt.onReceive { null }
+                    checkReceipt.onReceive { manual ->
+                        if (manual && pendingHold != null) notice = pendingHold.recheck(connection)
+                        null
+                    }
                 }
             if (params == null) {
                 // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
                 budget?.checkingReceipt()
                 val confirmed = getReceipt(includeResult = true)
+                if (pendingHold != null) {
+                    if (confirmed.hasReceiptError() || confirmed.clean("admission_id") != admissionId ||
+                        confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
+                        confirmed.has("execution_generation") && confirmed.executionGeneration() != pendingHold.generation
+                    ) throw NativeTurnUnconfirmed()
+                    if (confirmed.clean("status") in setOf("started", "queued")) throw NativeReconnectNeeded()
+                }
                 if (confirmed.clean("status") == "terminal" &&
                     confirmed.clean("admission_id") == admissionId &&
                     confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId
                 ) {
-                    val completion = replay(connection, attached, turn, onSubagentEvent)
+                    val completion = if (pendingHold == null) replay(connection, attached, turn, onSubagentEvent) else null
                     budget?.receiptChecked()
                     if (completion != null) return completion
                     markGap(turn)
@@ -653,7 +710,7 @@ internal class NativeTurnStream(
                 continue
             }
             if (params.opt("method") == "clarify") {
-                params.nativeReverseClarification()?.let { acceptClarification(connection, attached.sessionId, turn, it) }
+                if (held == null) params.nativeReverseClarification()?.let { acceptClarification(connection, attached.sessionId, turn, it) }
                 continue
             }
             val event = NativeEvent.read(params)
@@ -811,6 +868,7 @@ internal class NativeTurnStream(
         }
         if (admissionId.isBlank()) return null
         if (event.type in nativePromptEventTypes) {
+            if (held != null && event.type != "clarify.settled") return null
             val execution = generation ?: return null
             if (event.payload.executionGeneration() == execution &&
                 (event.admissionId.isBlank() || event.admissionId == admissionId) &&
@@ -818,6 +876,7 @@ internal class NativeTurnStream(
             ) {
                 val oldSize = turn.parts.size
                 applyPrompt(turn, event.type, event.payload)
+                turn.expirePrompts()
                 if (turn.parts.size > oldSize) {
                     turn.sealReasoning(System.currentTimeMillis())
                     bodyBoundary = true
@@ -1028,9 +1087,12 @@ internal class NativeTurnStream(
         promptClaim = snapshot.activeAdmission(attached.sessionId, allowMissingOwner = true)?.let { it.id to it.generation }
         if (fromSnapshot != null && (fromSnapshot != generation || snapshot.opt("running") == false)) expireBatchPrompts(turn)
         val execution = generation ?: return
-        if (fromSnapshot != execution) return
-        val array = snapshot.optJSONArray("prompts") ?: return
-        val prompts = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter { it.executionGeneration() == execution }
+        if (fromSnapshot != execution && held == null) return
+        if (held != null) expireBatchPrompts(turn)
+        val array = snapshot.optJSONArray("prompts") ?: if (held != null) JSONArray() else return
+        val prompts = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter {
+            it.executionGeneration() == execution && (held == null || it.opt("kind") == "clarify" && it.opt("restored") == true)
+        }
         val openIds = prompts.map { it.clean("prompt_id") }.toSet()
         for (part in turn.parts) {
             when {
@@ -1045,6 +1107,7 @@ internal class NativeTurnStream(
                 "clarify" -> nativeSingleClarification(payload)?.let(turn::showClarification)
             }
         }
+        turn.expirePrompts()
     }
 
     private fun showApproval(
@@ -1065,11 +1128,14 @@ internal class NativeTurnStream(
         turn.sealReasoning(now)
         turn.completeMissingReasoning(payload.nativeText("reasoning"), beforeLastBody = !bodyBoundary)
         val wireText = payload.nativeText("text").ifEmpty { payload.nativeText("content") }
+        val rows = payload.optJSONObject("persisted_turn")
+        val answerId = rows?.nativeInteger("final_assistant_row_id")?.takeIf { it > 0L }
+        val storage = payload.replyStorageIssue(answerId)
         val error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") }
         val failed = status == "failed"
-        val notice = if (failed) transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText }) else null
+        val notice = if (failed && storage == null) transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText }) else null
         val finalText =
-            if (failed && (wireText == error || wireText.startsWith("⚠") || transcriptNotice(wireText) != null)) {
+            if (failed && (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))) {
                 notice.orEmpty()
             } else {
                 wireText
@@ -1094,8 +1160,6 @@ internal class NativeTurnStream(
                 FinalOutputAction.None -> Unit
             }
         }
-        val rows = payload.optJSONObject("persisted_turn")
-        val answerId = rows?.optLong("final_assistant_row_id", 0L)?.takeIf { it > 0L }
         if (status == "completed" && answerId != null && !replayIncomplete && !payload.optBoolean("response_reused")) {
             // A tool can leave a separator in the first delta after it. Preserve the stored indentation exactly.
             if (lastText != null && finalText.isNotBlank() && lastText.text != finalText && lastText.text.trim() == finalText.trim()) {
@@ -1105,12 +1169,16 @@ internal class NativeTurnStream(
         }
         val ids = rows?.optJSONArray("row_ids")
         val persisted = ids?.let { (0 until it.length()).map(it::optLong).filter { id -> id > 0L } }.orEmpty()
+        if (storage != null && turn.parts.none { it is Part.Note && it.text == storage.notice }) {
+            turn.addNote(storage.notice)
+        }
         return NativeCompletion(
             status = status,
-            error = notice ?: error,
+            error = if (storage == null) notice ?: error else "",
             userRowId = rows?.optLong("user_row_id", 0L)?.takeIf { it > 0L },
             assistantRowId = answerId,
             persistedRowIds = persisted,
+            storageIssue = storage,
         )
     }
 
@@ -1144,7 +1212,11 @@ internal class NativeTurnStream(
             JSONObject()
                 .put("outcome", receipt.clean("outcome"))
                 .put("text", result.nativeText("final_response"))
-                .put("reasoning", result.nativeText("reasoning_content").ifBlank { result.nativeText("reasoning") })
+                .put("reasoning", result.nativeText("last_reasoning").ifBlank { result.nativeText("reasoning_content") }.ifBlank { result.nativeText("reasoning") })
+                .put("unsaved", result.opt("unsaved"))
+                .put("storage_warning", result.opt("storage_warning"))
+                .put("failure_reason", result.opt("failure_reason"))
+                .put("response_reused", result.opt("response_reused"))
                 .put("error", result.nativeText("error"))
                 .put("persisted_turn", result.optJSONObject("persisted_turn"))
         val completion = complete(turn, payload, System.currentTimeMillis()) ?: throw NativeTurnUnconfirmed()

@@ -53,6 +53,99 @@ class NativeTurnTest {
         .put("offset", offset)
 
     @Test
+    fun storageWarningKeepsTheAnswerButDoesNotDrainTheNextInput() {
+        val payload = JSONObject()
+            .put("status", "completed")
+            .put("text", "请保留这段文字")
+            .put("unsaved", "locked")
+            .put("warning", "private server details")
+        val end = requireNotNull(apply(5, "message.complete", payload))
+        assertEquals(ReplyStorageIssue.Unsaved, end.storageIssue)
+        assertNull(end.assistantRowId)
+        assertEquals("请保留这段文字", turn.streamedText)
+        assertEquals(ReplyStorageIssue.Unsaved.notice, turn.parts.filterIsInstance<Part.Note>().single().text)
+        assertFalse(turn.parts.toString().contains("private server details"))
+        val queue = ComposerQueue(entries = listOf(QueuedPrompt("q2", "继续")))
+        assertEquals(queue.copy(paused = true), queue.afterCompletion(end, "q1"))
+        assertEquals(queue, queue.afterCompletion(NativeCompletion("completed"), "q1"))
+    }
+
+    @Test
+    fun diskFullWithACommittedReplyMeansOnlySettlementWasLost() {
+        val payload = JSONObject().put("status", "completed").put("text", "已保存的正文")
+            .put("failure_reason", "disk_full")
+            .put("persisted_turn", JSONObject().put("final_assistant_row_id", 98))
+        val end = requireNotNull(apply(5, "message.complete", payload))
+        assertEquals(98L, end.assistantRowId)
+        assertEquals(ReplyStorageIssue.Settlement, end.storageIssue)
+        assertEquals("", end.error)
+        assertEquals(ReplyStorageIssue.Settlement.notice, turn.parts.filterIsInstance<Part.Note>().single().text)
+        assertNull(JSONObject().put("warning", "other").replyStorageIssue(null))
+        assertNull(JSONObject().put("failure_reason", "timeout").replyStorageIssue(null))
+    }
+
+    @Test
+    fun receiptAfterAGapCarriesStorageEvidenceWithoutReplayingThePrompt() {
+        val receipt = JSONObject().put("admission_id", "admission-1").put("status", "terminal")
+            .put("outcome", "completed").put("ref", JSONObject().put("session_id", "session-1"))
+            .put("result", JSONObject().put("storage_warning", "untrusted path").put("final_response", "原文"))
+        val end = stream.completeFromReceipt(turn, "session-1", receipt)
+        assertEquals(ReplyStorageIssue.DiskFull, end.storageIssue)
+        assertEquals("原文", turn.streamedText)
+        assertEquals(ReplyStorageIssue.DiskFull.notice, turn.parts.filterIsInstance<Part.Note>().single().text)
+        assertFalse(turn.parts.toString().contains("untrusted"))
+    }
+
+    @Test
+    fun detachedTurnOnlyChecksItsRecordedAdmissionAndRestoresExplicitQuestions() = runTest {
+        val frames = mutableListOf<JSONObject>()
+        val incoming = JSONObject().put("status", "unknown").put("execution_generation", 7L)
+            .put("admission_id", "admission-1").put("ref", JSONObject().put("session_id", "session-1"))
+        val terminal = JSONObject(incoming.toString()).put("status", "terminal").put("outcome", "completed")
+            .put("result", JSONObject().put("final_response", "已完成"))
+        val link = scriptedAuthorityConnection(incoming, frames = frames, checkReply = terminal)
+        val attached = attachNative(link, "session-1", "sub")
+        val question = JSONObject().put("execution_generation", 7).put("prompt_id", "restored-q")
+            .put("kind", "clarify").put("question", "继续吗？").put("restored", true)
+        val approval = JSONObject().put("execution_generation", 7).put("prompt_id", "old-p")
+            .put("kind", "approval").put("command", "inspect").put("choices", JSONArray(listOf("once", "deny")))
+        attached.snapshot.put("pending", JSONArray().put(incoming)).put("prompts", JSONArray().put(approval).put(question))
+            .put("replay_epoch", "after-restart").put("last_sequence", 2L)
+        assertNull(attached.heldTurn("another", 7))
+        assertNull(attached.heldTurn("admission-1", 6))
+        assertNull(attached.copy(sessionId = "other").heldTurn("admission-1", 7))
+        assertNull(requireNotNull(attached.heldTurn("admission-1", 7)).checkAfter)
+        val window = JSONObject().put("remaining_s", 10).put("check_deadline_at", 12).put("first_detected_at", 2)
+        incoming.put("detached_hold", window)
+        assertEquals(11_000L, attached.heldTurn("admission-1", 7, now = 1_000)?.checkAfter)
+        requireNotNull(attached.heldTurn("admission-1", 7)).recheck(link)
+        window.put("remaining_s", 0)
+        val saved = NativeCheckpoint("epoch-1", 4L, "admission-1", maybeAccepted = true)
+        try {
+            val result = stream.read(link, attached, turn, "hello", "sub", true, saved, onLive = {
+                assertEquals("after-restart", stream.epoch)
+                assertEquals(2L, stream.sequence)
+                assertFalse(stream.canControl)
+                assertFalse(turn.parts.any { it is Part.Approval })
+                val prompt = turn.parts.filterIsInstance<Part.Clarify>().single()
+                assertTrue(stream.canAnswer(prompt))
+                assertFalse(stream.canAnswer(prompt.copy(restored = false)))
+                assertTrue(stream.reviewHeldTurn())
+            }, save = { true })
+            assertEquals("completed", result.status)
+            assertEquals("已完成", turn.streamedText)
+            val methods = frames.map { it.getString("method") }.filterNot { it == "session.resume" }
+            assertEquals(listOf("prompt.receipt", "prompt.recheck_detached_hold", "prompt.receipt"), methods)
+            val params = frames.single { it.getString("method") == "prompt.recheck_detached_hold" }.getJSONObject("params")
+            assertEquals("session-1", params.getString("session_id"))
+            assertEquals("admission-1", params.getString("admission_id"))
+            assertEquals(7L, params.getLong("execution_generation"))
+        } finally {
+            link.close()
+        }
+    }
+
+    @Test
     fun restampedReplayDropsOnlyTheCoveredUtf16Prefix() {
         apply(5, "message.delta", stamped("先看🧶", 0, 0))
         val repeated = NativeEvent("message.delta", "session-1", 6, "epoch-1", "admission-1", 7, stamped("先看🧶", 0, 0))

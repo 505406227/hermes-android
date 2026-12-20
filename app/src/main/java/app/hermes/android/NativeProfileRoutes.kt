@@ -15,6 +15,10 @@ internal val nativeProfileName = Regex("[a-z0-9][a-z0-9_-]{0,63}")
 internal val allowedReasoningEfforts =
     setOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
+// The extended choice is a per-route chat capability, never a blanket cron or Kanban setting.
+internal const val PERSISTENT_EFFORT = "persistent"
+internal val sessionReasoningEfforts = allowedReasoningEfforts + PERSISTENT_EFFORT
+
 internal val allowedServiceTiers =
     setOf("normal", "fast", "auto", "cold", "ultrafast")
 
@@ -427,6 +431,8 @@ internal fun chatCallAllowed(
                 (!params.has("scope") || params.strictNonBlankString("scope")) &&
                 (!params.has("limit") || params.strictIntIn("limit", 1..200))
         "session.events.since" -> authority && session("last_sequence", "replay_epoch") && number("last_sequence") && text("replay_epoch")
+        "prompt.recheck_detached_hold" ->
+            authority && session("admission_id", "execution_generation") && text("admission_id") && number("execution_generation")
         "prompt.receipt" ->
             authority &&
                 session("admission_id", "include_result") &&
@@ -563,7 +569,7 @@ private fun sessionMutateAllowed(params: JSONObject): Boolean {
         "reasoning" ->
             payload.keysAre("effort") &&
                 payload.has("effort") &&
-                (payload.isNull("effort") || payload.opt("effort") in allowedReasoningEfforts)
+                (payload.isNull("effort") || payload.opt("effort") in sessionReasoningEfforts)
         else -> false
     }
 }

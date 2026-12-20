@@ -1269,8 +1269,13 @@ internal class SprintWorkspaceController(
                             promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
                             applying = false,
                         ).forCatalog(modelCatalogs[profile])
-                    if (deferredHints[sessionKey]?.confirmedBy(sessionParameters[sessionKey]) == true) {
-                        deferredHints.remove(sessionKey)
+                    val pending = deferredHints[sessionKey]
+                    if (pending != null) {
+                        // Never treat the Bot default or a cached route as a successful switch.
+                        val (actualProvider, actualModel) = extractSessionModelAndProvider(attached.snapshot)
+                        val readback = sessionParameters.getValue(sessionKey).copy(provider = actualProvider, model = actualModel)
+                        val remaining = pending.afterRead(readback, session.live?.finished == false || attached.snapshot.opt("running") == true)
+                        if (remaining == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = remaining
                     }
                 }
             }
@@ -1491,7 +1496,8 @@ internal class SprintWorkspaceController(
         val current = sessionParameters[sessionKey] ?: return
         if (!current.canSwitchModel ||
             current.applying ||
-            !session.controlsAvailable(profile) ||
+            !session.choiceAvailable(profile) ||
+            deferredHints[sessionKey]?.let { it.review == ChoiceReview.Waiting && it.effort != null } == true ||
             compactingSessionKey == sessionKey ||
             !catalog.offers(providerSlug, model)
         ) {
@@ -1546,7 +1552,7 @@ internal class SprintWorkspaceController(
                                         .put("payload", payload),
                                     beforeSend = {
                                         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
-                                            !session.controlsAvailable(profile) ||
+                                            !session.choiceAvailable(profile) ||
                                             modelCatalogs[profile]?.offers(providerSlug, model) != true ||
                                             isPhysicalSessionDenied(profile, canonicalSid)
                                         ) {
@@ -1624,7 +1630,7 @@ internal class SprintWorkspaceController(
         val rev = confirmScope.revision
         val gen = confirmScope.generation
         val current = sessionParameters[sessionKey] ?: return
-        if (current.applying || !session.controlsAvailable(profile) || compactingSessionKey == sessionKey) return
+        if (current.applying || !session.choiceAvailable(profile) || compactingSessionKey == sessionKey) return
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = confirmScope.sessionEpoch
         controlReads.invalidate(sessionKey)
@@ -1666,7 +1672,7 @@ internal class SprintWorkspaceController(
                                         .put("payload", payload),
                                     beforeSend = {
                                         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
-                                            !session.controlsAvailable(profile) ||
+                                            !session.choiceAvailable(profile) ||
                                             modelCatalogs[profile]?.offers(confirmation.targetProvider, confirmation.targetModel) != true ||
                                             isPhysicalSessionDenied(profile, canonicalSid)
                                         ) {
@@ -1816,7 +1822,8 @@ internal class SprintWorkspaceController(
         val sessionKey = session.key
         val current = sessionParameters[sessionKey] ?: return
         if (current.applying ||
-            !session.controlsAvailable(profile) ||
+            !session.choiceAvailable(profile) ||
+            deferredHints[sessionKey]?.let { it.review == ChoiceReview.Waiting && it.effort == null } == true ||
             compactingSessionKey == sessionKey ||
             !current.forCatalog(modelCatalogs[profile]).allowsEffort(effort)
         ) {
@@ -1847,7 +1854,7 @@ internal class SprintWorkspaceController(
                             effort = effort,
                             beforeSend = {
                                 if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
-                                    !session.controlsAvailable(profile) ||
+                                    !session.choiceAvailable(profile) ||
                                     !current.forCatalog(modelCatalogs[profile]).allowsEffort(effort) ||
                                     isPhysicalSessionDenied(profile, canonicalSid)
                                 ) {
@@ -1863,10 +1870,9 @@ internal class SprintWorkspaceController(
                     }
                     when (outcome) {
                         is SessionMutationOutcome.Applied -> {
-                            if (outcome.value) {
-                                deferredHints[sessionKey] = DeferredChoice(current.provider, current.model, effort)
-                                return@withAttachedAuthoritySession
-                            }
+                            val requested = DeferredChoice(current.provider, current.model, effort)
+                            deferredHints[sessionKey] = requested
+                            if (outcome.value) return@withAttachedAuthoritySession
                             val readback =
                                 sessionControl.readReasoningEffort(
                                     handle.connection,
@@ -1874,18 +1880,19 @@ internal class SprintWorkspaceController(
                                     canonicalSid,
                                     handle.connectionGeneration,
                                 )
-                            if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
+                            if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
+                                deferredHints[sessionKey] !== requested || session.previewUnavailable ||
+                                isPhysicalSessionDenied(profile, canonicalSid)
+                            ) {
                                 return@withAttachedAuthoritySession
                             }
-                            if (readback is CachedProbeResult.Available && readback.value != null) {
-                                sessionParameters[sessionKey]?.let { prev ->
-                                    sessionParameters[sessionKey] =
-                                        prev.copy(reasoningEffort = readback.value).forCatalog(modelCatalogs[profile])
-                                }
-                            } else {
-                                parameterErrors[sessionKey] = "请稍后确认思考等级"
+                            sessionParameters[sessionKey]?.let { prev ->
+                                val reported = (readback as? CachedProbeResult.Available)?.value
+                                val active = prev.copy(reasoningEffort = reported).forCatalog(modelCatalogs[profile])
+                                sessionParameters[sessionKey] = active
+                                val remaining = requested.afterRead(active.copy(applying = false), running = false)
+                                if (remaining == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = remaining
                             }
-                            deferredHints.remove(sessionKey)
                         }
                         is SessionMutationOutcome.Conflict -> parameterErrors[sessionKey] = outcome.reason
                         is SessionMutationOutcome.Rejected -> parameterErrors[sessionKey] = outcome.reason

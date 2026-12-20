@@ -33,7 +33,8 @@ import java.util.Locale
 
 internal fun reasoningEffortLabel(effort: String?): String =
     when (effort?.trim()?.lowercase()) {
-        null, "", "none", "off" -> "关"
+        null, "" -> "未知"
+        "none", "off" -> "关"
         "minimal" -> "极低"
         "low" -> "低"
         "medium" -> "中"
@@ -41,11 +42,12 @@ internal fun reasoningEffortLabel(effort: String?): String =
         "xhigh" -> "极高"
         "max" -> "最大"
         "ultra" -> "超强"
+        PERSISTENT_EFFORT -> "持久"
         else -> effort.trim()
     }
 
 internal fun isReasoningHighlighted(effort: String?): Boolean =
-    effort?.trim()?.lowercase() in setOf("medium", "high", "xhigh", "max", "ultra")
+    effort?.trim()?.lowercase() in setOf("medium", "high", "xhigh", "max", "ultra", PERSISTENT_EFFORT)
 
 internal fun formatTokenCount(tokens: Long): String {
     val safe = tokens.coerceAtLeast(0L)

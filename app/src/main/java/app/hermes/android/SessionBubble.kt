@@ -71,7 +71,7 @@ internal suspend fun deliverBubbleText(
         return start(text)
     }
     val native = turn?.native
-    val canSteer = turn != null && !turn.finished && native?.connection != null && native.generation != null &&
+    val canSteer = turn != null && !turn.finished && native?.canControl == true && native.generation != null &&
         !native.steering && !native.stopping && !session.sessionId.isNullOrBlank() &&
         turn.parts.none { it.pendingQuestionOrApproval() }
     val delivery = preference.delivery(canSteer, false, session.queue)

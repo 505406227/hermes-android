@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -147,7 +148,9 @@ internal fun LibraryCover(item: SafeLibraryArtifact) {
 private fun TableCover(cells: List<List<String>>, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(modifier) {
-        val columns = minOf(cells.first().size, (maxWidth / 78.dp).toInt().coerceAtLeast(2))
+        // Allow all four short fields on compact phones. Reserve space for padding and scale with the text.
+        val cellWidth = with(LocalDensity.current) { 48.sp.toDp() } + 10.dp
+        val columns = minOf(cells.first().size, ((maxWidth - 20.dp) / cellWidth).toInt().coerceAtLeast(2))
         val numeric = (0 until columns).map { column ->
             cells.size > 1 && cells.drop(1).all { row ->
                 row.getOrNull(column)?.trimStart { it.isWhitespace() || it in "+-−¥￥$€£" }

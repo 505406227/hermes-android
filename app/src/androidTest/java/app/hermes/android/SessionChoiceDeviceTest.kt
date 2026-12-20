@@ -136,6 +136,31 @@ class SessionChoiceDeviceTest {
     }
 
     @Test
+    fun missingEffortIsUnknownAndUnsupportedPersistentModeIsDisabled() {
+        val draft = catalog.copy(currentProvider = "b", currentModel = selected)
+        show(SessionContextSummary(0, 0, 0), draft = draft)
+        ui.onNodeWithContentDescription("思考等级，当前未知").assertIsDisplayed()
+        open("session-reasoning")
+        ui.onNodeWithTag("effort-persistent").assertIsNotEnabled()
+        ui.onNodeWithText("持久 · 不支持").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(calls.isEmpty()) }
+    }
+
+    @Test
+    fun advertisedPersistentModeCanBeSelectedOnItsOwnRoute() {
+        val draft = catalog.copy(
+            currentProvider = "b", currentModel = selected,
+            providers = catalog.providers.map {
+                if (it.slug == "b") it.copy(efforts = mapOf(selected to listOf("low", "persistent"))) else it
+            },
+        )
+        show(SessionContextSummary(0, 0, 0), draft = draft)
+        open("session-reasoning")
+        ui.onNodeWithText("持久").performClick()
+        ui.runOnIdle { assertEquals(listOf("persistent"), calls) }
+    }
+
+    @Test
     fun reasoningOnlyOffersTheSelectedModelsSupportedLevels() {
         show(SessionContextSummary(0, 100, 0), fontScale = 1.5f)
         open("session-reasoning")

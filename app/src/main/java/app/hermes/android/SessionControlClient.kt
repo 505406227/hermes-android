@@ -2031,7 +2031,7 @@ internal class SessionControlClient(
             val reply = connection.call("config.get", params)
             // Only read `value`; never overwrite local `show_reasoning` using `display`.
             if (reply.has("profile") && reply.opt("profile") != profile) return@probeWsOnce null
-            (reply.opt("value") as? String)?.trim()?.takeIf { it in allowedReasoningEfforts }
+            (reply.opt("value") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
         }
     }
 
@@ -2160,7 +2160,7 @@ internal class SessionControlClient(
         beforeSend: () -> Unit = {},
     ): SessionMutationOutcome<Boolean> {
         if (connection.contract != NativeChatContract.SessionAuthority) return SessionMutationOutcome.Unavailable
-        if (effort != null && effort !in allowedReasoningEfforts) {
+        if (effort != null && effort !in sessionReasoningEfforts) {
             return SessionMutationOutcome.Rejected("无效的推理档位")
         }
         if ((expectedRevision != null && expectedRevision < 0L) ||

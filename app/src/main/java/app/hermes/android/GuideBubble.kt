@@ -72,7 +72,7 @@ internal class GuideBubble(
             setTextColor(ink)
             textSize = 15f
             maxLines = 3
-            breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
+            breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
             maxWidth = minOf((context.resources.displayMetrics.widthPixels - dp(80)).coerceAtLeast(dp(104)), dp(268))
             minHeight = dp(48)
             setPadding(dp(4),dp(9),dp(9),dp(9))

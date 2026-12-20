@@ -665,7 +665,18 @@ class SessionState(
     private var unsavedQueueOrder = false
     internal var queueIdleConfirmed by mutableStateOf(false)
     internal var desktopUnconfirmed by mutableStateOf(false)
-    internal var queueNotice by mutableStateOf<String?>(null)
+    // Two distinct attempts can produce identical text. Only the visible attempt owns its timer.
+    internal class QueueNotice(val text: String)
+    internal var queueFeedback by mutableStateOf<QueueNotice?>(null)
+        private set
+    internal var queueNotice: String?
+        get() = queueFeedback?.text
+        set(value) { queueFeedback = value?.let(::QueueNotice) }
+
+    internal fun dismissQueueNotice(shown: QueueNotice) {
+        if (queueFeedback === shown) queueFeedback = null
+    }
+
     private var activeSteerId: String? = null
     var input: String
         get() = inputText
@@ -1608,8 +1619,20 @@ class LiveTurn(
     }
 
     fun addApproval(info: ApprovalInfo) {
-        if (parts.any { it is Part.Approval && it.requestId == info.requestId }) return
-        parts = parts + info.toPart()
+        val previous = parts.filterIsInstance<Part.Approval>().firstOrNull { it.requestId == info.requestId }
+        if (previous == null) {
+            parts = parts + info.toPart()
+        } else if (previous.resolved == null) {
+            val updated = info.toPart()
+            if (previous.copy(expiresAt = updated.expiresAt) != updated) {
+                resolveApproval(info.requestId, "invalid")
+                return
+            }
+            val deadline = listOfNotNull(previous.expiresAt, updated.expiresAt).minOrNull()
+            if (previous.expiresAt != deadline) {
+                parts = parts.map { if (it === previous) previous.copy(expiresAt = deadline) else it }
+            }
+        }
     }
 
     fun resolveApproval(
@@ -1996,6 +2019,7 @@ internal fun Root(
         activity.Login()
         return
     }
+    ObservePromptDeadlines(state)
     val p = LocalPalette.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -3255,7 +3279,7 @@ internal fun Root(
         val submissionId = s.lastCreateKey
         val tempDraft = s.input
         val tempFiles = s.draftAttachments
-        var finishedQueue = s.queue.afterTurn(result.status, s.queueTurnId())
+        var finishedQueue = s.queue.afterCompletion(result, s.queueTurnId())
         var draft = tempDraft
         var files = tempFiles
         val unsent = s.nativePending?.takeIf { refusal != null && !it.maybeAccepted && native.admissionId.isBlank() }
@@ -4511,6 +4535,8 @@ internal fun Root(
         val generation = native.generation
         if (s.sessionId != null && s.sessionId != sessionId) return
         if (!native.canControl || native.stopping || !s.holdWaitingForStop(turn)) return
+        val stopAuth = state.authGeneration
+        val stopEpoch = sprint.captureSessionEpoch(s.key)
         native.stopping = true
         native.notice = null
         scope.launch {
@@ -4525,7 +4551,15 @@ internal fun Root(
             try {
                 if (!current()) return@launch
                 val holdQueue = sprint.serverQueueSupportsHold[s.key] == true
-                connection.interruptTurn(sessionId, generation, holdQueue = holdQueue)
+                val temporary = connection.interruptTurn(sessionId, generation, holdQueue = holdQueue)
+                if (temporary && state.logged && state.authGeneration == stopAuth && state.sessions[s.key] === s &&
+                    sprint.captureSessionEpoch(s.key) == stopEpoch && !isSessionDenied(s) && canDisplayProfile(s.botProfile) &&
+                    s.sessionId == sessionId && (current() || turn.finished && (s.live == null || s.live === turn)) &&
+                    sprint.serverQueueResuming[s.key] != true
+                ) {
+                    sprint.serverQueueHeld[s.key] = true
+                    sprint.serverQueueError[s.key] = TEMPORARY_HOLD_NOTICE
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -4539,6 +4573,7 @@ internal fun Root(
     fun retryLast(s: SessionState) {
         val turn = s.live ?: return
         val action = turn.native?.recoveryAction ?: return
+        if (turn.native?.reviewHeldTurn() == true) return
         if (s.observedNative != null) {
             observeDirectorySession(s)
         } else {
@@ -5721,6 +5756,16 @@ internal fun Root(
             !session.directoryViewOnly &&
             !isSessionDenied(session) &&
             canChat(activeChatProfile)
+    var choiceRecheck by remember(session, state.authGeneration) { mutableIntStateOf(0) }
+    val pendingChoice = sprint.deferredHints[session.key]
+    LaunchedEffect(session, pendingChoice, session.live?.finished, canReadSessionControls) {
+        if (!canReadSessionControls || pendingChoice?.review != ChoiceReview.Waiting || session.live?.finished == false) {
+            return@LaunchedEffect
+        }
+        // Completion and the owner's next-turn commit can cross. This is a read only.
+        delay(900)
+        if (sprint.deferredHints[session.key] === pendingChoice) choiceRecheck++
+    }
     LaunchedEffect(
         state.authGeneration,
         session.key,
@@ -5729,6 +5774,7 @@ internal fun Root(
         activeChatProfile,
         canReadSessionControls,
         networkRevision,
+        choiceRecheck,
     ) {
         if (!canReadSessionControls) return@LaunchedEffect
         val profile = activeChatProfile ?: return@LaunchedEffect
@@ -5991,12 +6037,6 @@ internal fun Root(
         forkAction.leave()
         workspace = HermesWorkspace.Plans(ParallelRoute.Context(id), session.botProfile)
     }
-    LaunchedEffect(session, session.queueNotice) {
-        val notice = session.queueNotice ?: return@LaunchedEffect
-        state.hint = notice
-        session.queueNotice = null
-    }
-
     fun canPrepareInquiry(
         question: ScheduledInquiry,
         auth: Int,
@@ -7153,11 +7193,13 @@ internal fun Root(
                                             null
                                         },
                                     summary = activeContextSummary,
-                                    busy = !session.controlsAvailable(activeChatProfile),
+                                    busy = !session.choiceAvailable(activeChatProfile),
                                     compacting = sprint.compactingSessionKey == session.key,
                                     loading = sprint.modelCatalogLoading[activeChatProfile] == true,
                                     error = sprint.parameterErrors[session.key] ?: sprint.modelCatalogErrors[activeChatProfile],
-                                    notice = sprint.deferredHints[session.key]?.hint,
+                                    pending = pendingChoice,
+                                    notice = sprint.parameterErrors[session.key],
+                                    checkChoice = { choiceRecheck++ },
                                     confirmation = sprint.pendingModelConfirmFor(session),
                                     open = { target ->
                                         sprint.parameterErrors.remove(session.key)
@@ -7185,7 +7227,7 @@ internal fun Root(
                                     selectEffort = { level ->
                                         sprint.selectSessionReasoning(session, activeChatProfile, level, uiAuth, ::handle401)
                                     },
-                                    toggleFast = toggleFastMode,
+                                    toggleFast = toggleFastMode.takeIf { session.controlsAvailable(activeChatProfile) },
                                 )
                             } else {
                                 null

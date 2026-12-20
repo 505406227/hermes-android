@@ -12,6 +12,41 @@ import org.junit.Test
 class SessionApprovalDeviceTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun anOldDismissalCannotClearAnotherAttemptOrAnotherSession() {
+        val first = SessionState("first")
+        val second = SessionState("second")
+        val message = "原文已保留"
+        first.queueNotice = message
+        val shown = requireNotNull(first.queueFeedback)
+        first.queueNotice = message
+        second.queueNotice = message
+        first.dismissQueueNotice(shown)
+        second.dismissQueueNotice(shown)
+        assertEquals(message, first.queueNotice)
+        assertEquals(message, second.queueNotice)
+        first.dismissQueueNotice(requireNotNull(first.queueFeedback))
+        assertEquals(null, first.queueNotice)
+        assertEquals(message, second.queueNotice)
+    }
+
+    @Test fun aHiddenSessionStopsWaitingWhenApprovalExpires() {
+        val state = ChatState().apply { logged = true; currentKey = "visible" }
+        val turn = LiveTurn()
+        state.sessions["hidden"] = SessionState("hidden").also { it.live = turn }
+        state.sessions["visible"] = SessionState("visible")
+        ui.setContent { ObservePromptDeadlines(state) }
+        ui.runOnIdle {
+            turn.addApproval(ApprovalInfo("pending", "inspect", "", listOf("once", "deny"),
+                expiresAt = System.currentTimeMillis() + 300))
+            turn.waitingApproval = true
+        }
+        ui.waitUntil(5_000) { (turn.parts.single() as Part.Approval).resolved == "invalid" }
+        ui.runOnIdle {
+            assertTrue(!turn.waitingApproval)
+            assertEquals("visible", state.currentKey)
+        }
+    }
+
     @Test fun sessionNeedsConfirmationAndDisconnectCancelsIt() {
         val connected = mutableStateOf(true)
         val choices = mutableListOf<String>()

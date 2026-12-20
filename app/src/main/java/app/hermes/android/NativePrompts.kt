@@ -38,6 +38,7 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
         choices,
         edit,
         editUnavailable,
+        payload.promptDeadline(),
     )
 }
 
@@ -141,17 +142,25 @@ internal suspend fun NativeGatewayConnection.pollDesktopApprovals(
     }
 }
 
+internal const val TEMPORARY_HOLD_NOTICE = "已暂停，但暂停状态未保存。Hermes 重启后，排队消息可能自动发出。"
+
+internal fun JSONObject.temporaryQueueHold(sessionId: String, generation: Long?): Boolean =
+    generation != null && opt("hold_stored") == false &&
+        optJSONObject("ref")?.opt("session_id") == sessionId && nativeInteger("execution_generation") == generation
+
+/** True only when this owner explicitly reported a volatile queue hold for this turn. */
 internal suspend fun NativeGatewayConnection.interruptTurn(
     sessionId: String,
     generation: Long?,
     holdQueue: Boolean = false,
-) {
+): Boolean {
     val params = JSONObject().put("session_id", sessionId)
     if (contract == NativeChatContract.SessionAuthority) {
         params.put("execution_generation", requireNotNull(generation))
         if (holdQueue) params.put("hold_queue", true)
     }
-    call("session.interrupt", params)
+    val result = call("session.interrupt", params)
+    return contract == NativeChatContract.SessionAuthority && holdQueue && result.temporaryQueueHold(sessionId, generation)
 }
 
 private val windowsDrivePrefix = Regex("^[A-Za-z]:[\\\\/].*")
@@ -602,7 +611,10 @@ private fun JSONArray?.promptStrings(): List<String> =
 internal fun nativeSingleClarification(payload: JSONObject): Part.Clarify? {
     val id = payload.clean("prompt_id")
     val question = payload.toClarifyQuestion(id) ?: return null
-    return Part.Clarify(id, listOf(question), batch = false)
+    return Part.Clarify(
+        id, listOf(question), batch = false,
+        expiresAt = payload.promptDeadline(), restored = payload.opt("restored") == true,
+    )
 }
 
 internal data class NativeReverseClarification(
@@ -715,13 +727,18 @@ internal fun LiveTurn.showClarification(prompt: Part.Clarify) {
             resolveClarification(prompt.requestId, "expired")
             return
         }
-        parts = parts.map { if (it === previous) prompt.copy(lockedAnswers = previous.lockedAnswers + prompt.lockedAnswers) else it }
+        val updated = prompt.copy(
+            lockedAnswers = previous.lockedAnswers + prompt.lockedAnswers,
+            expiresAt = listOfNotNull(previous.expiresAt, prompt.expiresAt).minOrNull(),
+            restored = previous.restored || prompt.restored,
+        )
+        parts = parts.map { if (it === previous) updated else it }
     }
 }
 
 // The gateway supplies choices, but no reliable tool or device ID. Never infer scope from text.
 internal fun Part.Approval.canRespond(choice: String, contract: NativeChatContract?): Boolean =
-    resolved == null && choice in choices && when (choice) {
+    resolved == null && !promptExpired() && choice in choices && when (choice) {
         "deny" -> true
         "once" -> !editUnavailable
         "session" -> contract == NativeChatContract.SessionAuthority && edit == null && !editUnavailable
@@ -757,6 +774,7 @@ internal suspend fun NativeGatewayConnection.submitNativeClarification(
     onLocked: (String, List<String>?) -> Unit = { _, _ -> },
 ): NativePromptStatus {
     require(sessionId.isNotBlank() && generation >= 0 && prompt.resolved == null)
+    if (prompt.promptExpired()) return NativePromptStatus.Expired
     val expected = prompt.questions.map { it.qid }.toSet()
     require(expected.isNotEmpty() && answers.keys.all { it in expected } && (skipAll || answers.isNotEmpty()))
     if (!prompt.batch) {
@@ -827,7 +845,7 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
                     .put(field, value),
             )
         } catch (error: NativeGatewayRpcException) {
-            if (error.reason == "stale_generation" || (method == "approval.respond" && error.reason == "not_found")) {
+            if (error.reason == "stale_generation" || error.reason == "not_found") {
                 return NativePromptStatus.Expired
             }
             throw error

@@ -89,11 +89,16 @@ internal data class SessionChoiceControls(
     val loading: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
+    val pending: DeferredChoice? = null,
+    val checkChoice: (() -> Unit)? = null,
     val confirmation: SessionMutationOutcome.ConfirmationRequired? = null,
     val resetFirstTurn: (() -> Unit)? = null,
     val catalogWatch: ModelCatalogWatch? = null,
 ) {
     val enabled: Boolean get() = !state.applying && !busy && !compacting && confirmation == null
+
+    fun accepts(menu: SessionMenu): Boolean =
+        enabled && (pending == null || pending.review != ChoiceReview.Waiting || pending.menu == menu)
 }
 
 internal class AboveControlPosition(
@@ -206,7 +211,7 @@ internal fun SessionChoiceBar(
             },
         ) { width ->
             ModelList(controls, width.coerceAtMost(348.dp), unavailableModels) { provider, model ->
-                if (state.model == model && state.provider.equals(provider, true)) {
+                if (state.model == model && state.provider.equals(provider, true) && controls.pending?.menu != SessionMenu.Models) {
                     controls.dismiss()
                 } else {
                     target = provider to model
@@ -216,7 +221,7 @@ internal fun SessionChoiceBar(
             }
         }
         if (state.canSwitchReasoning && state.supportedReasoningEfforts.isNotEmpty()) {
-            val level = state.reasoningEffort?.let(::reasoningEffortLabel) ?: "思考"
+            val level = reasoningEffortLabel(state.reasoningEffort)
             ChoiceAnchor(
                 controls,
                 SessionMenu.Reasoning,
@@ -227,21 +232,26 @@ internal fun SessionChoiceBar(
                     }
                 },
             ) {
-                val choices = state.supportedReasoningEfforts
+                val choices = state.supportedReasoningEfforts.let { if (PERSISTENT_EFFORT in it) it else it + PERSISTENT_EFFORT }
                 Column(
                     Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    controls.error?.let {
+                        Text(it, Modifier.widthIn(max = 200.dp).background(scheme.surface, MaterialTheme.shapes.medium).padding(8.dp),
+                            style = MaterialTheme.typography.labelMedium, color = scheme.error)
+                    }
                     for ((index, effort) in choices.withIndex()) {
+                        val supported = effort in state.supportedReasoningEfforts
                         FloatingChoice(
-                            text = reasoningEffortLabel(effort),
+                            text = if (supported) reasoningEffortLabel(effort) else "持久 · 不支持",
                             checked = state.reasoningEffort == effort,
-                            enabled = controls.enabled && effort !in unavailableLevels,
+                            enabled = supported && controls.accepts(SessionMenu.Reasoning) && effort !in unavailableLevels,
                             order = choices.lastIndex - index,
                             modifier = Modifier.testTag("effort-$effort"),
                         ) {
-                            if (effort == state.reasoningEffort) {
+                            if (effort == state.reasoningEffort && controls.pending?.menu != SessionMenu.Reasoning) {
                                 controls.dismiss()
                             } else {
                                 requestedLevel = effort
@@ -411,6 +421,7 @@ private fun ModelList(
     }
     Column(Modifier.width(width).padding(horizontal = 10.dp, vertical = 10.dp)) {
         ModelSearch(search)
+        controls.error?.let { Text(it, Modifier.padding(6.dp), style = MaterialTheme.typography.labelMedium, color = scheme.error) }
         androidx.compose.foundation.layout.Spacer(Modifier.height(5.dp))
         if (term.isEmpty() && (controls.resetFirstTurn != null || controls.toggleFast != null && state.canToggleFast)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -474,7 +485,7 @@ private fun ModelList(
                                 text = model,
                                 checked = state.model == model && slug.equals(state.provider, true),
                                 wide = true,
-                                enabled = controls.enabled && state.canSwitchModel && (slug to model) !in unavailable,
+                                enabled = controls.accepts(SessionMenu.Models) && state.canSwitchModel && (slug to model) !in unavailable,
                                 modifier = Modifier.fillMaxWidth().testTag("model-$slug/$model"),
                             ) { onSelect(slug, model) }
                         }
