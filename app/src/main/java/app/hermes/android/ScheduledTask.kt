@@ -44,6 +44,7 @@ internal data class ScheduledTask(
     val repeat: Int? = null,
     val catchUp: Boolean? = null,
     val graceMinutes: Int? = null,
+    val pausedDraft: PausedDraftReceipt? = null,
 ) {
     val paused get() = state == "paused"
     val isRunning get() = state.equals("running", ignoreCase = true) || liveRunning == true
@@ -118,6 +119,7 @@ internal data class ScheduledTask(
                 repeat = repeat,
                 catchUp = catchUp,
                 graceMinutes = graceMinutes,
+                pausedDraft = PausedDraftReceipt.decode(json),
             )
         }
     }
