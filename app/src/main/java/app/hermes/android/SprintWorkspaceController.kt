@@ -1494,6 +1494,7 @@ internal class SprintWorkspaceController(
                 permitted = { isAllowedFor(authGen, profile, epoch) },
                 onUnauthorized = { onUnauthorized(authGen) },
             ) else null,
+            quotaUnavailable = features.unavailable.takeUnless { features.providerUsage },
             isCurrent = { generation ->
                 isAllowedFor(authGen, profile) && generation == route.currentConnectionGeneration
             },

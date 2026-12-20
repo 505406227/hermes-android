@@ -6791,7 +6791,7 @@ internal fun Root(
                             profiles.directoryVerified &&
                             canListSessions(profile)
                     },
-                    sharingSupported = { api.identity != null && wave2.hermesFeatures(api).projectSharing },
+                    sharingUnavailable = { wave2.hermesFeatures(api).sharingIssue(api.identity != null) },
                     changed = { profile -> directoryPolling.changed(profile) },
                 )
             val catalog =

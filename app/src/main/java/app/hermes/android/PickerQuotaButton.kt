@@ -2,6 +2,7 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -34,31 +35,45 @@ internal class PickerQuotaSource(
     private val onUnauthorized: () -> Unit,
 ) {
     private val authentication = gateway.authenticationGeneration
+    private val route = gateway.withProfile(profile)
+    val generations get() = route.modelConnectionGeneration
     val scope = Scope(gateway, profile, epoch, authentication)
     data class Scope(val gateway: NativeGateway, val profile: String, val epoch: Pair<Long, Long>, val authentication: Long)
 
     fun current() = authentication == gateway.authenticationGeneration && permitted()
 
-    suspend fun read(requested: Set<String>): Map<String, ProviderQuota> {
-        if (requested.isEmpty() || !current()) return emptyMap()
+    suspend fun read(requested: Set<String>): PickerQuotaPage {
+        if (requested.isEmpty() || !current()) return PickerQuotaPage(generations.value)
+        var issued = generations.value
         return try {
             gateway.withProfileWorkspace(profile, authentication) { connection, generation ->
+                issued = connection.connectionGeneration
                 fun guard() {
-                    if (!current() || generation != gateway.withProfile(profile).currentConnectionGeneration) {
+                    if (!current() || generation != issued || generation != route.currentConnectionGeneration) {
                         throw CancellationException("模型菜单所属 Bot 已变化")
                     }
                 }
-                if (connection.contract != NativeChatContract.SessionAuthority) return@withProfileWorkspace emptyMap()
+                guard()
+                if (connection.contract != NativeChatContract.SessionAuthority) {
+                    return@withProfileWorkspace PickerQuotaPage(issued, issue = "当前连接不支持订阅额度")
+                }
                 val reply = connection.call("model.options", JSONObject().put("picker_usage", true), ::guard)
                 currentCoroutineContext().ensureActive()
                 guard()
-                reply.pickerQuotas(profile, requested)
+                PickerQuotaPage(generation, reply.pickerQuotas(profile, requested))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             if (error is ApiException && error.httpCode == 401 && current()) onUnauthorized()
-            emptyMap()
+            val issue = when {
+                error is ApiException && error.httpCode == 401 -> "登录已过期"
+                error is ApiException && error.httpCode == 403 ||
+                    error is NativeGatewayRpcException && error.code == 4003 -> "当前无权查看订阅额度"
+                error is NativeGatewayRpcException && error.code in setOf(-32601, -32602) -> "当前连接不支持订阅额度"
+                else -> "暂时无法读取订阅额度"
+            }
+            PickerQuotaPage(issued, issue = issue)
         }
     }
 }
@@ -67,22 +82,25 @@ internal class PickerQuotaSource(
 @Composable
 internal fun PickerQuotaButton(catalog: ModelCatalogSnapshot, watch: ModelCatalogWatch?) {
     val source = watch?.quota
-    if (source == null || !source.current()) return
     val providers = catalog.providers.filter { it.authenticated && it.quota != null }
-    if (providers.isEmpty()) return
+    val issue = when {
+        watch?.quotaUnavailable != null -> watch.quotaUnavailable
+        source == null -> "未能核实当前服务"
+        !source.current() -> "登录或 Bot 权限已变化"
+        providers.isEmpty() -> "当前目录未提供订阅额度"
+        else -> null
+    }
+    if (issue != null || source == null) {
+        TextButton(enabled = false, modifier = Modifier.widthIn(max = 152.dp), onClick = {}) {
+            Text("额度 · ${issue ?: "不可用"}", style = MaterialTheme.typography.labelMedium)
+        }
+        return
+    }
     val requested = providers.filter { it.quota?.onDemand == true }.map { it.slug }.toSet()
     var shown by remember(watch.auth, source.scope) { mutableStateOf(false) }
-    var detail by remember(watch.auth, source.scope) { mutableStateOf<Map<String, ProviderQuota>?>(null) }
-    var started by remember(watch.auth, source.scope) { mutableStateOf(false) }
-    LaunchedEffect(watch.auth, source.scope, requested.isNotEmpty()) {
-        if (requested.isEmpty() || started) return@LaunchedEffect
-        started = true
-        try {
-            val result = source.read(requested)
-            if (source.current()) detail = result
-        } finally {
-            if (detail == null) detail = emptyMap()
-        }
+    var detail by remember(watch.auth, source.scope, requested) { mutableStateOf<PickerQuotaPage?>(null) }
+    LaunchedEffect(watch.auth, source.scope, requested) {
+        collectPickerQuota(requested, source.generations, source::current, source::read) { detail = it }
     }
 
     TextButton(
@@ -93,7 +111,7 @@ internal fun PickerQuotaButton(catalog: ModelCatalogSnapshot, watch: ModelCatalo
 
     val rows = providers.map { provider ->
         val summary = requireNotNull(provider.quota)
-        provider.name.ifBlank { provider.slug } to if (summary.onDemand) detail?.get(provider.slug) else summary
+        provider.name.ifBlank { provider.slug } to if (summary.onDemand) detail?.providers?.get(provider.slug) else summary
     }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(rows) {
@@ -115,7 +133,7 @@ internal fun PickerQuotaButton(catalog: ModelCatalogSnapshot, watch: ModelCatalo
                     when {
                         quota != null -> quota.describe(now).forEach { Text(it) }
                         detail == null -> Text("正在读取…")
-                        else -> Text("暂时无法读取订阅额度")
+                        else -> Text(detail?.issue ?: "暂时无法读取订阅额度")
                     }
                 }
             }

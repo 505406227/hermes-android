@@ -41,8 +41,8 @@ internal fun ProjectSharingSection(
 ) {
     val grants = access.sharingGrants()
     val original = record.agents
-    val blocked = when {
-        !access.sharingSupported() -> "当前服务无法确认共享权限"
+    var selected by remember(record, grants) { mutableStateOf(original.orEmpty()) }
+    val blocked = access.sharingIssue(record.profile) ?: when {
         original == null || record.profile !in original -> "未能核对完整成员名单"
         original.any { it !in grants } -> "部分成员无管理权限"
         record.archived -> "归档项目需要先恢复"
@@ -51,14 +51,15 @@ internal fun ProjectSharingSection(
     SettingsSectionHeader("共享给 Bot")
     Text(record.sharingSummary(grants.keys))
     if (blocked != null || original == null) {
-        Text("只读 · $blocked", style = MaterialTheme.typography.bodySmall)
+        ProfileSettingsRow("调整共享成员", enabled = false, showChevron = false)
+        Text("只读 · ${blocked ?: "未能核对完整成员名单"}", style = MaterialTheme.typography.bodySmall)
         return
     }
 
     var opened by remember(record, grants) { mutableStateOf(false) }
-    var selected by remember(record, grants) { mutableStateOf(original) }
     Text("可管理共享。保存会替换完整名单。", style = MaterialTheme.typography.bodySmall)
     ProfileSettingsRow("调整共享成员", enabled = enabled) { opened = true }
+    if (!enabled) Text("请先完成当前操作", style = MaterialTheme.typography.bodySmall)
     if (!opened) return
     val proposal = ProjectSharing.review(record, selected, grants)
     AlertDialog(
