@@ -100,7 +100,7 @@ internal class MobileSharingSession(
 
     private suspend fun checkProfile() {
         val directory = account.api.nativeGateway.profileDirectory()
-        if (profile !in directory.profiles) throw MobileSetupProblem("当前账号无法使用此 Bot")
+        if (profile !in directory.profiles) throw MobileSetupProblem("当前账号无法使用此 Bot", SharingAvailability.Denied)
     }
 
     private val receipts = MobileReceiptLog(context, account.storage, profile)
@@ -117,7 +117,7 @@ internal class MobileSharingSession(
 
     suspend fun checkServerPush(): ServerPushConfiguration {
         val version = checkAvailability()
-        if (version !in setOf("2.0.3", "2.0.4")) throw MobileSetupProblem("连接器版本不支持检查推送")
+        if (!supportsMobileActions(version)) throw MobileSetupProblem("连接器版本不支持检查推送", SharingAvailability.ReadOnly)
         val result = account.api.mobileConnector(profile, ::checkAccess).pushConfiguration()
         checkProfile()
         checkAccess()
@@ -182,7 +182,7 @@ internal class MobileSharingSession(
         val withdrawing = if (!listening) prepareBinding() else null
         val version = client.setup()
         if (actionScope != null && !supportsMobileActions(version)) {
-            throw MobileSetupProblem("当前版本不支持逐次确认的写入请求")
+            throw MobileSetupProblem("当前版本不支持逐次确认的写入请求", SharingAvailability.ReadOnly)
         }
         checkProfile()
         checkAccess()

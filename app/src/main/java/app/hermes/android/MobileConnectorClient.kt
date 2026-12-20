@@ -35,6 +35,7 @@ internal fun Api.mobileConnector(
 
 internal class MobileSetupProblem(
     val explanation: String,
+    val availability: SharingAvailability = SharingAvailability.NotSupported,
 ) : Exception(explanation)
 
 internal class MobileConnectorClient(
@@ -61,20 +62,20 @@ internal class MobileConnectorClient(
 
     suspend fun setup(): String {
         val info = send("setup")
-        if (info.opt("protocol_version") != 2) throw MobileSetupProblem("手机连接器协议不兼容")
-        if (info.opt("state") != "ready") throw MobileSetupProblem("手机连接器尚未就绪")
-        val profiles = info.optJSONArray("profiles") ?: throw MobileSetupProblem("未能核实连接器的 Bot 范围")
+        if (info.opt("protocol_version") != 2) throw MobileSetupProblem("手机连接器协议不兼容", SharingAvailability.Incompatible)
+        if (info.opt("state") != "ready") throw MobileSetupProblem("手机连接器尚未就绪", SharingAvailability.Starting)
+        val profiles = info.optJSONArray("profiles") ?: throw MobileSetupProblem("未能核实连接器的 Bot 范围", SharingAvailability.InvalidScope)
         val names = mutableSetOf<String>()
         for (index in 0 until profiles.length()) {
             val name = profiles.opt(index)
             if (name !is String || name.isBlank() || !names.add(name)) {
-                throw MobileSetupProblem("连接器返回的 Bot 名单不完整或重复")
+                throw MobileSetupProblem("连接器返回的 Bot 名单不完整或重复", SharingAvailability.InvalidScope)
             }
         }
-        if (profile !in names) throw MobileSetupProblem("连接器未列出此 Bot")
+        if (profile !in names) throw MobileSetupProblem("连接器未列出此 Bot", SharingAvailability.Unlisted)
         val version = info.opt("plugin_version")
         if (version !is String || version !in setOf("2.0.2", "2.0.3", "2.0.4")) {
-            throw MobileSetupProblem("此手机连接器版本尚未验证")
+            throw MobileSetupProblem("此手机连接器版本尚未验证", SharingAvailability.UnverifiedVersion)
         }
         return version
     }

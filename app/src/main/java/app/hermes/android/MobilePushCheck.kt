@@ -103,10 +103,10 @@ internal fun MobilePushCheck(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                when (sharingAvailabilityFailure(error)) {
+                when (val reason = sharingAvailabilityFailure(error)) {
                     SharingAvailability.Denied -> "当前账号无权查看推送设置"
                     SharingAvailability.NotSupported -> "服务器不支持此检查"
-                    else -> "未能核对，检查网络和连接器版本后重试"
+                    else -> reason.problem ?: "未能核对，请稍后重试"
                 }
             }
             ensureActive()
@@ -129,7 +129,7 @@ internal fun MobilePushStatus(
     SettingsSectionHeader("远程推送")
     val info = when {
         checking -> "正在核对"
-        !enabled -> "当前连接器不可核对"
+        !enabled -> "尚未核对"
         else -> server ?: "尚未核对"
     }
     Text("服务器 · $info")

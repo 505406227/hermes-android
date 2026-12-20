@@ -28,6 +28,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,18 +59,44 @@ private enum class SharingOperation(
 
 internal enum class SharingAvailability(val problem: String? = null) {
     Ready,
-    NotSupported("此 Bot 暂不支持共享"),
-    Denied("这个账号没有共享权限"),
-    Offline("暂时无法连接"),
+    ReadOnly("当前连接器 2.0.2 可共享忙闲和位置，不支持写入或核对推送设置。"),
+    NotSupported("当前服务未提供兼容的手机连接器。"),
+    Incompatible("手机连接器协议不兼容。"),
+    UnverifiedVersion("尚未验证此连接器版本，暂不能共享。"),
+    Starting("手机连接器尚未就绪，请稍后重新检查。"),
+    InvalidScope("无法核实连接器的 Bot 名单，请重新检查。"),
+    Unlisted("连接器未列出此 Bot，请检查配置或重新选择。"),
+    LoginRequired("登录已失效，请重新登录。"),
+    Denied("当前账号无权使用此 Bot 的共享功能。"),
+    Offline("暂时无法连接，请检查网络和服务器状态。"),
+    ;
+
+    val readable get() = this == Ready || this == ReadOnly
 }
 
 internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
     when {
-        error is MobileSetupProblem -> SharingAvailability.NotSupported
-        error is ApiException && error.httpCode in listOf(401, 403) -> SharingAvailability.Denied
+        error is MobileSetupProblem -> error.availability
+        error is ApiException && error.httpCode == 401 -> SharingAvailability.LoginRequired
+        error is ApiException && error.httpCode == 403 -> SharingAvailability.Denied
         error is ApiException && error.httpCode in listOf(404, 405, 501) -> SharingAvailability.NotSupported
         else -> SharingAvailability.Offline
     }
+
+internal suspend fun probeMobileSharing(read: suspend () -> String): SharingAvailability {
+    val state = try {
+        when (val version = read()) {
+            "2.0.2" -> SharingAvailability.ReadOnly
+            else -> if (supportsMobileActions(version)) SharingAvailability.Ready else SharingAvailability.UnverifiedVersion
+        }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        sharingAvailabilityFailure(error)
+    }
+    currentCoroutineContext().ensureActive()
+    return state
+}
 
 private class MobileConsent(
     val review: MobileCalendarReview,
@@ -110,7 +137,6 @@ internal fun MobileSharingControls(
     val ledger = remember(account, profile) { MobileEffectLedger(context, account.storage, profile) }
     var actionStatus by remember(account, profile) { mutableStateOf<String?>(null) }
     var unconfirmedAction by remember(ledger) { mutableStateOf(ledger.unconfirmed) }
-    var writeSupported by remember(account, profile) { mutableStateOf(false) }
     var includeLocation by remember { mutableStateOf(false) }
     var replacing by remember { mutableStateOf<SharingScope?>(null) }
     var activeScope by remember { mutableStateOf<SharingScope?>(null) }
@@ -132,6 +158,7 @@ internal fun MobileSharingControls(
     var status by remember { mutableStateOf(idleStatus()) }
     var operation by remember { mutableStateOf(SharingOperation.ListCalendars) }
     var availability by remember { mutableStateOf<SharingAvailability?>(null) }
+    var readAfterGrant by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
     var pending by remember { mutableStateOf<MobileConsent?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -152,7 +179,12 @@ internal fun MobileSharingControls(
     DisposableEffect(lifecycle, account) {
         val detach = account.attachView(::stop)
         val lock = AndroidPhoneLock(context).observe(::stop)
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) stop() }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                availability = null
+                stop()
+            }
+        }
         lifecycle.addObserver(observer)
         onDispose {
             detach()
@@ -167,24 +199,24 @@ internal fun MobileSharingControls(
     LaunchedEffect(account, profile, lifecycle, attempt, job) {
         if (job != null || receipts.hasPending || registration.withdrawalPending) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (availability == SharingAvailability.Ready) return@repeatOnLifecycle
-            val result = try {
-                val version = MobileSharingSession(context, account, profile, null, source).checkAvailability()
-                ensureActive()
-                writeSupported = supportsMobileActions(version)
-                SharingAvailability.Ready
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                sharingAvailabilityFailure(error)
+            availability = null
+            val result = probeMobileSharing {
+                MobileSharingSession(context, account, profile, null, source).checkAvailability()
             }
             ensureActive()
-            if (job == null) availability = result
+            if (job == null && lifecycle.currentState == Lifecycle.State.RESUMED) {
+                availability = result
+                if (status != null && SharingAvailability.entries.any { it.problem == status }) status = idleStatus()
+                if (!result.readable) {
+                    calendars = emptyList()
+                    includeLocation = false
+                }
+            }
         }
     }
 
     fun load() {
-        if (job != null || availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending) return
+        if (job != null || availability?.readable != true || registration.withdrawalPending || receipts.hasPending) return
         operation = SharingOperation.ListCalendars
         status = null
         job =
@@ -205,8 +237,14 @@ internal fun MobileSharingControls(
 
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            if (it) load() else status = "未允许读取日历"
+            if (it) readAfterGrant = true else status = "未允许读取日历"
         }
+    LaunchedEffect(readAfterGrant, availability) {
+        if (readAfterGrant && availability != null) {
+            readAfterGrant = false
+            if (source.permitted()) load()
+        }
+    }
 
     fun enableLocation() {
         includeLocation = location.permission() != null
@@ -279,7 +317,7 @@ internal fun MobileSharingControls(
                             action == SharingOperation.Verify -> "仍无法确认上次共享，请稍后重试。"
                             withdrawPrevious && legacy.withdrawalPending -> checkNotNull(legacy.status)
                             registration.withdrawalPending || receipts.hasPending -> idleStatus()
-                            error is MobileSetupProblem -> SharingAvailability.NotSupported.problem
+                            error is MobileSetupProblem -> error.availability.problem
                             else -> "共享已停止，请检查网络和系统权限。"
                         }
                 } finally {
@@ -292,7 +330,7 @@ internal fun MobileSharingControls(
     }
 
     fun listen(calendar: DeviceCalendar?) {
-        if (availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending) return
+        if (availability?.readable != true || registration.withdrawalPending || receipts.hasPending) return
         val next = SharingScope(calendar, includeLocation)
         if (registration.deviceId == null || registration.withdrawn) {
             start(SharingOperation.Listen, next)
@@ -302,7 +340,7 @@ internal fun MobileSharingControls(
     }
 
     SettingsSectionHeader("${account.api.origin.host} · $profile")
-    if (availability == SharingAvailability.Ready && !registration.withdrawalPending && !receipts.hasPending) {
+    if (availability?.readable == true && !registration.withdrawalPending && !receipts.hasPending) {
         Text(
             "此 Bot 的各个会话都能申请，每次由你确认。离开本页即停止接收，忙闲与位置登记保留至撤销。",
             style = MaterialTheme.typography.bodyMedium,
@@ -323,7 +361,7 @@ internal fun MobileSharingControls(
     if (job == null) {
         if (receipts.hasPending && !registration.withdrawalPending) {
             OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
-        } else if (!registration.withdrawalPending && availability == SharingAvailability.Ready) {
+        } else if (!registration.withdrawalPending && availability?.readable == true) {
             ProfileSettingSwitch(
                 title = "接收位置请求",
                 checked = includeLocation,
@@ -349,13 +387,17 @@ internal fun MobileSharingControls(
                     Text(if (includeLocation) "开始接收 · ${calendar.name} 和位置" else "开始接收 · ${calendar.name}")
                 }
             }
-            if (unconfirmedAction == null) MobileActionControls(writeSupported) { replacing = SharingScope(null, false, it) }
-        } else if (!registration.withdrawalPending) {
+        }
+        if (!receipts.hasPending && !registration.withdrawalPending) {
             if (availability == null) SettingsProgress()
             availability?.problem?.let { Text(it) }
-            if (availability != null) MobileActionControls(enabled = false) {}
-            if (availability == SharingAvailability.Offline) {
-                TextButton(onClick = { availability = null; attempt++ }) { Text("重试") }
+            if (availability != null) {
+                TextButton(onClick = { availability = null; attempt++ }) { Text("重新检查连接器") }
+            }
+            if (unconfirmedAction == null) {
+                MobileActionControls(availability == SharingAvailability.Ready, checking = availability == null) {
+                    if (availability == SharingAvailability.Ready) replacing = SharingScope(null, false, it)
+                }
             }
         }
         if (registration.deviceId != null && !registration.withdrawn) {
@@ -367,7 +409,7 @@ internal fun MobileSharingControls(
             TextButton(onClick = { showPrevious = true }) { Text("撤销旧版共享权限") }
         }
         MobileReminderList(account, profile)
-        MobilePushCheck(account, profile, availability == SharingAvailability.Ready && writeSupported) {
+        MobilePushCheck(account, profile, availability == SharingAvailability.Ready) {
             MobileSharingSession(context, account, profile, null, source).checkServerPush()
         }
     } else {
