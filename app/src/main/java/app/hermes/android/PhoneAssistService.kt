@@ -40,6 +40,7 @@ class PhoneAssistService : AccessibilityService() {
     ) {
         val opened = SystemClock.elapsedRealtime()
         val authentication = owner.api.nativeGateway.authenticationGeneration
+        var revocation: kotlinx.coroutines.DisposableHandle? = null
         // Exists only during one authorized call. No tree or page history is kept here.
         var window: GuideVisualOwner? = null
         var reachedTarget = false
@@ -100,7 +101,7 @@ class PhoneAssistService : AccessibilityService() {
         if (active !== this || task != null) return false
         val grant = client?.grant?.let { it.copy(apps = it.apps.toSet(), controls = it.controls.toSet()) }
         if (client == null && (target == null || !policy.permitsTask(reply))) return false
-        if (client != null && (reply != null || client.source.account !== account)) return false
+        if (client != null && (reply != null || client.source.account !== account || !client.source.authorized())) return false
         if (!unlocked() || grant != null && (!grant.valid || Build.VERSION.SDK_INT < 30)) return false
         // Check the component without loading and sorting labels for every installed app.
         val launchers = phoneAssistLaunchers(this)
@@ -119,7 +120,11 @@ class PhoneAssistService : AccessibilityService() {
             handler.postDelayed(expire, duration)
             scheduleRefresh(250L)
         } else {
-            requireNotNull(client).onArrived()
+            requireNotNull(client)
+            current.revocation = client.source.access.onRevoked {
+                handler.post { closeTask(client) }
+            }
+            client.onArrived()
             if (task !== current) return false
             handler.postDelayed(checkGrant, 1000L)
         }
@@ -144,6 +149,7 @@ class PhoneAssistService : AccessibilityService() {
     internal fun finishSession() {
         val ended = task
         task = null
+        ended?.revocation?.dispose()
         handler.removeCallbacks(checkGrant)
         handler.removeCallbacks(expire)
         handler.removeCallbacks(refresh)
@@ -174,6 +180,7 @@ class PhoneAssistService : AccessibilityService() {
             task === current && unlocked() &&
             DashboardSessions.get(this).account === current.owner &&
             current.owner.api.nativeGateway.authenticationGeneration == current.authentication &&
+            current.client?.source?.authorized() != false &&
             (current.grant != null || policy.permitsTask(current.reply)) &&
             (current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }
                 ?: (current.grant != null && current.grant == current.client?.grant))

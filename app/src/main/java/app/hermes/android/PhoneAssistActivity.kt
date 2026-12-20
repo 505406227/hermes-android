@@ -44,6 +44,11 @@ class PhoneAssistActivity : ComponentActivity() {
                             var route by remember(source) { mutableStateOf(GuideRouteStatus.Checking) }
                             var retry by remember(source) { mutableIntStateOf(0) }
                             val running = PhoneAssistService.active?.guiding == true
+                            LaunchedEffect(source) {
+                                source.access.awaitRevocation()
+                                PhoneAssist.notice(this@PhoneAssistActivity, "授权已变更，请重新选择 Bot")
+                                finish()
+                            }
                             val network = rememberNetworkRevision(this, lifecycle)
                             LaunchedEffect(source, retry, running, network, resumeVersion) {
                                 route = GuideRouteStatus.Checking
@@ -86,8 +91,7 @@ class PhoneAssistActivity : ComponentActivity() {
         if (page == null || PhoneAssist.page(intent) !== page || !PhoneAssist.policy(this).permits(page)) return false
         val source = (page as? PhoneAssistPage.Pick)?.guide ?: return true
         return Build.VERSION.SDK_INT >= 30 &&
-            source.account === DashboardSessions.get(this).account && source.account.api.hasSession() &&
-            source.authentication == source.account.api.nativeGateway.authenticationGeneration
+            source.account === DashboardSessions.get(this).account && source.authorized()
     }
 
     override fun onDestroy() {

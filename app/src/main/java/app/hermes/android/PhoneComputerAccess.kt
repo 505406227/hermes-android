@@ -11,12 +11,13 @@ internal class PhoneComputerAccess(
     private val owner: String,
     private val profile: String,
     val deviceId: String,
+    private val access: PhoneProfileAccess,
     private val handle: suspend (PhoneCallScope, PhoneComputerCall, () -> Boolean) -> JSONObject,
 ) {
     private val operations = Mutex()
 
     fun register() {
-        check(current == null)
+        check(current?.access?.current != true)
         current = this
     }
 
@@ -25,8 +26,8 @@ internal class PhoneComputerAccess(
     }
 
     fun execution(scope: PhoneCallScope, detail: String, valid: () -> Boolean): PhoneExecution? {
-        if (current !== this) return null
-        fun live() = current === this && valid()
+        if (current !== this || !access.current) return null
+        fun live() = current === this && access.current && valid()
         return phoneComputerExecution(detail, ::live) { call ->
             operations.withLock {
                 withContext(Dispatchers.Main.immediate) {
@@ -39,6 +40,8 @@ internal class PhoneComputerAccess(
 
     companion object {
         @Volatile private var current: PhoneComputerAccess? = null
-        fun lookup(owner: String, profile: String) = current?.takeIf { it.owner == owner && it.profile == profile }
+        fun lookup(owner: String, profile: String) = current?.takeIf {
+            it.owner == owner && it.profile == profile && it.access.current
+        }
     }
 }

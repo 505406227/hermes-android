@@ -28,10 +28,11 @@ internal fun phoneRouteFailure(error: Exception): GuideRouteStatus = when (error
 /** A grant follows the signed-in account and the chosen Bot, never an independently configured model. */
 internal class GuideSource(val account: DashboardAccount, val profile: String, val displayName: String = profile) {
     val authentication = account.api.nativeGateway.authenticationGeneration
+    val access = account.api.nativeGateway.phoneProfileAccess(profile)
 
     fun authorized(): Boolean {
         val gateway = account.api.nativeGateway
-        return account.api.hasSession() && authentication == gateway.authenticationGeneration &&
+        return access.current && account.api.hasSession() && authentication == gateway.authenticationGeneration &&
             nativeProfileName.matches(profile) && gateway.knownDirectory?.profiles?.contains(profile) != false
     }
 
