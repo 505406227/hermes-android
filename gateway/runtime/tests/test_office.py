@@ -1,9 +1,11 @@
 """Round-trip the phone skill with the pinned upstream documents dependencies."""
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -12,6 +14,13 @@ from phone_documents import office
 
 
 class OfficeTests(unittest.TestCase):
+    def setUp(self):
+        self.bound = {"HERMES_SESSION_PROFILE": "rose", "HERMES_SESSION_ID": "session-one"}
+        context = ModuleType("gateway.session_context")
+        context.bound_session_env = lambda key: self.bound.get(key, "")
+        self.enterContext(patch.dict(sys.modules, {"gateway.session_context": context}))
+        self.enterContext(patch.dict(os.environ, {"PHONE_EXPORT_OWNER": "a" * 64}))
+
     def test_open_delete_and_invalid_paths(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(office, "EXPORTS", Path(temp)):
             data = {"format": "docx", "title": "测试日记", "paragraphs": ["# 计划", "今天的**成果**", "- 下一步"]}
@@ -20,6 +29,36 @@ class OfficeTests(unittest.TestCase):
             self.assertEqual(["测试日记", "计划", "今天的成果", "下一步"], office.read(created["id"])["paragraphs"])
             self.assertIn("error", json.loads(phone_documents.handle({"read_id": "../config.yaml"})))
             self.assertIn("error", json.loads(phone_documents.handle({**data, "paragraphs": []})))
+
+    def test_office_read_is_bound_to_the_phone_profile_and_physical_session(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(office, "EXPORTS", Path(temp)):
+            forged = {"account": "b" * 64, "profile": "other", "session": "other"}
+            data = {"format": "docx", "title": "计划", "paragraphs": ["周一"], "scope": forged}
+            created = json.loads(phone_documents.handle(data))
+            self.assertNotIn("scope", created)
+            key = created["id"]
+            meta = Path(temp) / f"{key}.json"
+            info = json.loads(meta.read_text(encoding="utf-8"))
+            self.assertEqual(info["scope"]["profile"], "rose")
+            self.assertEqual(info["scope"]["session"], "session-one")
+            self.assertIn("paragraphs", json.loads(phone_documents.handle({"read_id": key})))
+            for field in ("HERMES_SESSION_ID", "HERMES_SESSION_PROFILE"):
+                with patch.dict(self.bound, {field: "other"}):
+                    self.assertIn("error", json.loads(phone_documents.handle({"read_id": key, "scope": info["scope"]})))
+                with patch.dict(self.bound, {field: ""}), patch.dict(os.environ, {field: "rose"}):
+                    self.assertIn("error", json.loads(phone_documents.handle(data)))
+            with patch.dict(os.environ, {"PHONE_EXPORT_OWNER": "b" * 64}):
+                self.assertIn("error", json.loads(phone_documents.handle({"read_id": key})))
+            document = Path(temp) / f"{key}.docx"
+            before = document.read_bytes()
+            document.write_bytes(b"X" + before[1:])
+            with self.assertRaisesRegex(ValueError, "changed"):
+                office.read(key)
+            document.write_bytes(before)
+            meta.write_text(json.dumps({k: info[k] for k in ("title", "format", "bytes")}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "scope"):
+                office.read(key)
+            self.assertEqual(document.read_bytes(), before)
 
     def test_word_table(self):
         doc = {"format": "docx", "title": "记录", "rows": [["色彩", "重量"], ["靛蓝", 23]]}
