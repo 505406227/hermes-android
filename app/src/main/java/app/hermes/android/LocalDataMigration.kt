@@ -357,6 +357,7 @@ private data class PortalFiles(
                 "deniedPhysicalSessions",
                 "library_artifacts",
                 "sessionDirectoryAccess",
+                "sessionChoiceReviews",
                 "scheduledDrafts",
                 "rewind_recovery",
             )

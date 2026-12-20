@@ -58,6 +58,7 @@ internal data class DeferredChoice(
     val model: String,
     val effort: String? = null,
     val review: ChoiceReview = ChoiceReview.Waiting,
+    val selectionId: String = "",
 ) {
     val menu get() = if (effort == null) SessionMenu.Models else SessionMenu.Reasoning
 
@@ -211,15 +212,10 @@ internal class SessionControlReads {
     }
 }
 
-internal fun SessionParameterState.afterModelChoice(
-    newProvider: String,
-    newModel: String,
-): SessionParameterState =
+internal fun SessionParameterState.awaitingModelReadback(): SessionParameterState =
     SessionParameterState(
         visible = visible,
         scopeLabel = scopeLabel,
-        provider = newProvider.ifBlank { provider },
-        model = newModel,
         canSwitchModel = canSwitchModel,
         applying = applying,
     )

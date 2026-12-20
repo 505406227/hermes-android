@@ -5989,13 +5989,16 @@ internal fun Root(
             canChat(activeChatProfile)
     var choiceRecheck by remember(session, state.authGeneration) { mutableIntStateOf(0) }
     val pendingChoice = sprint.deferredHints[session.key]
-    LaunchedEffect(session, pendingChoice, session.live?.finished, canReadSessionControls) {
-        if (!canReadSessionControls || pendingChoice?.review != ChoiceReview.Waiting || session.live?.finished == false) {
+    val applyingChoice = sprint.sessionParameters[session.key]?.applying == true
+    LaunchedEffect(session, pendingChoice, session.live?.finished, canReadSessionControls, applyingChoice) {
+        if (!canReadSessionControls || applyingChoice || pendingChoice == null ||
+            pendingChoice.review == ChoiceReview.Different || session.live?.finished == false
+        ) {
             return@LaunchedEffect
         }
         // Completion and the owner's next-turn commit can cross. This is a read only.
-        delay(900)
-        if (sprint.deferredHints[session.key] === pendingChoice) choiceRecheck++
+        delay(if (pendingChoice.review == ChoiceReview.Waiting) 900 else 250)
+        if (sprint.deferredHints[session.key] == pendingChoice) choiceRecheck++
     }
     LaunchedEffect(
         state.authGeneration,
