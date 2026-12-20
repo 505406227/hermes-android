@@ -367,6 +367,9 @@ internal fun MobileSharingControls(
             TextButton(onClick = { showPrevious = true }) { Text("撤销旧版共享权限") }
         }
         MobileReminderList(account, profile)
+        MobilePushCheck(account, profile, availability == SharingAvailability.Ready && writeSupported) {
+            MobileSharingSession(context, account, profile, null, source).checkServerPush()
+        }
     } else {
         OutlinedButton(onClick = ::stop) { Text(operation.stopLabel) }
     }

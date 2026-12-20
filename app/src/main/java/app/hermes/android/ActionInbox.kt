@@ -43,6 +43,17 @@ internal fun Part.promptSection(): String? =
         else -> null
     }
 
+internal fun SessionState.pendingInboxTurn(
+    isSessionDenied: (profile: String?, sessionId: String?) -> Boolean,
+    allowed: (String?) -> Boolean,
+): LiveTurn? {
+    if (hostedRoomKey != null || !allowed(botProfile) || previewUnavailable ||
+        isSessionDenied(botProfile, sessionId) || isSessionDenied(botProfile, storedSessionId) ||
+        isSessionDenied(botProfile, confirmedRealSid)
+    ) return null
+    return live?.takeUnless { it.finished }
+}
+
 internal fun privateInboxItems(
     sessions: Collection<SessionState>,
     directory: SessionDirectory,
@@ -57,16 +68,7 @@ internal fun privateInboxItems(
 ): List<InboxItem> =
     buildList {
         for (session in sessions) {
-            if (session.hostedRoomKey != null ||
-                !allowed(session.botProfile) ||
-                session.previewUnavailable ||
-                isSessionDenied(session.botProfile, session.sessionId) ||
-                isSessionDenied(session.botProfile, session.storedSessionId) ||
-                isSessionDenied(session.botProfile, session.confirmedRealSid)
-            ) {
-                continue
-            }
-            val turn = session.live?.takeUnless { it.finished } ?: continue
+            val turn = session.pendingInboxTurn(isSessionDenied, allowed) ?: continue
             val source = listOfNotNull(session.botProfile, session.displayTitle).joinToString(" · ")
             for (part in turn.parts.filter(Part::pendingQuestionOrApproval)) {
                 val target = InboxTarget.Prompt(session.key, turn.startedAt, part.promptSection())

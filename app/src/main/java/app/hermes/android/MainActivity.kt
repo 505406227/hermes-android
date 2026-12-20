@@ -6067,6 +6067,19 @@ internal fun Root(
         mutableStateOf<TranscriptRequest?>(null)
     }
     val inboxItems = rememberInboxItems(state, groups, ::canDisplayProfile, sprint::isPhysicalSessionDenied)
+    BindPromptNotifications(
+        activity, dashboardAccount, state,
+        allowed = { profiles.directoryVerified && !profiles.directoryDenied && canListSessions(it) },
+        denied = sprint::isPhysicalSessionDenied,
+    ) { target ->
+        if (scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()) {
+            switchTo(target.sessionKey)
+            if (state.currentKey == target.sessionKey) {
+                revealDestinationChat()
+                requestedPrompt = target
+            }
+        } else state.hint = "请先完成当前页面的修改，再到消息列表查看请求"
+    }
     val pendingGroups =
         if (minimal) {
             inboxItems.mapNotNull { it.target as? InboxTarget.Group }.distinctBy { it.room.key }

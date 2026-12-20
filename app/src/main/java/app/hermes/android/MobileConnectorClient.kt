@@ -114,6 +114,9 @@ internal class MobileConnectorClient(
         require(send("devices/${binding.id}", body).get("status") == "registered")
     }
 
+    /** The connector's pairing belongs to the server install. Never adopt its key or contact its relay. */
+    suspend fun pushConfiguration(): ServerPushConfiguration = parseServerPushConfiguration(send("pair"))
+
     /** The plugin cancels queued work if another device changes its grants. Check again after user review. */
     suspend fun verifyActive(binding: MobileBinding, task: MobileTask) {
         require(mobileId.matches(task.id))

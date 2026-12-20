@@ -115,6 +115,15 @@ internal class MobileSharingSession(
         return version
     }
 
+    suspend fun checkServerPush(): ServerPushConfiguration {
+        val version = checkAvailability()
+        if (version !in setOf("2.0.3", "2.0.4")) throw MobileSetupProblem("连接器版本不支持检查推送")
+        val result = account.api.mobileConnector(profile, ::checkAccess).pushConfiguration()
+        checkProfile()
+        checkAccess()
+        return result
+    }
+
     /** No OS permissions, new grants, claim or report are needed to check a prior receipt. */
     suspend fun verifyPending() =
         receiver.use {
