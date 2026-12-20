@@ -973,7 +973,7 @@ internal class Wave2WorkspaceController(
         text: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
-        transfer: SideImageDelivery? = null,
+        transfer: SideAttachmentDelivery? = null,
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) return transfer?.finish() ?: Unit
@@ -1035,7 +1035,7 @@ internal class Wave2WorkspaceController(
                 if (isCurrent(authGen, capturedEpoch)) {
                     backgroundTasksBySession[session.key] =
                         backgroundTasksBySession[session.key].orEmpty().filterNot { it.taskId == tempId }
-                    onToast("无法确认后台任务是否已开始")
+                    onToast(transfer?.preflightError ?: "无法确认后台任务是否已开始")
                 }
             } finally {
                 transfer?.finish()

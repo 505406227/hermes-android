@@ -46,7 +46,8 @@ internal class NativeGatewayConnection internal constructor(
         params: JSONObject,
         beforeSend: () -> Unit = {},
     ): JSONObject {
-        if (method == "file.attach" || method == "image.attach_bytes" || method == "slash.exec" ||
+        if (method in setOf("file.attach", "image.attach_bytes", "media.attach_bytes", "slash.exec") ||
+            method in setOf("prompt.background", "prompt.btw") && params.nativeText("text").contains("@file:") ||
             method == "prompt.submit" && (params.has("reply_to") || params.has("goal_resume") || params.has("interrupt_admission_id")) ||
             method in setOf("prompt.submit", "session.steer", "prompt.background", "prompt.btw", "command.dispatch") &&
                 params.has("attachments")
@@ -80,10 +81,10 @@ internal class NativeGatewayConnection internal constructor(
         }
     }
 
-    suspend fun sendSelectedImages(
+    suspend fun sendSideAttachments(
         owner: NativeUploadOwner,
         sessionId: String,
-        selection: SelectedImages,
+        selection: SelectedSideFiles,
         read: (ComposerAttachment) -> ByteArray,
         allowed: () -> Boolean,
         prepare: () -> Unit,
@@ -93,15 +94,21 @@ internal class NativeGatewayConnection internal constructor(
             !selection.belongsTo(selection.chosen)
         ) throw NativeGatewayRpcException(4003, "permission_denied")
         val binding = subscription ?: throw NativeGatewayRpcException(4003, "permission_denied")
-        fun valid() = binding == subscription && binding.sessionId == sessionId && binding.replayEpoch.isNotBlank() && allowed()
-        val staged = stageExplicitImages(owner, sessionId, selection.chosen, read, selection.destination.slash, ::valid)
-        val params = selection.params(sessionId, owner, staged)
+        fun verify() {
+            verifyUploadOwner(owner)
+            if (binding != subscription || binding.sessionId != sessionId || binding.replayEpoch.isBlank() || !allowed()) {
+                throw NativeAttachmentInvalid("会话或附件已变化，未发送")
+            }
+        }
+        val params = stageSideAttachments(owner, sessionId, selection, read, socket.onDevice, ::verify) { method, input ->
+            socket.call(this, method, input, ::verify)
+        }
+        verify()
         prepare()
         return socket.call(this, selection.destination.method, params) {
-            verifyUploadOwner(owner)
-            if (!valid()) throw NativeAttachmentInvalid("会话或图片已变化，未发送")
+            verify()
             beforeSend()
-        }
+        }.also { it.requireSideOwner(sessionId, owner) }
     }
 
     suspend fun startGoalContinuation(
@@ -140,7 +147,9 @@ internal class NativeGatewayConnection internal constructor(
         params: JSONObject,
         beforeSend: () -> Unit = {},
     ): JSONObject {
-        if (method != "file.attach" && method != "image.attach_bytes") throw NativeGatewayRpcException(4003, "permission_denied")
+        if (method != "image.attach_bytes" && (method != "file.attach" || !receivePrompts)) {
+            throw NativeGatewayRpcException(4003, "permission_denied")
+        }
         verifyUploadOwner(owner)
         if (method == "file.attach" && socket.onDevice && socket.profile == "default") {
             params.put("name", localOfficeUploadName(params.getString("name")))

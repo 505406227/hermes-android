@@ -46,15 +46,6 @@ internal suspend fun NativeGatewayConnection.stageExplicitImages(
     files: List<ComposerAttachment>,
     read: (ComposerAttachment) -> ByteArray,
     allowed: () -> Boolean,
-): NativeCheckpoint = stageExplicitImages(owner, sessionId, files, read, false, allowed)
-
-internal suspend fun NativeGatewayConnection.stageExplicitImages(
-    owner: NativeUploadOwner,
-    sessionId: String,
-    files: List<ComposerAttachment>,
-    read: (ComposerAttachment) -> ByteArray,
-    requireSlash: Boolean,
-    allowed: () -> Boolean,
 ): NativeCheckpoint {
     fun verify() {
         verifyUploadOwner(owner)
@@ -62,24 +53,39 @@ internal suspend fun NativeGatewayConnection.stageExplicitImages(
             !files.onlyImages() || !allowed()
         ) throw NativeAttachmentInvalid("任务、权限或图片已变化，未提交")
     }
+    verifyExplicitStaging(false, ::verify)
+    return stageVerifiedImages(owner, sessionId, files, read, ::verify)
+}
+
+internal suspend fun NativeGatewayConnection.verifyExplicitStaging(requireSlash: Boolean, verify: () -> Unit) {
     verify()
-    val describe = call("runtime.describe", JSONObject(), ::verify)
+    val describe = call("runtime.describe", JSONObject(), verify)
     val capabilities = describe.optJSONArray("capabilities")
     if (capabilities == null || (0 until capabilities.length()).none { capabilities.opt(it) == "durable-admission-v1" }) {
-        throw NativeAttachmentInvalid("当前服务无法确认独立上传，图片已保留")
+        throw NativeAttachmentInvalid("当前服务无法确认独立上传，附件已保留")
     }
     if (requireSlash && (0 until capabilities.length()).none { capabilities.opt(it) == SLASH_MEDIA_CAPABILITY }) {
-        throw NativeAttachmentInvalid("当前服务不支持审阅图片，原稿已保留")
+        throw NativeAttachmentInvalid("当前服务不支持命令附件，原稿已保留")
     }
     verify()
+}
+
+internal suspend fun NativeGatewayConnection.stageVerifiedImages(
+    owner: NativeUploadOwner,
+    sessionId: String,
+    files: List<ComposerAttachment>,
+    read: (ComposerAttachment) -> ByteArray,
+    verify: () -> Unit,
+): NativeCheckpoint {
+    if (!files.onlyImages()) throw NativeAttachmentInvalid("请重新选择图片")
     // Keep the original draft durable. These receipts are valid only inside this operation and never reused on restart.
     return NativeCheckpoint(attachments = files, uploads = NativeUploadState(owner = owner)).stageAttachments(
         sessionId = sessionId,
-        rpc = { method, params -> uploadAttachment(owner, method, params, ::verify) },
+        rpc = { method, params -> uploadAttachment(owner, method, params, verify) },
         read = read,
         retry = null,
-        save = { allowed() },
-        allowUpload = allowed,
+        save = { verify(); true },
+        allowUpload = { verify(); true },
     ).also { verify() }
 }
 

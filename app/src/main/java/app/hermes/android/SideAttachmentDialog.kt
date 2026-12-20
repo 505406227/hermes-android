@@ -24,11 +24,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun SideImagePanel(
+internal fun SideAttachmentPanel(
     actions: NativeComposerActions,
     enabled: Boolean,
     choose: () -> Unit,
@@ -40,9 +41,9 @@ internal fun SideImagePanel(
     val active = session.sideImageDispatch != null
     var confirm by remember(owner, receipt) { mutableStateOf(false) }
     when {
-        active -> Text("正在核对所选图片…", style = MaterialTheme.typography.labelMedium)
+        active -> Text("正在核对所选附件…", style = MaterialTheme.typography.labelMedium)
         receipt != null -> {
-            Text("上次图片任务的结果未确认。请检查会话和任务卡，避免重复提交。")
+            Text("上次附件任务的结果未确认。请检查会话和任务卡，避免重复提交。")
             TextButton(onClick = { confirm = true }) { Text("我已核对") }
         }
         message != null -> {
@@ -52,9 +53,9 @@ internal fun SideImagePanel(
             }
         }
     }
-    if (!active && receipt == null && actions.supported.mediaInput && session.draftAttachments.any { it.isImage }) {
+    if (!active && receipt == null && actions.supported.mediaInput && session.draftAttachments.isNotEmpty()) {
         TextButton(enabled = enabled && !session.queue.hasSources && session.queue.steering == null, onClick = choose) {
-            Text(if (actions.reviewAvailable()) "选图用于后台任务、提问或审阅" else "选图用于后台任务或提问")
+            Text(if (actions.reviewAvailable()) "选择附件用于后台、提问或审阅" else "选择附件用于后台或提问")
         }
     }
     if (confirm && receipt != null) {
@@ -75,40 +76,46 @@ internal fun SideImagePanel(
 }
 
 @Composable
-internal fun SideImageDialog(
+internal fun SideAttachmentDialog(
     actions: NativeComposerActions,
-    draft: SideImageDraft,
+    draft: SideAttachmentDraft,
     dismiss: () -> Unit,
     onQuestion: () -> Unit,
 ) {
     val previous = remember(draft, actions.owner) {
         draft.restore(actions.owner.prefs.getString(actions.owner.key("side-note"), null))
     }
-    var destination by remember(draft) { mutableStateOf(previous?.destination ?: draft.initial ?: ImageDestination.Background) }
+    var destination by remember(draft) { mutableStateOf(previous?.destination ?: draft.initial ?: SideDestination.Background) }
     var text by remember(draft) { mutableStateOf(previous?.text ?: draft.prompt) }
     var selected by remember(draft) { mutableStateOf(previous?.chosen.orEmpty().map { it.id }.toSet()) }
     val files = draft.files.filter { it.id in selected }
-    val choice = SelectedImages(destination, text.trim(), files)
+    val choice = SelectedSideFiles(destination, text.trim(), files)
+    val checkRoute = !destination.slash && choice.includesMedia
+    var routeAccepted by remember(destination, selected) { mutableStateOf(false) }
+    val firstIssue = files.firstNotNullOfOrNull(destination::unavailableFor)
     val blocked = when {
-        !actions.supported.mediaInput -> "${actions.supported.unavailable}，图片与草稿已保留"
+        !actions.supported.mediaInput -> "${actions.supported.unavailable}，附件与草稿已保留"
         !draft.matches(actions.session) -> "任务或草稿已有变化，请重新选择"
-        actions.owner.prefs.contains(actions.owner.sideReceiptKey) -> "请先核对上一次图片任务"
-        draft.files.none { it.isImage } -> "此操作只支持图片，文件仍留在输入框"
-        destination.slash && !actions.reviewAvailable() -> "当前连接未提供图片审阅能力"
+        actions.owner.prefs.contains(actions.owner.sideReceiptKey) -> "请先核对上一次附件任务"
+        destination.slash && !actions.reviewAvailable() -> "当前连接不支持命令附件"
         destination.slash && (draft.turn != null || actions.session.queue.entries.isNotEmpty()) -> "等本会话空闲后再审阅"
+        firstIssue != null -> "$firstIssue，请取消勾选或更换操作"
         !choice.text.validSideText() -> "请输入 1 至 4000 字的任务说明"
-        files.isEmpty() -> "请勾选本次使用的图片"
+        choice.text.hasSideContext() -> "请移除说明里的 @ 引用，只使用此处勾选的附件"
+        files.isEmpty() -> "请勾选本次使用的附件"
+        files.size > MAX_COMPOSER_IMAGES -> "本次最多选择 $MAX_COMPOSER_IMAGES 项"
+        checkRoute && !routeAccepted -> "请确认媒体处理方式"
         else -> null
     }
 
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("本次使用这些图片") },
+        title = { Text("本次使用哪些附件？") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (draft.initial == null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (option in ImageDestination.entries) {
+                        for (option in SideDestination.entries) {
                             if (option.slash && !actions.reviewAvailable()) continue
                             HermesFilterChip(label = option.label, selected = destination == option,
                                 enabled = true, onClick = { destination = option })
@@ -120,22 +127,43 @@ internal fun SideImageDialog(
                     value = text, onValueChange = { text = it }, label = { Text(destination.label) },
                     modifier = Modifier.fillMaxWidth(), maxLines = 6,
                 )
-                Text("仅交给当前 Bot。文字原稿和未取用的附件保留在输入框。", style = MaterialTheme.typography.bodySmall)
+                Text("仅上传勾选项给当前 Bot，原文字和未取用的附件保留在输入框。", style = MaterialTheme.typography.bodySmall)
                 for (file in draft.files) {
                     val checked = file.id in selected
+                    val issue = destination.unavailableFor(file)
+                    val enabled = checked || issue == null
                     Row(
-                        Modifier.fillMaxWidth().toggleable(checked, enabled = file.isImage, role = Role.Checkbox) { use ->
+                        Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Checkbox) { use ->
                             selected = if (use) selected + file.id else selected - file.id
                         }.padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked, enabled = file.isImage, onCheckedChange = null)
+                        Checkbox(checked, enabled = enabled, onCheckedChange = null)
                         if (file.isImage) {
                             ComposerPicture(actions.store.previewUri(file), 160, LocalPalette.current, Modifier.size(44.dp),
                                 ContentScale.Crop, file.name)
                         }
-                        Text(if (file.isImage) file.name else "${file.name} · 保留", modifier = Modifier.weight(1f))
+                        Column(Modifier.weight(1f)) {
+                            Text(file.name)
+                            val size = android.text.format.Formatter.formatShortFileSize(LocalContext.current, file.size)
+                            Text(issue ?: "${file.sideKind()?.label} · $size", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if (choice.includesFiles) {
+                    Text("文件以服务返回的引用交付，能否完整读取取决于上下文和工具。任务受理后保留附件。")
+                    if (files.any { it.sideKind() == SideFileKind.Office }) {
+                        Text("上传前会核对当前会话的读取工具。演示文稿仅限手机默认 Bot。")
+                    }
+                }
+                if (checkRoute) {
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(routeAccepted, role = Role.Checkbox) { routeAccepted = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(routeAccepted, onCheckedChange = null)
+                        Text("我了解部分模型只能看到媒体路径，仍将所选附件交给服务，保留草稿。", Modifier.weight(1f))
                     }
                 }
                 if (blocked != null) Text(blocked, color = MaterialTheme.colorScheme.primary)
@@ -145,12 +173,12 @@ internal fun SideImageDialog(
             TextButton(
                 enabled = blocked == null && actions.permits(draft, choice) && actions.session.sideImageDispatch == null,
                 onClick = {
-                    if (SideImageDelivery(actions, draft, choice).start()) {
-                        if (destination == ImageDestination.Question) onQuestion()
+                    if (SideAttachmentDelivery(actions, draft, choice).start()) {
+                        if (destination == SideDestination.Question) onQuestion()
                         dismiss()
                     }
                 },
-            ) { Text("确认${destination.label} · ${files.size} 张") }
+            ) { Text("确认${destination.label} · ${files.size} 项") }
         },
         dismissButton = { TextButton(onClick = dismiss) { Text("返回") } },
     )
