@@ -2440,13 +2440,13 @@ internal class SessionControlClient(
             capabilityCache.markSupported(capKey)
             when ((reply.opt("type") as? String)?.trim()?.lowercase()) {
                 "send" -> {
-                    val apiText = (reply.opt("message") as? String)?.trim().orEmpty()
-                    if (apiText.isEmpty()) {
+                    val apiText = reply.nativeText("message")
+                    if (apiText.isBlank()) {
                         SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
                     } else {
                         val rawDisplay = (reply.opt("display") as? String)?.trim().orEmpty().ifBlank { apiText }
                         val display = sanitizeFreeTextHostPaths(rawDisplay)
-                        SafeWorkflowDispatchResult.SendTurn(apiText = apiText, displayText = display)
+                        SafeWorkflowDispatchResult.SendTurn(apiText, display, reply.opt("goal_resume") as? String)
                     }
                 }
                 "exec" -> {
@@ -2476,11 +2476,10 @@ internal class SessionControlClient(
                     SafeWorkflowDispatchResult.Unavailable
                 }
                 error.code == 4003 || error.reason in setOf("permission_denied", "profile_mismatch", "profile_not_found") -> throw error
-                else -> SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
+                error.code == -32602 || error.reason in setOf("invalid_params", "unsupported_control", "command_unavailable") ->
+                    SafeWorkflowDispatchResult.Rejected("服务未接受这条指令，原稿已保留")
+                else -> throw error
             }
-        } catch (error: ApiException) {
-            if (error.httpCode == 401 || error.httpCode == 403) throw error
-            SafeWorkflowDispatchResult.Rejected("未能执行这条指令")
         }
     }
 

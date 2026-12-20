@@ -152,7 +152,7 @@ internal fun ChatComposer(
     onDiscardVoiceFailed: (() -> Unit)? = null,
     mentionCandidates: List<BotMentionCandidate> = emptyList(),
     onSendBackground: ((String) -> Unit)? = null,
-    onDispatchSafeWorkflow: ((name: String, arg: String) -> Unit)? = null,
+    onConfirmWorkflowTurn: (suspend (WorkflowReview) -> Boolean)? = null,
     onRequestHandoff: (() -> Unit)? = null,
     externalChannelLabel: String? = null,
 ) {
@@ -187,8 +187,12 @@ internal fun ChatComposer(
     var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
     var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
     var reviewImages by remember(session, nativeActions) { mutableStateOf<ImageSteerRequest?>(null) }
+    var reviewCommand by remember(session, nativeActions) { mutableStateOf<WorkflowReview?>(null) }
     var sideDraft by remember(session, nativeActions) { mutableStateOf<SideAttachmentDraft?>(null) }
-    val sideCommand = if (hasAttachments && locationSharingRoom == null) SideDestination.parse(input, btwModeActive) else null
+    val sideInput = if (locationSharingRoom == null && (hasText || hasAttachments)) SideDestination.parse(input, btwModeActive) else null
+    val sideCommand = sideInput?.takeIf { hasAttachments }
+    val typedWorkflow = locationSharingRoom == null && input.trimStart().startsWith("/") &&
+        isSafeWorkflowDispatchName(input.trimStart().takeWhile { !it.isWhitespace() })
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key, input, slashCapabilities, btwModeActive, queue.hasSources, hasAttachments) {
@@ -240,7 +244,7 @@ internal fun ChatComposer(
 
     val action =
         when {
-            sideCommand != null -> ComposerAction.Send
+            sideInput != null || typedWorkflow -> ComposerAction.Send
             btwModeActive && hasText -> ComposerAction.Send
             running && native != null -> runningAction(
                 queue, hasText, hasAttachments || importing, canSteer, runningInput,
@@ -254,7 +258,7 @@ internal fun ChatComposer(
             else -> ComposerAction.Send
         }
     val keyboard = LocalSoftwareKeyboardController.current
-    val separateStop = running && native != null && (action.needsSeparateStop || sideCommand != null)
+    val separateStop = running && native != null && (action.needsSeparateStop || sideInput != null || typedWorkflow)
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     // The keyboard and suggestion list are independent layers. Dismissing either never
     // mutates the draft, and the next edit or cursor move can request suggestions again.
@@ -296,6 +300,7 @@ internal fun ChatComposer(
         }
     }
     val enabled = !session.replacement.writing && (!retainedReplacement || action == ComposerAction.Stop) &&
+        (!session.workflow.writing || action == ComposerAction.Stop) &&
         (queue.steering?.keptDraft != true && session.sideImageDispatch == null || action == ComposerAction.Stop) &&
         (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
         when (action) {
@@ -306,7 +311,7 @@ internal fun ChatComposer(
             ComposerAction.ImageChoice, ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
             ComposerAction.Mic -> true
             ComposerAction.Send ->
-                if (sideCommand != null) {
+                if (sideInput != null || typedWorkflow) {
                     writable && !importing && !session.preparingPhonePrompt
                 } else if (btwModeActive) {
                     writable && hasText && onSendBtw != null
@@ -373,6 +378,7 @@ internal fun ChatComposer(
             PromptSuggestionChip(nativeActions, editorFocus)
         }
         ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
+        WorkflowReviewPanel(nativeActions, reviewCommand, { reviewCommand = null }, onConfirmWorkflowTurn)
         SideAttachmentPanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
             sideDraft = SideAttachmentDraft.capture(session, sideCommand)
         }
@@ -657,10 +663,11 @@ internal fun ChatComposer(
                                             return@ComposerRightActionButton
                                         }
                                         val trimmed = input.trim()
-                                        if (action !in setOf(ComposerAction.Stop, ComposerAction.Clear, ComposerAction.Mic) &&
-                                            locationSharingRoom == null
-                                        ) {
-                                            if (input != session.input || queue !== session.queue) return@ComposerRightActionButton
+                                        val sendsInput = action !in setOf(ComposerAction.Stop, ComposerAction.Clear, ComposerAction.Mic)
+                                        if (sendsInput && (input != session.input || queue !== session.queue)) {
+                                            return@ComposerRightActionButton
+                                        }
+                                        if (sendsInput && locationSharingRoom == null) {
                                             val typed = slashCapabilities?.let { typedSlashCommand(trimmed, it) }
                                             val unavailable = if (btwModeActive) {
                                                 slashCapabilities?.issueFor(SlashCommandId.Btw)
@@ -714,8 +721,7 @@ internal fun ChatComposer(
                                             if (queue.hasSources &&
                                                 (
                                                     btwModeActive ||
-                                                        trimmed.startsWith("/btw ") ||
-                                                        trimmed.startsWith("/bg ") ||
+                                                        sideInput != null ||
                                                         trimmed == "/handoff" ||
                                                         parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities) != null
                                                 )
@@ -724,7 +730,7 @@ internal fun ChatComposer(
                                                 return@ComposerRightActionButton
                                             }
                                             if (btwModeActive && onSendBtw != null) {
-                                                val question = trimmed.removePrefix("/btw").trim()
+                                                val question = SideDestination.Question.argument(trimmed)
                                                 if (question.isNotEmpty()) {
                                                     onSendBtw(question)
                                                     session.input = ""
@@ -732,24 +738,24 @@ internal fun ChatComposer(
                                                 }
                                                 return@ComposerRightActionButton
                                             }
-                                            if (trimmed.startsWith("/btw ") &&
+                                            if (sideInput == SideDestination.Question &&
                                                 slashCapabilities?.sessionAuthority == true &&
                                                 slashCapabilities.canBtw &&
                                                 onSendBtw != null
                                             ) {
-                                                val question = trimmed.removePrefix("/btw").trim()
+                                                val question = sideInput.argument(trimmed)
                                                 if (question.isNotEmpty()) {
                                                     onSendBtw(question)
                                                     session.input = ""
                                                     return@ComposerRightActionButton
                                                 }
                                             }
-                                            if (trimmed.startsWith("/bg ") &&
+                                            if (sideInput == SideDestination.Background &&
                                                 slashCapabilities?.sessionAuthority == true &&
                                                 slashCapabilities.canBackground &&
                                                 onSendBackground != null
                                             ) {
-                                                val prompt = trimmed.removePrefix("/bg").trim()
+                                                val prompt = sideInput.argument(trimmed)
                                                 if (prompt.isNotEmpty()) {
                                                     onSendBackground(prompt)
                                                     session.input = ""
@@ -765,16 +771,29 @@ internal fun ChatComposer(
                                                 return@ComposerRightActionButton
                                             }
                                             val safeWorkflow = parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities)
-                                            if (safeWorkflow != null && onDispatchSafeWorkflow != null) {
-                                                onDispatchSafeWorkflow(safeWorkflow.first, safeWorkflow.second)
-                                                session.input = ""
+                                            if (safeWorkflow != null) {
+                                                val request = WorkflowReview(safeWorkflow.first, input, "", Api.newIdempotencyKey())
+                                                val blockedWorkflow = when {
+                                                    nativeActions == null || !nativeActions.owner.allowed() -> "当前会话暂不能执行这条指令"
+                                                    running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理本会话正在执行或排队的任务"
+                                                    hasAttachments -> "此指令无法携带附件，请先移除附件。原稿已保留"
+                                                    nativeActions.owner.workflowRaw() != null -> "请先核对上次指令"
+                                                    else -> request.unavailable()
+                                                }
+                                                if (blockedWorkflow == null) reviewCommand = request
+                                                else session.queueNotice = blockedWorkflow
+                                                return@ComposerRightActionButton
+                                            }
+                                            if (typedWorkflow || sideInput != null) {
+                                                session.queueNotice = when {
+                                                    sideInput == SideDestination.Review -> "请添加附件后再使用审阅"
+                                                    sideInput?.argument(trimmed)?.isBlank() == true -> "请先填写任务说明"
+                                                    else -> "当前会话不支持这条指令，原稿已保留"
+                                                }
                                                 return@ComposerRightActionButton
                                             }
                                         }
-                                        if (action != ComposerAction.Stop && action != ComposerAction.Clear) {
-                                            if (input != session.input || queue !== session.queue) return@ComposerRightActionButton
-                                            lastSend = now
-                                        }
+                                        if (sendsInput) lastSend = now
                                         when (action) {
                                             ComposerAction.Queue -> actions.enqueue(input)
                                             ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }

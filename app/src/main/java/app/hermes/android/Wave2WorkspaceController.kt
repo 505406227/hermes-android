@@ -1049,67 +1049,6 @@ internal class Wave2WorkspaceController(
         }
     }
 
-    fun dispatchSafeWorkflow(
-        session: SessionState,
-        profile: String,
-        name: String,
-        arg: String,
-        authGen: Int,
-        onSendTurn: (apiText: String, displayText: String) -> Unit,
-        onNotice: (String) -> Unit,
-        onUnauthorized: (Int) -> Unit,
-    ) {
-        if (!isSafeWorkflowDispatchName(name)) {
-            onToast("此指令不可用")
-            return
-        }
-        val capturedEpoch = boundaryEpoch
-        val profileEpoch = sprint.captureProfileEpoch(profile)
-        val sessionEpoch = sprint.captureSessionEpoch(session.key)
-        scope.launch {
-            try {
-                val result =
-                    sprint.withAttachedAuthoritySession(
-                        session = session,
-                        profile = profile,
-                        allowSessionControl = true,
-                        authGen = authGen,
-                        epoch = profileEpoch,
-                        sessionEpoch = sessionEpoch,
-                    ) { handle ->
-                        trackSessionIdentity(session.key, profile, handle.attached.sessionId)
-                        sprint.sessionControl.dispatchSafeWorkflowCommand(
-                            connection = handle.connection,
-                            profile = profile,
-                            sessionId = handle.attached.sessionId,
-                            name = name,
-                            arg = arg.takeIf(String::isNotBlank),
-                            connectionGeneration = handle.connectionGeneration,
-                            beforeSend = {
-                                if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("账号已切换")
-                            },
-                        )
-                    }
-                if (!isCurrent(authGen, capturedEpoch)) return@launch
-                when (result) {
-                    is SafeWorkflowDispatchResult.SendTurn -> {
-                        onSendTurn(result.apiText, result.displayText)
-                    }
-                    is SafeWorkflowDispatchResult.OutputNotice -> result.text.takeIf(String::isNotBlank)?.let(onNotice)
-                    is SafeWorkflowDispatchResult.Rejected -> onToast(result.reason)
-                    is SafeWorkflowDispatchResult.Unavailable, null -> onToast("此指令不可用")
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: ApiException) {
-                if (error.httpCode == 401) onUnauthorized(authGen)
-                if (isCurrent(authGen, capturedEpoch)) onToast("未能执行这条指令")
-            } catch (_: Exception) {
-                if (isCurrent(authGen, capturedEpoch)) onToast("未能执行这条指令")
-            }
-        }
-    }
-
     fun loadHandoffPlatforms(
         profile: String,
         authGen: Int,

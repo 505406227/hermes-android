@@ -40,6 +40,7 @@ internal class NativeGatewayConnection internal constructor(
 
     val capabilities: NativeGatewayCapabilities get() = socket.capabilities
     internal val profile: String get() = socket.profile
+    internal val connectionGeneration: Long get() = socket.connectionGeneration
 
     suspend fun call(
         method: String,

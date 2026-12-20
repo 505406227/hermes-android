@@ -18,12 +18,15 @@ internal enum class SideDestination(
 
     val slash get() = method == "slash.exec"
     fun command(text: String) = "$prefix $text"
+    fun argument(input: String) = input.trim().let { text ->
+        if (parse(text) == this) text.drop(prefix.length).trim() else text
+    }
 
     companion object {
         fun parse(text: String, questionMode: Boolean = false): SideDestination? {
             if (questionMode) return Question
             val first = text.trimStart().takeWhile { !it.isWhitespace() }
-            return entries.firstOrNull { it.prefix == first }
+            return entries.firstOrNull { it.prefix.equals(first, ignoreCase = true) }
         }
     }
 }
@@ -70,7 +73,7 @@ internal data class SideAttachmentDraft(
     val files: List<ComposerAttachment>,
     val initial: SideDestination?,
 ) {
-    val prompt get() = if (initial == null) input.trim() else input.trim().removePrefix(initial.prefix).trim()
+    val prompt get() = initial?.argument(input) ?: input.trim()
 
     private fun fingerprint() = phoneTextDigest("${input.length}:$input:" + files.toAttachmentJson())
 
