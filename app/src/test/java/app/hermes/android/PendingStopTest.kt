@@ -56,6 +56,25 @@ class PendingStopTest {
         assertFalse(s.stillBeforeSubmission(before))
     }
 
+    @Test fun aPendingStopOrSteerDoesNotOfferAnIneffectiveResumeAction() {
+        assertNull(s.resumableQueueHead())
+        assertTrue(s.holdWaitingForStop(turn))
+        assertEquals("q", s.resumableQueueHead()?.id)
+        s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, record().key())
+        assertNull(s.resumableQueueHead())
+        s.feedback.resolve(SessionIssue.Stop)
+        native.stopping = true
+        assertNull(s.resumableQueueHead())
+        native.stopping = false
+        val paused = s.queue
+        val steer = SteeringPrompt(QueuedPrompt("side", "插话"), null)
+        assertTrue(s.saveComposer(paused.copy(steering = steer)))
+        assertNull(s.resumableQueueHead())
+        assertTrue(s.saveComposer(paused))
+        assertEquals("q", s.resumableQueueHead()?.id)
+        assertEquals("新草稿", s.input)
+    }
+
     @Test fun coldReviewTracksTheSameExecutionWithoutPersistingAnInterruptOrBody() {
         val stop = record()
         val issue = SessionNotice(STOP_UNKNOWN, SessionIssue.Stop, stop.key())

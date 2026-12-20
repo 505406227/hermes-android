@@ -68,6 +68,21 @@ internal fun SessionState.reviewedQueueHead(): QueuedPrompt? =
         else -> null
     }
 
+/** The visible action and an older click must observe the same stop and steering barriers. */
+internal fun SessionState.resumableQueueHead(): QueuedPrompt? {
+    if (!queue.paused ||
+        queue.steering != null ||
+        feedback.pendingStop() != null ||
+        live?.native?.stopping == true ||
+        previewUnavailable ||
+        directoryViewOnly ||
+        placeholderSid
+    ) {
+        return null
+    }
+    return reviewedQueueHead()
+}
+
 internal fun SessionState.photoDropDelivery(): PhotoDropDelivery {
     val turn = live
     return when {
@@ -140,8 +155,7 @@ internal fun SessionState.enqueuePrompt(
 }
 
 private fun SessionState.resumeQueue(id: String): Boolean {
-    if (feedback.pendingStop() != null) return false
-    if (!queue.paused || queue.awaitingReview || queue.entries.firstOrNull()?.id != id) return false
+    if (queue.awaitingReview || resumableQueueHead()?.id != id) return false
     val runningId = queueTurnId()?.takeIf { live?.finished == false }
     return saveComposer(queue.copy(paused = false, resumedTurn = runningId)).also {
         if (it) {
@@ -217,7 +231,7 @@ internal fun composerQueueActions(
         steerInput = { text, turn -> if (canSubmit()) steerPrompt(state, session, turn, text, allowSend = allowSend) },
         resume = { id ->
             if (canSubmit()) {
-                val head = session.reviewedQueueHead()?.takeIf { it.id == id }
+                val head = session.resumableQueueHead()?.takeIf { it.id == id }
                 if (state.composer === session && session.sessionId.isNullOrBlank()) {
                     // 常驻新建页先保持盘上 paused=true，交由 startNative 在写盘瞬间原子出队并解除暂停，
                     // 避免采集手机上下文期间切 Bot 或进程退出后留下无 SID 且未暂停的死锁队列

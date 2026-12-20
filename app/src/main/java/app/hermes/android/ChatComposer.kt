@@ -524,7 +524,7 @@ internal fun ChatComposer(
                 QueueCards(
                     p = p,
                     queue = queue,
-                    resumeId = session.reviewedQueueHead()?.id?.takeIf { writable && !session.previewUnavailable },
+                    resumeId = if (writable) session.resumableQueueHead()?.id else null,
                     actions = actions,
                     live = live,
                     composerBounds = frame,
