@@ -1,11 +1,15 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import okhttp3.mockwebserver.MockResponse
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionAccessRecheckTest {
@@ -168,4 +173,129 @@ class SessionAccessRecheckTest {
         row.put("hidden", false)
         assertNull(row.put("is_internal_child", true).directorySession("alpha", allowEmpty = true))
     }
+
+    private class Search : SessionHistorySearch {
+        val recorded = mutableListOf<String>()
+        val forgotten = mutableListOf<String>()
+
+        override fun beginHistoryRead(
+            storedId: String,
+            offset: Int,
+        ) = TranscriptPreviewRead(storedId, offset, TranscriptPreviewPass(), true)
+
+        override fun forgetSession(
+            scope: CoroutineScope,
+            storedId: String,
+        ) {
+            forgotten += storedId
+        }
+
+        override suspend fun restoreKnownNotices(
+            storedId: String,
+            messages: List<SessionMessage>,
+        ) = messages
+
+        override suspend fun recordHistory(
+            storedId: String,
+            messages: List<SessionMessage>,
+            latestPageHasMore: Boolean,
+            read: TranscriptPreviewRead,
+        ) {
+            assertEquals(storedId, read.storedId)
+            recorded += storedId
+        }
+    }
+
+    private fun historyResponse(
+        id: String,
+        limit: Int,
+        profile: String = "alpha",
+    ): MockResponse =
+        MockResponse()
+            .setHeader("Content-Type", "application/json")
+            .setBody(
+                """
+                {"profile":"$profile","session_id":"$id","messages":[],
+                 "pagination":{"order":"latest","limit":$limit,"offset":0}}
+                """.trimIndent(),
+            )
+
+    @Test fun everyAliasRequiresItsOwnMatchingDashboardReply() =
+        runBlocking {
+            val session = coldStart()
+            val request = HeldConversation(session, "alpha")
+            val denied = mutableSetOf(live, root, stored)
+            withDashboardTestApi { server, api ->
+                suspend fun read() =
+                    checkConversationRows(request, entry, denied::contains, { request.current(state) }) { id, limit ->
+                        api.getSessionMessagesOutcome(id, "alpha", limit)
+                    }
+
+                server.enqueue(historyResponse("live", 1))
+                server.enqueue(historyResponse("root", 1, "beta"))
+                assertNull(read())
+                server.enqueue(historyResponse("live", 1))
+                server.enqueue(historyResponse("root", 1))
+                server.enqueue(historyResponse("live", PAGE_SIZE))
+                assertNull(read())
+                assertTrue(session.previewUnavailable)
+                assertEquals(setOf(live, stored, root), denied)
+                server.enqueue(historyResponse("live", 1))
+                server.enqueue(historyResponse("root", 1))
+                server.enqueue(historyResponse("stored", PAGE_SIZE))
+                assertEquals(denied, read()?.verified)
+                assertEquals(8, server.requestCount)
+                repeat(8) {
+                    val wire = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                    assertEquals("GET", wire.method)
+                    assertEquals("alpha", wire.requestUrl?.queryParameter("profile"))
+                }
+            }
+        }
+
+    @Test fun redirectedReadConfirmsOnlyTheVerifiedPhysicalRecordAndCannotRevokeANewerProof() =
+        runBlocking {
+            val session = coldStart()
+            state.directory = SessionDirectory(stored = listOf(entry))
+            val denied = mutableSetOf(live, stored, root)
+            val search = Search()
+            withDashboardTestApi { server, api ->
+                val history =
+                    SessionHistoryLoader(
+                        api,
+                        state,
+                        state.appScope,
+                        state.authGeneration,
+                        search,
+                        { true },
+                        { error("unexpected login change") },
+                        onSessionUnavailable = { denied += it },
+                        onSessionAvailable = { denied -= it },
+                    )
+                server.enqueue(historyResponse("stored", PAGE_SIZE))
+                assertTrue(history.fetchHistory(root, 0) is SessionMessagesOutcome.Success)
+                val first = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("GET", first.method)
+                assertEquals("/api/sessions/stored/messages", first.requestUrl?.encodedPath)
+                assertEquals("alpha", first.requestUrl?.queryParameter("profile"))
+                assertEquals(setOf(live, root), denied)
+                assertEquals(listOf(stored), search.recorded)
+                val old = async(start = CoroutineStart.UNDISPATCHED) { history.fetchHistory(live, 0) }
+                val delayed = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("/api/sessions/stored/messages", delayed.requestUrl?.encodedPath)
+                val held = HeldConversation(session, "alpha")
+                val checked = requireNotNull(checkConversationRows(held, entry, denied::contains, { true }) { _, _ -> ok })
+                assertTrue(history.restoreChecked(checked) != null)
+                assertTrue(denied.isEmpty())
+                assertNull(history.restoreChecked(checked))
+                server.enqueue(MockResponse().setResponseCode(403))
+                assertTrue(old.await() is SessionMessagesOutcome.Failure)
+                assertTrue(search.forgotten.isEmpty())
+                assertTrue(denied.isEmpty())
+                assertFalse(session.previewUnavailable)
+                assertEquals("personal", session.input)
+                assertEquals("original", session.lastCreateKey)
+                assertEquals(2, server.requestCount)
+            }
+        }
 }

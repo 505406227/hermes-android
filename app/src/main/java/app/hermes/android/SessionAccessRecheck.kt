@@ -10,6 +10,7 @@ internal class HeldConversation(
     val profile: String,
 ) {
     private val access = target.accessRevision
+    private val historyRevision = target.historyEpoch
     private val owner = target.sessionId
     private val history = target.historySessionId
     private val confirmed = target.confirmedRealSid
@@ -20,6 +21,7 @@ internal class HeldConversation(
         state.sessions[target.key] === target &&
             target.botProfile == profile &&
             target.accessRevision == access &&
+            target.historyEpoch == historyRevision &&
             target.sessionId == owner &&
             target.historySessionId == history &&
             target.confirmedRealSid == confirmed &&
@@ -102,6 +104,7 @@ internal class CheckedConversation(
         local.sourceChannel = entry.source
         local.title = entry.title
         local.directoryViewOnly = entry.archived || local.directoryLegacy
+        local.historyEpoch++
         local.historyRequestToken++
         local.historyRequest = null
         local.historyRetrying = false
@@ -149,7 +152,6 @@ internal suspend fun recheckConversations(
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
     history: SessionHistoryLoader,
-    available: (String) -> Unit,
     unavailable: (String) -> Unit,
     deniedDirectory: (String) -> Unit,
     unauthorized: (Int) -> Unit,
@@ -226,10 +228,7 @@ internal suspend fun recheckConversations(
                         result
                     } ?: continue
                 if (!valid()) continue
-                checked
-                    .restore(state, available) { local, version, page ->
-                        history.applyHistory(local, version, page, replaceExisting = true)
-                    }?.let(recovered::add)
+                history.restoreChecked(checked)?.let(recovered::add)
             }
         }
     } catch (cancel: CancellationException) {

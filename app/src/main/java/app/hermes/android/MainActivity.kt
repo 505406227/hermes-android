@@ -2853,7 +2853,7 @@ internal fun Root(
 
     fun evictUnavailablePhysicalSession(sid: String) {
         val unavailableKeys = collectUnavailableSessionKeys(state.sessions.values, state.directory, sid)
-        historyLoader.evictUnavailableSessions(unavailableKeys)
+        historyLoader.invalidateSessionReads(unavailableKeys)
         if (unavailableKeys.isNotEmpty()) {
             localSearch.updateIndex(state.appScope) {
                 for (key in unavailableKeys) {
@@ -6324,7 +6324,6 @@ internal fun Root(
                             profiles,
                             sprint,
                             historyLoader,
-                            available = { latestOnSessionAvailable(it) },
                             unavailable = ::evictUnavailablePhysicalSession,
                             deniedDirectory = { bot ->
                                 sprint.setDirectoryDenied(bot, true)
