@@ -213,6 +213,8 @@ internal class ResultInboxStore private constructor(
     private var activeOwner: ResultReminderOwner? = null
     private var detached = false
     private var allowedProfiles: Set<String>? = null
+    private val deniedDirectories = context.accountPreferences("sessionDirectoryAccess", storageKey)
+    private val deniedSessions = context.accountPreferences("deniedPhysicalSessions", storageKey)
 
     @Volatile
     var generation = 0L
@@ -228,7 +230,7 @@ internal class ResultInboxStore private constructor(
         val target = ResultReminders.take(intent, owner) ?: return null
         if (owner == null || detached || !data.value.notificationsEnabled) return null
         val item = data.value.entries.firstOrNull { it.key == target.key } ?: return null
-        return item.key.takeIf { canKeep(item.source) && item.noticeFor(owner) == target }
+        return item.key.takeIf { canPresent(item.source) && item.noticeFor(owner) == target }
     }
 
     @Synchronized
@@ -262,7 +264,7 @@ internal class ResultInboxStore private constructor(
         if (account.reminderOwner != owner || !account.api.hasSession()) return
         for (notice in pending) {
             val item = data.value.entries.firstOrNull { it.key == notice.key } ?: continue
-            if (!canKeep(item.source) || item.noticeFor(owner) != notice) continue
+            if (!canPresent(item.source) || item.noticeFor(owner) != notice) continue
             if (ResultReminders.notify(context, notice)) notices.published(notice)
         }
     }
@@ -303,7 +305,7 @@ internal class ResultInboxStore private constructor(
             return
         }
         replace(result)
-        if (!completedTurn || !data.value.notificationsEnabled) return
+        if (!completedTurn || !data.value.notificationsEnabled || !canPresent(result.source)) return
         val notice = result.noticeFor(activeOwner ?: return) ?: return
         // Allow the visible message to be marked read, and collapse replies arriving in the same burst.
         if (notices.offer(notice)) handler.postDelayed(sendNotices, 1200L)
@@ -370,6 +372,18 @@ internal class ResultInboxStore private constructor(
 
     private fun canKeep(source: ResultSource): Boolean = allowedProfiles?.let(source::visibleTo) ?: true
 
+    // Opening a known conversation can remain allowed after its listing grant was revoked.
+    // In that case keep its original receipt, but never list it in a system notification.
+    private fun canPresent(source: ResultSource): Boolean =
+        canKeep(source) && source.canListInInbox(deniedDirectories::contains) { bot, sid ->
+            deniedSessions.contains(profileSessionKey(bot, sid.rawSessionId()))
+        }
+
+    @Synchronized
+    fun invalidateDeniedNotifications() {
+        if (!detached) cancelNotifications(data.value.entries.filterNot { canPresent(it.source) })
+    }
+
     @Synchronized
     fun forget(matches: (ResultSource) -> Boolean) {
         if (detached) return
@@ -400,7 +414,7 @@ internal class ResultInboxStore private constructor(
         require(owner.storageKey == storageKey)
         if (activeOwner != null) cancelNotifications()
         activeOwner = owner
-        val visible = if (data.value.notificationsEnabled) data.value.entries else emptyList()
+        val visible = if (data.value.notificationsEnabled) data.value.entries.filter { canPresent(it.source) } else emptyList()
         ResultReminders.restore(context, owner, visible, notices)
     }
 
