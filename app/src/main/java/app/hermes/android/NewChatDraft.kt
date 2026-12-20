@@ -28,17 +28,17 @@ internal data class NewChatDraft(
         }
             ?: Api.newIdempotencyKey()
 
-        fun keep(item: QueuedPrompt, forceSeparate: Boolean) {
-            if (forceSeparate ||
+        fun keep(item: QueuedPrompt, previouslyQueued: Boolean) {
+            if (previouslyQueued ||
                 combined.occupied ||
                 item.draftOnly ||
+                item.separateDraft ||
                 item.uncertain ||
                 item.attachments.count { it.isImage } > MAX_COMPOSER_IMAGES
             ) {
                 val held = item.copy(
                     id = availableId(item.id),
-                    draftOnly =
-                    item.draftOnly || item.firstTurn != null
+                    draftOnly = !previouslyQueued || item.draftOnly || item.firstTurn != null
                 )
                 combined = combined.copy(queue = combined.queue.holdForReview(held))
             } else {
@@ -72,8 +72,7 @@ internal data class NewChatDraft(
             keep(
                 original.copy(
                     id = original.id.ifBlank { submissionId },
-                    firstTurn =
-                    choice ?: original.firstTurn
+                    firstTurn = choice ?: original.firstTurn
                 ),
                 fromQueue
             )

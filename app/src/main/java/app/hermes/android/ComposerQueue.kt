@@ -150,8 +150,8 @@ internal data class ComposerQueue(
             resumedTurn = null,
         )
 
-    fun merge(source: ComposerQueue): ComposerQueue =
-        copy(
+    fun merge(source: ComposerQueue): ComposerQueue {
+        val combined = copy(
             entries = (entries + source.entries).distinctBy { it.id },
             paused = paused || source.paused,
             steering = steering ?: source.steering,
@@ -160,6 +160,12 @@ internal data class ComposerQueue(
             draftReply = draftReply ?: source.draftReply,
             firstTurn = firstTurn ?: source.firstTurn,
         )
+        val incoming = source.steering ?: return combined
+        if (steering == null || incoming.keptDraft || incoming.prompt.id == steering.prompt.id) return combined
+        // A merged editor only has one live socket. The other in-flight steer needs
+        // its own delivery check, including when its text equals the first one.
+        return combined.holdForReview(incoming.prompt.copy(uncertain = true, separateDraft = true))
+    }
 
     fun encode(): String {
         val json = JSONObject().put("entries", JSONArray().also { array -> entries.forEach { array.put(it.encode()) } })
