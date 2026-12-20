@@ -138,6 +138,50 @@ class PausedCronTest {
         assertFalse(once.matchesPausedRequest("invalid"))
     }
 
+    @Test fun hiddenDateAndWeekdayChangesCannotEvadeTheSamePendingJobAcrossSurfaces() {
+        val store = ScheduledDraftStore()
+        val client = ScheduledTaskClient(okhttp3.HttpUrl.Builder().scheme("http").host("localhost").build(), OkHttpClient(), "rose")
+        val slot = store.open("rose", false, null)
+        val form = ScheduledDraft(
+            "rose", " Daily ", "Summarize", CronScheduleKind.DAILY,
+            LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), timezone = "Asia/Shanghai", pausedInstall = install,
+        )
+        assertTrue(slot.edit(form))
+        val route = PausedCronTarget(client, slot.draftId, "rose", install)
+        val fields = JSONObject(input.toString()).put("timezone", "Asia/Shanghai")
+        assertTrue(slot.reserve("rose", route, fields))
+        val hidden = form.copy(
+            title = "Daily", date = form.date.plusDays(1), day = 15, weekdays = setOf(3, 4),
+            grace = 90, interval = 45, pausedInstall = null, deliver = "local", phoneZone = "Europe/Paris",
+        )
+        val all = store.open("rose", true, "seed")
+        assertTrue(all.edit(hidden))
+        assertEquals(slot.draftId, all.pendingMatch()?.draftId)
+        assertFalse(all.reserve("rose", payload = fields, install = install))
+        assertFalse(all.reserve("rose", payload = fields))
+        assertTrue(all.reserve("rose", payload = fields, install = "b".repeat(32)))
+        val otherZone = store.open("rose", true, "zone")
+        assertTrue(otherZone.edit(hidden.copy(timezone = "Europe/Paris")))
+        assertTrue(otherZone.reserve("rose", install = install))
+        val otherBot = store.open("lily", false, null)
+        assertTrue(otherBot.edit(hidden.copy(target = "lily")))
+        assertTrue(otherBot.reserve("lily", install = install))
+    }
+
+    @Test fun intervalUnitsAndDisabledCatchUpAreComparedByEffectiveSubmission() {
+        val store = ScheduledDraftStore()
+        val first = store.open("rose", false, null)
+        val form = ScheduledDraft(
+            "rose", "Daily", "Summarize", CronScheduleKind.INTERVAL,
+            LocalDate.of(2034, 5, 8), LocalTime.of(8, 0), interval = 2, unit = CronIntervalUnit.HOURS,
+        )
+        assertTrue(first.edit(form))
+        assertTrue(first.reserve("rose"))
+        val second = store.open("rose", true, null)
+        assertTrue(second.edit(form.copy(interval = 120, unit = CronIntervalUnit.MINUTES, catchUp = true)))
+        assertFalse(second.reserve("rose"))
+    }
+
     @Test fun draftIdAndPausedChoicePersistAcrossReopenButCannotTransferOrBecomeAnOrdinaryWrite() {
         val store = ScheduledDraftStore()
         val client = ScheduledTaskClient(okhttp3.HttpUrl.Builder().scheme("http").host("localhost").build(), OkHttpClient(), "rose")

@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 
 import android.graphics.Bitmap
+import org.json.JSONObject
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -675,6 +676,8 @@ internal fun ScheduledTasksScreen(
         expectedEnabled: Boolean? = null,
         targetOwnerProfile: String? = null,
         pausedTarget: PausedCronTarget? = null,
+        creationPayload: JSONObject? = null,
+        install: String? = pausedTarget?.installId,
         action: suspend () -> ScheduledTask,
     ) {
         if (!verified || !canLeave() || reading || pendingOperation != null || missing || (selected != null && !itemWritesAllowed)) return
@@ -690,8 +693,8 @@ internal fun ScheduledTasksScreen(
                 expectedEnabled == true -> ScheduledOperation.RESUME
                 else -> ScheduledOperation.EDIT
             }
-        if (creation != null && !creation.reserve(effectiveOwner, pausedTarget)) {
-            notice = if (creation.matchingReceipt()) "请先核对上次的创建结果" else "草稿未保存，请返回后重新打开。"
+        if (creation != null && !creation.reserve(effectiveOwner, pausedTarget, creationPayload, install)) {
+            notice = if (creation.pendingMatch(install = install) != null) "请先核对上次的创建结果" else "草稿未保存，请返回后重新打开。"
             return
         }
         writing = true
@@ -985,7 +988,7 @@ internal fun ScheduledTasksScreen(
                         pausedOption = pausedOption,
                         onSavePaused = { payload, route ->
                             if (enabled && createClient != null && route === pausedOption.target && route.issuedBy === createClient) {
-                                change(expectedEnabled = false, targetOwnerProfile = createClient.profile, pausedTarget = route) {
+                                change(expectedEnabled = false, targetOwnerProfile = createClient.profile, pausedTarget = route, creationPayload = payload) {
                                     createClient.createPaused(payload, route)
                                 }
                             }
@@ -1000,7 +1003,7 @@ internal fun ScheduledTasksScreen(
                         if (payload.length() == 0) {
                             editing = false
                         } else if (enabled && createClient != null) {
-                            change(targetOwnerProfile = createClient.profile) {
+                            change(targetOwnerProfile = createClient.profile, creationPayload = payload, install = pausedOption.target?.installId) {
                                 createClient.create(payload)
                             }
                         }

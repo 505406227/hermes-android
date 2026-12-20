@@ -6,21 +6,22 @@ import org.json.JSONObject
 internal val validCronInstall = Regex("[0-9a-f]{32}")
 private val pausedDigest = Regex("[0-9a-f]{64}")
 
+internal fun cronIntervalMinutes(expression: String): Long? {
+    val input = parseCronScheduleExpression("interval", expression) ?: return null
+    if (input.kind != CronScheduleKind.INTERVAL) return null
+    return input.intervalValue * when (input.intervalUnit) {
+        CronIntervalUnit.MINUTES -> 1L
+        CronIntervalUnit.HOURS -> 60L
+        CronIntervalUnit.DAYS -> 1_440L
+    }
+}
+
 /** The native store rewrites intervals to minutes and can display a one-shot in another offset. */
 internal fun TaskSchedule.matchesPausedRequest(wire: String): Boolean {
-    fun intervalMinutes(expression: String): Long? {
-        val input = parseCronScheduleExpression("interval", expression) ?: return null
-        if (input.kind != CronScheduleKind.INTERVAL) return null
-        return input.intervalValue * when (input.intervalUnit) {
-            CronIntervalUnit.MINUTES -> 1L
-            CronIntervalUnit.HOURS -> 60L
-            CronIntervalUnit.DAYS -> 1_440L
-        }
-    }
     return when (kind) {
         "cron" -> wire.isNotBlank() && wire.trim() == value.trim()
         "once" -> taskInstant(wire)?.let { it == taskInstant(value) } == true
-        "interval" -> intervalMinutes(wire)?.let { it == intervalMinutes(value) } == true
+        "interval" -> cronIntervalMinutes(wire)?.let { it == cronIntervalMinutes(value) } == true
         else -> false
     }
 }
