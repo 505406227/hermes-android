@@ -24,7 +24,7 @@ class ResultNoticeDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val owner = ResultReminderOwner("private-account", "https://example.invalid", "private-user")
     private val source = ResultSource(ResultKind.Group, "alpha", "private-room", "event-id", "private-title")
-    private val item = requireNotNull(TaskResult(source, 30L, "成员任务已完成", "private-body").noticeFor(owner))
+    private val item = ResultNoticeLink(requireNotNull(TaskResult(source, 30L, "成员任务已完成", "private-body").noticeFor(owner)))
 
     @Test fun permissionIsRequestedOnlyByTheSwitchAndCanBeRevokedEvenIfAndroidBlocksIt() {
         val enabled = mutableStateOf(false)
@@ -56,6 +56,9 @@ class ResultNoticeDeviceTest {
         val wrong = ResultReminders.intent(context, item)
         assertNull(ResultReminders.take(wrong, owner.copy(userId = "someone-else")))
         assertNull(ResultReminders.take(wrong, owner))
+        val extra = ResultReminders.intent(context, item)
+        extra.data = extra.data!!.buildUpon().appendQueryParameter("x", "y").build()
+        assertNull(ResultReminders.take(extra, owner))
         val intent = ResultReminders.intent(context, item)
         assertEquals(MainActivity::class.java.name, intent.component?.className)
         assertEquals(item, ResultReminders.take(intent, owner))
@@ -72,6 +75,7 @@ class ResultNoticeDeviceTest {
         assertNotNull(notification.contentIntent)
         val text = notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
         val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        assertFalse(notification.extras.toString().contains(item.token))
         for (secret in listOf(owner.origin, owner.storageKey, owner.userId, "alpha", source.owner, source.title, "private-body")) {
             assertFalse((intent.dataString + title + text).contains(secret))
         }

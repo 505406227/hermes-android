@@ -130,7 +130,7 @@ internal fun ResultReminderSwitch(
             supporting = when {
                 failed -> "未能保存，请重试。"
                 blocked -> "系统已关闭通知"
-                else -> "收到私聊或群聊的新结果时提醒，不显示正文。"
+                else -> "应用仍在运行且在线时提醒私聊或群聊的新结果，不显示正文。进程退出后无法接收新通知。"
             },
             accessory = if (blocked) {
                 { TextButton(onClick = request) { Text("去开启") } }

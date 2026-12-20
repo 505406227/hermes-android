@@ -2369,8 +2369,9 @@ internal fun Root(
     var requestedRooms by remember(state, state.authGeneration, minimal) { mutableStateOf<Set<String>?>(null) }
     var showResults by remember(state, state.authGeneration) { mutableStateOf(false) }
     var openResult by remember(state, state.authGeneration) { mutableStateOf<String?>(null) }
-    var requestedResult by remember(state) { mutableStateOf<String?>(null) }
-    DisposableEffect(activity, accountKey) {
+    var cachedNotice by remember(state, state.authGeneration) { mutableStateOf<String?>(null) }
+    var requestedResult by remember(state, state.authGeneration) { mutableStateOf<ResultNoticeTap?>(null) }
+    DisposableEffect(activity, accountKey, resultInbox, state.authGeneration) {
         val open =
             Consumer<Intent> { intent ->
                 if (state.logged) resultInbox.takeNotification(intent)?.let { requestedResult = it }
@@ -6393,7 +6394,8 @@ internal fun Root(
             branchCount = branchCount,
             archivedCount = archivedCount,
         )
-    val requestedSource = requestedResult?.let { key -> visibleResults.singleOrNull { it.key == key }?.source }
+    val activeResult = requestedResult?.takeIf { it.current }
+    val requestedSource = activeResult?.let { tap -> visibleResults.singleOrNull { it.key == tap.key }?.source }
     val hiddenResult =
         requestedSource?.takeIf {
             minimal &&
@@ -6402,27 +6404,40 @@ internal fun Root(
                 it.profile in verifiedRoutes
         }
     val canOpenResult = requestedResult == null || scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
-    LaunchedEffect(requestedResult, state.logged, visibleResults, profiles.directoryVerified, profiles.directoryDenied, minimal, canOpenResult) {
-        val key = requestedResult ?: return@LaunchedEffect
+    LaunchedEffect(requestedResult, activeResult, state.logged, visibleResults, profiles.directoryVerified, profiles.directoryDenied, profiles.directoryError, minimal, canOpenResult) {
+        val tap = requestedResult ?: return@LaunchedEffect
+        if (activeResult == null || !resultInbox.validNotification(tap)) {
+            requestedResult = null
+            return@LaunchedEffect
+        }
+        val key = tap.key
         if (!canOpenResult) return@LaunchedEffect
         if (!state.logged || hiddenResult != null) return@LaunchedEffect
-        if (!profiles.directoryVerified && !profiles.directoryDenied) return@LaunchedEffect
-        val oldSchedule = requestedSource?.takeIf { it.kind == ResultKind.Schedule }
-        if (oldSchedule != null &&
-            !minimal &&
-            profiles.directoryVerified &&
-            oldSchedule.profile in verifiedRoutes &&
-            jobIdPattern.matches(oldSchedule.owner)
+        if (!profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank()) return@LaunchedEffect
+        val account = dashboardAccount
+        if (account == null || requestedSource == null || profiles.directoryDenied ||
+            minimal && requestedSource.kind != ResultKind.Native
         ) {
             requestedResult = null
-            workspace = HermesWorkspace.Schedule(sourceProfile = oldSchedule.profile, taskId = oldSchedule.owner)
-        } else if (resultEntries.any { it.key == key && (!minimal || it.source.kind == ResultKind.Native) }) {
-            openResult = key
-            requestedResult = null
-        } else if (profiles.directoryVerified || profiles.directoryDenied) {
-            requestedResult = null
             state.hint = "此结果目前无法访问"
+            return@LaunchedEffect
         }
+        val generation = state.authGeneration
+        val lock = AndroidPhoneLock(activity)
+        val access = reviewResultNotice(account, requestedSource, profiles, sprint, groups) {
+            requestedResult === tap && state.logged && state.authGeneration == generation &&
+                activity.dashboard.account === account && resultInbox.validNotification(tap) && lock.unlocked()
+        }
+        currentCoroutineContext().ensureActive()
+        if (requestedResult !== tap) return@LaunchedEffect
+        requestedResult = null
+        if (access == ResultNoticeAccess.Denied) {
+            resultInbox.invalidateDeniedNotifications()
+            state.hint = "无法核实这条通知，请回到消息列表查看"
+            return@LaunchedEffect
+        }
+        cachedNotice = key.takeIf { access == ResultNoticeAccess.Cached }
+        openResult = key
     }
     LaunchedEffect(openResult, resultEntries) {
         if (openResult != null && resultEntries.none { it.key == openResult }) openResult = null
@@ -6442,9 +6457,10 @@ internal fun Root(
         ResultDialog(
             item,
             resultProfiles,
+            cachedOnly = cachedNotice == item.key,
             onRead = { resultInbox.read(item.key) },
             onSource =
-                when (source.kind) {
+                if (cachedNotice == item.key) null else when (source.kind) {
                     ResultKind.Schedule, ResultKind.Legacy -> null
                     ResultKind.Group -> {
                         {
@@ -6466,7 +6482,7 @@ internal fun Root(
                 },
             onDismiss = { openResult = null },
             onCheckStorage =
-                storageSession?.let { original ->
+                storageSession?.takeUnless { cachedNotice == item.key }?.let { original ->
                     suspend {
                         resultInbox.checkReplyStorage(item, original, sprint, checkAuth) {
                             state.logged &&
@@ -6508,6 +6524,7 @@ internal fun Root(
             results = resultEntries,
             onResult = {
                 showResults = false
+                cachedNotice = null
                 openResult = it.key
             },
         )
@@ -6717,7 +6734,9 @@ internal fun Root(
             "这条通知来自$label，当前私聊草稿会保留。",
             onCancel = { requestedResult = null },
             onContinue = {
-                if (requestedResult == hiddenResult.key) changeMode(UsageMode.Standard)
+                if (requestedResult?.let { it.key == hiddenResult.key && resultInbox.validNotification(it) } == true) {
+                    changeMode(UsageMode.Standard)
+                }
             },
         )
     } else if (minimal) {

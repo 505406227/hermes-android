@@ -410,7 +410,7 @@ internal class DashboardSessions(
             phonePrefs.edit { remove("active") }
             next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
         }
-        ResultInboxStore.get(context, next.storage.key).activate(next.reminderOwner)
+        ResultInboxStore.get(context, next.storage.key).activate(next)
     }
 
     fun requestClaim(from: DashboardAccount) {
