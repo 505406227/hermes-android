@@ -407,6 +407,7 @@ internal data class PendingDraft(
     val fromQueue: Boolean = false,
     val locationUse: PhoneLocationPrecision? = null,
     val firstTurn: FirstTurnModel? = null,
+    val separateDraft: Boolean = false,
 )
 
 internal fun encodeDraft(d: PendingDraft): JSONObject =
@@ -421,37 +422,8 @@ internal fun encodeDraft(d: PendingDraft): JSONObject =
             writeFirstTurn(d.firstTurn)
             if (d.attachments.isNotEmpty()) put("attachments", d.attachments.toAttachmentJson())
             if (d.fromQueue) put("fromQueue", true)
+            if (d.separateDraft) put("separateDraft", true)
         }
-
-/**
- * 草稿槽位生命周期（P1-3）：失败槽位不清理会在每次冷启动造一个没有 sid 的“幽灵会话”，
- * 且可能被点重发把几天前的文本真的提交执行；s:<key> 槽位永不清除则会被拼进别的会话输入框。
- * 24h 过期 + 最多 5 条（超限丢最旧）。
- */
-internal const val DRAFT_TTL_MS = 24L * 60 * 60 * 1000
-
-/** 草稿槽位上限：超限按 updatedAt 丢最旧的 */
-internal const val DRAFT_MAX_SLOTS = 5
-
-/**
- * 裁剪草稿槽位表（纯函数，P1-3）：先丢过期（updatedAt 明确且早于 TTL），再按 updatedAt
- * 从新到旧保留前 [maxSlots] 条。updatedAt<=0 的旧版槽位无法判断年龄：不按 TTL 丢，
- * 但排序按“最旧”处理 —— 超限时先被淘汰。
- *
- * 未来时间戳（时钟回拨/写入时时钟偏快）先 clamp 到 now：否则 now-updatedAt 恒为负，
- * 槽位永不过期且永远排在最前，超限时淘汰的反而是真实槽位（P2）。
- */
-internal fun pruneDraftTable(
-    list: List<PendingDraft>,
-    now: Long,
-    ttlMs: Long = DRAFT_TTL_MS,
-    maxSlots: Int = DRAFT_MAX_SLOTS,
-): List<PendingDraft> =
-    list
-        .map { if (it.updatedAt > now) it.copy(updatedAt = now) else it }
-        .filter { it.updatedAt <= 0L || now - it.updatedAt <= ttlMs }
-        .sortedByDescending { it.updatedAt }
-        .take(maxSlots.coerceAtLeast(1))
 
 /** 读草稿：text 为空或 JSON 不合法都返回 null（没有可恢复的内容） */
 internal fun decodeDraft(o: JSONObject?): PendingDraft? {
@@ -469,6 +441,7 @@ internal fun decodeDraft(o: JSONObject?): PendingDraft? {
         locationUse = o.readPhoneLocationUse(),
         attachments = attachments,
         fromQueue = o.optBoolean("fromQueue", false),
+        separateDraft = o.optBoolean("separateDraft"),
         firstTurn = o.readFirstTurn(),
     )
 }
@@ -689,6 +662,24 @@ class SessionState(
     private var unsavedQueueOrder = false
     internal var queueIdleConfirmed by mutableStateOf(false)
     internal var desktopUnconfirmed by mutableStateOf(false)
+    internal var accessRevision = 0L
+        private set
+
+    internal fun holdForAccessLoss() {
+        accessRevision++
+        queueIdleConfirmed = false
+        val held = queue.steering?.let { queue.copy(steering = null).holdForReview(it.prompt) } ?: queue.pauseWaiting()
+        if (held != queue && !saveComposer(held)) queue = held
+        rewrite?.let { saveRewrite(it) }
+        rewrite = null
+        runJob?.cancel()
+        runJob = null
+        live = null
+        approvalBusy = null
+        observedNative = null
+        // Keep pendingText, lastCreateKey and nativePending together. They are either the only copy
+        // of pre-submit content or the identity required for a read-only receipt check on regrant.
+    }
     // Two distinct attempts can produce identical text. Only the visible attempt owns its timer.
     internal class QueueNotice(val text: String)
     internal var queueFeedback by mutableStateOf<QueueNotice?>(null)
@@ -979,6 +970,7 @@ class ChatState internal constructor(
 
     internal fun lockAccount() {
         if (!logged) return
+        holdUnauthorizedQueues(emptySet())
         logged = false
         authGeneration++
         for (session in sessions.values.toList() + composer) {
@@ -1013,6 +1005,14 @@ class ChatState internal constructor(
 
     internal fun privateDraftSlot(profile: String): String =
         if (composer.botProfile == profile) composer.composerSlot else drafts?.newSlot(profile) ?: newComposerSlot(profile)
+
+    /** Only called with an authoritative roster or an explicit account logout, never a refresh timeout. */
+    internal fun holdUnauthorizedQueues(allowed: Set<String>) {
+        for (session in sessions.values.toList() + composer) {
+            if (allowed.isEmpty() || session.botProfile?.let { it !in allowed } == true) session.holdForAccessLoss()
+        }
+        drafts?.pauseUnauthorizedQueues(allowed)
+    }
 
     fun openComposer(): SessionState {
         currentKey = composer.key
@@ -1218,6 +1218,7 @@ class ChatState internal constructor(
                 val withUnsentFiles = (mergedFiles + unsentTurn.attachments).distinctBy { it.id }
                 val unsentOverflow =
                     unsentFromQueue ||
+                        mergedDraft.isNotEmpty() || mergedFiles.isNotEmpty() ||
                         mergedQueue.separateSources(unsentTurn.references, mergedDraft, mergedFiles) ||
                         (unsentTurn.attachments.isNotEmpty() && withUnsentFiles.count { it.isImage } > MAX_COMPOSER_IMAGES)
                 if (unsentOverflow) {
@@ -1239,7 +1240,7 @@ class ChatState internal constructor(
 
             val committed =
                 if (prefs != null) {
-                    // 原子提交：纯读先移除本次 submissionId 再裁剪 KEY_DRAFT，与写回常驻槽、清空 pending 槽合并单次 commit
+                    // 只移除本次 submissionId，与写回常驻槽、清空 pending 槽合并单次 commit。
                     val editor = prefs.edit()
                     store.writeTo(editor, editorSlot, mergedQueue, mergedDraft, mergedFiles)
                     if (submissionId.isNotBlank()) {
@@ -2070,7 +2071,7 @@ internal fun Root(
     var nextProfile by remember(botPreferences) { mutableStateOf(botPreferences.selected()) }
     val profiles =
         remember(api, state.logged, state.authGeneration) {
-            BotProfileStore(ctx.applicationContext, accountKey, api.nativeGateway, botPreferences)
+            BotProfileStore(ctx.applicationContext, accountKey, api.nativeGateway, botPreferences, state::holdUnauthorizedQueues)
         }
     val botCreator = remember(profiles) { DashboardBotCreator(api) }
     val chatContracts = remember(profiles) { mutableStateMapOf<String, NativeChatContract>() }
@@ -2410,24 +2411,8 @@ internal fun Root(
         return true
     }
 
-    /**
-     * 读草稿槽位并裁掉过期/超限的（P1-3）：失败槽位不清理会在每次冷启动造“幽灵会话”，
-     * 过期槽位还会把旧文本拼回当前会话输入框。裁剪结果立即写回磁盘（commit 同步）。
-     */
-    fun loadDrafts(): List<PendingDraft> {
-        val raw = runCatching { JSONObject(prefs.getString(KEY_DRAFT, "") ?: "") }.getOrNull()
-        val decoded = decodeDraftTable(raw)
-        if (decoded.isEmpty()) return decoded
-        val pruned = pruneDraftTable(decoded, System.currentTimeMillis())
-        if (pruned.size != decoded.size) {
-            if (pruned.isEmpty()) {
-                clearDraftBlocking(prefs)
-            } else {
-                writeDraftBlocking(prefs, encodeDraftTable(pruned).toString())
-            }
-        }
-        return pruned
-    }
+    // Before a SID is assigned this table may contain the only copy of each original message.
+    fun loadDrafts(): List<PendingDraft> = readDraftTableWithout(prefs, "")
 
     /**
      * 草稿落盘（P2-8/P1-8）：createSession 还没有 sid 时 persist() 写不进任何会话条目，
@@ -2447,6 +2432,7 @@ internal fun Root(
         fromQueue: Boolean = false,
         locationUse: PhoneLocationPrecision? = null,
         firstTurn: FirstTurnModel? = null,
+        separateDraft: Boolean = false,
         editComposer: ((SharedPreferences.Editor) -> Unit)? = null,
     ): Boolean {
         val table =
@@ -2464,6 +2450,7 @@ internal fun Root(
                     fromQueue,
                     locationUse,
                     firstTurn,
+                    separateDraft,
                 ),
             )
         val editor = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(table).toString())
@@ -3333,7 +3320,7 @@ internal fun Root(
                     else -> "消息未发出，已放回输入框"
                 }
             unsentTurnForNewSession = QueuedPrompt(submissionId, s.pendingText, returnedFiles, unsent.references)
-            unsentFromQueueForNewSession = unsent.fromQueue
+            unsentFromQueueForNewSession = unsent.fromQueue || unsent.separateDraft
             s.queueNotice = recoveredNotice
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
             native.userMessage = null
@@ -4087,6 +4074,7 @@ internal fun Root(
         val projectFiles = opening?.let { s.draftAttachments }
         val projectPrompts = opening?.let { botPreferences.prompts(it.project.profile) }
         val startSessionEpoch = sprint.captureSessionEpoch(s.key)
+        val startAccess = s.accessRevision
         val startAuth = state.authGeneration
         val startPhysicalSid = s.sessionId
         val startStoredSid = s.storedSessionId
@@ -4154,6 +4142,7 @@ internal fun Root(
                     val queueInvalid = fromQueue && (!queueHeadValid || (!resumingPausedComposer && s.queue.paused))
                     if (!state.logged ||
                         state.authGeneration != auth ||
+                        s.accessRevision != startAccess ||
                         (state.composer !== s && state.sessions[s.key] !== s) ||
                         s.sessionId != originalSession ||
                         s.storedSessionId != startStoredSid ||
@@ -4176,6 +4165,7 @@ internal fun Root(
             }
         if (!state.logged ||
             state.authGeneration != startAuth ||
+            s.accessRevision != startAccess ||
             !canChat(s.botProfile) ||
             !sprint.isSessionEpochCurrent(s.key, startSessionEpoch) ||
             s.sessionId != startPhysicalSid ||
@@ -4303,6 +4293,7 @@ internal fun Root(
                     locationUse = locationUse,
                     fromQueue = fromQueue,
                     firstTurn=firstTurn,
+                    separateDraft = !consumeDraft,
                     editComposer = writeEditor,
                 )
             ) {
@@ -4336,6 +4327,7 @@ internal fun Root(
         val checkpoint =
             s.nativePending ?: NativeCheckpoint(
                 fromQueue = fromQueue,
+                separateDraft = !consumeDraft,
                 attachments = attachments,
                 phonePrompt = phonePrompt,
                 locationUse = locationUse,
@@ -4982,6 +4974,38 @@ internal fun Root(
             return
         }
         val pending = s.nativePending
+        if (pending != null && !pending.hasSubmissionRisk && s.live == null &&
+            (s.pendingText.isNotBlank() || pending.attachments.isNotEmpty() || pending.uploads.damaged)
+        ) {
+            // The submit checkpoint is committed before the wire call. Anything earlier, including
+            // partial uploads, belongs to the editor. Re-opening the app never authorizes a new send.
+            val original = s.pendingText
+            val key = s.lastCreateKey
+            if (s.sessionId == null) {
+                state.returnUnsubmittedNewSession(
+                    s, key, s.queue.copy(firstTurn = pending.firstTurn), s.input, s.draftAttachments,
+                    "上次发送中断，原稿已保留，请核对后再发", prefs,
+                    unsentTurn = QueuedPrompt(key, original, pending.returnedAttachments(), pending.references),
+                    unsentFromQueue = pending.fromQueue || pending.separateDraft,
+                )
+            } else {
+                val keep = recoverUnsubmittedNativeTurn(pending, key, original, s.queue, s.input, s.draftAttachments)
+                val held = keep.queue.pauseWaiting()
+                s.pendingText = ""
+                s.lastCreateKey = ""
+                s.nativePending = null
+                if (persist(sync = true) { s.writeComposerCheckpoint(it, held, keep.draft, keep.files) }) {
+                    s.setSavedComposer(held, keep.draft, keep.files)
+                    s.queueNotice = keep.notice
+                } else {
+                    s.pendingText = original
+                    s.lastCreateKey = key
+                    s.nativePending = pending
+                    s.queueNotice = "原稿恢复尚未保存，请检查手机存储"
+                }
+            }
+            return
+        }
         if (pending?.plainDesktop == true && pending.maybeAccepted && s.live == null) {
             holdDesktopDelivery(s)
             return
@@ -5062,6 +5086,7 @@ internal fun Root(
                     s.nativePending =
                         NativeCheckpoint(
                             fromQueue = draft.fromQueue,
+                            separateDraft = draft.separateDraft,
                             attachments = draft.attachments,
                             phonePrompt = draft.phonePrompt,
                             locationUse = draft.locationUse,
@@ -5110,18 +5135,18 @@ internal fun Root(
                 sprint.isPhysicalSessionDenied(item.botProfile, item.sid) ||
                     sprint.isPhysicalSessionDenied(item.botProfile, item.historySid) ||
                     sprint.isPhysicalSessionDenied(item.botProfile, item.confirmedSid)
+            if (s.live == null && s.nativePending == null) {
+                s.lastCreateKey = item.createKey.orEmpty()
+                s.pendingText = item.pendingText.orEmpty()
+                s.nativePending = item.nativePending
+            }
             if (deniedOnColdStart) {
                 s.clearUnavailableHistory()
             } else {
                 if (s.live == null && (item.directoryNeedsAttach || (s.directoryLegacy && !s.directoryViewOnly))) {
                     s.directoryNeedsAttach = true
                 }
-                if (s.live == null && s.nativePending == null) {
-                    s.lastCreateKey = item.createKey.orEmpty()
-                    s.pendingText = item.pendingText.orEmpty()
-                    s.nativePending = item.nativePending
-                    s.observedNative = item.observedNative
-                }
+                if (s.live == null && s.nativePending == null) s.observedNative = item.observedNative
                 if (s.retainedSubagents.isEmpty()) {
                     item.subagents?.let {
                         s.retainedSubagents = it.turns
@@ -5146,6 +5171,7 @@ internal fun Root(
                     s.nativePending =
                         NativeCheckpoint(
                             fromQueue = draft.fromQueue,
+                            separateDraft = draft.separateDraft,
                             attachments = draft.attachments,
                             phonePrompt = draft.phonePrompt,
                             locationUse = draft.locationUse,
@@ -5360,7 +5386,7 @@ internal fun Root(
             if (detachedSearchMatch?.let { !canDisplayProfile(it.botProfile) } == true) detachedSearchMatch = null
             if (cachedLocation != null && !canDisplayProfile(state.current.botProfile)) cachedLocation = null
             if (state.logged) {
-                state.sessions.values.forEach { s ->
+                state.sessions.values.toList().forEach { s ->
                     if (canChat(s.botProfile) &&
                         s.live == null &&
                         s.runJob?.isActive != true &&
@@ -5498,7 +5524,7 @@ internal fun Root(
                 val probed = mutableSetOf<SessionState>()
 
                 fun dispatchFor(s: SessionState): QueueDispatch? {
-                    if (s.queue.entries.isEmpty()) return null
+                    if (s.queue.entries.isEmpty() || !canChat(s.botProfile) || isSessionDenied(s)) return null
                     // Keep FIFO through the last explicit bubble reply, even if its window has since closed.
                     if (!visible && s.queue.entries.none { it.fromBubble }) return null
                     val states = state.directory.activities

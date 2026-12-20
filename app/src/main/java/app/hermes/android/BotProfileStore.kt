@@ -59,15 +59,18 @@ internal class BotProfileStore(
         accountKey: String,
         gateway: NativeGateway,
         preferences: BotProfilePreferences? = null,
+        onRoster: (Set<String>) -> Unit = {},
     ) : this(
         BotProfileClient(gateway::callProfile),
         gateway::profileDirectory,
         BotProfileCache(context.applicationContext, accountKey),
     ) {
         accountPreferences = preferences
+        onAuthorizedProfiles = onRoster
     }
 
     private var accountPreferences: BotProfilePreferences? = null
+    private var onAuthorizedProfiles: (Set<String>) -> Unit = {}
     private var phoneCache: PhoneCapabilityCache? = null
 
     fun phoneCapabilities(context: Context, api: Api): PhoneCapabilityCache? {
@@ -217,7 +220,9 @@ internal class BotProfileStore(
             try {
                 val next = loadDirectory()
                 checkOpen()
-                (directory?.profiles.orEmpty() - next.profiles.toSet()).forEach(::forget)
+                val allowed = next.profiles.toSet()
+                if (!directoryVerified || directory?.profiles != next.profiles) onAuthorizedProfiles(allowed)
+                (directory?.profiles.orEmpty() - allowed).forEach(::forget)
                 if (directory?.profiles != next.profiles) lastRefresh = null
                 directory = next
                 directoryReadAt = elapsedMillis()
@@ -235,6 +240,7 @@ internal class BotProfileStore(
                     loginExpired = true
                 } else if (e.isBotPermissionDenied()) {
                     directoryDenied = true
+                    onAuthorizedProfiles(emptySet())
                     forgetDirectory()
                 }
                 throw e

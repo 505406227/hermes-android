@@ -32,6 +32,7 @@ internal data class NativeCheckpoint(
     val inputSentAt: Long = 0L,
     val inputAfterRow: Long? = null,
     val inputQueued: Boolean = false,
+    val separateDraft: Boolean = false,
 ) {
     fun encode(): JSONObject =
         JSONObject()
@@ -55,6 +56,7 @@ internal data class NativeCheckpoint(
                 if (inputSentAt > 0L) put("inputSentAt", inputSentAt)
                 inputAfterRow?.let { put("inputAfterRow", it) }
                 if (inputQueued) put("inputQueued", true)
+                if (separateDraft) put("separateDraft", true)
             }
 
     companion object {
@@ -96,6 +98,7 @@ internal data class NativeCheckpoint(
                 inputSentAt = value.nativeInteger("inputSentAt")?.takeIf { it > 0L } ?: 0L,
                 inputAfterRow = value.nativeInteger("inputAfterRow")?.takeIf { it >= 0L },
                 inputQueued = value.optBoolean("inputQueued"),
+                separateDraft = value.optBoolean("separateDraft"),
             )
         }
     }

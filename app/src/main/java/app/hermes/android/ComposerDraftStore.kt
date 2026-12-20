@@ -61,6 +61,29 @@ internal class ComposerDraftStore(
 
     fun readQueue(slot: String): ComposerQueue = ComposerQueue.decode(prefs.getString(queueKey(slot), null))
 
+    /** Cover evicted sessions, Bot-specific new-chat slots and submissions waiting for their SID. */
+    fun pauseUnauthorizedQueues(allowed: Set<String>) {
+        val prefix = queueKey("")
+        val pending = readDraftTableWithout(prefs, "").associate { it.createKey to it.botProfile }
+        var editor: SharedPreferences.Editor? = null
+        for ((key, raw) in prefs.all) {
+            if (!key.startsWith(prefix) || raw !is String) continue
+            val slot = key.removePrefix(prefix)
+            val owner = when {
+                slot == "new" -> initialProfile
+                slot.startsWith("pending:") -> pending[slot.removePrefix("pending:")]
+                else -> slot.removePrefix("session:").removePrefix("archive:").sessionProfile()
+            }
+            if (allowed.isNotEmpty() && (owner == null || owner in allowed)) continue
+            val stored = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+            if ((stored.optJSONArray("entries")?.length() ?: 0) == 0 || stored.optBoolean("paused")) continue
+            stored.put("paused", true).remove("resumedTurn")
+            if (editor == null) editor = prefs.edit()
+            editor.putString(key, stored.toString())
+        }
+        editor?.commit()
+    }
+
     fun readAttachments(slot: String): List<ComposerAttachment> =
         recoverEditableAttachments { prefs.getString(attachmentKey(slot), null)?.let(::JSONArray) }
 

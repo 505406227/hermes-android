@@ -65,6 +65,7 @@ internal fun SessionState.queueDispatch(
 ): QueueDispatch? {
     val first = queue.entries.firstOrNull() ?: return null
     if (desktopUnconfirmed ||
+        previewUnavailable ||
         queue.paused ||
         holdingQueue ||
         queue.steering != null ||
@@ -204,6 +205,7 @@ internal fun steerPrompt(
     val generation = native.generation ?: return
     val sessionId = session.sessionId ?: return
     val previous = session.queue
+    val access = session.accessRevision
     val index = cardId?.let { id -> previous.entries.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return }
     val item = index?.let(previous.entries::get) ?: QueuedPrompt(Api.newIdempotencyKey(), raw)
     if (item.references != null || (cardId == null && previous.draftReferences != null)) return
@@ -216,6 +218,12 @@ internal fun steerPrompt(
     native.steering = true
     state.appScope.launch {
         try {
+            if (!allowSend() || session.accessRevision != access || session.live !== turn || turn.finished) {
+                if (session.queue.steering?.prompt?.id == item.id) {
+                    session.saveComposer(session.queue.copy(steering = null).holdForReview(item))
+                }
+                return@launch
+            }
             val delivery =
                 try {
                     val reply =
@@ -235,7 +243,7 @@ internal fun steerPrompt(
                         }
                     if (refused) SteerDelivery.Rejected else SteerDelivery.Unknown
                 }
-            if (state.sessions[session.key] !== session ||
+            if (state.sessions[session.key] !== session || session.accessRevision != access ||
                 session.queue.steering
                     ?.prompt
                     ?.id != item.id
