@@ -555,16 +555,21 @@ internal class NativeGateway private constructor(
     ): JSONObject = withGroupConnection { call -> call(method, params) }
 
     suspend fun <T> withGroupConnection(block: suspend (suspend (String, JSONObject) -> JSONObject) -> T): T =
-        withGroupConnection({}, block)
+        withGroupConnection(beforeSend = {}, block = block)
 
     suspend fun <T> withGroupConnection(
         beforeSend: () -> Unit,
+        onMessageWritten: () -> Unit = {},
         block: suspend (suspend (String, JSONObject) -> JSONObject) -> T,
     ): T {
         val handle = openScoped(authenticationGeneration, false, false, NativeWorkspaceAccess.Groups)
         return try {
             if (handle.contract != NativeChatContract.SessionAuthority) throw NativeGatewayRpcException(-32601, "method_not_found")
-            block { method, params -> handle.call(method, JSONObject(params.toString()), beforeSend = beforeSend) }
+            block { method, params ->
+                val request = JSONObject(params.toString())
+                if (method == "groups.send") handle.sendGroupMessage(request, beforeSend, onMessageWritten)
+                else handle.call(method, request, beforeSend = beforeSend)
+            }
         } finally {
             handle.close()
         }
@@ -840,6 +845,7 @@ internal class NativeGateway private constructor(
 internal class NativeGatewayRpcException(
     val code: Int,
     val reason: String,
+    val groupNotAdmitted: Boolean = false,
 ) : Exception("暂时无法使用")
 
 internal fun gatewayHttpError(

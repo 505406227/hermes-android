@@ -4569,14 +4569,18 @@ internal fun Root(
         val slot = roomSlot(s) ?: return false
         val sourceRoom = groups.roomForDraft(slot) ?: return false
         val position = groups.reading(sourceRoom)
-        val newSend = groups.pending(sourceRoom) == null
+        val previous = groups.pending(sourceRoom)
+        val newSend = previous == null
+        val attempt = GroupSendAttempt(previous?.takeIf {
+            it.consumeDraft == consumeDraft && it.sameDraft(text, files)
+        })
         if (s.groupSending || (text.isBlank() && files.isEmpty())) return false
         val auth = state.authGeneration
         s.groupSending = true
         scope.launch {
             var accepted = false
             try {
-                val confirmed = groups.send(slot, text, files, consumeDraft = consumeDraft)
+                val confirmed = groups.send(slot, text, files, attempt, consumeDraft = consumeDraft)
                 if (auth != state.authGeneration || !state.logged) return@launch
                 accepted = true
                 if (consumeDraft) {
@@ -4605,13 +4609,7 @@ internal fun Root(
                     if (error is ApiException && error.httpCode == 401) {
                         handle401(auth)
                     } else {
-                        s.feedback.report(SessionIssue.Group, groupAttachmentError(files)
-                                ?: when (error.message) {
-                                    "请选择群成员", "可邀请成员已变更，请重新选择群成员" -> "请重新选择群成员"
-                                    "群聊已不可访问，消息草稿已保留" -> "无法访问这个群，草稿已保留"
-                                    "原草稿未能更新，可重新确认发送" -> "请先核对群消息，避免重复发送"
-                                    else -> "发送结果不确定，请先查看群消息"
-                                })
+                        s.feedback.report(SessionIssue.Group, attempt.notice(error, files))
                     }
                 }
             } finally {

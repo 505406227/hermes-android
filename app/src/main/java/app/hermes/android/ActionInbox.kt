@@ -112,10 +112,12 @@ internal fun privateInboxItems(
 internal fun groupInboxItems(
     room: HostedGroupRoom,
     actions: List<HostedGroupAction>,
-    awaitingSend: Boolean,
+    pendingDelivery: GroupMessageDelivery?,
 ): List<InboxItem> =
     buildList {
-        if (awaitingSend) add(InboxItem(room.name, "群消息待确认", "", InboxTarget.Group(room, pendingSend = true)))
+        if (pendingDelivery != null && pendingDelivery != GroupMessageDelivery.Accepted) {
+            add(InboxItem(room.name, pendingDelivery.label, "", InboxTarget.Group(room, pendingSend = true)))
+        }
         if (!room.needsAction) return@buildList
         if (actions.isEmpty()) add(InboxItem(room.name, "群聊待处理", "", InboxTarget.Group(room)))
         for (action in actions) {

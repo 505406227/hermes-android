@@ -1170,6 +1170,7 @@ internal class HostedGroups(
         draftKey: String,
         text: String,
         attachments: List<ComposerAttachment>,
+        attempt: GroupSendAttempt,
         consumeDraft: Boolean = true,
     ): HostedGroupRoom {
         val room = requireNotNull(roomForDraft(draftKey)) { "请选择群成员" }
@@ -1191,14 +1192,13 @@ internal class HostedGroups(
                 )
             val previous = intents[room.key]
             val resuming = previous != null && previous.consumeDraft == consumeDraft && previous.sameDraft(text, attachments)
-            if (previous?.accepted == true && resuming) return@withLock room
-            groupAttachmentError(attachments)?.let { throw IllegalArgumentException(it) }
-            val eligible = seats(room.profile, verifyNow = true)
-            verifySendGuard(guard, method = "groups.send", requireAttachmentsUpload = attachments.isNotEmpty())
-            if (!room.created) {
-                verifySendGuard(guard, method = "groups.create")
-                require(room.members.all { it.profile in eligible }) { "可邀请成员已变更，请重新选择群成员" }
+            attempt.verifyPrevious(previous?.takeIf { resuming })
+            if (previous?.accepted == true && resuming) {
+                attempt.confirmed()
+                return@withLock room
             }
+            groupAttachmentError(attachments)?.let { throw IllegalArgumentException(it) }
+            if (text.toByteArray().size > 65_536) throw GroupSendBlocked("消息过长，请分段发送")
             val (intent, isNewIntent) =
                 when {
                     previous == null ||
@@ -1208,9 +1208,18 @@ internal class HostedGroups(
                         HostedGroupIntent.prepare(room.id, text, attachments, source?.threadId.orEmpty(), consumeDraft) to true
                     }
                     resuming -> previous to false
-                    else -> error("请先确认上一条群消息，再发送新草稿")
+                    else -> throw GroupSendBlocked("请先核对上一条群消息")
                 }
-            deliver(guard, intent, isNewIntent)
+            // A dropped photo has no other draft. Keep it before even the first network check.
+            val keepDrop = isNewIntent && !consumeDraft && attachments.isNotEmpty()
+            if (keepDrop) saveIntent(room.key, intent)
+            val eligible = seats(room.profile, verifyNow = true)
+            verifySendGuard(guard, method = "groups.send", requireAttachmentsUpload = attachments.isNotEmpty())
+            if (!room.created) {
+                verifySendGuard(guard, method = "groups.create")
+                if (room.members.any { it.profile !in eligible }) throw GroupSendBlocked("可邀请成员已变更，请重新选择群成员")
+            }
+            deliver(guard, intent, isNewIntent && !keepDrop, attempt)
         }
     }
 
@@ -1218,12 +1227,12 @@ internal class HostedGroups(
         guard: GroupSendGuard,
         intent: HostedGroupIntent,
         isNewIntent: Boolean,
+        attempt: GroupSendAttempt,
     ): HostedGroupRoom {
         if (intent.accepted) {
             verifySendGuard(guard)
             return guard.room
         }
-        val initialRoomKey = guard.room.key
         var savedIntent = !isNewIntent
         var outboundFrameAuthorized = false
         val beforeSendCheck: () -> Unit = {
@@ -1244,7 +1253,10 @@ internal class HostedGroups(
         }
 
         return try {
-            gatewayFor(guard.profile).withGroupConnection(beforeSend = beforeSendCheck) { call ->
+            gatewayFor(guard.profile).withGroupConnection(
+                beforeSend = beforeSendCheck,
+                onMessageWritten = attempt::written,
+            ) { call ->
                 val created =
                     if (guard.room.created) {
                         guard.room
@@ -1314,23 +1326,24 @@ internal class HostedGroups(
                     guard.expectedMethod = "groups.send"
                     verifySendGuard(guard, method = "groups.send")
                     ensureIntentSaved("groups.send")
-                    sendGroupPayload(exact, call)
+                    attempt.send(exact, call)
                     verifySendGuard(guard)
                     saveIntent(created.key, exact.copy(accepted = true))
                     following[created.key]?.trySend(Unit)
-                }
+                } else attempt.confirmed()
                 verifySendGuard(guard)
                 created
             }
         } catch (failure: Exception) {
-            if (isNewIntent &&
-                savedIntent &&
-                !outboundFrameAuthorized &&
-                !closed &&
-                intents[initialRoomKey]?.id == intent.id &&
-                intents[initialRoomKey]?.accepted != true
-            ) {
-                runCatching { saveIntent(initialRoomKey, null) }
+            val key = guard.room.key
+            val current = intents[key]
+            if (savedIntent && !closed && current?.id == intent.id && !current.accepted) {
+                // Roll back a prepared payload only if this message never left the client
+                // or the server explicitly denied admission. Keep the original id for uploads.
+                if (attempt.delivery == GroupMessageDelivery.NotSent && intent.payload == null) {
+                    val keep = if (isNewIntent && !outboundFrameAuthorized) null else intent
+                    if (current != keep) runCatching { saveIntent(key, keep) }
+                }
             }
             throw failure
         }

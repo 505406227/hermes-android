@@ -187,7 +187,7 @@ internal fun rememberMessageFeed(
                         room,
                         history,
                         resultsByProfile[room.profile].orEmpty(),
-                        pendingSend = groups.pending(room)?.accepted == false,
+                        pendingDelivery = groups.pending(room)?.delivery,
                         read = readState::hasRead,
                     )
                 val item =

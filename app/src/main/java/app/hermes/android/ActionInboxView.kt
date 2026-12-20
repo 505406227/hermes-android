@@ -55,7 +55,7 @@ internal fun rememberInboxItems(
                                             (it === state.composer && groups.roomForDraft(it.composerSlot)?.key == room.key)
                                     )
                             }
-                    addAll(groupInboxItems(room, groups.history(room).actions, awaitingSend))
+                    addAll(groupInboxItems(room, groups.history(room).actions, pending?.delivery?.takeIf { awaitingSend }))
                 }
             }
         }

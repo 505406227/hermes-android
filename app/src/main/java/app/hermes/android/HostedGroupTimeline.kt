@@ -332,7 +332,11 @@ internal fun HostedGroupTimeline(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        if (pending.accepted) "已送达，草稿还没清除" else "还不确定消息是否已送达",
+                        when (pending.delivery) {
+                            GroupMessageDelivery.Accepted -> "已送达，草稿还没清除"
+                            GroupMessageDelivery.Unconfirmed -> "还不确定消息是否已送达，请先核对"
+                            GroupMessageDelivery.NotSent -> "群消息未发送，可接着发送原稿"
+                        },
                         Modifier.weight(1f),
                         color = scheme.onSurfaceVariant,
                         style = typography.bodySmall,
@@ -343,7 +347,14 @@ internal fun HostedGroupTimeline(
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text(if (pending.accepted) "更新草稿" else "重试", style = typography.labelLarge)
+                        Text(
+                            when (pending.delivery) {
+                                GroupMessageDelivery.Accepted -> "更新草稿"
+                                GroupMessageDelivery.Unconfirmed -> "同一编号重试"
+                                GroupMessageDelivery.NotSent -> "继续发送"
+                            },
+                            style = typography.labelLarge,
+                        )
                     }
                 }
             }
