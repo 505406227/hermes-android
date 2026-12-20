@@ -335,8 +335,15 @@ internal class PhoneTree(
         var stageGone = false
         try {
             guard()
-            val created = checkNotNull(DocumentsContract.createDocument(
-                resolver, parent.uri, "application/octet-stream", staging.substringAfterLast('/')))
+            val created =
+                checkNotNull(
+                    DocumentsContract.createDocument(
+                        resolver,
+                        parent.uri,
+                        "application/octet-stream",
+                        staging.substringAfterLast('/'),
+                    ),
+                )
             val temp = checkNotNull(fresh(staging))
             check(!temp.dir && temp.uri == created && index.values.none { it.uri == created })
             check(load(temp).isEmpty())
@@ -381,18 +388,19 @@ internal class PhoneTree(
                     records?.finish(key, clear)
                 }
             }
-            stageGone = runCatching {
-                val item = repair.fresh(staging) ?: return@runCatching true
-                val proof = evidence ?: return@runCatching false
-                if (stage?.uri != item.uri || item.dir || !proof.matches(item.uri, item.size, write.contents)) {
-                    return@runCatching false
-                }
-                val last = repair.fresh(staging) ?: return@runCatching true
-                if (last.uri != item.uri || last.dir || last.size != item.size || !proof.unchanged()) {
-                    return@runCatching false
-                }
-                DocumentsContract.deleteDocument(resolver, item.uri)
-            }.getOrDefault(false)
+            stageGone =
+                runCatching {
+                    val item = repair.fresh(staging) ?: return@runCatching true
+                    val proof = evidence ?: return@runCatching false
+                    if (stage?.uri != item.uri || item.dir || !proof.matches(item.uri, item.size, write.contents)) {
+                        return@runCatching false
+                    }
+                    val last = repair.fresh(staging) ?: return@runCatching true
+                    if (last.uri != item.uri || last.dir || last.size != item.size || !proof.unchanged()) {
+                        return@runCatching false
+                    }
+                    DocumentsContract.deleteDocument(resolver, item.uri)
+                }.getOrDefault(false)
             throw failure
         } finally {
             evidence?.close()

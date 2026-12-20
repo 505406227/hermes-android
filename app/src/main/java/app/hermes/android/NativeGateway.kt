@@ -190,10 +190,11 @@ internal class NativeGateway private constructor(
     /** A first directory response may revoke, but cannot add, a grant before /active succeeds.
      * Observers belong to this login and run on the UI thread before the second request. */
     internal fun observeRestrictions(restrict: (Set<String>) -> Unit): () -> Unit {
-        val known = synchronized(poolLock) {
-            family.restrictions.add(restrict)
-            family.observedProfiles
-        }
+        val known =
+            synchronized(poolLock) {
+                family.restrictions.add(restrict)
+                family.observedProfiles
+            }
         known?.let(restrict)
         return { synchronized(poolLock) { family.restrictions.remove(restrict) } }
     }
@@ -470,9 +471,10 @@ internal class NativeGateway private constructor(
         refresh.forEach { it.invalidateLegacyPhoneAccess() }
         if (synchronized(poolLock) { family.restrictions.isNotEmpty() }) {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
-                val observers = synchronized(poolLock) {
-                    if (family.generation == generation) family.restrictions.toList() else emptyList()
-                }
+                val observers =
+                    synchronized(poolLock) {
+                        if (family.generation == generation) family.restrictions.toList() else emptyList()
+                    }
                 for (restrict in observers) restrict(allowed)
             }
         }
@@ -487,9 +489,10 @@ internal class NativeGateway private constructor(
                         MobileReminderRoster(app, owner).record(names, complete = names.isEmpty())
                         // A reminder service can discover the removal while no Activity or
                         // profile store exists. Narrow the matching account's disk view as well.
-                        val storage = synchronized(poolLock) {
-                            family.storage?.takeIf { it.identity == owner && family.generation == generation }
-                        }
+                        val storage =
+                            synchronized(poolLock) {
+                                family.storage?.takeIf { it.identity == owner && family.generation == generation }
+                            }
                         if (storage != null) {
                             BotProfileCache(app, storage.key).restrictDirectory(allowed)
                             ComposerDraftStore(app, storage).pauseUnauthorizedQueues(allowed)

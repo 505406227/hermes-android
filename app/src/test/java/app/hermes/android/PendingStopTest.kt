@@ -96,7 +96,12 @@ class PendingStopTest {
                 assertFalse(s.canRequestStop(turn))
                 assertTrue(s.queue.paused)
                 assertEquals("新草稿", s.input)
-                assertEquals("q", s.queue.entries.single().id)
+                assertEquals(
+                    "q",
+                    s.queue.entries
+                        .single()
+                        .id,
+                )
                 s.holdForAccessLoss()
                 assertNull(s.feedback.pendingStop())
                 assertNull(s.stopAction(turn))
