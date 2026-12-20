@@ -34,10 +34,15 @@ internal class AuthoritySocketFixture(
         socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("method", "event").put("params", event).toString())
     }
 
-    suspend fun attach(receivePrompts: Boolean = true, control: Boolean = false): NativeGatewayConnection {
+    suspend fun attach(
+        receivePrompts: Boolean = true,
+        control: Boolean = false,
+        resumedHandshake: Boolean = false,
+    ): NativeGatewayConnection {
         socket.onOpen(this, Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
             .code(101).message("Switching Protocols").header("Sec-WebSocket-Protocol", "hermes-gateway-v1").build())
-        event("gateway.ready", JSONObject().put("session_authority", true))
+        event("gateway.ready", JSONObject().put("session_authority", true).put("resumed_handshake", resumedHandshake))
+        socket.sendHello()
         return socket.acquire(receivePrompts = receivePrompts, allowSessionControl = control).also {
             it.call("session.resume", JSONObject().put("session_id", target.sessionId))
         }
