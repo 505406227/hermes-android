@@ -33,7 +33,8 @@ internal data class ServerQueue(
         return actual == action.row && actual.status == "queued" && !actual.transferring &&
             if (action.edit != null) {
                 actual.canEdit && action.edit.admissionId == actual.id && action.edit.text.isNotBlank() &&
-                    action.edit.text != actual.text && action.edit.submissionId.isNotBlank()
+                    action.edit.text != actual.text && action.edit.submissionId.isNotBlank() &&
+                    action.edit.compatible(sessionId, epoch)
             } else {
                 actual.canSteer && running != null && running == action.running && !held
             }
@@ -79,14 +80,24 @@ internal data class ServerQueueEdit(
     val text: String,
     val submissionId: String,
     val attempted: Boolean = false,
+    val receipt: PromptActionReceipt? = null,
+    val epoch: String = "",
 ) {
+    fun compatible(session: String, epoch: String): Boolean =
+        (this.epoch.isBlank() || this.epoch == epoch) && (receipt?.let {
+            it.session == session && it.epoch == epoch && it.submission == submissionId &&
+                it.original == admissionId && it.status == ActionStatus.Unknown
+        } ?: !attempted)
+
     fun encode(): String = JSONObject().put("row", admissionId).put("text", text)
-        .put("id", submissionId).put("attempted", attempted).toString()
+        .put("id", submissionId).put("attempted", attempted).put("receipt", receipt?.json()).put("epoch", epoch).toString()
 
     companion object {
         fun decode(raw: String?): ServerQueueEdit? = runCatching {
             val json = JSONObject(raw ?: return null)
-            ServerQueueEdit(json.getString("row"), json.getString("text"), json.getString("id"), json.getBoolean("attempted"))
+            ServerQueueEdit(json.getString("row"), json.getString("text"), json.getString("id"),
+                json.getBoolean("attempted") || json.has("receipt"), PromptActionReceipt.decode(json.optJSONObject("receipt")),
+                json.nativeText("epoch"))
                 .takeIf { it.admissionId.isNotBlank() && it.submissionId.isNotBlank() }
         }.getOrNull()
     }
@@ -111,7 +122,9 @@ internal data class QueueChange(
         val id = reply.nativeText("admission_id")
         val status = reply.nativeText("status")
         return if (edit != null) {
-            id.isNotBlank() && id != row.id && status in setOf("queued", "started", "terminal")
+            id.isNotBlank() && id != row.id && status in setOf("queued", "started", "terminal", "accepted") &&
+                reply.matchesExpectedSubmissionId("input_id", edit.submissionId) &&
+                reply.matchesExpectedSubmissionId("submission_id", edit.submissionId)
         } else {
             id == row.id && running != null && reply.nativeInteger("execution_generation") == running.generation &&
                 (status == "started" || status == "terminal" && reply.opt("outcome") == "steered")

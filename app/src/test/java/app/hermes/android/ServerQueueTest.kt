@@ -47,7 +47,7 @@ class ServerQueueTest {
     @Test
     fun replacementBindsOriginalAndReusesSavedSubmissionWithoutSweepingMediaOrQuotes() {
         val queue = attach(row("q", "replace")).serverQueue()!!
-        val edit = ServerQueueEdit("q", "new", "persistent", true)
+        val edit = ServerQueueEdit("q", "new", "persistent", true, PromptActionReceipt("s", "epoch", 2, "persistent", "q"))
         assertEquals(edit, ServerQueueEdit.decode(edit.encode()))
         val change = QueueChange("s", "epoch", queue.rows.last(), queue.running, edit)
         assertTrue(queue.accepts(change))
@@ -59,7 +59,8 @@ class ServerQueueTest {
         assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, change.method, change.params()))
         assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, change.method, change.params().put("attachments", JSONArray())))
         assertFalse(change.acknowledged(row("q")))
-        assertTrue(change.acknowledged(row("new")))
+        assertFalse(change.acknowledged(row("new")))
+        assertTrue(change.acknowledged(row("new").put("input_id", edit.submissionId)))
         assertFalse(change.acknowledged(row("new").put("ref", JSONObject().put("session_id", "foreign"))))
     }
 
