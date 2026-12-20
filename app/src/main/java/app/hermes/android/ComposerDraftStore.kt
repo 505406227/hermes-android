@@ -29,7 +29,10 @@ internal class ComposerDraftStore(
 
     init {
         synchronized(prefs) {
-            if (initialProfile != null && !listOf(key("new"), queueKey("new"), attachmentKey("new"), rewriteKey("new"), issuesKey("new")).any(prefs::contains)) {
+            if (initialProfile != null && !listOf(
+                    key("new"), queueKey("new"), attachmentKey("new"), rewriteKey("new"), rewriteReplyKey("new"), issuesKey("new"),
+                ).any(prefs::contains)
+            ) {
                 prefs.edit().remove("mo_composer_initial_bot").apply()
             }
             val moves = readSavedSessionIndex(prefs).legacyArchiveDraftSlots.filterValues { !prefs.contains("mo_archive_split:$it") }
@@ -67,9 +70,19 @@ internal class ComposerDraftStore(
 
     fun readRewrite(slot: String): String? = prefs.getString(rewriteKey(slot), null)
 
-    fun writeRewrite(slot: String, text: String?, sync: Boolean): Boolean {
+    fun readRewriteReply(slot: String): DraftReply? {
+        val stored = prefs.getString(rewriteReplyKey(slot), null) ?: return null
+        return runCatching { JSONObject(stored).readReply() }.getOrNull() ?: invalidDraftReply
+    }
+
+    fun writeRewrite(slot: String, text: String?, sync: Boolean, reply: DraftReply? = null): Boolean {
         val editor = prefs.edit()
         if (text.isNullOrEmpty()) editor.remove(rewriteKey(slot)) else editor.putString(rewriteKey(slot), text)
+        if (text.isNullOrEmpty() || reply == null) {
+            editor.remove(rewriteReplyKey(slot))
+        } else {
+            editor.putString(rewriteReplyKey(slot), JSONObject().apply { writeReply(reply) }.toString())
+        }
         if (sync) return editor.commit()
         editor.apply()
         return true
@@ -165,8 +178,11 @@ internal class ComposerDraftStore(
                 editor.remove(issuesKey(from)).putString(issuesKey(to), moved.encodeNotices())
             }
             val rewrite = readRewrite(from)
-            if (rewrite != null && readRewrite(to).let { it == null || it == rewrite }) {
+            val rewriteReply = readRewriteReply(from)
+            if (rewrite != null && readRewrite(to).let { it == null || it == rewrite && readRewriteReply(to) == rewriteReply }) {
                 editor.remove(rewriteKey(from)).putString(rewriteKey(to), rewrite)
+                editor.remove(rewriteReplyKey(from))
+                editor.putString(rewriteReplyKey(to), prefs.getString(rewriteReplyKey(from), null))
             }
             if (text.isEmpty() && files.isEmpty() && queue == ComposerQueue()) {
                 return@synchronized (releasesInitial || issues.isNotEmpty() || rewrite != null) && editor.commit()
@@ -210,6 +226,7 @@ internal class ComposerDraftStore(
                 key(from) to key(to),
                 issuesKey(from) to issuesKey(to),
                 rewriteKey(from) to rewriteKey(to),
+                rewriteReplyKey(from) to rewriteReplyKey(to),
                 queueKey(from) to queueKey(to),
                 attachmentKey(from) to attachmentKey(to),
             )
@@ -217,6 +234,8 @@ internal class ComposerDraftStore(
         private fun key(slot: String): String = "mo_composer_draft:$slot"
 
         private fun rewriteKey(slot: String): String = "mo_rewrite_draft:$slot"
+
+        private fun rewriteReplyKey(slot: String): String = "mo_rewrite_reply:$slot"
 
         private fun issuesKey(slot: String): String = "mo_session_issues:$slot"
 

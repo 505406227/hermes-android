@@ -43,13 +43,19 @@ internal fun JSONObject.replyQuote(): MessageReply? {
     return MessageReply(nativeText("author"), nativeText("excerpt"), rowId, messageId).takeIf { it.valid }
 }
 
-internal fun JSONObject.historyReply(): MessageReply? {
-    val metadata = when (val value = opt("display_metadata")) {
-        is JSONObject -> value
-        is String -> runCatching { JSONObject(value) }.getOrNull()
-        else -> null
+internal fun JSONObject.historyReply(): MessageReply? = recoverableHistoryReply()?.takeIf { it.valid }
+
+/** Never rewrite a damaged structured quote as an ordinary user turn. */
+internal fun JSONObject.recoverableHistoryReply(): MessageReply? {
+    val raw = opt("display_metadata")
+    val metadata = when (raw) {
+        is JSONObject -> raw
+        is String -> runCatching { JSONObject(raw) }.getOrNull()
+            ?: return if ("reply_to" in raw) invalidDraftReply.message else null
+        else -> return null
     }
-    return metadata?.optJSONObject("reply_to")?.replyQuote()
+    if (!metadata.has("reply_to") || metadata.isNull("reply_to")) return null
+    return metadata.optJSONObject("reply_to")?.replyQuote() ?: invalidDraftReply.message
 }
 
 internal fun JSONObject.writeReply(reply: DraftReply?) {
@@ -58,7 +64,7 @@ internal fun JSONObject.writeReply(reply: DraftReply?) {
     put("reply", JSONObject().put("profile", reply.profile).put("session", reply.sessionId).put("message", reply.message.wire()))
 }
 
-private val invalidDraftReply = DraftReply("", "", MessageReply("", "引用已损坏，请移除后重选", null, null))
+internal val invalidDraftReply = DraftReply("", "", MessageReply("", "引用已损坏，请移除后重选", null, null))
 
 /** Preserve a corrupt marker as a blocker instead of silently sending just the body. */
 internal fun JSONObject.readReply(): DraftReply? {

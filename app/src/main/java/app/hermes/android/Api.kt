@@ -637,7 +637,7 @@ internal fun readHistoryRows(
                 timestamp = o.str("timestamp").ifBlank { null },
                 displayKind = kind,
                 messageUid = o.nativeText("message_uid").takeIf { it.isNotBlank() && it.length <= 256 },
-                replyTo = if (role == "user") o.historyReply() else null,
+                replyTo = if (role == "user") o.recoverableHistoryReply() else null,
                 toolName = o.clean("tool_name").ifBlank { if (role == "tool") o.clean("name").ifBlank { null } else null },
                 toolDevices = if (toolRequest) o.historyToolDevices(fromPreview) else emptyMap(),
                 toolDevice = if (role == "tool") {

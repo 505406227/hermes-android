@@ -37,6 +37,7 @@ internal class InlineRewrite(
     val revision: TranscriptFingerprint? = null,
     val rewind: Boolean = false,
     val laterTurns: Int = 0,
+    val originalReply: DraftReply? = if (message?.replyTo == null) null else invalidDraftReply,
 ) {
     val editor = TextFieldState(original)
     var submitting by mutableStateOf(false)
@@ -77,6 +78,12 @@ internal fun InlineRewriteComposer(
         if (valid && !draft.submitting && text.isNotBlank()) draft.failed = !submit(text.trim())
     }
     Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(horizontal = 12.dp, vertical = 8.dp)) {
+        draft.originalReply?.let {
+            Text(
+                "原消息引用 · ${it.excerpt}", maxLines = 2, style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
+            )
+        }
         if (draft.submitting || !valid || draft.failed) {
             Text(
                 when {

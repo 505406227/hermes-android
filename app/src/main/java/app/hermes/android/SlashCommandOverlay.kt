@@ -668,7 +668,7 @@ internal fun RewindTargetSheet(
     error: String? = null,
     onEditAndResend: (RewindCandidateItem) -> Unit,
     onBranchInstead: ((RewindCandidateItem) -> Unit)? = null,
-    onPrefillOnly: ((String) -> Unit)? = null,
+    onPrefillOnly: ((ChatMsg) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -783,7 +783,7 @@ internal fun RewindTargetSheet(
                             onClick = {
                                 picked = null
                                 onDismiss()
-                                onPrefillOnly(chosen.message.plainText)
+                                onPrefillOnly(chosen.message)
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )

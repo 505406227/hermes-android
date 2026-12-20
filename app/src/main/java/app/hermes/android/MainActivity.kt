@@ -630,13 +630,17 @@ class SessionState(
     internal var rewrite by mutableStateOf<InlineRewrite?>(null)
     internal var rewriteText by mutableStateOf<String?>(null)
         private set
+    internal var rewriteReply by mutableStateOf<DraftReply?>(null)
+        private set
 
     internal fun saveRewrite(edit: InlineRewrite, sync: Boolean = false): Boolean {
         if (rewrite !== edit || previewUnavailable) return false
         val text = edit.editor.text.toString()
-        if (!sync && text == rewriteText) return true
-        if (inputDraftStore?.writeRewrite(composerSlot, text, sync) == false) return false
+        val reply = edit.originalReply?.takeIf { text.isNotEmpty() }
+        if (!sync && text == rewriteText && reply == rewriteReply) return true
+        if (inputDraftStore?.writeRewrite(composerSlot, text, sync, reply) == false) return false
         rewriteText = text.takeIf { it.isNotEmpty() }
+        rewriteReply = reply
         return true
     }
 
@@ -649,6 +653,7 @@ class SessionState(
         }
         rewrite = null
         rewriteText = null
+        rewriteReply = null
         inputDraftStore?.writeRewrite(composerSlot, null, sync = true)
     }
     internal val composerSlot: String get() = inputSlot ?: newComposerSlot(botProfile)
@@ -763,6 +768,7 @@ class SessionState(
         if (store != null) {
             feedback.bind(store.readIssues(slot))
             rewriteText = store.readRewrite(slot)
+            rewriteReply = store.readRewriteReply(slot)
             inputText = store.read(slot)
             savedInput = inputText
             draftAttachments = store.readAttachments(slot)
@@ -799,6 +805,7 @@ class SessionState(
         rewrite?.let { saveRewrite(it) }
         rewrite = null
         rewriteText = null
+        rewriteReply = null
         inputDraftStore = null
         inputSlot = null
         feedback.bind(emptyList())
@@ -4151,6 +4158,7 @@ internal fun Root(
         firstMessageInSession: Boolean = false,
         onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
         displayText: String? = null,
+        rewrittenReply: DraftReply? = null,
     ): Boolean {
         if ((text.isBlank() && attachments.isEmpty() && s.nativePending?.uploads?.damaged != true) ||
             key.isBlank() ||
@@ -4221,7 +4229,7 @@ internal fun Root(
             restoring -> s.nativePending?.reply
             fromQueue -> s.queue.entries.firstOrNull { it.id == key }?.reply
             consumeDraft -> s.queue.draftReply
-            else -> null
+            else -> rewrittenReply
         }
         if (!restoring && reply != null && (
             !reply.matches(s.botProfile, startPhysicalSid) || !wave2.hermesFeatures(api).structuredReply ||
@@ -4551,7 +4559,8 @@ internal fun Root(
         target: SessionState,
         submissionId: String,
         draft: String,
-        attachments: List<ComposerAttachment> = emptyList(),
+        attachments: List<ComposerAttachment>,
+        reply: DraftReply?,
     ) {
         target.live?.takeIf { it.finished }?.let { commitTurn(target, it) }
         val admission = CompletableDeferred<Result<Unit>>()
@@ -4563,6 +4572,7 @@ internal fun Root(
                 attachments = attachments,
                 consumeDraft = false,
                 onAdmissionOutcome = admission::complete,
+                rewrittenReply = reply,
             )
         ensureRewoundSubmitStarted(started)
         val outcome = admission.await()
@@ -8150,6 +8160,7 @@ internal fun Root(
                                                                     try {
                                                                         handedOff = startNative(
                                                                             session, text, Api.newIdempotencyKey(), attachments = emptyList(), consumeDraft = false,
+                                                                            rewrittenReply = session.rewriteReply,
                                                                         )
                                                                     } finally {
                                                                         finishEdit(handedOff)
@@ -8429,17 +8440,10 @@ internal fun Root(
                                             onEditResend =
                                                 if (authoritativeHistoryCurrent) {
                                                     { targetMsg, newText, finishEdit ->
-                                                        val currentTarget =
-                                                            session.messages.lastOrNull {
-                                                                it.serverId == targetMsg.serverId && it.role == "user"
-                                                            }
-                                                                ?: targetMsg
-                                                        val (files, ready) =
-                                                            sprint.resolveRewindAttachments(session.key, currentTarget, attachmentStore)
                                                         sprint.editResend(
                                                             session = session,
                                                             profile = activeChatProfile,
-                                                            targetMsg = currentTarget,
+                                                            targetMsg = targetMsg,
                                                             newText = newText,
                                                             finishEdit = finishEdit,
                                                             authGen = uiAuth,
@@ -8447,13 +8451,16 @@ internal fun Root(
                                                                 applyLocalRewind(session, targetId, newHeadId)
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            onSubmitRewound = { subId, draft, submitFiles ->
-                                                                submitRewoundTurn(session, subId, draft, submitFiles)
+                                                            supportsReply = {
+                                                                uiAuth == state.authGeneration && state.logged &&
+                                                                    chatContracts[activeChatProfile] == NativeChatContract.SessionAuthority &&
+                                                                    wave2.hermesFeatures(api).structuredReply
+                                                            },
+                                                            onSubmitRewound = { subId, draft, submitFiles, reply ->
+                                                                submitRewoundTurn(session, subId, draft, submitFiles, reply)
                                                             },
                                                             onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,
-                                                            attachments = files,
-                                                            attachmentsReady = ready,
                                                             expectedHistoryFingerprint = currentHistoryFingerprint,
                                                             resolveAttachments = { verified ->
                                                                 sprint.resolveRewindAttachments(session.key, verified, attachmentStore)
@@ -8499,8 +8506,13 @@ internal fun Root(
                                                                 applyLocalRewind(session, targetId, newHeadId)
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            onSubmitRewound = { subId, draft, submitFiles ->
-                                                                submitRewoundTurn(session, subId, draft, submitFiles)
+                                                            supportsReply = {
+                                                                uiAuth == state.authGeneration && state.logged &&
+                                                                    chatContracts[activeChatProfile] == NativeChatContract.SessionAuthority &&
+                                                                    wave2.hermesFeatures(api).structuredReply
+                                                            },
+                                                            onSubmitRewound = { subId, draft, submitFiles, reply ->
+                                                                submitRewoundTurn(session, subId, draft, submitFiles, reply)
                                                             },
                                                             onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,
@@ -8572,8 +8584,13 @@ internal fun Root(
                                                                 applyLocalRewind(session, targetId, newHeadId)
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            onSubmitRewound = { subId, draft, submitFiles ->
-                                                                submitRewoundTurn(session, subId, draft, submitFiles)
+                                                            supportsReply = {
+                                                                uiAuth == state.authGeneration && state.logged &&
+                                                                    chatContracts[activeChatProfile] == NativeChatContract.SessionAuthority &&
+                                                                    wave2.hermesFeatures(api).structuredReply
+                                                            },
+                                                            onSubmitRewound = { subId, draft, submitFiles, reply ->
+                                                                submitRewoundTurn(session, subId, draft, submitFiles, reply)
                                                             },
                                                             onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
                                                             onUnauthorized = ::handle401,

@@ -1123,6 +1123,7 @@ internal fun ChatScreen(
                                                             InlineRewrite(
                                                                 m.structuredSearchText ?: m.plainText,
                                                                 message = m,
+                                                                originalReply = m.rewriteReply(session),
                                                                 revision = session.appliedHistory,
                                                                 rewind = canEditResend && onEditResend != null,
                                                                 laterTurns = userSubsequentTurns,
@@ -1258,7 +1259,7 @@ internal fun ChatScreen(
                 Text("未提交的修改 · $savedRewrite", maxLines = 1, modifier = Modifier.weight(1f))
                 androidx.compose.material3.TextButton(
                     onClick = { requestReplacement(DraftReplacement(session, savedRewrite, fromEditor = true)) },
-                ) { Text("取回文字") }
+                ) { Text(if (session.rewriteReply == null) "取回文字" else "取回草稿") }
                 androidx.compose.material3.TextButton(onClick = {
                     if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
                 }) { Text("丢弃") }
@@ -1505,7 +1506,10 @@ internal fun ChatScreen(
                         else ->
                             editing.message != null &&
                                 session.appliedHistory == editing.revision &&
-                                session.messages.any { it.role == "user" && it.serverId == editing.message.serverId } &&
+                                editing.originalReply?.matches(session.botProfile, session.sessionId) != false &&
+                                session.messages.any {
+                                    it.role == "user" && it.serverId == editing.message.serverId && it.replyTo == editing.message.replyTo
+                                } &&
                                 (if (editing.rewind) canEditResend && onEditResend != null else onRewriteAsNew != null)
                     }
             InlineRewriteComposer(
@@ -1589,6 +1593,7 @@ internal fun ChatScreen(
                     InlineRewrite(
                         chosen.message.plainText,
                         message = chosen.message,
+                        originalReply = chosen.message.rewriteReply(session),
                         revision = session.appliedHistory,
                         rewind = true,
                         laterTurns = chosen.subsequentTurns,
@@ -1596,7 +1601,7 @@ internal fun ChatScreen(
                 )
             },
             onBranchInstead = { chosen -> onBranch(chosen.message) },
-            onPrefillOnly = { text -> requestReplacement(DraftReplacement(session, text)) },
+            onPrefillOnly = { row -> requestReplacement(DraftReplacement(session, row.plainText, original = row)) },
             onDismiss = { rewindSheetOpen = false },
         )
     }

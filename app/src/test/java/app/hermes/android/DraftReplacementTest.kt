@@ -23,7 +23,7 @@ class DraftReplacementTest {
         edit.submitting = true
         context.controller().editResend(
             current, "bot", row, "edited", 1,
-            onReloadHistory = { fail() }, onSubmitRewound = { _, _, _ -> fail() },
+            onReloadHistory = { fail() }, onSubmitRewound = { _, _, _, _ -> fail() },
             onHint = {}, onUnauthorized = { fail() }, finishEdit = { current.finishRewrite(edit, it) },
         )
         assertSame(edit, current.rewrite)

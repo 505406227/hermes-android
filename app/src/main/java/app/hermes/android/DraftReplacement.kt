@@ -25,6 +25,12 @@ internal data class DraftReplacement(
     val reply: DraftReply? = owner.queue.draftReply,
     val fromEditor: Boolean = false,
     val access: Long = owner.accessRevision,
+    val original: ChatMsg? = null,
+    val incomingReply: DraftReply? = when {
+        fromEditor -> owner.rewriteReply
+        recovery != null -> recovery.reply
+        else -> original?.rewriteReply(owner)
+    },
 ) {
     val needsConfirmation get() = existing.isNotEmpty() || files.isNotEmpty() || references != null || reply != null
 }
@@ -34,7 +40,11 @@ internal fun SessionState.replaceDraft(
     files: List<ComposerAttachment> = emptyList(),
 ): Boolean {
     if (previewUnavailable || directoryViewOnly ||
-        approved != DraftReplacement(this, approved.incoming, approved.recovery, fromEditor = approved.fromEditor) ||
+        approved != DraftReplacement(
+            this, approved.incoming, approved.recovery, fromEditor = approved.fromEditor, original = approved.original,
+        ) ||
+        approved.original?.let { row -> row !in messages || row.role != "user" || row.plainText != approved.incoming } == true ||
+        approved.incomingReply?.matches(botProfile, sessionId) == false ||
         approved.fromEditor && (rewriteText != approved.incoming || rewrite != null) ||
         approved.recovery?.canCheckProgressOnly == true ||
         approved.recovery?.attachmentIds.orEmpty() != files.map { it.id } ||
@@ -43,7 +53,8 @@ internal fun SessionState.replaceDraft(
         queueNotice = "草稿或会话已变化，未替换。请重新核对"
         return false
     }
-    if (!fitsComposerAttachments(files) || !saveComposer(queue.clearSources(), approved.incoming, files)) return false
+    val next = queue.clearSources().copy(draftReply = approved.incomingReply)
+    if (!fitsComposerAttachments(files) || !saveComposer(next, approved.incoming, files)) return false
     if (approved.fromEditor) finishRewrite(null, handedOff = true)
     return true
 }
@@ -62,6 +73,9 @@ internal fun DraftReplacementDialog(request: DraftReplacement, onDismiss: () -> 
                 request.reply?.let { Text("引用 · ${it.excerpt}") }
                 Text("将带入的草稿", style = MaterialTheme.typography.titleSmall)
                 if (request.incoming.isNotEmpty()) Text(request.incoming)
+                request.incomingReply?.let {
+                    Text(if (it.matches(request.owner.botProfile, request.owner.sessionId)) "引用 · ${it.excerpt}" else "引用待核实")
+                }
                 val count = request.recovery?.attachmentIds.orEmpty().size
                 if (count > 0) {
                     Text("原消息的 $count 个附件")
