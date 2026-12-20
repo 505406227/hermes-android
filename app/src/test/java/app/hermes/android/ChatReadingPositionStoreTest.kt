@@ -8,6 +8,53 @@ import org.junit.Test
 
 class ChatReadingPositionStoreTest {
     @Test
+    fun reflowKeepsTheSameParagraphCharacterAfterFoldingAndRestart() {
+        val row = ReadingRow("assistant", 87, "a", 10)
+        val part = readingBodyKey(0, "篇幅很长的讲解")
+        val line = ReadingLine(56, 1003, 860, 30)
+        val old = ReadingMark(row, part, 320, 1200, line)
+        val prefs = InMemoryReadingPrefs()
+        val saved = ChatReadingPosition(listOf(old), 1195)
+        ChatReadingPositionStore(prefs, "account").save("bot", "thread", saved)
+        val restored = requireNotNull(ChatReadingPositionStore(prefs, "account").read("bot", "thread"))
+        assertEquals(saved, restored)
+        val current = old.copy(top = 50, height = 3000, line = null)
+        val repeated = current.copy(row = row.copy(server = 86))
+        // The same character is now half way down a taller line with earlier text wrapped anew.
+        val next = ReadingLine(56, 999, 1750, 60)
+        assertEquals(
+            1830,
+            restored.restore(listOf(repeated, current)) { mark, requested ->
+                assertEquals(current, mark)
+                assertEquals(line, requested)
+                next
+            },
+        )
+        assertEquals(925, restored.restore(listOf(current)))
+        assertEquals(925, restored.restore(listOf(current)) { _, _ -> next.copy(block = 99) })
+        assertNull(restored.restore(listOf(repeated)) { _, _ -> next })
+    }
+
+    @Test
+    fun shorterLinesDoNotHideTheWordAtTheTopAndOldEntriesRemainReadable() {
+        val old = ReadingLine(42, 300, 900, 50)
+        val next = ReadingLine(42, 290, 300, 16)
+        assertEquals(315, old.target(949, next))
+        assertEquals(300, old.target(900, next))
+        val mark = ReadingMark(ReadingRow("assistant", 13L, null, 0L), "body:2:first", 36, 1040, old)
+        val prefs = InMemoryReadingPrefs()
+        val store = ChatReadingPositionStore(prefs, "local")
+        store.save("bot", "thread", ChatReadingPosition(listOf(mark), 985))
+        val key = prefs.all.keys.single()
+        val raw = org.json.JSONObject(prefs.getString(key, null)!!)
+        raw.getJSONArray("marks").getJSONObject(0).put("line", org.json.JSONArray().put(-4))
+        prefs.edit().putString(key, raw.toString()).apply()
+        val fallback = requireNotNull(store.read("bot", "thread"))
+        assertNull(fallback.candidates.single().line)
+        assertEquals(969, fallback.restore(listOf(mark.copy(top = 20, line = null))))
+    }
+
+    @Test
     fun roundTripsContentAnchoredPositionAndRestoresWithFallbackAcrossColdRestart() {
         val prefs = InMemoryReadingPrefs()
         var clock = 1_000L

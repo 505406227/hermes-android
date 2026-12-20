@@ -1718,7 +1718,14 @@ private fun MinimalMessageContainer(
                 if (sent != null && references != null) SentReferenceRows(sent, references)
                 if (body.isNotBlank()) {
                     ReadableMessage(copyText, onTapMessage) {
-                        Text(body, color = scheme.onPrimaryContainer, style = typography.bodyLarge)
+                        val readingText = rememberReadingText(0)
+                        Text(
+                            body,
+                            modifier = readingText?.modifier ?: Modifier,
+                            onTextLayout = readingText?.onLayout,
+                            color = scheme.onPrimaryContainer,
+                            style = typography.bodyLarge,
+                        )
                     }
                 }
                 if (interject != null && interject != INTERJECT_LABEL) {
