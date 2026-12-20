@@ -70,6 +70,7 @@ internal fun rememberQueueCardDrag(
 internal fun QueueCards(
     p: Palette,
     queue: ComposerQueue,
+    resumeId: String?,
     actions: ComposerQueueActions,
     live: LiveTurn?,
     composerBounds: Rect,
@@ -379,8 +380,7 @@ internal fun QueueCards(
                             onClick = ::open,
                             onResume =
                                 { actions.resume(entry.id) }.takeIf {
-                                    index == 0 &&
-                                        queue.paused && !queue.awaitingReview
+                                    queue.paused && entry.id == resumeId
                                 },
                             alternatives = otherActions,
                         )

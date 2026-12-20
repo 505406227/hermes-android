@@ -40,6 +40,23 @@ internal data class QueueDispatch(
 
 internal enum class PhotoDropDelivery { Send, Queue, Unavailable }
 
+/** Recovered first messages stay in the Bot's new editor when a real follow-up is resumed. */
+private val SessionState.keepsFirstDrafts: Boolean
+    get() = sessionId == null && hostedRoomKey == null && projectStart == null &&
+        (composerSlot == "new" || composerSlot == newComposerSlot(botProfile)) &&
+        nativePending == null && observedNative == null && live == null &&
+        !holdingQueue && !desktopUnconfirmed && feedback.pendingStop() == null &&
+        queue.steering == null && queue.entries.isNotEmpty() && queue.entries.none { it.uncertain }
+
+internal val SessionState.onlySavedFirstDrafts: Boolean
+    get() = keepsFirstDrafts && queue.entries.all { it.draftOnly }
+
+internal fun SessionState.reviewedQueueHead(): QueuedPrompt? = when {
+    !queue.awaitingReview -> queue.entries.firstOrNull()
+    keepsFirstDrafts -> queue.entries.firstOrNull { !it.draftOnly }
+    else -> null
+}
+
 internal fun SessionState.photoDropDelivery(): PhotoDropDelivery {
     val turn = live
     return when {
@@ -48,8 +65,7 @@ internal fun SessionState.photoDropDelivery(): PhotoDropDelivery {
         turn?.finished == false ||
             nativePending != null ||
             observedNative != null ||
-            queue.paused ||
-            queue.entries.isNotEmpty() ||
+            ((queue.paused || queue.entries.isNotEmpty()) && !onlySavedFirstDrafts) ||
             queue.steering != null -> PhotoDropDelivery.Queue
         !canSubmitInDirectory() -> PhotoDropDelivery.Unavailable
         runJob?.isActive == true && sessionId != null -> PhotoDropDelivery.Queue
@@ -175,9 +191,8 @@ internal fun composerQueueActions(
         enqueue = { if (canSubmit()) session.enqueuePrompt(it) },
         steerInput = { text, turn -> if (canSubmit()) steerPrompt(state, session, turn, text, allowSend = allowSend) },
         resume = { id ->
-            if (canSubmit() && !session.queue.awaitingReview) {
-                val first = session.queue.entries.firstOrNull()
-                val head = first?.takeIf { it.id == id }
+            if (canSubmit()) {
+                val head = session.reviewedQueueHead()?.takeIf { it.id == id }
                 if (state.composer === session && session.sessionId.isNullOrBlank()) {
                     // 常驻新建页先保持盘上 paused=true，交由 startNative 在写盘瞬间原子出队并解除暂停，
                     // 避免采集手机上下文期间切 Bot 或进程退出后留下无 SID 且未暂停的死锁队列

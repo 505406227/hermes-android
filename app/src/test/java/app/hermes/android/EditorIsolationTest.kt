@@ -70,6 +70,88 @@ class EditorIsolationTest {
         assertTrue(queued.queue.paused)
     }
 
+    @Test fun sendingOneNewChatKeepsOtherFirstMessagesInTheSameBotsNewEditor() {
+        for (initialEditor in listOf(false, true)) {
+            val memory = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val drafts = ComposerDraftStore(memory)
+            val state = ChatState(drafts)
+            if (initialEditor) state.composer.input = "开始"
+            val activeChat = state.newChatFor("one")
+            val retained = QueuedPrompt(
+                "waiting",
+                "同一句",
+                listOf(old),
+                draftOnly = true,
+                firstTurn = choice
+            )
+            val held = ComposerQueue(entries = listOf(retained), paused = true)
+            activeChat.saveComposer(held.copy(firstTurn = selected), "同一句", listOf(active))
+            activeChat.feedback.report(SessionIssue.Sending, "旧稿待核对", retained.id)
+            assertTrue(activeChat.onlySavedFirstDrafts)
+            assertEquals(PhotoDropDelivery.Send, activeChat.photoDropDelivery())
+            assertNull(activeChat.queueDispatch(true, NativeSessionActivity.Idle))
+
+            // The current input has just been committed into its own submission checkpoint.
+            activeChat.saveComposer(held, "", emptyList())
+            activeChat.lastCreateKey = "started"
+            state.followSubmission(activeChat)
+            assertTrue(activeChat.queue.entries.isEmpty())
+            assertNull(activeChat.queueFeedback)
+            assertEquals(held, state.composer.queue)
+            assertEquals(retained.id, state.composer.queueFeedback?.operation)
+            activeChat.sessionId = "server"
+            state.useSessionDraft(activeChat)
+            assertTrue(activeChat.queue.entries.isEmpty())
+            assertTrue(state.newChatFor("two").queue.entries.isEmpty())
+
+            val restored = ChatState(ComposerDraftStore(memory)).newChatFor("one")
+            assertTrue(restored.onlySavedFirstDrafts)
+            assertEquals(held, restored.queue)
+            restored.returnPrompt(retained.id)
+            assertEquals(choice, restored.queue.firstTurn)
+            assertEquals(listOf(old), restored.draftAttachments)
+            assertEquals("同一句", restored.input)
+            assertTrue(restored.queue.entries.isEmpty())
+        }
+    }
+
+    @Test fun uncertainEntriesAndActualFollowUpsStillRequireQueueReview() {
+        val saved = QueuedPrompt("first", "first", draftOnly = true)
+        val chat = editor()
+        for (items in listOf(
+            listOf(saved.copy(uncertain = true)),
+            listOf(saved, QueuedPrompt("queued", "follow up"))
+        )) {
+            chat.saveComposer(ComposerQueue(entries = items, paused = true))
+            assertFalse(chat.onlySavedFirstDrafts)
+            assertEquals(PhotoDropDelivery.Queue, chat.photoDropDelivery())
+            assertEquals(items.firstOrNull { !it.draftOnly }, chat.reviewedQueueHead())
+        }
+        chat.saveComposer(ComposerQueue(entries = listOf(saved), paused = true))
+        chat.sessionId = "existing"
+        assertFalse(chat.onlySavedFirstDrafts)
+        assertNull(chat.reviewedQueueHead())
+    }
+
+    @Test fun resumingAnExplicitFollowUpCannotPromoteOrDispatchAStoredFirstMessage() {
+        val state = ChatState(store)
+        val chat = state.newChatFor("one")
+        val draft = QueuedPrompt("local", "草稿", draftOnly = true, firstTurn = choice)
+        val reply = QueuedPrompt("wanted", "继续")
+        val following = QueuedPrompt("following", "之后")
+        fun queue(first: QueuedPrompt) = ComposerQueue(listOf(first, reply, following), paused = true)
+        chat.saveComposer(queue(draft.copy(uncertain = true)))
+        assertNull(chat.reviewedQueueHead())
+        chat.saveComposer(queue(draft))
+        assertEquals(reply, chat.reviewedQueueHead())
+        chat.saveComposer(chat.queue.remove(reply.id))
+        chat.lastCreateKey = reply.id
+        state.followSubmission(chat)
+        assertEquals(listOf(following), chat.queue.entries)
+        assertEquals(listOf(draft), state.composer.queue.entries)
+        assertNull(state.composer.reviewedQueueHead())
+    }
+
     @Test fun twoDistinctInFlightSteersSurviveTheSameEditorPromotion() {
         val first = SteeringPrompt(QueuedPrompt("first", "同一句"), 0)
         val other = SteeringPrompt(QueuedPrompt("second", "同一句"), 0)
