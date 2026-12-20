@@ -26,6 +26,47 @@ internal val uploadImageName = Regex("""upload_[a-zA-Z0-9_-]{6,96}\.(?:png|jpe?g
 private val retainedDigest = Regex("[a-f0-9]{64}")
 private val driveRoot = Regex("""^[a-zA-Z]:/""")
 
+private const val STEER_IMAGE_PREFIX = "[The user attached an image with this message. It is saved at: "
+private const val STEER_IMAGE_HINT =
+    ". Its content is not inlined here: look at it yourself with vision_analyze using image_url: "
+private const val STEER_IMAGE_END = " instead of asking the user to describe it.]"
+
+/**
+ * Only for explicitly typed user steers. The gateway repeats the retained path verbatim.
+ * Keep neither the server location nor the tool instructions in the timeline/search index.
+ * A partial or inconsistent native note may be hidden, but cannot identify a local upload.
+ */
+internal fun steerImageHistory(text: String, truncated: Boolean = false): NativeImageHistory? {
+    if (!text.startsWith(STEER_IMAGE_PREFIX)) return null
+    val images = mutableListOf<RetainedImage>()
+    var verified = true
+    var position = 0
+    while (text.startsWith(STEER_IMAGE_PREFIX, position)) {
+        val from = position + STEER_IMAGE_PREFIX.length
+        val separator = text.indexOf("\n\n", from).takeIf { it >= 0 } ?: text.length
+        val note = text.substring(from, separator)
+        val hint = note.indexOf(STEER_IMAGE_HINT)
+        val path = if (hint < 0) note else note.substring(0, hint)
+        // A user can type the opening phrase themselves. Restrict even partial redaction to
+        // retained inputs. Plain text and ordinary messages never enter this parser.
+        if ("/native-inputs/" !in path.replace('\\', '/') && !(truncated && separator == text.length)) break
+        if (hint < 0 && !truncated) break
+        val retained = retainedImage(path)
+        if (retained != null && images.size < MAX_COMPOSER_IMAGES &&
+            note == path + STEER_IMAGE_HINT + path + STEER_IMAGE_END
+        ) {
+            images += retained
+        } else {
+            verified = false
+        }
+        position = if (separator == text.length) separator else separator + 2
+    }
+    if (position == 0) return null
+    return NativeImageHistory(text.substring(position), if (verified) images else emptyList(), native = false)
+}
+
+internal fun String?.verifiedSteerDigest() = this?.takeIf(retainedDigest::matches)
+
 private fun retainedImage(path: String): RetainedImage? {
     if (path.length !in 80..4096 || path.any(Char::isISOControl)) return null
     val value = path.replace('\\', '/')

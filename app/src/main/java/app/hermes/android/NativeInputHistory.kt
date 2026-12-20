@@ -27,7 +27,7 @@ internal fun inputFilesDigest(files: List<String>, images: List<RetainedImage>):
     })
 }
 
-private fun NativeCheckpoint.uploadDigest(): String? {
+internal fun NativeCheckpoint.uploadDigest(): String? {
     if (uploads.damaged || uploads.inFlight.isNotEmpty() || uploads.receipts.size != attachments.size) return null
     val files = uploads.receipts.filter { it.imageMime == null }.map { it.reference }
     val images = uploads.receipts.filter { it.imageMime != null }.map {

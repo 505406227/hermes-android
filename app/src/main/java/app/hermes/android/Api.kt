@@ -587,18 +587,29 @@ internal fun readHistoryRows(
         val display =
             o.opt("display_content")?.takeUnless { it == JSONObject.NULL }
                 ?: if (role == "user" && kind == "steer") storedInterjection(o.nativeText("content")) else null
-        val visible = if (display == null) o else JSONObject(o.toString()).put("content", display)
+        val steer = role == "user" && kind == "steer"
+        val exposed = display ?: o.opt("content")
+        val truncated = o.optBoolean("truncated") || o.optBoolean("content_truncated") ||
+            o.optBoolean("tool_truncated") || o.optJSONObject("display_metadata")?.optBoolean("truncated") == true
+        val photoSteer = if (steer && exposed is String) steerImageHistory(exposed, truncated) else null
+        val storedSteer = fromPreview && steer && o.opt("mo_hidden_original_attachments") == true
+        val maskedSteer = if (steer && display != null && photoSteer == null) {
+            val raw = o.nativeText("content")
+            steerImageHistory(storedInterjection(raw) ?: raw, truncated)
+        } else null
+        val projection = photoSteer?.text ?: display
+        val visible = if (projection == null) o else JSONObject(o.toString()).put("content", projection)
         val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind) else null
         val ordered = if (role == "assistant" && notice == null) {
             orderedAssistantParts(visible.optJSONArray("content"), fromPreview)
         } else emptyList()
         val source = visible.opt("content")
-        val album = if (role == "user" && source is String) nativeImageHistory(source) else null
+        val album = photoSteer ?: if (role == "user" && source is String) nativeImageHistory(source) else null
         val omittedImages = role == "user" && display != null && (o.opt("content") as? String)?.let(::nativeImageHistory) != null
         val preview =
             if (album != null &&
                 rowId != null &&
-                display == null &&
+                display == null && photoSteer == null &&
                 !o.optBoolean("truncated") &&
                 !o.optBoolean("content_truncated") &&
                 o.optJSONObject("display_metadata")?.optBoolean("truncated") != true
@@ -615,7 +626,7 @@ internal fun readHistoryRows(
                 else -> ordered.filterIsInstance<Part.Text>().joinToString("\n") { it.text }
             }
         val historyAttachments =
-            if (role == "user") {
+            if (role == "user" && photoSteer == null && !storedSteer) {
                 extractHistoryAttachmentMetadata(o, visible)
             } else {
                 HistoryAttachmentMetadata()
@@ -661,11 +672,7 @@ internal fun readHistoryRows(
                     } else {
                         ""
                     },
-                truncated =
-                    o.optBoolean("truncated") ||
-                        o.optBoolean("content_truncated") ||
-                        o.optBoolean("tool_truncated") ||
-                        o.optJSONObject("display_metadata")?.optBoolean("truncated") == true,
+                truncated = truncated,
                 attachmentNames =
                     if (album !=
                         null
@@ -675,12 +682,17 @@ internal fun readHistoryRows(
                         historyAttachments.names.map(::officeAttachmentLabel)
                     },
                 photoPreview = preview,
-                inputFilesDigest = if (role == "user" && display == null && (album != null || historyAttachments.names.isNotEmpty())) {
+                inputFilesDigest = if (truncated && steer) null else if (photoSteer != null) {
+                    inputFilesDigest(emptyList(), photoSteer.images)
+                } else if (storedSteer) {
+                    o.nativeText("mo_steer_files_digest").verifiedSteerDigest()
+                } else if (role == "user" && display == null && (album != null || historyAttachments.names.isNotEmpty())) {
                     val files = buildList { scanLeadingAtFileLines(content) { add(it) } }
                     inputFilesDigest(files, album?.images.orEmpty())
                 } else null,
                 attachmentIds = historyAttachments.ids,
-                hasHiddenOriginalAttachments = album != null || omittedImages || historyAttachments.hasHiddenOriginalAttachments,
+                hasHiddenOriginalAttachments = album != null || omittedImages || maskedSteer != null || storedSteer ||
+                    historyAttachments.hasHiddenOriginalAttachments,
                 reactions = parseMessageReactions(o.optJSONArray("reactions")).map { it.toMessageReaction() },
             ),
         )

@@ -61,8 +61,14 @@ internal fun List<ChatMsg>.matchNativeTurns(rows: List<ChatMsg>): NativeHistoryU
         val ids = span.mapNotNull { it.serverId }
         if (ids.size != span.size || ids.zipWithNext().any { (a, b) -> a >= b }) continue
         val confirmed = middle.filter { it.role == "user" }
-        if (confirmed.any { it.interjectionLabel != INTERJECT_LABEL } ||
-            confirmed.map { it.plainText.trim() } != waiting.map { it.plainText.trim() }
+        if (confirmed.size != waiting.size || confirmed.indices.any { index ->
+                val row = confirmed[index]
+                val echo = waiting[index]
+                row.interjectionLabel != INTERJECT_LABEL || !row.sameInputKind(echo) ||
+                    row.plainText.trim() != echo.plainText.trim() ||
+                    row.nativeAdmissionId?.let { it != admission } == true ||
+                    (row.serverId ?: 0L) <= (echo.interjectionAfterRow ?: 0L)
+            }
         ) {
             continue
         }
