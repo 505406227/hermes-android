@@ -51,6 +51,7 @@ internal class HostedGroups(
     private val following = mutableMapOf<String, Channel<Unit>>()
     private val profileVersions = mutableMapOf<String, Long>()
     private val roomVersions = mutableMapOf<String, Long>()
+    private val draftVersions = mutableMapOf<String, Long>()
     private val historyVersions = mutableMapOf<String, Long>()
     private val directoryRoomVersions = mutableMapOf<String, Long>()
     private val historyUpdatedSeq = mutableMapOf<String, Long>()
@@ -310,6 +311,24 @@ internal class HostedGroups(
 
     fun canReadRoom(room: HostedGroupRoom) = allowed(room.profile) && !missing(room)
 
+    data class AttachmentScope(
+        val groups: HostedGroups,
+        val slot: String,
+        val draftRevision: Long?,
+        val roomKey: String?,
+        val roomRevision: Long?,
+        val profileRevision: Long?,
+    )
+
+    /** Includes the uncreated group bound to a Bot's otherwise private composer. */
+    fun attachmentScope(slot: String): AttachmentScope {
+        val room = bindings[slot]
+        return AttachmentScope(
+            this, slot, draftVersions[slot], room?.key,
+            room?.let { roomVersions[it.key] }, room?.let { profileVersions[it.profile] },
+        )
+    }
+
     fun captureDownload(room: HostedGroupRoom): DeliveryPermission {
         val profile = profileVersions[room.profile]
         val version = roomVersions[room.key]
@@ -365,6 +384,9 @@ internal class HostedGroups(
             require(current.members == stored.members) { "请先确认上次建群结果" }
         }
         write("bind:$draftKey", stored?.saved()?.toString())
+        if (current?.key != stored?.key || current?.members != stored?.members) {
+            draftVersions[draftKey] = (draftVersions[draftKey] ?: 0L) + 1L
+        }
         if (stored == null) bindings.remove(draftKey) else bindings[draftKey] = stored
     }
 

@@ -99,7 +99,7 @@ internal fun rememberChatPhotoDrag(
     val drag =
         remember(review) {
             ComposerPhotoDrag({ open }) { photo, target ->
-                when (target) {
+                if (owner != null && intake.owns(owner)) when (target) {
                     PhotoDropTarget.Draft -> intake.selectRecent(session, photo.uri)
                     PhotoDropTarget.Message ->
                         if (session.photoDropDelivery() != PhotoDropDelivery.Unavailable) {

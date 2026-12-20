@@ -6,6 +6,7 @@ import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
@@ -13,11 +14,46 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhotoIntakeDeviceTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun removingAGroupOrChangingAnUncreatedGroupCannotReuseAPickerResult() {
+        val id = UUID.randomUUID().toString()
+        val groups = HostedGroups(context, id) { error("No network") }
+        val state = ChatState().apply { logged = true }
+        val room = HostedGroupRoom("host", "r", "讨论", listOf(HostedGroupMember("one")), true, 0)
+        val intake = AttachmentIntake(
+            state,
+            ComposerAttachmentStore(context),
+            roomScope = { groups.attachmentScope(it.hostedRoomKey ?: it.composerSlot) }
+        ) { _, _ -> false }
+        try {
+            groups.retainProfiles(setOf("host"))
+            groups.bind(room.key, room)
+            val a = state.groupSession(room.key, "host")
+            val captured = requireNotNull(intake.dropOwner(a))
+            groups.retainProfiles(emptySet())
+            groups.retainProfiles(setOf("host"))
+            assertFalse(intake.owns(captured))
+            assertTrue(intake.owns(requireNotNull(intake.dropOwner(a))))
+            val editor = state.composer
+            val draft = room.copy(id = "draft", created = false)
+            groups.bind(editor.composerSlot, draft)
+            val selected = requireNotNull(intake.dropOwner(editor))
+            groups.bind(editor.composerSlot, null)
+            groups.bind(editor.composerSlot, draft)
+            assertFalse(intake.owns(selected))
+        } finally {
+            groups.close()
+            groups.resultInbox.deactivate()
+            context.accountPreferences("groups", id).edit().clear().commit()
+            state.dispose()
+        }
+    }
 
     @Test fun cameraReadsKeepTheOriginalOwnerButNeverSurviveAccessRevocation() = runBlocking {
         val state = ChatState().apply { logged = true }

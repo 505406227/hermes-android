@@ -25,6 +25,7 @@ internal data class AttachmentOwner(
     private val access: Long = session.accessRevision,
     private val profile: String? = session.botProfile,
     private val room: String? = session.hostedRoomKey,
+    private val scope: HostedGroups.AttachmentScope? = null,
 ) {
     fun valid(state: ChatState): Boolean =
         state.appScope.isActive &&
@@ -57,6 +58,7 @@ internal class AttachmentIntake(
     private val state: ChatState,
     val store: ComposerAttachmentStore,
     private val canEdit: (SessionState) -> Boolean = { true },
+    private val roomScope: (SessionState) -> HostedGroups.AttachmentScope? = { null },
     private val onAdd: (SessionState, List<ComposerAttachment>) -> Boolean,
 ) {
     internal var launchSystem: ((AttachmentOwner, AttachmentSource) -> Unit)? = null
@@ -92,16 +94,19 @@ internal class AttachmentIntake(
     private val sending = mutableStateMapOf<AttachmentSourceKey, Unit>()
     private val order = Mutex()
 
-    private fun owns(owner: AttachmentOwner) = owner.valid(state) && canEdit(owner.session)
+    private fun ownerFor(session: SessionState) = AttachmentOwner(session, state.authGeneration, scope = roomScope(session))
 
-    fun dropOwner(session: SessionState) = AttachmentOwner(session, state.authGeneration).takeIf(::owns)
+    fun owns(owner: AttachmentOwner) =
+        owner.valid(state) && canEdit(owner.session) && owner == ownerFor(owner.session)
+
+    fun dropOwner(session: SessionState) = ownerFor(session).takeIf(::owns)
 
     suspend fun markPhoto(
         session: SessionState,
         original: ComposerAttachment,
         marks: List<ScreenshotMark>,
     ): String? {
-        val owner = AttachmentOwner(session, state.authGeneration)
+        val owner = ownerFor(session)
 
         fun stillSelected() = owns(owner) && original in session.draftAttachments
         if (!stillSelected()) return "这张图片已不在可编辑的草稿中"
@@ -139,7 +144,7 @@ internal class AttachmentIntake(
         session: SessionState,
         kind: AttachmentSource,
     ) {
-        val owner = AttachmentOwner(session, state.authGeneration)
+        val owner = ownerFor(session)
         if (!owns(owner)) return
         val group = session.hostedRoomKey != null
         if ((kind == AttachmentSource.Camera || kind == AttachmentSource.Photos || group && kind == AttachmentSource.Files) &&
@@ -152,17 +157,17 @@ internal class AttachmentIntake(
     }
 
     fun isImporting(session: SessionState): Boolean {
-        val owner = AttachmentOwner(session, state.authGeneration)
+        val owner = ownerFor(session)
         return pending.keys.any { it.owner == owner } || sending.keys.any { it.owner == owner }
     }
 
     fun isImporting(
         session: SessionState,
         uri: Uri,
-    ): Boolean = pending.containsKey(AttachmentSourceKey(AttachmentOwner(session, state.authGeneration), uri))
+    ): Boolean = pending.containsKey(AttachmentSourceKey(ownerFor(session), uri))
 
     fun remainingPhotoSlots(session: SessionState): Int {
-        val owner = AttachmentOwner(session, state.authGeneration)
+        val owner = ownerFor(session)
         if (session.hostedRoomKey != null) {
             val reserved = pending.keys.count { it.owner == owner }
             return (GROUP_ATTACHMENT_LIMIT - session.draftAttachments.size - reserved).coerceAtLeast(0)
@@ -174,13 +179,13 @@ internal class AttachmentIntake(
     fun selectRecent(
         session: SessionState,
         uri: Uri,
-    ): Boolean = accept(AttachmentOwner(session, state.authGeneration), listOf(uri), photoOnly = true)
+    ): Boolean = accept(ownerFor(session), listOf(uri), photoOnly = true)
 
     fun toggleRecent(
         session: SessionState,
         uri: Uri,
     ) {
-        val owner = AttachmentOwner(session, state.authGeneration)
+        val owner = ownerFor(session)
         if (!owns(owner)) return
         if (pending.remove(AttachmentSourceKey(owner, uri)) != null) return
         val selected = session.draftAttachments.firstOrNull { it.sourceUri == uri.toString() }
@@ -201,7 +206,7 @@ internal class AttachmentIntake(
         review: PhotoDropReview,
         onReady: suspend (SessionState, ComposerAttachment) -> Boolean,
     ): Boolean {
-        val owner = AttachmentOwner(session, state.authGeneration)
+        val owner = ownerFor(session)
         if (!owns(owner)) return false
         val key = AttachmentSourceKey(owner, uri)
         if (sending.keys.any { it.owner == owner }) return false
