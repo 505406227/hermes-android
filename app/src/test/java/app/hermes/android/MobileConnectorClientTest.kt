@@ -154,6 +154,13 @@ class MobileConnectorClientTest {
             server.enqueue(json(request.toString()))
             client.verifyActive(binding, task)
             assertTrue(server.takeRequest().path!!.endsWith("/requests/r1?profile=lab"))
+            for (invalid in listOf(null, JSONObject.NULL, "{}", 0)) {
+                val changed = JSONObject(request.toString())
+                if (invalid == null) changed.remove("arguments") else changed.put("arguments", invalid)
+                server.enqueue(json(changed.toString()))
+                assertTrue(runCatching { client.verifyActive(binding, task) }.isFailure)
+                assertEquals("GET", server.takeRequest().method)
+            }
             for ((key, value) in mapOf(
                 "status" to "cancelled", "profile" to "other", "device_id" to "other", "id" to "r2",
                 "operation" to "alarms.cancel", "expires_at" to 1767225901.5, "result" to JSONObject(),
