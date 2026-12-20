@@ -193,6 +193,7 @@ internal fun ChatScreen(
     onSpeakReply: ((ChatMsg, String) -> Unit)? = null,
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
+    libraryActions: LibraryActions? = null,
     onOpenBranches: (() -> Unit)? = null,
 ) {
     val fillReply = PhoneAssist.rememberReplyFiller(phoneAssistAccount.takeUnless { minimal || !allowHistory || !allowChat })
@@ -976,6 +977,10 @@ internal fun ChatScreen(
                             CardActions(canSend && !session.running) { onSend(it) }
                         }
                     TranscriptSelection("追问这段", quote) {
+                        val replyFiles = rememberPrivateReplyFiles(
+                            toolAccount.takeIf { allowHistory && locationSharingRoom == null && forkPreview.isEmpty() },
+                            libraryActions, session, timeline, projection.parts.takeIf { live?.finished == true },
+                        )
                         ReadingTranscript(
                             scrollState,
                             connection,
@@ -1091,6 +1096,7 @@ internal fun ChatScreen(
                                         MinimalMessageContainer(
                                             p = p,
                                             m = m,
+                                            files = replyFiles[idx],
                                             fold = fold,
                                             references = references,
                                             sent = if (references == null) null else session.referencesFor(m),
@@ -1195,6 +1201,7 @@ internal fun ChatScreen(
                                     LiveItem(
                                         p = p,
                                         live = live,
+                                        files = replyFiles[timeline.size],
                                         projection = projection,
                                         fold = fold,
                                         moaProgress = moaProgress,
@@ -1651,6 +1658,7 @@ private fun TimelineParts(
 private fun MinimalMessageContainer(
     p: Palette,
     m: ChatMsg,
+    files: PrivateReplyFiles?,
     fold: FoldedProcessRow?,
     onRetry: () -> Unit,
     onTogglePart: (Int) -> Unit,
@@ -1816,7 +1824,7 @@ private fun MinimalMessageContainer(
                 }
             }
         }
-        MissingOfficeAttachments(displayedMessage.parts)
+        PrivateReplyDocuments(files)
         if (replyBody != null) {
             DisableSelection {
                 if (workgroup != null && onWorkgroupProposal != null) {
@@ -1962,6 +1970,7 @@ private fun HistoryPart(
 private fun LiveItem(
     p: Palette,
     live: LiveTurn,
+    files: PrivateReplyFiles?,
     projection: LivePartProjection,
     fold: FoldedProcessRow?,
     moaProgress: MoaTurnProgress,
@@ -2033,7 +2042,7 @@ private fun LiveItem(
                 is Part.Reasoning, is Part.Subagent, is Part.DelegationNotice -> Unit
             }
         }
-        if (live.finished) MissingOfficeAttachments(parts)
+        if (live.finished) PrivateReplyDocuments(files)
         if (live.willShowReplyActions()) Spacer(Modifier.replyActionLine())
         live.native?.let { native ->
             native.notice?.let { notice ->

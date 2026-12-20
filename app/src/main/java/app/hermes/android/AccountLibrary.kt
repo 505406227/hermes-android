@@ -16,6 +16,8 @@ internal class LibraryActions(
     val downloadable: (SafeLibraryArtifact) -> Boolean,
     val download: suspend (SafeLibraryArtifact) -> ByteArray,
     val forward: ((SafeLibraryArtifact, LibraryTransferContent) -> Unit)? = null,
+    val current: () -> Boolean = { false },
+    val privateAllowed: (String, String) -> Boolean = { _, _ -> false },
 )
 
 /** One permission check for workbench, split pane, search and all result callbacks. */
@@ -241,5 +243,9 @@ internal class AccountLibrary(
         downloadable = ::downloadable,
         download = ::download,
         forward = forward,
+        current = current,
+        privateAllowed = { profile, session ->
+            current() && canDisplay(profile) && privateLibrarySourceAllowed(profile, session, denied, aliases)
+        },
     )
 }

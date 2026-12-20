@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,29 +85,19 @@ internal fun ExportDocument(text: String, table: AssistantTable? = null) {
 }
 
 
-// Recover completed tool deliveries even if a provider rewrites or omits its attachment fence.
-internal fun referencedOfficeFiles(parts: List<Part>): List<String> {
-    val keys = linkedSetOf<String>()
-    for (part in parts) {
-        if (part is Part.Tool && !part.failed && part.name == "phone_office") {
-            val id = runCatching { org.json.JSONObject(part.result).optString("id") }.getOrNull()
-            if (id != null && id.matches(Regex("[a-f0-9]{32}"))) keys += id
-        }
-    }
-    return keys.filterNot { id -> parts.any { it is Part.Text && "hermes-file" in it.text && id in it.text } }
+private fun OfficeFile.available(api: Api, actions: LibraryActions): Boolean {
+    val instance = api.phone?.identity?.userId ?: return false
+    if (!actions.current()) return false
+    return origin == null || origin.account == phoneTextDigest(instance) && actions.privateAllowed(origin.profile, origin.session)
 }
 
 @Composable
-internal fun MissingOfficeAttachments(parts: List<Part>) {
-    if (LocalPhoneApi.current != null) {
-        for (key in remember(parts) { referencedOfficeFiles(parts) }) OfficeAttachment(key)
-    }
-}
-@Composable
-internal fun phoneOfficeLibrary(): List<OfficeFile> {
-    if (LocalPhoneApi.current == null) return emptyList()
+internal fun phoneOfficeLibrary(actions: LibraryActions): List<OfficeFile> {
+    val api = LocalPhoneApi.current ?: return emptyList()
+    if (api.phone?.identity == null || !actions.current()) return emptyList()
     val context = LocalContext.current
-    val files by produceState<List<OfficeFile>>(emptyList(), context) {
+    val resume = rememberProfileResumeRevision()
+    val files by produceState<List<OfficeFile>>(emptyList(), api, actions.owner, resume) {
         value = withContext(Dispatchers.IO) {
             val home = context.noBackupFilesDir
             val dir = java.io.File(home.canonicalFile, "hermes-home/.hermes/android-exports")
@@ -117,32 +108,47 @@ internal fun phoneOfficeLibrary(): List<OfficeFile> {
                 .sortedByDescending { it.file.lastModified() }.toList()
         }
     }
-    return files
+    return files.filter { it.available(api, actions) }
 }
 
 @Composable
-internal fun OfficeAttachment(id: String) {
-    if (LocalPhoneApi.current == null) return
+internal fun OfficeAttachment(source: PrivateFileSource, id: String) {
+    val api = LocalPhoneApi.current?.takeIf { it === source.account.api } ?: return
+    val owner = api.phone?.identity?.userId?.let(::phoneTextDigest) ?: return
     val context = LocalContext.current
-    val file by produceState<OfficeFile?>(null, id) {
+    val file by produceState<OfficeFile?>(null, api, id) {
         value = withContext(Dispatchers.IO) { officeFile(context.noBackupFilesDir, id) }
     }
-    file?.let { OfficeFileRow(it) }
+    file?.takeIf {
+        it.file.nameWithoutExtension == id && it.origin?.matches(owner, source.profile, source.sessions) == true
+    }?.let { OfficeFileRow(it, source.actions) }
 }
 
 @Composable
-internal fun OfficeFileRow(file: OfficeFile) {
-    val save = currentDeliverySaver() ?: return
+internal fun OfficeFileRow(file: OfficeFile, actions: LibraryActions) {
+    val api = LocalPhoneApi.current ?: return
+    fun allowed() = file.available(api, actions)
+    if (!allowed()) return
+    val context = LocalContext.current
+    val save = rememberDeliverySaver("${actions.owner}:office:${file.file.name}", ::allowed) { message ->
+        if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().hermesSegmentedCard(0, 1)
-            .clickable(onClickLabel = "保存文件") { save(file.name, file.format.mime, file::load) }
+            .clickable(onClickLabel = "保存文件") {
+                save(file.name, file.format.mime) {
+                    check(allowed()) { "文件来源已不可访问" }
+                    file.load().also { check(allowed()) { "文件来源已不可访问" } }
+                }
+            }
             .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp).testTag("office-file"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AppIcon(AppIconName.Doc, size = 24.dp, tint = scheme.primary)
-        Text(file.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+        val label = file.origin?.let { "${file.name} · ${it.profile}" } ?: file.name
+        Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
         AppIcon(AppIconName.Download, size = 20.dp, tint = scheme.onSurfaceVariant)
     }
 }

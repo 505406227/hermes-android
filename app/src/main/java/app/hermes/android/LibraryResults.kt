@@ -103,9 +103,15 @@ internal fun LibraryResults(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (documents.isNotEmpty()) {
-            items(documents, key = { "document:" + it.file.name }, span = { GridItemSpan(maxLineSpan) }) {
-                OfficeFileRow(it)
+        for ((personal, files) in documents.groupBy { it.origin == null }) {
+            item(key = "documents:$personal", span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    if (personal) "本机个人文件 · 早期文档，未关联 Bot" else "本机生成的文档",
+                    color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            items(files, key = { "document:" + it.file.name }, span = { GridItemSpan(maxLineSpan) }) {
+                OfficeFileRow(it, actions)
             }
         }
         sections.forEach { (day, batches) ->
