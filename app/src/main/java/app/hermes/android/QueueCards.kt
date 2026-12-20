@@ -87,7 +87,7 @@ internal fun QueueCards(
     var deck by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val list = rememberLazyListState()
     val density = LocalDensity.current
-    val row = with(density) { (14.sp.toDp() + 24.dp).coerceAtLeast(48.dp) }
+    val row = with(density) { (14.sp.toDp() + 24.dp).coerceAtLeast(if (queue.paused) 52.dp else 48.dp) }
     val threshold = with(density) { 64.dp.toPx() }
     val entries = queue.entries
 
@@ -384,6 +384,7 @@ internal fun QueueCards(
                                         },
                                     ).graphicsLayer { alpha = if (dragging) 0.18f else 1f },
                             stacked = stacked,
+                            paused = queue.paused && index == 0,
                             onClick = ::open,
                             onResume =
                                 { actions.resume(entry.id) }.takeIf {
