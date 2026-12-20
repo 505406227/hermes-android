@@ -30,9 +30,12 @@ internal fun ImageSteerDialog(
         title = { Text("把图片发给哪一轮？") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("当前会话 · ${session.botProfile.orEmpty()}", style = MaterialTheme.typography.titleSmall)
+                Text("发给 " + session.attachmentRecipient, style = MaterialTheme.typography.titleSmall)
                 if (request.input.isNotBlank()) Text(request.input)
-                for (item in request.files) Text("图片 · ${item.name}")
+                for (item in request.files) {
+                    Text("图片 · ${item.name}")
+                    if (item.processedCopy) Text(PROCESSED_PHOTO_NOTICE, style = MaterialTheme.typography.bodySmall)
+                }
                 Text(when {
                     !unchanged -> "草稿或任务已变化，请返回核对"
                     !features.mediaInput -> "${features.unavailable}，可排队作为下一轮发送"

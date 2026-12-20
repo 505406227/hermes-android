@@ -127,7 +127,8 @@ internal fun SideAttachmentDialog(
                     value = text, onValueChange = { text = it }, label = { Text(destination.label) },
                     modifier = Modifier.fillMaxWidth(), maxLines = 6,
                 )
-                Text("仅上传勾选项给当前 Bot，原文字和未取用的附件保留在输入框。", style = MaterialTheme.typography.bodySmall)
+                Text("发给 " + actions.session.attachmentRecipient, style = MaterialTheme.typography.titleSmall)
+                Text("仅上传勾选项，原文字和未取用的附件保留在输入框。", style = MaterialTheme.typography.bodySmall)
                 for (file in draft.files) {
                     val checked = file.id in selected
                     val issue = destination.unavailableFor(file)
@@ -146,6 +147,9 @@ internal fun SideAttachmentDialog(
                         }
                         Column(Modifier.weight(1f)) {
                             Text(file.name)
+                            if (file.processedCopy && file.isImage) {
+                                Text(PROCESSED_PHOTO_NOTICE, style = MaterialTheme.typography.bodySmall)
+                            }
                             val size = android.text.format.Formatter.formatShortFileSize(LocalContext.current, file.size)
                             Text(issue ?: "${file.sideKind()?.label} · $size", style = MaterialTheme.typography.bodySmall)
                         }
