@@ -2,6 +2,7 @@ package app.hermes.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,5 +102,42 @@ class ConversationAccessTest {
             }, { false })
         assertEquals(setOf(delivered.key), snapshot.results)
         assertEquals(setOf(room.key), snapshot.marks)
+    }
+
+    @Test fun resultDiscussionCapturesEarlierPagesAndManualMarksOnlyForTheOriginalSession() {
+        val previous = result.copy(source = source.copy(task = "earlier"))
+        val readInDialog = result.copy(unread = false)
+        val other = result.copy(source = source.copy(profile = "beta"))
+        val results = mutableListOf(previous, readInDialog, other)
+        val snapshot = privateEntrySnapshot(session, entry, results, { true }, { false })
+        val captured = requireNotNull(source.discussionEntry(session, snapshot))
+        results.add(result.copy(source = source.copy(task = "after")))
+        assertEquals(setOf(previous.key), captured.snapshot.results)
+        assertEquals(setOf("local:a", "lineage:$live"), captured.snapshot.marks)
+        assertTrue(captured.matches(session))
+        assertFalse(captured.matches(SessionState("a")))
+        assertNull(other.source.discussionEntry(session, snapshot))
+        assertNull(source.copy(owner = "elsewhere", storedId = "elsewhere").discussionEntry(session, snapshot))
+        assertNull(source.copy(kind = ResultKind.Legacy).discussionEntry(session, snapshot))
+        session.clearUnavailableHistory()
+        assertFalse(captured.matches(session))
+        assertNull(source.discussionEntry(session, snapshot))
+    }
+
+    @Test fun groupDiscussionCannotMarkAnotherRoomOrAReboundDraftAsRead() {
+        val room = HostedGroupRoom("alpha", "one", "同名", emptyList(), true, 1L)
+        val group = source.copy(kind = ResultKind.Group, owner = room.key)
+        val delivered = result.copy(source = group, eventId = "old")
+        val snapshot = groupEntrySnapshot(room, HostedGroupHistory(), listOf(delivered), { true }, { false })
+        assertNull(group.discussionEntry(session, snapshot))
+        session.hostedRoomKey = room.key
+        val captured = requireNotNull(group.discussionEntry(session, snapshot))
+        assertEquals(setOf(delivered.key), captured.snapshot.results)
+        assertEquals(setOf(room.key), captured.snapshot.marks)
+        assertNull(source.discussionEntry(session, snapshot))
+        assertNull(group.copy(profile = "beta").discussionEntry(session, snapshot))
+        session.hostedRoomKey = "other"
+        assertFalse(captured.matches(session))
+        assertNull(group.discussionEntry(session, snapshot))
     }
 }

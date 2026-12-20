@@ -5005,11 +5005,12 @@ internal fun Root(
         return state.groupSession(room.key, room.profile, pending)
     }
 
-    fun openGroup(room: HostedGroupRoom) {
-        val target = draftForGroup(room)
+    fun selectGroup(target: SessionState) {
         state.currentKey = target.key
         persist()
     }
+
+    fun openGroup(room: HostedGroupRoom) = selectGroup(draftForGroup(room))
 
     fun showMeeting(
         origin: WorkgroupOrigin,
@@ -5154,6 +5155,7 @@ internal fun Root(
         allowRoutineContinuation: Boolean = false,
         sourceHint: String? = null,
         revealChat: Boolean = true,
+        beforeOpen: ((SessionState, DirectorySession?) -> Boolean)? = null,
     ): Boolean {
         if (!state.logged || !canDisplayProfile(profile)) return false
         val qualified = profileSessionKey(profile, id)
@@ -5166,6 +5168,7 @@ internal fun Root(
                         (it.sessionId == id || it.storedSessionId == id)
                 }
                 ?: state.trackSession(id, profile).also { it.directoryNeedsAttach = true }
+        if (beforeOpen?.invoke(target, entry) == false) return false
         val resolvedSource = resolveSessionSourceChannel(entry?.source, sourceHint, target.sourceChannel)
         if (!resolvedSource.isNullOrBlank()) target.sourceChannel = resolvedSource
         val unlockRoutine = canUnlockRoutineContinuation(resolvedSource, allowRoutineContinuation)
@@ -6437,6 +6440,50 @@ internal fun Root(
     LaunchedEffect(openResult, resultEntries) {
         if (openResult != null && resultEntries.none { it.key == openResult }) openResult = null
     }
+
+    fun openResultDiscussion(item: TaskResult, generation: Int): Boolean {
+        val source = item.source
+        val profile = source.profile ?: return false
+        if (!state.logged || generation != state.authGeneration || openResult != item.key ||
+            cachedNotice == item.key || !canDisplayProfile(profile) || !canPresentResult(source)
+        ) {
+            return false
+        }
+        var captured: ConversationReads.Entry? = null
+        when (source.kind) {
+            ResultKind.Native -> {
+                if (!canListSessions(profile)) return false
+                val opened =
+                    openWorkspaceSession(source.owner, item.rowId, profile) { target, directory ->
+                        if (isSessionDenied(target) ||
+                            directory?.allKnownKeys()?.any { sprint.isPhysicalSessionDenied(profile, it) } == true
+                        ) {
+                            return@openWorkspaceSession false
+                        }
+                        val snapshot = reads.snapshot(target, directory, ::canPresentResult)
+                        captured = source.discussionEntry(target, snapshot)
+                        captured != null
+                    }
+                if (!opened) return false
+            }
+            ResultKind.Group -> {
+                val room = groups.rooms.singleOrNull { it.key == source.owner && it.profile == profile } ?: return false
+                if (!groups.canReadRoom(room)) return false
+                val snapshot = reads.snapshot(room, groups.history(room))
+                val target = draftForGroup(room)
+                captured = source.discussionEntry(target, snapshot) ?: return false
+                selectGroup(target)
+                requestedGroupEvent = GroupEventLocation(room.key, item.eventId)
+                revealDestinationChat()
+            }
+            ResultKind.Schedule, ResultKind.Legacy -> return false
+        }
+        val entry = captured ?: return false
+        if (navigation.page != HomePage.Chat || !entry.matches(state.current)) return false
+        reads.entering(entry)
+        return true
+    }
+
     resultEntries.firstOrNull { it.key == openResult }?.let { item ->
         val source = item.source
         val storageSession =
@@ -6455,25 +6502,19 @@ internal fun Root(
             cachedOnly = cachedNotice == item.key,
             onRead = { resultInbox.read(item.key) },
             onSource =
-                if (cachedNotice == item.key) null else when (source.kind) {
-                    ResultKind.Schedule, ResultKind.Legacy -> null
-                    ResultKind.Group -> {
-                        {
-                            groups.rooms.firstOrNull { it.key == source.owner && canDisplayProfile(it.profile) }?.let {
-                                openGroup(it)
-                                requestedGroupEvent = GroupEventLocation(it.key, item.eventId)
-                                revealDestinationChat()
-                            }
+                if (cachedNotice != item.key &&
+                    (source.kind == ResultKind.Native || source.kind == ResultKind.Group) &&
+                    source.profile != null && canDisplayProfile(source.profile)
+                ) {
+                    {
+                        if (openResultDiscussion(item, checkAuth)) {
                             openResult = null
+                        } else {
+                            state.hint = "无法核实原讨论，请回到消息列表查看"
                         }
                     }
-                    ResultKind.Native ->
-                        source.profile?.takeIf(::canDisplayProfile)?.let { profile ->
-                            {
-                                openWorkspaceSession(source.owner, item.rowId, profile)
-                                openResult = null
-                            }
-                        }
+                } else {
+                    null
                 },
             onDismiss = { openResult = null },
             onCheckStorage =

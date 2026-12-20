@@ -19,6 +19,53 @@ import java.util.UUID
 class PrivatePromptReminderDeviceTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun viewingOneResultOnlyAcknowledgesOtherPagesAfterTheDiscussionIsVisible() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val id = UUID.randomUUID().toString()
+        val store = ResultInboxStore.get(app, id)
+        val markers = MessageReadState(app.getSharedPreferences(id, 0), id)
+        val reads = ConversationReads(store, markers) { true }
+        val source = ResultSource(ResultKind.Native, "lab", "sid", "old", "A")
+        val old = TaskResult(source, 1L, "完成", "first")
+        val selected = old.copy(source = source.copy(task = "selected"))
+        val other = old.copy(source = source.copy(owner = "other", storedId = "other"))
+        val fresh = old.copy(source = source.copy(task = "after"))
+        val a =
+            SessionState("a").apply {
+                botProfile = "lab"
+                sessionId = "sid"
+            }
+        try {
+            store.publish(old)
+            store.publish(other)
+            store.publish(selected)
+            markers.mark("local:a", true)
+            markers.mark("local:b", true)
+            store.read(selected.key)
+            val showing = mutableStateOf(false)
+            ui.setContent { reads.AcknowledgeEntry(a, showing.value, allowed = true) }
+            ui.runOnIdle {
+                assertTrue(markers.marked("local:a"))
+                assertEquals(setOf(old.key, other.key), store.state.value.entries.filter { it.unread }.map { it.key }.toSet())
+                val entry = requireNotNull(selected.source.discussionEntry(a, reads.snapshot(a, null) { true }))
+                store.publish(fresh)
+                reads.entering(entry)
+            }
+            ui.runOnIdle {
+                assertTrue(markers.marked("local:a"))
+                showing.value = true
+            }
+            ui.waitUntil(5_000) { !markers.marked("local:a") }
+            assertTrue(markers.marked("local:b"))
+            val remaining = store.state.value.entries.filter { it.unread }.map { it.key }.toSet()
+            assertEquals(setOf(fresh.key, other.key), remaining)
+        } finally {
+            store.clear()
+            store.deactivate()
+            app.deleteSharedPreferences(id)
+        }
+    }
+
     @Test fun aNotificationEntryMarksOnlyThePreTapResultsRequestsAndManualUnread() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val id = UUID.randomUUID().toString()
