@@ -215,7 +215,46 @@ internal fun isRealUserTurnRow(msg: ChatMsg): Boolean {
     return sid > 0L
 }
 
-internal fun isRewindableUserRow(msg: ChatMsg): Boolean = isRealUserTurnRow(msg)
+internal fun isRewindableUserRow(msg: ChatMsg): Boolean = isRealUserTurnRow(msg) &&
+    !msg.partialUserInput && !msg.hasHiddenOriginalAttachments && msg.replyTo?.valid != false &&
+    (msg.attachmentNames.isEmpty() || msg.attachmentNames.size == msg.attachmentIds.size) &&
+    msg.attachmentIds.none(String::isBlank) && msg.attachmentIds.distinct().size == msg.attachmentIds.size
+
+internal fun ChatMsg.sameRewriteSource(other: ChatMsg): Boolean =
+    serverId == other.serverId && messageUid == other.messageUid &&
+        isRewindableUserRow(this) && isRewindableUserRow(other) &&
+        replyTo == other.replyTo && plainText == other.plainText &&
+        attachmentIds == other.attachmentIds && attachmentNames == other.attachmentNames
+
+/** Count unavailable turns in the confirmation, but never offer an incomplete row as a replacement. */
+internal fun rewindCandidatesById(
+    history: List<ChatMsg>,
+    timeline: List<SubagentTimelineMessage>,
+    cached: ChatMsg?,
+): Map<Long, RewindCandidateItem> {
+    val turns = history.filter(::isRealUserTurnRow)
+    val byId = mutableMapOf<Long, IndexedValue<ChatMsg>?>()
+    for (item in turns.withIndex()) {
+        val id = item.value.serverId ?: continue
+        byId[id] = if (id in byId) null else item
+    }
+    val candidates = linkedMapOf<Long, RewindCandidateItem>()
+    for (row in timeline) {
+        val msg = row.message
+        val id = msg.serverId ?: continue
+        if (msg === cached || row.historyIndex == null) continue
+        val (ordinal, original) = byId[id] ?: continue
+        if (!original.sameRewriteSource(msg)) continue
+        candidates[id] = RewindCandidateItem(
+            message = msg,
+            serverId = id,
+            turnNumber = ordinal + 1,
+            subsequentTurns = turns.lastIndex - ordinal,
+            previewText = msg.plainText.trim().ifBlank { msg.attachmentNames.joinToString("、").ifBlank { "附件消息" } },
+        )
+    }
+    return candidates
+}
 
 internal fun findPrecedingUserForRegenerate(
     messages: List<ChatMsg>,
@@ -230,7 +269,7 @@ internal fun findPrecedingUserForRegenerate(
     for (i in index - 1 downTo 0) {
         val candidate = messages[i]
         if (isRealUserTurnCandidate(candidate)) {
-            return candidate.takeIf { it.serverId != null && it.serverId > 0L }
+            return candidate.takeIf(::isRewindableUserRow)
         }
     }
     return null
@@ -238,7 +277,7 @@ internal fun findPrecedingUserForRegenerate(
 
 internal fun findLastRewindableUserMessage(messages: List<ChatMsg>): ChatMsg? {
     val latest = messages.lastOrNull(::isRealUserTurnCandidate) ?: return null
-    return latest.takeIf { it.serverId != null && it.serverId > 0L }
+    return latest.takeIf(::isRewindableUserRow)
 }
 
 internal fun matchesSubmittedTurnInSnapshot(

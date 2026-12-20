@@ -68,6 +68,7 @@ internal fun SessionMessage.previewRow(): JSONObject =
         put("role", role)
         put("id", serverId)
         put("message_uid", messageUid)
+        if (truncated) put("truncated", true)
         replyTo?.let { put("display_metadata", JSONObject().put("reply_to", it.wire())) }
         put("timestamp", timestamp)
         put("tool_name", toolName)

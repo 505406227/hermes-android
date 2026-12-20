@@ -732,34 +732,15 @@ internal fun ChatScreen(
             }
         }
 
-    val rewindCandidates =
-        remember(timeline, session.showingPreview, session.forkPreview, visibleCachedMatch) {
-            if (session.showingPreview || session.forkPreview.isNotEmpty()) {
-                emptyList()
-            } else {
-                val userRows =
-                    timeline.mapIndexedNotNull { idx, row ->
-                        val msg = row.message
-                        if (msg === visibleCachedMatch || !isRewindableUserRow(msg)) return@mapIndexedNotNull null
-                        val sid = msg.serverId ?: return@mapIndexedNotNull null
-                        if (session.messages.none { it.serverId == sid && it.role == "user" }) return@mapIndexedNotNull null
-                        Triple(idx, msg, sid)
-                    }
-                userRows
-                    .mapIndexed { ordinal, (_, msg, sid) ->
-                        RewindCandidateItem(
-                            message = msg,
-                            serverId = sid,
-                            turnNumber = ordinal + 1,
-                            subsequentTurns = (userRows.size - 1 - ordinal).coerceAtLeast(0),
-                            previewText =
-                                msg.plainText.trim().ifBlank {
-                                    msg.attachmentNames.joinToString("、").ifBlank { "附件消息" }
-                                },
-                        )
-                    }.asReversed()
-            }
+    val rewindById = remember(timeline, messages, allowHistory, session.showingPreview, session.forkPreview, visibleCachedMatch) {
+        if (!allowHistory || session.showingPreview || session.forkPreview.isNotEmpty()) {
+            emptyMap()
+        } else {
+            rewindCandidatesById(session.messages, timeline, visibleCachedMatch)
         }
+    }
+    val rewindCandidates = remember(rewindById) { rewindById.values.toList().asReversed() }
+    val followingMessages = remember(timeline) { timeline.followingConversation() }
 
     val picking = allowHistory && transcriptRequest?.tool == TranscriptTool.Share
     val pick =
@@ -1037,13 +1018,9 @@ internal fun ChatScreen(
                                     } else original
                                 }
                                 val isLastAssistant = idx == lastCompletedAssistantIndex
-                                val userSubsequentTurns =
-                                    if (m.role == "user" && m.serverId != null) {
-                                        rewindCandidates.firstOrNull { it.serverId == m.serverId }?.subsequentTurns ?: 0
-                                    } else {
-                                        0
-                                    }
-                                val latest = isLastAssistant && timeline.nextConversationMessage(idx) == null
+                                val editTarget = if (m.role == "user") m.serverId?.let(rewindById::get) else null
+                                val userSubsequentTurns = editTarget?.subsequentTurns ?: 0
+                                val latest = isLastAssistant && followingMessages[idx] == null
                                 val document = if (m.role == "assistant") {
                                     val rowKey = m.serverId?.toString() ?: m.nativeAdmissionId ?: "local-${m.sentAt}"
                                     val conversation = session.historySessionId ?: session.key
@@ -1060,7 +1037,7 @@ internal fun ChatScreen(
                                     Column(Modifier.fillMaxWidth().hermesEnter(local != null && m.role == "user")
                                         .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier)) {
                                         m.replyTo?.let { ReplyHeader(it, session, onReplyJump) }
-                                        val next = timeline.nextConversationMessage(idx)
+                                        val next = followingMessages[idx]
                                         val branchable =
                                             !minimal &&
                                                 row.historyIndex != null &&
@@ -1085,8 +1062,8 @@ internal fun ChatScreen(
                                                 session.forkPreview.isEmpty() &&
                                                 locationSharingRoom == null &&
                                                 m !== visibleCachedMatch &&
-                                            isRewindableUserRow(m) &&
-                                                session.messages.any { it.serverId == m.serverId && it.role == "user" }
+                                                editTarget?.message == m &&
+                                                (canEditResend || m.attachmentIds.isEmpty() && m.attachmentNames.isEmpty() && m.replyTo == null)
                                         val rowId = m.serverId
                                         val rowReactions = rowId?.let(reactionsByRowId::get).orEmpty()
                                         val rowPendingReaction = rowId?.let(pendingReactionByRowId::get)
@@ -1507,9 +1484,8 @@ internal fun ChatScreen(
                             editing.message != null &&
                                 session.appliedHistory == editing.revision &&
                                 editing.originalReply?.matches(session.botProfile, session.sessionId) != false &&
-                                session.messages.any {
-                                    it.role == "user" && it.serverId == editing.message.serverId && it.replyTo == editing.message.replyTo
-                                } &&
+                                session.messages.singleOrNull { it.serverId == editing.message.serverId }
+                                    ?.sameRewriteSource(editing.message) == true &&
                                 (if (editing.rewind) canEditResend && onEditResend != null else onRewriteAsNew != null)
                     }
             InlineRewriteComposer(

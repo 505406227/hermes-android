@@ -43,7 +43,9 @@ internal fun SessionState.replaceDraft(
         approved != DraftReplacement(
             this, approved.incoming, approved.recovery, fromEditor = approved.fromEditor, original = approved.original,
         ) ||
-        approved.original?.let { row -> row !in messages || row.role != "user" || row.plainText != approved.incoming } == true ||
+        approved.original?.let { row ->
+            !isRewindableUserRow(row) || row !in messages || row.plainText != approved.incoming
+        } == true ||
         approved.incomingReply?.matches(botProfile, sessionId) == false ||
         approved.fromEditor && (rewriteText != approved.incoming || rewrite != null) ||
         approved.recovery?.canCheckProgressOnly == true ||
