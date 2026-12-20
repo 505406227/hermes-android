@@ -3,12 +3,14 @@ package app.hermes.android
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,6 +66,54 @@ class MobileActionDeviceTest {
         ui.runOnIdle { consent.stop() }
         ui.onNodeWithText("确认申请 2").assertDoesNotExist()
         ui.runOnIdle { assertEquals(listOf(false, false), decisions) }
+    }
+
+    @Test fun chatConsentFollowsOneVisiblePrivateDestinationAndCannotBeReplayed() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val origin = "https://actions.invalid/".toHttpUrl()
+        val api = Api(app, origin)
+        fun account(id: String) = DashboardAccount(api, AccountStorageScope.forAccount(origin, NativeAccountIdentity(id, "test")), id)
+        val owner = account("a")
+        val other = account("b")
+        val chat = SessionState("editor-a").also { it.botProfile = "rose" }
+        val second = SessionState("editor-b").also { it.botProfile = "lily" }
+        val visible = mutableStateOf(true)
+        val scope = MobileActionScope()
+        val grant = PhoneProfileAccess()
+        var opens = 0
+        fun plan(target: SessionState = chat) = MobileChatPlan(owner, "rose", grant, "私聊", { true }) {
+            opens++
+            MobileChatDestination(target) { visible.value }
+        }
+        val controller = MobileActionChat(owner, { true }) { plan() }
+        assertNull(controller.prepare(other, "rose"))
+        assertNull(controller.prepare(owner, "lily"))
+        assertNull(plan().open(other))
+        assertEquals(0, opens)
+        assertFalse(controller.start(plan(second), scope))
+        val selected = requireNotNull(controller.prepare(owner, "rose"))
+        assertTrue(controller.start(selected, scope))
+        assertFalse(controller.start(selected, scope))
+        val request = requireNotNull(controller.current)
+        ui.setContent {
+            HermesTheme { controller.Banner(chat, visible.value) }
+        }
+        ui.onNodeWithText("rose · https://actions.invalid").assertExists()
+        ui.onNodeWithText(scope.label).assertExists()
+        ui.onNodeWithText("停止 · ", substring = true).assertExists()
+        ui.runOnIdle {
+            assertTrue(request.entered)
+            visible.value = false
+        }
+        ui.runOnIdle {
+            assertNull(controller.current)
+            assertEquals(0L, request.window.remaining(SystemClock.elapsedRealtime()))
+            visible.value = true
+            assertFalse(controller.start(selected, scope))
+            val pending = plan()
+            grant.revoke()
+            assertFalse(controller.start(pending, scope))
+        }
     }
 
     @Test fun interruptedRegistrationAndUncertainEffectRemainBlockedAcrossReopenAndWithdrawal() {

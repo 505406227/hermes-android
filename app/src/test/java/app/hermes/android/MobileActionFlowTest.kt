@@ -119,6 +119,48 @@ class MobileActionFlowTest {
     private fun flow(confirm: suspend (MobileActionReview) -> Boolean) =
         MobileActionFlow(reminders, device, confirm, { elapsed }, { now }, { currentZone })
 
+    @Test fun foregroundWindowIncludesRegistrationAndCannotResumeAfterLeavingOrRegrant() {
+        val grants = PhoneProfileGrants()
+        grants.retain(listOf("a", "b"))
+        var sameChat = true
+        val access = grants.capture("a")
+        val first = MobileActionWindow(access, 10_000L) { sameChat }
+        assertEquals(290_000L, first.remaining(20_000L))
+        assertEquals(1L, first.remaining(309_999L))
+        assertEquals(0L, first.remaining(310_000L))
+        assertEquals(0L, first.remaining(20_000L))
+        val second = MobileActionWindow(access, 10_000L) { sameChat }
+        sameChat = false
+        assertEquals(0L, second.remaining(10_010L))
+        sameChat = true
+        assertEquals(0L, second.remaining(10_011L))
+        val third = MobileActionWindow(access, 10_000L) { sameChat }
+        grants.retain(listOf("b"))
+        grants.retain(listOf("a", "b"))
+        assertEquals(0L, third.remaining(10_012L))
+        val last = MobileActionWindow(grants.capture("a"), 10_013L) { true }
+        assertEquals(300_000L, last.remaining(10_013L))
+        last.close()
+        assertEquals(0L, last.remaining(10_014L))
+    }
+
+    @Test fun aLateApprovalCannotOutliveTheRemainingForegroundSeconds() = runBlocking {
+        elapsed = 297_000L
+        val processor = MobileActionFlow(
+            reminders, device,
+            confirm = {
+                assertEquals(300_000L, it.deadline)
+                elapsed = it.deadline
+                true
+            },
+            millis = { elapsed }, now = { now }, zone = { zone }, expires = 300_000L,
+        )
+        val result = processor.process(timer, null, elapsed, {}) { error("expired") }
+        assertEquals("unavailable", result.getString("status"))
+        assertEquals(0, device.attempts)
+        assertTrue(device.reserved.isEmpty())
+    }
+
     @Test fun reviewThenRecheckAndNeverStartTheSameTimerTwice() = runBlocking {
         var consented = false
         val processor = flow {

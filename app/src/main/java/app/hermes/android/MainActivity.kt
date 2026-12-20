@@ -6510,7 +6510,24 @@ internal fun Root(
             !inviteGroup,
     ) { backToMessages() }
 
-    AccountSurface(profiles, Modifier.fillMaxSize().background(p.bg), accountLibrary) {
+    val mobileActions = rememberMobileActionChat(dashboardAccount, notice = { if (state.logged) state.hint = it }) { profile ->
+        val owner = dashboardAccount ?: return@rememberMobileActionChat null
+        val settings = workspace as? HermesWorkspace.Settings ?: return@rememberMobileActionChat null
+        planMobileChat(
+            owner, profile, state, profiles, sprint,
+            inSettings = { workspace === settings },
+            inChat = { workspace == null && navigation.page == HomePage.Chat && !showResults && openResult == null },
+            privateSession = { canEditTarget(it) && !isSessionDenied(it) && groups.roomForDraft(it.composerSlot) == null },
+            privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
+        ) {
+            botPreferences.select(profile)
+            nextProfile = profile
+            persist()
+            wave2.closeSplit()
+            revealDestinationChat()
+        }
+    }
+    AccountSurface(profiles, Modifier.fillMaxSize().background(p.bg), accountLibrary, mobileActions) {
         if (state.logged) {
             val uiAuth = state.authGeneration
             val botFilterOptions =
@@ -7967,6 +7984,7 @@ internal fun Root(
                                                 wave2.splitState.activePane == null &&
                                                 showSessionHistory &&
                                                 !isSessionDenied(session)
+                                        mobileActions?.Banner(session, mayRead && currentRoom == null)
                                         reads.AcknowledgeEntry(
                                             session,
                                             mayRead,

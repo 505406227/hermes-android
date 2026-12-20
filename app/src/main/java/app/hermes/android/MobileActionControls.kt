@@ -66,7 +66,7 @@ internal class MobileActionConsent {
             title = { Text(request.review.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("$host · $profile\n${request.review.details}")
+                    Text("$host · $profile\n此 Bot 的其他会话也可能申请。\n${request.review.details}")
                 }
             },
             dismissButton = {
@@ -134,7 +134,7 @@ internal fun MobileActionControls(
     }
     SettingsSectionHeader("逐次确认的手机操作")
     if (enabled) {
-        Text("系统授权只给本应用。选择目标后还要确认 Bot 的申请范围，每次操作会再询问。", style = MaterialTheme.typography.bodySmall)
+        Text("选择范围后前往此 Bot 的私聊，限时接收 5 分钟。每次操作再单独确认。", style = MaterialTheme.typography.bodySmall)
     }
     OutlinedButton(enabled = enabled && !reading, onClick = {
         if (context.canWriteMobileCalendar()) {
