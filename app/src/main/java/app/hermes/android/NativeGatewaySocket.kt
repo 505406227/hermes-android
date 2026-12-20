@@ -463,6 +463,10 @@ internal class NativeGatewaySocket(
         val sent =
             synchronized(lock) {
                 caller.ensureActive()
+                // Reject an already stale handle before its caller persists an attempted write.
+                // Keep the second check too, as a callback can release the handle synchronously.
+                activeSocket(handle)
+                if (handle != null) authorizeCall(handle, method, params, binding != null)
                 beforeSend()
                 val active = activeSocket(handle)
                 if (handle != null) authorizeCall(handle, method, params, binding != null)
@@ -1630,6 +1634,12 @@ private val knownRpcReasons =
         "admission_conflict",
         "unknown_method",
         "method_not_found",
+        "unsupported_control",
+        "command_unavailable",
+        "steer_unavailable",
+        "execution_not_ready",
+        "session_idle",
+        "admission_started",
         "compacted",
     )
 
