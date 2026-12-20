@@ -285,11 +285,18 @@ internal class SessionHistoryLoader(
         transcripts.evictWhere { it in keys }
     }
 
-    fun evictUnavailableSessions(keys: Set<String>) {
+    fun invalidateSessionReads(keys: Set<String>) {
         if (keys.isEmpty()) return
         bumpUnavailableVersions(keys)
         transcripts.evictWhere { it in keys }
     }
+
+    fun restoreChecked(checked: CheckedConversation): HeldConversation? =
+        checked.restore(state, onSessionAvailable) { local, version, page ->
+            // Discard older reads, including cache hits and delayed denials from outside the page cache.
+            invalidateSessionReads(checked.verified)
+            applyHistory(local, version, page, replaceExisting = true)
+        }
 
     val transcripts =
         SessionTranscriptCache(
@@ -361,7 +368,12 @@ internal class SessionHistoryLoader(
                     val current =
                         withContext(Dispatchers.Main) {
                             if (gen != state.authGeneration) throw CancellationException("登录已变化")
-                            if (!sameTranscript()) return@withContext false
+                            if (!sameTranscript() ||
+                                unavailableVersion(sid) != startUnavailable ||
+                                unavailableVersion(resolved) != resolvedVersion
+                            ) {
+                                return@withContext false
+                            }
                             val unavailableKeys = collectUnavailableSessionKeys(state.sessions.values, state.directory, sid)
                             bumpUnavailableVersions(unavailableKeys)
                             transcripts.evictWhere(keepRequest = callerJob) { it in unavailableKeys }
