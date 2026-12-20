@@ -167,4 +167,5 @@ internal data class PendingRewindRecovery(
     val rewoundNewHeadId: Long? = null,
     val submitSubmissionId: String = "",
     val confirmedAdmissionId: String = "",
+    val localFiles: List<ComposerAttachment> = emptyList(),
 )

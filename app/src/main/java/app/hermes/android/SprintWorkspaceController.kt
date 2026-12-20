@@ -395,7 +395,7 @@ internal class SprintWorkspaceController(
         }
         for ((ownerProfile, rawIds) in evictedPhysicalByProfile) {
             if (rawIds.isEmpty()) continue
-            writeCoordinator.clearSessions(accountKey, ownerProfile, rawIds)
+            writeCoordinator.invalidateSessions(accountKey, ownerProfile, rawIds)
             rewindRecoveryRevision++
             subagentRosters[ownerProfile]?.let { roster ->
                 val filtered =
@@ -572,7 +572,7 @@ internal class SprintWorkspaceController(
         routineRefreshSeq.clear()
         routineBodyEpochFloor = ++routineBodyEpochSeq
         routineBodyEpochs.clear()
-        lastRetainedProfiles = null
+        lastRetainedProfiles = emptySet()
         capabilityCache.clearAll()
         writeCoordinator.invalidateAccount(accountKey)
         writeCoordinator.invalidateAuthGeneration(api.nativeGateway.authenticationGeneration + 1L)
@@ -601,8 +601,6 @@ internal class SprintWorkspaceController(
         sentAttachmentsById.clear()
         deniedRoutineBodies.clear()
         emptyRoutineBodies.clear()
-        deniedPhysicalSessions.clear()
-        deniedPhysicalPrefs.edit { clear() }
         archivedEntries.clear()
         sessionProfiles.clear()
         sessionCanonicalIds.clear()
@@ -716,15 +714,6 @@ internal class SprintWorkspaceController(
         if (revokedRoutineEpochs.isNotEmpty()) {
             revokedRoutineEpochs.forEach(::advanceRoutineBodyEpoch)
         }
-        val revokedPhysicalDenied =
-            (deniedPhysicalSessions.keys + deniedPhysicalPrefs.all.keys).filter { key ->
-                val profileSegment = key.sessionProfile()
-                profileSegment.isNullOrBlank() || profileSegment !in allowed
-            }
-        if (revokedPhysicalDenied.isNotEmpty()) {
-            deniedPhysicalSessions.keys.removeAll(revokedPhysicalDenied.toSet())
-            deniedPhysicalPrefs.edit { revokedPhysicalDenied.forEach(::remove) }
-        }
         val revokedThreads =
             (subagentThreads.keys + subagentScrollAnchors.keys + subagentThreadEpochs.keys).filter { key ->
                 val profileSegment = key.split('\u0000').getOrNull(1)
@@ -744,15 +733,7 @@ internal class SprintWorkspaceController(
         if (revokedAnchorKeys.isNotEmpty()) {
             subagentAnchorPrefs.edit { revokedAnchorKeys.forEach(::remove) }
         }
-        val revokedDraftKeys =
-            routineDraftPrefs.all.keys.filter { key ->
-                val profileSegment = key.substringBefore('\u0000', missingDelimiterValue = "")
-                profileSegment.isEmpty() || profileSegment !in allowed
-            }
-        if (revokedDraftKeys.isNotEmpty()) {
-            routineDraftPrefs.edit { revokedDraftKeys.forEach(::remove) }
-        }
-        writeCoordinator.clearRevokedProfiles(accountKey, allowed)
+        writeCoordinator.invalidateRevokedProfiles(accountKey, allowed)
         rewindRecoveryRevision++
         if (allowed.isEmpty() || (pendingModelConfirmScope != null && pendingModelConfirmScope?.profile !in allowed)) {
             clearPendingModelConfirm()
@@ -767,11 +748,17 @@ internal class SprintWorkspaceController(
         sessionId: String,
     ): String = "$profile\u0000$sessionId"
 
+    private fun canAccessLocalInput(profile: String, sessionId: String): Boolean =
+        isLogged() && profile.isNotBlank() && sessionId.isNotBlank() && isProfileAllowed(profile) &&
+            lastRetainedProfiles?.contains(profile) != false &&
+            !isPhysicalSessionDenied(profile, sessionId) &&
+            deniedRoutineBodies[routineDraftKey(profile, sessionId.rawSessionId())] != true
+
     fun loadRoutineReplyDraft(
         profile: String,
         sessionId: String,
     ): String {
-        if (!isProfileAllowed(profile)) return ""
+        if (!canAccessLocalInput(profile, sessionId)) return ""
         return routineDraftPrefs.getString(routineDraftKey(profile, sessionId), "").orEmpty()
     }
 
@@ -780,18 +767,11 @@ internal class SprintWorkspaceController(
         sessionId: String,
         text: String,
     ) {
-        if (!isProfileAllowed(profile)) return
+        if (!canAccessLocalInput(profile, sessionId)) return
         val key = routineDraftKey(profile, sessionId)
         routineDraftPrefs.edit {
             if (text.isEmpty()) remove(key) else putString(key, text)
         }
-    }
-
-    fun clearRoutineReplyDraft(
-        profile: String,
-        sessionId: String,
-    ) {
-        routineDraftPrefs.edit { remove(routineDraftKey(profile, sessionId)) }
     }
 
     fun forgetDeletedSessions(
@@ -896,7 +876,7 @@ internal class SprintWorkspaceController(
         routineDraftPrefs.edit {
             deletedIds.forEach { sid -> remove(routineDraftKey(profile, sid)) }
         }
-        writeCoordinator.clearSessions(accountKey, profile, deletedIds)
+        writeCoordinator.invalidateSessions(accountKey, profile, deletedIds, deleted = true)
         rewindRecoveryRevision++
     }
 
@@ -992,12 +972,14 @@ internal class SprintWorkspaceController(
     }
 
     fun resolveRewindAttachmentsByIds(
-        sessionKey: String,
+        session: SessionState,
         attachmentIds: List<String>,
         store: ComposerAttachmentStore,
     ): Pair<List<ComposerAttachment>, Boolean> {
         if (attachmentIds.isEmpty()) return emptyList<ComposerAttachment>() to true
-        val byId = sentAttachmentsById[sessionKey].orEmpty()
+        val recovery = pendingRecoveryFor(session)?.takeIf { it.attachmentIds == attachmentIds }
+            ?: return emptyList<ComposerAttachment>() to false
+        val byId = recovery.localFiles.associateBy { it.id } + sentAttachmentsById[session.key].orEmpty()
         val recovered = ArrayList<ComposerAttachment>(attachmentIds.size)
         for (id in attachmentIds) {
             val file = byId[id]?.takeIf(store::hasFile) ?: return emptyList<ComposerAttachment>() to false
@@ -1078,9 +1060,11 @@ internal class SprintWorkspaceController(
     }
 
     fun pendingRecoveryFor(session: SessionState): PendingRewindRecovery? {
-        if (rewindRecoveryRevision < 0) return null
+        if (rewindRecoveryRevision < 0 || session.previewUnavailable) return null
         val profile = session.botProfile ?: return null
-        for (sid in candidateSessionIds(session)) {
+        val candidates = candidateSessionIds(session)
+        if (candidates.any { !canAccessLocalInput(profile, it) }) return null
+        for (sid in candidates) {
             writeCoordinator.pendingRecovery(SessionWriteKey(accountKey, profile, sid))?.let { return it }
         }
         return null
@@ -1088,11 +1072,8 @@ internal class SprintWorkspaceController(
 
     fun dismissPendingRecovery(session: SessionState) {
         val profile = session.botProfile ?: return
-        val ids = candidateSessionIds(session)
-        if (ids.isEmpty()) return
-        ids.forEach { sid ->
-            writeCoordinator.dismissPendingRecovery(SessionWriteKey(accountKey, profile, sid))
-        }
+        val recovery = pendingRecoveryFor(session) ?: return
+        writeCoordinator.dismissPendingRecovery(SessionWriteKey(accountKey, profile, recovery.sessionId))
         rewindRecoveryRevision++
     }
 
@@ -1141,7 +1122,7 @@ internal class SprintWorkspaceController(
                     onHint?.invoke("部分原附件已不可读取，恢复记录已保留")
                     return false
                 }
-                val (files, ready) = resolveRewindAttachmentsByIds(session.key, rec.attachmentIds, activeStore)
+                val (files, ready) = resolveRewindAttachmentsByIds(session, rec.attachmentIds, activeStore)
                 if (!ready || files.size != rec.attachmentIds.size) {
                     onHint?.invoke("部分原附件已不可读取，恢复记录已保留")
                     return false
@@ -2620,6 +2601,7 @@ internal class SprintWorkspaceController(
                             userVisibleDraft = newText.trim(),
                             attachmentIds = attachmentIds,
                             attachmentsReady = effectiveAttachmentsReady,
+                            localFiles = resolvedFiles,
                             fetchSnapshot = {
                                 val snap = sessionControl.fetchMutationSnapshot(profile, canonicalSid)
                                 if (!snap.exists) null else snap.runtimeRevision to snap.runtimeGeneration
@@ -2916,9 +2898,9 @@ internal class SprintWorkspaceController(
         ) {
             return
         }
-        val preflight = pendingRecoveryFor(session)
-        if (preflight != null &&
-            preflight.requiresLocalAttachments &&
+        val preflight = pendingRecoveryFor(session) ?: return
+        if (preflight.canCheckProgressOnly || profile != session.botProfile) return
+        if (preflight.requiresLocalAttachments &&
             preflight.attachmentIds.isNotEmpty() &&
             !resolveAttachmentsByIds(preflight.attachmentIds).second
         ) {
@@ -2941,7 +2923,8 @@ internal class SprintWorkspaceController(
                     val canonicalSid = handle.attached.sessionId
                     val key = SessionWriteKey(accountKey, profile, canonicalSid)
                     val initialRecovery = writeCoordinator.pendingRecovery(key)
-                    val initialTargetId = initialRecovery?.targetMessageId ?: 0L
+                    if (initialRecovery != preflight || pendingRecoveryFor(session) != preflight) return@withAttachedAuthoritySession
+                    val initialTargetId = preflight.targetMessageId
                     var confirmedNewHeadId: Long? = null
                     val outcome =
                         writeCoordinator.recoverPendingRewindResend(

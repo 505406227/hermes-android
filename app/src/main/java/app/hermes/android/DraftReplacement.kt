@@ -24,6 +24,7 @@ internal data class DraftReplacement(
     val references: ReferenceSelection? = owner.queue.draftReferences,
     val reply: DraftReply? = owner.queue.draftReply,
     val fromEditor: Boolean = false,
+    val access: Long = owner.accessRevision,
 ) {
     val needsConfirmation get() = existing.isNotEmpty() || files.isNotEmpty() || references != null || reply != null
 }
@@ -62,7 +63,10 @@ internal fun DraftReplacementDialog(request: DraftReplacement, onDismiss: () -> 
                 Text("将带入的草稿", style = MaterialTheme.typography.titleSmall)
                 if (request.incoming.isNotEmpty()) Text(request.incoming)
                 val count = request.recovery?.attachmentIds.orEmpty().size
-                if (count > 0) Text("原消息的 $count 个附件")
+                if (count > 0) {
+                    Text("原消息的 $count 个附件")
+                    for (file in request.recovery?.localFiles.orEmpty()) Text("附件 · ${file.name}")
+                }
                 Text("替换后不保留当前文字、附件和引用。只放入输入框，不会发送。")
             }
         },
