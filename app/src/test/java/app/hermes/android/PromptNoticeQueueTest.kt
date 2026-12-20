@@ -141,6 +141,7 @@ class PromptNoticeQueueTest {
     @Test fun replacingTheLiveRouteBetweenSnapshotsCannotReopenAQuestion() {
         val session = awaiting("a", false)
         val routes = PhoneProfileGrants()
+
         fun visible() = privatePromptNotices(listOf(session), { true }, { _, _ -> false }, route = routes::capture)
         queue.refresh(emptySet(), background = false)
         queue.refresh(visible(), background = true)

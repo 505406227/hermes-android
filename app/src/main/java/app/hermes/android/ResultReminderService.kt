@@ -109,20 +109,38 @@ internal object ResultReminders {
         }
     }
 
-    private fun address(link: ResultNoticeLink): Uri = Uri.Builder().scheme("hermes-result").authority("inbox")
-        .appendPath(link.notice.tag).appendPath(link.notice.key).appendPath(link.token).build()
+    private fun address(link: ResultNoticeLink): Uri =
+        Uri
+            .Builder()
+            .scheme("hermes-result")
+            .authority("inbox")
+            .appendPath(link.notice.tag)
+            .appendPath(link.notice.key)
+            .appendPath(link.token)
+            .build()
 
-    fun intent(context: Context, link: ResultNoticeLink): Intent =
+    fun intent(
+        context: Context,
+        link: ResultNoticeLink,
+    ): Intent =
         Intent(context, MainActivity::class.java)
             .setAction(ACTION)
             .setData(address(link))
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-    fun notification(context: Context, link: ResultNoticeLink): Notification {
-        val open = PendingIntent.getActivity(
-            context, 0, intent(context, link), PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return Notification.Builder(context, CHANNEL)
+    fun notification(
+        context: Context,
+        link: ResultNoticeLink,
+    ): Notification {
+        val open =
+            PendingIntent.getActivity(
+                context,
+                0,
+                intent(context, link),
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        return Notification
+            .Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_comment)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText("有新的任务结果")
@@ -134,7 +152,10 @@ internal object ResultReminders {
             .build()
     }
 
-    fun notify(context: Context, link: ResultNoticeLink): Boolean {
+    fun notify(
+        context: Context,
+        link: ResultNoticeLink,
+    ): Boolean {
         if (!notificationAvailable(context, CHANNEL)) return false
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         return runCatching {
@@ -153,7 +174,10 @@ internal object ResultReminders {
         tags.forEach { tag -> runCatching { manager.cancel(tag, ID) } }
     }
 
-    fun take(intent: Intent?, owner: ResultReminderOwner?): ResultNoticeLink? {
+    fun take(
+        intent: Intent?,
+        owner: ResultReminderOwner?,
+    ): ResultNoticeLink? {
         if (intent?.action != ACTION) return null
         val uri = intent.data
         intent.action = null

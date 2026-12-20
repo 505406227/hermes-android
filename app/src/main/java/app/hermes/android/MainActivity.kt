@@ -6402,7 +6402,17 @@ internal fun Root(
                 it.profile in verifiedRoutes
         }
     val canOpenResult = requestedResult == null || scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
-    LaunchedEffect(requestedResult, activeResult, state.logged, visibleResults, profiles.directoryVerified, profiles.directoryDenied, profiles.directoryError, minimal, canOpenResult) {
+    LaunchedEffect(
+        requestedResult,
+        activeResult,
+        state.logged,
+        visibleResults,
+        profiles.directoryVerified,
+        profiles.directoryDenied,
+        profiles.directoryError,
+        minimal,
+        canOpenResult,
+    ) {
         val tap = requestedResult ?: return@LaunchedEffect
         if (activeResult == null || !resultInbox.validNotification(tap)) {
             requestedResult = null
@@ -6413,8 +6423,11 @@ internal fun Root(
         if (!state.logged || hiddenResult != null) return@LaunchedEffect
         if (!profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank()) return@LaunchedEffect
         val account = dashboardAccount
-        if (account == null || requestedSource == null || profiles.directoryDenied ||
-            minimal && requestedSource.kind != ResultKind.Native
+        if (account == null ||
+            requestedSource == null ||
+            profiles.directoryDenied ||
+            minimal &&
+            requestedSource.kind != ResultKind.Native
         ) {
             requestedResult = null
             state.hint = "此结果目前无法访问"
@@ -6422,10 +6435,15 @@ internal fun Root(
         }
         val generation = state.authGeneration
         val lock = AndroidPhoneLock(activity)
-        val access = reviewResultNotice(account, requestedSource, profiles, sprint, groups, ::evictUnavailablePhysicalSession) {
-            requestedResult === tap && state.logged && state.authGeneration == generation &&
-                activity.dashboard.account === account && resultInbox.validNotification(tap) && lock.unlocked()
-        }
+        val access =
+            reviewResultNotice(account, requestedSource, profiles, sprint, groups, ::evictUnavailablePhysicalSession) {
+                requestedResult === tap &&
+                    state.logged &&
+                    state.authGeneration == generation &&
+                    activity.dashboard.account === account &&
+                    resultInbox.validNotification(tap) &&
+                    lock.unlocked()
+            }
         currentCoroutineContext().ensureActive()
         if (requestedResult !== tap) return@LaunchedEffect
         requestedResult = null
@@ -6441,11 +6459,18 @@ internal fun Root(
         if (openResult != null && resultEntries.none { it.key == openResult }) openResult = null
     }
 
-    fun openResultDiscussion(item: TaskResult, generation: Int): Boolean {
+    fun openResultDiscussion(
+        item: TaskResult,
+        generation: Int,
+    ): Boolean {
         val source = item.source
         val profile = source.profile ?: return false
-        if (!state.logged || generation != state.authGeneration || openResult != item.key ||
-            cachedNotice == item.key || !canDisplayProfile(profile) || !canPresentResult(source)
+        if (!state.logged ||
+            generation != state.authGeneration ||
+            openResult != item.key ||
+            cachedNotice == item.key ||
+            !canDisplayProfile(profile) ||
+            !canPresentResult(source)
         ) {
             return false
         }
@@ -6504,7 +6529,8 @@ internal fun Root(
             onSource =
                 if (cachedNotice != item.key &&
                     (source.kind == ResultKind.Native || source.kind == ResultKind.Group) &&
-                    source.profile != null && canDisplayProfile(source.profile)
+                    source.profile != null &&
+                    canDisplayProfile(source.profile)
                 ) {
                     {
                         if (openResultDiscussion(item, checkAuth)) {

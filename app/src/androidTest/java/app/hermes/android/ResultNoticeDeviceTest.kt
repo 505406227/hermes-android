@@ -57,7 +57,11 @@ class ResultNoticeDeviceTest {
         assertNull(ResultReminders.take(wrong, owner.copy(userId = "someone-else")))
         assertNull(ResultReminders.take(wrong, owner))
         val extra = ResultReminders.intent(context, item)
-        extra.data = extra.data!!.buildUpon().appendQueryParameter("x", "y").build()
+        extra.data =
+            extra.data!!
+                .buildUpon()
+                .appendQueryParameter("x", "y")
+                .build()
         assertNull(ResultReminders.take(extra, owner))
         val intent = ResultReminders.intent(context, item)
         assertEquals(MainActivity::class.java.name, intent.component?.className)

@@ -1,17 +1,21 @@
 package app.hermes.android
 
 import android.content.Context
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.IOException
 
 internal enum class ResultNoticeAccess { Current, Cached, Denied }
 
 /** A partial directory can remove a previously confirmed Bot even when refresh later fails. */
-internal fun DashboardAccount.permitsNotice(context: Context, profile: String?): Boolean {
+internal fun DashboardAccount.permitsNotice(
+    context: Context,
+    profile: String?,
+): Boolean {
     val bot = profile?.takeIf(nativeProfileName::matches) ?: return false
-    return signedInForReminders() && api.nativeGateway.phoneProfileAccess(bot).current &&
+    return signedInForReminders() &&
+        api.nativeGateway.phoneProfileAccess(bot).current &&
         MobileReminderRoster(context, storage.identity).permits(mobileReminderOwner(this, bot)) != false
 }
 
@@ -21,17 +25,18 @@ internal suspend fun reviewResultPermission(
     refresh: suspend () -> Boolean,
 ): ResultNoticeAccess {
     if (!current()) return ResultNoticeAccess.Denied
-    val verified = try {
-        withTimeoutOrNull(5_000L) { refresh() }
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (failure: ApiException) {
-        if (failure.retryable && (failure.httpCode in setOf(0, 408, 429) || failure.httpCode in 500..599)) null else false
-    } catch (_: IOException) {
-        null
-    } catch (_: Exception) {
-        false
-    }
+    val verified =
+        try {
+            withTimeoutOrNull(5_000L) { refresh() }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: ApiException) {
+            if (failure.retryable && (failure.httpCode in setOf(0, 408, 429) || failure.httpCode in 500..599)) null else false
+        } catch (_: IOException) {
+            null
+        } catch (_: Exception) {
+            false
+        }
     return when {
         !current() || verified == false -> ResultNoticeAccess.Denied
         verified == null -> ResultNoticeAccess.Cached
@@ -73,21 +78,28 @@ internal suspend fun reviewResultNotice(
     val gateway = account.api.nativeGateway
     val auth = gateway.authenticationGeneration
     val route = gateway.phoneProfileAccess(profile)
-    val room = if (source.kind == ResultKind.Group) {
-        groups.rooms.singleOrNull {
-            it.key == source.owner && it.profile == profile && it.created && it.members.isNotEmpty()
-        } ?: return ResultNoticeAccess.Denied
-    } else {
-        null
-    }
-    val permissions = when (source.kind) {
-        ResultKind.Native -> listOf(source.owner, source.storedId).distinct().map { sprint.captureDeliveryAccess(profile, it) }
-        ResultKind.Group -> listOf(groups.captureDownload(requireNotNull(room)))
-        else -> return ResultNoticeAccess.Denied
-    }
-    fun current() = route.current && gateway.authenticationGeneration == auth &&
-        profiles.avatarGrant(profile) == grant && permissions.all { it() } &&
-        account.signedInForReminders() && valid()
+    val room =
+        if (source.kind == ResultKind.Group) {
+            groups.rooms.singleOrNull {
+                it.key == source.owner && it.profile == profile && it.created && it.members.isNotEmpty()
+            } ?: return ResultNoticeAccess.Denied
+        } else {
+            null
+        }
+    val permissions =
+        when (source.kind) {
+            ResultKind.Native -> listOf(source.owner, source.storedId).distinct().map { sprint.captureDeliveryAccess(profile, it) }
+            ResultKind.Group -> listOf(groups.captureDownload(requireNotNull(room)))
+            else -> return ResultNoticeAccess.Denied
+        }
+
+    fun current() =
+        route.current &&
+            gateway.authenticationGeneration == auth &&
+            profiles.avatarGrant(profile) == grant &&
+            permissions.all { it() } &&
+            account.signedInForReminders() &&
+            valid()
     return reviewResultPermission(::current) {
         if (profile !in gateway.profileDirectory().profiles || !current()) return@reviewResultPermission false
         if (room != null) return@reviewResultPermission groups.verifyNoticeRoom(room, ::current)
