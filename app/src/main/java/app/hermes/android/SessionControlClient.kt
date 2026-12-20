@@ -578,6 +578,7 @@ internal fun projectDesensitizedModelCatalog(
                         isCurrent = isCurrent,
                         authenticated = authenticated,
                         efforts = row.declaredEfforts(models),
+                        quota = if (authenticated) row.providerQuota() else null,
                     ),
                 )
             }

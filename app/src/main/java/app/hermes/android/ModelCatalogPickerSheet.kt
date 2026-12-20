@@ -464,6 +464,7 @@ internal fun ModelCatalogSearchContent(
 internal fun ModelCatalogPickerSheet(
     title: String,
     catalog: ModelCatalogSnapshot,
+    quotaWatch: ModelCatalogWatch? = null,
     selectedProvider: String,
     selectedModel: String,
     providerSlugFilter: String? = null,
@@ -495,6 +496,7 @@ internal fun ModelCatalogPickerSheet(
                     .semantics { contentDescription = title.ifBlank { "选择模型" } },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            PickerQuotaButton(catalog, quotaWatch)
             ModelCatalogSearchContent(
                 catalog = catalog,
                 selectedProvider = selectedProvider,
@@ -525,6 +527,7 @@ internal fun ModelCatalogPickerSheet(
 @Composable
 internal fun ProviderCatalogPickerSheet(
     catalog: ModelCatalogSnapshot,
+    quotaWatch: ModelCatalogWatch? = null,
     selectedProviderSlug: String,
     onSelect: (DesensitizedModelProvider) -> Unit,
     onSwitchToManual: (() -> Unit)? = null,
@@ -553,6 +556,7 @@ internal fun ProviderCatalogPickerSheet(
                     .semantics { contentDescription = "选择服务商" },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            PickerQuotaButton(catalog, quotaWatch)
             CatalogSearchBar(
                 query = query,
                 onQueryChange = { query = it },

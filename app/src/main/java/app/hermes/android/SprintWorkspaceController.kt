@@ -1387,13 +1387,20 @@ internal class SprintWorkspaceController(
     fun modelCatalogWatch(
         profile: String,
         authGen: Int,
+        features: HermesFeatures,
+        onUnauthorized: (Int) -> Unit,
     ): ModelCatalogWatch? {
         if (!isAllowedFor(authGen, profile) || !nativeProfileName.matches(profile)) return null
         val route = api.nativeGateway.withProfile(profile)
+        val epoch = captureProfileEpoch(profile)
         return ModelCatalogWatch(
             changes = route.modelCatalogChanges,
             auth = authGen,
             loading = { modelCatalogLoading[profile] == true },
+            quota = if (features.providerUsage) PickerQuotaSource(api.nativeGateway, profile, epoch,
+                permitted = { isAllowedFor(authGen, profile, epoch) },
+                onUnauthorized = { onUnauthorized(authGen) },
+            ) else null,
             isCurrent = { generation ->
                 isAllowedFor(authGen, profile) && generation == route.currentConnectionGeneration
             },
