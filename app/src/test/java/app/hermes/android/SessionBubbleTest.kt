@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionBubbleTest {
+    @Test fun longPasteAndDictationKeepTheEntireDraftThroughReopenAndFailure() = runBlocking {
+        val prefs = OfflineComposerFixture().getSharedPreferences("bubble", 0)
+        fun draft() = BubbleDraft().apply { bind(BubbleDraftStore(prefs, "iris:one")) }
+        val original = "文".repeat(4095)
+        val dictated = "📚还有第二段"
+        val paste = "第三段".repeat(2000)
+        val first = draft()
+        first.text = appendBubbleDictation(original, dictated)
+        assertEquals(original + dictated, first.text)
+        first.text += paste
+        assertTrue(first.text.isLongBubbleText())
+        val restored = draft()
+        assertEquals("", restored.text)
+        restored.resolveRecovery(true)
+        assertEquals(original + dictated + paste, restored.text)
+        assertFalse(restored.send { false })
+        assertEquals(original + dictated + paste, draft().recovery?.text)
+        assertTrue(restored.send { it == original + dictated + paste })
+        assertNull(draft().recovery)
+    }
+
     private fun conversation(key: String) = SessionState(key).apply {
         botProfile = "iris"
         sessionId = "server-$key"
