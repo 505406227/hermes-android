@@ -248,11 +248,16 @@ internal class ResultInboxStore private constructor(
     @Synchronized
     fun validNotification(tap: ResultNoticeTap): Boolean {
         val owner = activeOwner ?: return false
-        if (!tap.current || detached || !data.value.notificationsEnabled ||
+        if (!tap.current ||
+            detached ||
+            !data.value.notificationsEnabled ||
             !notificationAvailable(context, ResultReminders.CHANNEL)
-        ) return false
+        ) {
+            return false
+        }
         val item = data.value.entries.firstOrNull { it.key == tap.key } ?: return false
-        return canPresent(item.source) && item.noticeFor(owner) == tap.notice &&
+        return canPresent(item.source) &&
+            item.noticeFor(owner) == tap.notice &&
             activeAccount?.permitsNotice(context, item.source.profile) == true
     }
 
@@ -289,8 +294,12 @@ internal class ResultInboxStore private constructor(
         if (account !== activeAccount || account.reminderOwner != owner || !account.api.hasSession()) return
         for (notice in pending) {
             val item = data.value.entries.firstOrNull { it.key == notice.key } ?: continue
-            if (!canPresent(item.source) || item.noticeFor(owner) != notice ||
-                !account.permitsNotice(context, item.source.profile)) continue
+            if (!canPresent(item.source) ||
+                item.noticeFor(owner) != notice ||
+                !account.permitsNotice(context, item.source.profile)
+            ) {
+                continue
+            }
             val link = links.issue(notice) ?: continue
             if (ResultReminders.notify(context, link)) {
                 notices.published(notice)
@@ -433,10 +442,15 @@ internal class ResultInboxStore private constructor(
     fun invalidateDeniedNotifications() {
         if (detached) return
         val account = activeAccount ?: return
-        cancelNotifications(data.value.entries.filterNot {
-            canPresent(it.source) && (it.noticeFor(account.reminderOwner)?.let(links::pending) != true ||
-                account.permitsNotice(context, it.source.profile))
-        })
+        cancelNotifications(
+            data.value.entries.filterNot {
+                canPresent(it.source) &&
+                    (
+                        it.noticeFor(account.reminderOwner)?.let(links::pending) != true ||
+                            account.permitsNotice(context, it.source.profile)
+                    )
+            },
+        )
     }
 
     @Synchronized
@@ -470,12 +484,16 @@ internal class ResultInboxStore private constructor(
         require(owner.storageKey == storageKey)
         if (activeOwner != null) cancelNotifications()
         activeAccount = account
-        val visible = if (data.value.notificationsEnabled && notificationAvailable(context, ResultReminders.CHANNEL)) {
-            data.value.entries.filter {
-                it.noticeFor(owner)?.let(links::pending) == true && canPresent(it.source) &&
-                    account.permitsNotice(context, it.source.profile)
+        val visible =
+            if (data.value.notificationsEnabled && notificationAvailable(context, ResultReminders.CHANNEL)) {
+                data.value.entries.filter {
+                    it.noticeFor(owner)?.let(links::pending) == true &&
+                        canPresent(it.source) &&
+                        account.permitsNotice(context, it.source.profile)
+                }
+            } else {
+                emptyList()
             }
-        } else emptyList()
         links.retain(visible.mapNotNull { it.noticeFor(owner) })
         ResultReminders.restore(context, owner, visible, notices, links)
     }

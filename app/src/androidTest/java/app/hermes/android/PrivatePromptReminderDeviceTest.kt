@@ -46,7 +46,13 @@ class PrivatePromptReminderDeviceTest {
             ui.setContent { reads.AcknowledgeEntry(a, showing.value, allowed = true) }
             ui.runOnIdle {
                 assertTrue(markers.marked("local:a"))
-                assertEquals(setOf(old.key, other.key), store.state.value.entries.filter { it.unread }.map { it.key }.toSet())
+                assertEquals(
+                    setOf(old.key, other.key),
+                    store.state.value.entries
+                        .filter { it.unread }
+                        .map { it.key }
+                        .toSet(),
+                )
                 val entry = requireNotNull(selected.source.discussionEntry(a, reads.snapshot(a, null) { true }))
                 store.publish(fresh)
                 reads.entering(entry)
@@ -57,7 +63,11 @@ class PrivatePromptReminderDeviceTest {
             }
             ui.waitUntil(5_000) { !markers.marked("local:a") }
             assertTrue(markers.marked("local:b"))
-            val remaining = store.state.value.entries.filter { it.unread }.map { it.key }.toSet()
+            val remaining =
+                store.state.value.entries
+                    .filter { it.unread }
+                    .map { it.key }
+                    .toSet()
             assertEquals(setOf(fresh.key, other.key), remaining)
         } finally {
             store.clear()

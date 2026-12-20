@@ -479,7 +479,9 @@ internal class RecentDirectoryClient(
 }
 
 /** Distinguish a broken connection from an invalid or mismatched Dashboard response. */
-internal class DashboardTransportFailure(error: IOException) : ApiException(friendlyMessage(error), retryable = true)
+internal class DashboardTransportFailure(
+    error: IOException,
+) : ApiException(friendlyMessage(error), retryable = true)
 
 private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
     suspendCancellableCoroutine { continuation ->
