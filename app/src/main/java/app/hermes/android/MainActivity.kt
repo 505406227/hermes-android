@@ -7852,6 +7852,7 @@ internal fun Root(
                                             }
                                         ChatScreen(
                                             p = p,
+                                            libraryActions = libraryActions,
                                             sidePanel = sidePanel,
                                             session = session,
                                             resultInbox = resultInbox,

@@ -193,7 +193,7 @@ internal fun LibraryArtifactsScreen(
         }
 
     val safeAll = remember(artifacts) { artifacts.mapNotNull(::sanitizeLibraryArtifactForDisplay) }
-    val documents = phoneOfficeLibrary()
+    val documents = phoneOfficeLibrary(actions)
     val shownDocuments = remember(documents, selectedKind, searchQuery, keptOnly) {
         if (keptOnly || selectedKind !in setOf(LibraryCategory.All, LibraryCategory.Files)) emptyList()
         else documents.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }

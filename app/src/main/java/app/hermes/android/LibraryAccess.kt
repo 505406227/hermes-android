@@ -56,9 +56,17 @@ internal fun SafeLibraryArtifact.accessibleInLibrary(
     ) {
         return room(this) != null
     }
-    if (sessionId.sessionProfile() != null || denied(profile, sessionId)) return false
-    return aliases(profile, sessionId).none { denied(profile, it) }
+    return privateLibrarySourceAllowed(profile, sessionId, denied, aliases)
 }
+
+internal fun privateLibrarySourceAllowed(
+    profile: String,
+    sessionId: String,
+    denied: (String, String) -> Boolean,
+    aliases: (String, String) -> Set<String>,
+): Boolean = nativeProfileName.matches(profile) && profile !in setOf("all", "current") &&
+    sessionId.isNotBlank() && !sessionId.startsWith("group:") && sessionId.sessionProfile() == null &&
+    !denied(profile, sessionId) && aliases(profile, sessionId).none { denied(profile, it) }
 
 internal fun filterLibraryArtifacts(
     artifacts: List<SafeLibraryArtifact>,

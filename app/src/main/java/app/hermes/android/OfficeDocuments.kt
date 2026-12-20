@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -181,26 +182,57 @@ internal suspend fun convertOffice(context: Context, request: JSONObject): ByteA
     }
 }
 
-internal data class OfficeFile(val name: String, val format: OfficeFormat, val size: Long, val file: File) {
+internal data class OfficeOrigin(val account: String, val profile: String, val session: String) {
+    fun matches(owner: String, bot: String, sessions: Set<String>) =
+        owner == account && bot == profile && session in sessions
+}
+
+internal data class OfficeFile(
+    val name: String, val format: OfficeFormat, val size: Long, val file: File,
+    val origin: OfficeOrigin?, private val digest: String?,
+) {
     suspend fun load(): ByteArray = withContext(Dispatchers.IO) {
-        check(file.isFile && file.canonicalFile == file && file.length() == size) { "文件已移除" }
-        file.readBytes()
+        fun unchanged() = readOfficeEntry(checkNotNull(file.parentFile), file.nameWithoutExtension) == this@OfficeFile
+        check(unchanged()) { "文件已移除或来源已变化" }
+        val bytes = file.inputStream().use { it.readNBytes(size.toInt() + 1) }
+        check(bytes.size.toLong() == size && bytes.size >= 4 && bytes[0] == 80.toByte() && bytes[1] == 75.toByte() &&
+            (digest == null || bytes.toByteString().sha256().hex() == digest) && unchanged()) { "文件已变化，请重新查看" }
+        bytes
     }
 }
 
-/** A remote message can never resolve data from the phone's private file catalog. */
-internal fun officeFile(home: File, id: String): OfficeFile? {
+private val officeDigest = Regex("[a-f0-9]{64}")
+
+/** Metadata discovery only. Legacy entries are for the human owner's personal library, never chat. */
+internal fun officeFile(home: File, id: String): OfficeFile? =
+    readOfficeEntry(File(home.canonicalFile, "hermes-home/.hermes/android-exports"), id)
+
+private fun readOfficeEntry(dir: File, id: String): OfficeFile? {
     if (!identifier.matches(id)) return null
     return runCatching {
-        val dir = File(home.canonicalFile, "hermes-home/.hermes/android-exports")
         val info = File(dir, "$id.json")
-        require(info.canonicalFile == info && info.length() in 1..4096)
+        require(info.canonicalFile == info && info.isFile && info.length() in 1..4096)
         val meta = JSONObject(info.readText())
+        val scope = meta.optJSONObject("scope")
+        val origin = if (scope == null) {
+            // A broken new record must never fall back to the legacy personal area.
+            require(meta.keys().asSequence().toSet() == setOf("title", "format", "bytes"))
+            null
+        } else {
+            val account = scope.get("account") as String
+            val profile = scope.get("profile") as String
+            val session = scope.get("session") as String
+            require(officeDigest.matches(account) && nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
+            require(session.isNotBlank() && session.length <= 256 && session.none(Char::isISOControl) &&
+                !session.startsWith("group:") && session.sessionProfile() == null)
+            OfficeOrigin(account, profile, session)
+        }
+        val digest = if (origin == null) null else (meta.get("sha256") as String).also { require(officeDigest.matches(it)) }
         val format = OfficeFormat.entries.single { it.ext == meta.getString("format") }
         val name = documentTitle(meta.getString("title")) + "." + format.ext
         val source = File(dir, "$id.${format.ext}")
         val size = meta.getLong("bytes")
         require(source.canonicalFile == source && source.isFile && source.length() == size && size in 1..12_000_000)
-        OfficeFile(name, format, size, source)
+        OfficeFile(name, format, size, source, origin, digest)
     }.getOrNull()
 }

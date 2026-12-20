@@ -231,9 +231,9 @@ private fun FenceOrCard(
             null
         }
     when {
-        fence.language == "hermes-file" && LocalPhoneApi.current != null -> {
-            if (complete) OfficeAttachment(raw.trim())
-        }
+        // Render validated files once below the turn, including those recovered
+        // from successful tool results when a fence is broken or missing.
+        fence.language == "hermes-file" && LocalPhoneApi.current != null -> Unit
         card != null -> AssistantCardView(p, card)
         mermaid != null -> MermaidDiagramCard(p = p, diagram = mermaid.second, rawCode = mermaid.first)
         else -> {
