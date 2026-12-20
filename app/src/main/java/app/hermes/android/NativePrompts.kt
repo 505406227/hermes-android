@@ -10,6 +10,8 @@ internal enum class NativePromptStatus { Open, Review, Resolved, AlreadyResolved
 internal val nativePromptEventTypes = setOf("approval.request", "approval.settled", "clarify.request", "clarify.settled")
 
 internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
+    // Only questions survive an owner restart. Consent never transfers to a new owner.
+    if (payload.has("restored") && payload.opt("restored") != false) return null
     val requestId = payload.clean("prompt_id")
     if (requestId.isBlank()) return null
     val carriesEdit = payload.has("edit")
