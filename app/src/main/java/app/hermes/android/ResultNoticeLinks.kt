@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +31,13 @@ internal class ResultNoticeTap(
  * A consumed tap exists only in memory and is revoked if access changes while navigation waits. */
 internal class ResultNoticeLinks(
     private val prefs: SharedPreferences,
+    private val evidence: DeliveryEvidence? = null,
 ) {
+    constructor(context: Context, account: String, prefs: SharedPreferences) : this(
+        prefs,
+        DeliveryEvidence(context, account, "result-links"),
+    )
+
     private val prefix = "result-link:"
     private var opening: ResultNoticeTap? = null
 
@@ -42,40 +49,54 @@ internal class ResultNoticeLinks(
         val link = ResultNoticeLink(notice)
         if (!prefs.commitOrRestore(mapOf(name(notice) to value(link)))) return null
         opening?.takeIf { it.notice.tag == notice.tag }?.revoke()
+        if (evidence?.grant(name(notice), value(link)) == false) {
+            invalidate(listOf(name(notice)))
+            return null
+        }
         return link
     }
 
-    fun pending(notice: ResultNotice): Boolean = prefs.getString(name(notice), null)?.startsWith(notice.key + "/") == true
+    private fun saved(notice: ResultNotice): String? {
+        val key = name(notice)
+        val record = prefs.getString(key, null) ?: return null
+        return record.takeIf { it.startsWith(notice.key + "/") && evidence?.matches(key, it) != false }
+    }
+
+    fun pending(notice: ResultNotice): Boolean = saved(notice) != null
 
     fun take(link: ResultNoticeLink): ResultNoticeTap? {
-        if (prefs.getString(name(link.notice), null) != value(link) ||
+        if (saved(link.notice) != value(link) ||
             !prefs.commitOrRestore(mapOf(name(link.notice) to null))
         ) {
             return null
         }
+        evidence?.revoke(name(link.notice))
         opening?.revoke()
         return ResultNoticeTap(link.notice).also { opening = it }
     }
 
-    fun remove(items: Collection<ResultNotice>) {
-        val edit = prefs.edit()
+    fun remove(items: Collection<ResultNotice>): Boolean {
+        val expired = mutableSetOf<String>()
         for (notice in items) {
             if (opening?.notice == notice) opening?.revoke()
             val key = name(notice)
-            if (pending(notice)) edit.remove(key)
+            if (prefs.getString(key, null)?.startsWith(notice.key + "/") == true) expired.add(key)
         }
-        edit.apply()
+        return invalidate(expired)
     }
 
     private fun keys() = prefs.all.keys.filter { it.startsWith(prefix) }
 
-    fun retain(visible: Collection<ResultNotice>) {
+    fun retain(visible: Collection<ResultNotice>): Boolean {
         val allowed = visible.filter(::pending).mapTo(hashSetOf(), ::name)
-        val expired = keys().filterNot { it in allowed }
-        if (expired.isEmpty()) return
-        val edit = prefs.edit()
-        expired.forEach(edit::remove)
-        edit.commit()
+        opening?.takeIf { it.notice !in visible }?.revoke()
+        return invalidate(keys().filterNot { it in allowed })
+    }
+
+    private fun invalidate(keys: Collection<String>): Boolean {
+        if (keys.isEmpty()) return true
+        keys.forEach { evidence?.revoke(it) }
+        return prefs.commitRevocation { keys.forEach(::remove) }
     }
 
     /** Change the opt-in and remove all outstanding links in the same durable edit. */
@@ -83,20 +104,18 @@ internal class ResultNoticeLinks(
         key: String,
         enabled: Boolean,
     ): Boolean {
-        val changes = keys().associateWith { null } + (key to enabled)
+        val expired = keys()
+        val changes = expired.associateWith { null } + (key to enabled)
         if (!prefs.commitOrRestore(changes)) return false
+        expired.forEach { evidence?.revoke(it) }
         opening?.revoke()
         opening = null
         return true
     }
 
-    fun clear() {
+    fun clear(): Boolean {
         opening?.revoke()
         opening = null
-        val keys = keys()
-        if (keys.isEmpty()) return
-        val edit = prefs.edit()
-        keys.forEach(edit::remove)
-        edit.commit()
+        return invalidate(keys())
     }
 }

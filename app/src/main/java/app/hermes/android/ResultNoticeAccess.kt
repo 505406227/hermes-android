@@ -16,7 +16,7 @@ internal fun DashboardAccount.permitsNotice(
     val bot = profile?.takeIf(nativeProfileName::matches) ?: return false
     return signedInForReminders() &&
         api.nativeGateway.phoneProfileAccess(bot).current &&
-        MobileReminderRoster(context, storage.identity).permits(mobileReminderOwner(this, bot)) != false
+        MobileReminderRoster(context, storage.identity).permits(mobileReminderOwner(this, bot)) == true
 }
 
 /** A transient outage can preserve an existing local grant. It can never create one. */
