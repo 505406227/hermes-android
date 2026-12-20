@@ -1,6 +1,6 @@
 # 在手机上运行 Hermes
 
-[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.4-45/Hermes-Android-1.0.4-45-arm64.apk) · ARM64 手机 · 构建 46 起需要 Android 14 或更高版本
+[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.8-46/Hermes-Android-1.0.8-46-arm64.apk) · ARM64 手机 · 构建 46 起需要 Android 14 或更高版本
 
 只装一个 APK。本机和远端共用同一个图标。建议留出 1 GB 空间。
 
@@ -40,7 +40,7 @@
 
 ## 会话与隐私
 
-- 本机模式运行 Hermes Agent 1.0.4。会话、待办和记忆保存在手机里。所选模型服务会收到消息及所需上下文，按其规则计费。应用不含模型权重和个人密钥。
+- 本机模式运行 Hermes Agent 1.0.8。会话、待办和记忆保存在手机里。所选模型服务会收到消息及所需上下文，按其规则计费。应用不含模型权重和个人密钥。
 - API 密钥使用 Android Keystore 保护。账号授权由 Hermes 保存在应用私有目录并负责续期。本机运行进程只接受同一应用的连接。聊天和实时连接使用临时票据。
 - 切换服务器、停止运行或系统回收进程时，正在执行的任务可能中断。
 - 清除模型配置会保留会话。**卸载应用或清除应用数据会删除本机会话、记忆和模型配置。**
@@ -54,7 +54,7 @@
 ./gradlew :app:assembleDebug
 ```
 
-Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.0.4 的固定提交](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
+Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.0.8 的固定提交](https://github.com/NousResearch/hermes-agent/tree/a6a705983d77be85fa50121eb5f7768f4f6c321d)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
 
 如已有上游 Git 仓库，可以加 `-PhermesRepo=/path/to/hermes-agent`。要复用或替换运行环境，也可单独准备。
 
@@ -63,8 +63,8 @@ python -I -B gateway/runtime/prepare.py --abi arm64-v8a --cache build/hermes-cac
 ./gradlew -PgatewayRuntime=build/prepared :app:assembleDebug
 ```
 
-使用预构建包时，Gradle 会核对手机启动脚本和工具插件。文件过期时，重新准备运行环境或去掉 `-PgatewayRuntime` 再构建。
+使用预构建包时，Gradle 会核对上游安装记录中的版本和提交、必需模块、手机启动脚本和工具插件。文件过期时，重新准备运行环境或去掉 `-PgatewayRuntime` 再构建。
 
 首次准备请选择空目录。可按 [prepare.py](../gateway/runtime/prepare.py) 的文件映射替换 `lib` 下的原生组件，或更改运行环境后重新生成 `runtime.tar.gz`，再用自己的签名构建。
 
-[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-45/Hermes-Android-1.0.4-45-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。
+[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.8-46/Hermes-Android-1.0.8-46-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。
