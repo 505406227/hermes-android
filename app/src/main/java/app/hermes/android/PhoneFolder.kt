@@ -346,11 +346,10 @@ internal class PhoneTree(
                 )
             val temp = checkNotNull(fresh(staging))
             check(!temp.dir && temp.uri == created && index.values.none { it.uri == created })
-            check(load(temp).isEmpty())
             stage = temp
-            guard()
-            evidence = PhoneStagingFile(resolver, created)
-            evidence.write(write.contents, ::guard)
+            val proof = PhoneStagingFile(created, resolver::openFileDescriptor)
+            evidence = proof
+            proof.write(write.contents, ::guard)
             val ready = verified(staging, created, write.contents)
             // Never truncate a user's document. A provider without rename support
             // fails here with the original still intact.
@@ -359,12 +358,13 @@ internal class PhoneTree(
                 // Set before the rename. The provider can move the document and then
                 // throw, or the Bot can be disconnected during the response.
                 retained = move(existing, original, checkNotNull(write.previous)) {
+                    proof.verify(::guard)
                     records?.begin(folder.owner, key)
                     attempted = true
                     guard()
                 }
             }
-            val saved = move(ready, write.path, write.contents)
+            val saved = move(ready, write.path, write.contents) { proof.verify(::guard) }
             stage = null
             stageGone = true
             saved.digest = digest(write.contents)

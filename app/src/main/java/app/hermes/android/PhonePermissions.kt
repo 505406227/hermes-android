@@ -114,7 +114,7 @@ internal object PhonePermissions {
                     if (scratch == null) {
                         Text("上次保存可能中断了。请在原文件夹查找以「Hermes-original-${backup.take(8)}」开头的备份，核对内容后再改名。")
                     } else {
-                        Text("上次保存已中断。请用系统文件管理器在原文件夹查找 Hermes-$scratch.tmp。可能只有部分内容，请核对原文件后再决定是否删除副本。")
+                        Text("保存已中断。请用系统文件管理器在原文件夹查找 Hermes-$scratch.tmp。文件可能只写了一部分，或已被其他文件替换。请先核对原件和副本，无法确认时请保留。")
                     }
                 },
                 confirmButton = { TextButton(onClick = { records.dismiss(backup) }) { Text("知道了") } },
