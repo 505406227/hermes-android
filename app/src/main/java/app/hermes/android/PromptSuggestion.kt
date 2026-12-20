@@ -18,16 +18,42 @@ internal class SuggestionTrack {
     var current: Turn? = null
         private set
 
+    // A queued follow-up can be announced before the final frame or already be in the
+    // resume snapshot. The currently running admission is commonly in pending too.
+    private var held = false
+    private var hasPending = false
+    private var onlyPending: String? = null
+
+    private fun busyFor(id: String) = held || hasPending && onlyPending != id
+
+    fun observeQueue(snapshot: JSONObject) {
+        if (snapshot.has("queue_held")) held = snapshot.opt("queue_held") != false
+        if (snapshot.has("pending")) {
+            val rows = snapshot.optJSONArray("pending")
+            hasPending = rows?.length() != 0
+            onlyPending = if (rows?.length() == 1) rows.optJSONObject(0)?.nativeText("admission_id") else null
+        }
+        val previous = current ?: return
+        if (busyFor(previous.admission.id) ||
+            previous.completed && (snapshot.opt("running") == true || hasPending)
+        ) current = null
+    }
+
     fun observe(frame: JSONObject, execution: NativeAdmission?) {
         val type = frame.opt("type")
         val payload = frame.optJSONObject("payload")
+        if (type == "session.info" && payload != null) observeQueue(payload)
         val previous = current
         if (type == "message.start") {
             val turnId = payload?.nativeText("turn_id").orEmpty()
-            current = if (execution != null && frame.nativeAdmission() == execution && turnId.isNotBlank() &&
+            current = if (execution != null && !busyFor(execution.id) && frame.nativeAdmission() == execution && turnId.isNotBlank() &&
                 payload?.opt("display_kind") != "hidden" && payload?.nativeText("notification_category").isNullOrBlank()
             ) Turn(turnId, execution) else null
             return
+        }
+        if (type == "message.complete" && onlyPending != null && frame.nativeAdmission()?.id == onlyPending) {
+            onlyPending = null
+            hasPending = false
         }
         if (previous == null) return
         when {
@@ -38,9 +64,6 @@ internal class SuggestionTrack {
                     previous.copy(completed = true)
                 } else null
             }
-            type == "session.info" && (payload?.opt("queue_held") == true ||
-                previous.completed && (payload?.opt("running") == true || (payload?.optJSONArray("pending")?.length() ?: 0) > 0)
-            ) -> current = null
             previous.completed && (type == "approval.request" || type == "clarify.request") -> current = null
             execution != null && (previous.completed || execution != previous.admission) -> current = null
             type == "prompt.suggestion" && previous.completed && previous.text == null && execution == null -> {

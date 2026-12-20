@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,6 +19,59 @@ class PromptSuggestionTest {
 
     private fun suggestion(turn: String = "current", text: String = "再核对一次") =
         JSONObject().put("turn_id", turn).put("text", text)
+
+    private fun pending(vararg ids: String): JSONObject = JSONObject().put("pending",
+        JSONArray(ids.map { id -> JSONObject().put("admission_id", id).put("status", "queued") }))
+
+    @Test fun aRemoteQueueBlocksSuggestionsBeforeDuringAndAfterCompletion() = runBlocking {
+        for (position in 0..2) {
+            val fixture = AuthoritySocketFixture()
+            val connection = fixture.attach()
+            try {
+                var seq = 0
+                fun changed() = fixture.event("session.info", pending("remote"), ++seq, null)
+                if (position == 0) changed()
+                fixture.event("message.start", JSONObject().put("turn_id", "current"), ++seq)
+                if (position == 1) changed()
+                fixture.event("message.complete", JSONObject().put("status", "completed"), ++seq)
+                if (position == 2) changed()
+                fixture.event("prompt.suggestion", suggestion(), ++seq, null)
+                assertNull(fixture.socket.suggestionLease(connection, fixture.target))
+                fixture.event("session.info", pending(), ++seq, null)
+                assertNull(connection.suggestionLease(fixture.target))
+                fixture.event("message.start", JSONObject().put("turn_id", "later"), ++seq)
+                fixture.event("message.complete", JSONObject().put("status", "completed"), ++seq)
+                fixture.event("prompt.suggestion", suggestion("later"), ++seq, null)
+                val next = connection.suggestionLease(fixture.target)!!
+                assertEquals("再核对一次", next.current())
+                next.close()
+            } finally { connection.close() }
+        }
+    }
+
+    @Test fun resumedQueueAndHoldBlockTheTurnWhileItsOwnActiveAdmissionDoesNot() = runBlocking {
+        for (state in listOf(pending("turn", "other"), pending("other"), pending().put("queue_held", true))) {
+            val fixture = AuthoritySocketFixture()
+            fixture.resumeSnapshot = state.put("session_id", "a").put("replay_epoch", "epoch")
+                .put("last_sequence", 0L).put("subscription_id", "sub").put("running", false)
+            val connection = fixture.attach()
+            try {
+                fixture.complete()
+                assertNull(connection.suggestionLease(fixture.target))
+            } finally { connection.close() }
+        }
+        val fixture = AuthoritySocketFixture()
+        val connection = fixture.attach()
+        try {
+            fixture.complete()
+            val lease = connection.suggestionLease(fixture.target)!!
+            fixture.event("prompt.suggestion", suggestion(), 3, null)
+            assertEquals("再核对一次", lease.current())
+            fixture.event("session.info", pending("other"), 4, null)
+            assertNull(lease.current())
+            lease.close()
+        } finally { connection.close() }
+    }
 
     @Test fun lateSuggestionSurvivesTheOriginalViewerAndOnlyFillsAnEmptyDraft() = runBlocking {
         val fixture = AuthoritySocketFixture()
