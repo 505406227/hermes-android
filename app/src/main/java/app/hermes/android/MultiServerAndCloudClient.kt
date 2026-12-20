@@ -116,6 +116,17 @@ internal class ServerDiscoveryReads(
         task.start()
     }
 
+    /** A fresh authenticated chat may be running a different service version at the same origin. */
+    fun reconnect(server: DashboardServer, auth: Int) {
+        if (!authorized(auth)) return
+        val id = server.originKey
+        val key = Key(id, Source.Health)
+        inFlight.remove(key)?.cancel()
+        finished.remove(key)
+        health[id] = ServerHealthSnapshot(id, ServerHealthState.CHECKING)
+        health(listOf(server), auth, force = true)
+    }
+
     fun health(servers: List<DashboardServer>, auth: Int, force: Boolean) {
         for (server in servers.distinctBy { it.originKey }) {
             val id = server.originKey

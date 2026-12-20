@@ -7,6 +7,8 @@ import kotlinx.coroutines.launch
 
 internal enum class CapabilityPart { Runtime, Skills, Mcp, Memory }
 
+internal data class RuntimeRoute(val grant: Long, val network: Int, val chatConnection: Long)
+
 /** One account, independent lifetime per Bot and capability. An empty list is fresh too. */
 internal class CapabilityReads(
     private val scope: CoroutineScope,
@@ -17,10 +19,17 @@ internal class CapabilityReads(
         var completed: Long? = null
     }
     private val entries = mutableMapOf<Pair<String, CapabilityPart>, Entry>()
+    private val runtimeRoutes = mutableMapOf<String, RuntimeRoute>()
+
+    fun changedRoute(profile: String, current: RuntimeRoute): Boolean {
+        val previous = runtimeRoutes.put(profile, current)
+        return previous != null && previous != current
+    }
 
     fun retain(profiles: Set<String>) {
         values.keys.toList().filterNot { it in profiles }.forEach { values.remove(it) }
         entries.keys.removeAll { it.first !in profiles }
+        runtimeRoutes.keys.retainAll(profiles)
     }
 
     fun <T> read(
