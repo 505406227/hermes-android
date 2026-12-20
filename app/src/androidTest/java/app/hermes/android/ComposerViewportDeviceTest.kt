@@ -16,7 +16,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
@@ -28,6 +30,66 @@ import org.junit.Test
 
 class ComposerViewportDeviceTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun jumpHasItsOwnSpaceAndResumeIsVisibleOnlyWhenPermitted() {
+        var canResume by mutableStateOf(true)
+        var jumped by mutableStateOf(false)
+        var resumed = 0
+        ui.setContent {
+            val density = LocalDensity.current.density
+            HermesTheme {
+                CompositionLocalProvider(LocalDensity provides Density(density, 1.45f)) {
+                    Column(Modifier.width(320.dp).height(280.dp)) {
+                        ChatWithPrompts(
+                            modifier = Modifier.weight(1f),
+                            p = LocalPalette.current,
+                            live = null,
+                            readState = null,
+                            allowSessionApproval = false,
+                            notices = emptyList(),
+                            busy = null,
+                            selected = null,
+                            onSelect = {},
+                            onApproval = { _, _, _ -> },
+                            onClarify = { _, _, _ -> },
+                            onJumpToBottom = if (jumped) null else ({ jumped = true }),
+                        ) {
+                            Text("长文持续生成".repeat(60), Modifier.fillMaxSize().testTag("transcript"))
+                        }
+                        QueueCardFace(
+                            p = LocalPalette.current,
+                            entry = QueuedPrompt("waiting", "原草稿"),
+                            number = 1,
+                            height = 52.dp,
+                            paused = true,
+                            onClick = {},
+                            onResume = if (canResume) ({ resumed++ }) else null,
+                        )
+                    }
+                }
+            }
+        }
+        val message = ui.onNodeWithTag("transcript")
+        val action = ui.onNodeWithContentDescription("回到底部")
+        val card = ui.onNodeWithTag("queue-card-waiting")
+        val area = message.fetchSemanticsNode().boundsInRoot
+        val button = action.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(area.bottom <= button.top)
+        assertTrue(button.bottom <= card.fetchSemanticsNode().boundsInRoot.top)
+        ui.onNodeWithText("已暂停", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("继续", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithContentDescription("1，继续队列").performClick()
+        ui.runOnIdle {
+            assertEquals(1, resumed)
+            canResume = false
+        }
+        ui.onNodeWithText("继续", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("已暂停", useUnmergedTree = true).assertIsDisplayed()
+        action.performClick()
+        action.assertDoesNotExist()
+        assertTrue(message.fetchSemanticsNode().boundsInRoot.bottom > area.bottom)
+    }
 
     @Test
     fun theLastControlStaysReachableAlongsideTheDraftAndPendingApprovalInAShortWindow() {

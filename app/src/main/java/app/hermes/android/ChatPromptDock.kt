@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Box
@@ -51,9 +52,13 @@ internal fun ChatWithPrompts(
 ) {
     Column(modifier) {
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            Box(Modifier.fillMaxSize(), content = content)
-            if (onJumpToBottom != null && maxHeight >= 96.dp) {
-                JumpToLatest(onJumpToBottom, Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp))
+            // Give the jump target its own space, outside both the selectable text and the editor.
+            val showJump = maxHeight >= 96.dp
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), content = content)
+                if (onJumpToBottom != null && showJump) {
+                    JumpToLatest(onJumpToBottom, Modifier)
+                }
             }
         }
         if (live == null || live.finished) return@Column

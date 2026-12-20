@@ -59,6 +59,7 @@ internal fun QueueCardFace(
     height: Dp,
     modifier: Modifier = Modifier,
     stacked: Int = 0,
+    paused: Boolean = false,
     onClick: (() -> Unit)? = null,
     onResume: (() -> Unit)? = null,
     alternatives: List<CustomAccessibilityAction> = emptyList(),
@@ -120,28 +121,43 @@ internal fun QueueCardFace(
             .then(hit),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        var numberHit = Modifier.width(48.dp).fillMaxHeight()
+        var numberHit = Modifier.width(if (onResume == null) 48.dp else 68.dp).fillMaxHeight()
         if (onClick != null) numberHit = numberHit.testTag("queue-number-${entry.id}")
         if (onResume != null) {
             numberHit =
                 numberHit
                     .clickable(role = Role.Button, onClickLabel = "继续队列") { bounce(onResume) }
-                    .semantics { contentDescription = "1，继续队列" }
+                    .semantics { contentDescription = "$number，继续队列" }
         }
         Box(numberHit, contentAlignment = Alignment.Center) {
-            Box(
-                Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(if (onResume != null) scheme.primaryContainer else scheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center,
-            ) {
+            if (onResume != null) {
                 Text(
-                    number.toString(),
-                    color = if (onResume != null) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                    style = typography.labelMedium.tabular(),
+                    "继续",
+                    modifier =
+                        Modifier
+                            .background(scheme.primaryContainer, CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = scheme.onPrimaryContainer,
+                    style = typography.labelMedium,
+                    maxLines = 1,
                 )
+            } else {
+                Box(
+                    Modifier.size(26.dp).clip(CircleShape).background(scheme.surfaceContainerHighest),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(number.toString(), color = scheme.onSurfaceVariant, style = typography.labelMedium.tabular())
+                }
             }
+        }
+        if (paused) {
+            Text(
+                "已暂停",
+                modifier = Modifier.padding(end = 6.dp),
+                style = typography.labelMedium,
+                color = scheme.primary,
+                maxLines = 1,
+            )
         }
         FadingQueueText(
             dragHint ?: when {
