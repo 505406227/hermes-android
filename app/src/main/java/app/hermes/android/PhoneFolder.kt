@@ -326,26 +326,24 @@ internal class PhoneTree(
         checkOriginal()
         check(fresh(staging) == null && fresh(original) == null)
         guard()
-        val created = checkNotNull(DocumentsContract.createDocument(
-            resolver, parent.uri, "application/octet-stream", staging.substringAfterLast('/')))
+        val stageRecord = "stage:$key"
+        records?.begin(folder.owner, stageRecord)
         var attempted = false
         var retained: Item? = null
         var stage: Item? = null
+        var evidence: PhoneStagingFile? = null
+        var stageGone = false
         try {
+            guard()
+            val created = checkNotNull(DocumentsContract.createDocument(
+                resolver, parent.uri, "application/octet-stream", staging.substringAfterLast('/')))
             val temp = checkNotNull(fresh(staging))
             check(!temp.dir && temp.uri == created && index.values.none { it.uri == created })
             check(load(temp).isEmpty())
             stage = temp
             guard()
-            checkNotNull(resolver.openOutputStream(created, "wt")).use { stream ->
-                var offset = 0
-                while (offset < write.contents.size) {
-                    guard()
-                    val size = minOf(32 * 1024, write.contents.size - offset)
-                    stream.write(write.contents, offset, size)
-                    offset += size
-                }
-            }
+            evidence = PhoneStagingFile(resolver, created)
+            evidence.write(write.contents, ::guard)
             val ready = verified(staging, created, write.contents)
             // Never truncate a user's document. A provider without rename support
             // fails here with the original still intact.
@@ -361,6 +359,7 @@ internal class PhoneTree(
             }
             val saved = move(ready, write.path, write.contents)
             stage = null
+            stageGone = true
             saved.digest = digest(write.contents)
             index[write.path] = saved
         } catch (failure: Exception) {
@@ -382,8 +381,22 @@ internal class PhoneTree(
                     records?.finish(key, clear)
                 }
             }
-            stage?.let { repair.cleanup(it, write.contents) }
+            stageGone = runCatching {
+                val item = repair.fresh(staging) ?: return@runCatching true
+                val proof = evidence ?: return@runCatching false
+                if (stage?.uri != item.uri || item.dir || !proof.matches(item.uri, item.size, write.contents)) {
+                    return@runCatching false
+                }
+                val last = repair.fresh(staging) ?: return@runCatching true
+                if (last.uri != item.uri || last.dir || last.size != item.size || !proof.unchanged()) {
+                    return@runCatching false
+                }
+                DocumentsContract.deleteDocument(resolver, item.uri)
+            }.getOrDefault(false)
             throw failure
+        } finally {
+            evidence?.close()
+            records?.finish(stageRecord, stageGone)
         }
         retained?.let {
             val removed = cleanup(it, checkNotNull(write.previous))
