@@ -90,7 +90,8 @@ private fun composeSummary(
         when {
             distinct.isNotEmpty() || status in setOf("待输入", "等待审批", "等待回答") -> MessageStatus.Waiting
             status == RUNNING_LABEL -> MessageStatus.Working
-            status in setOf("待恢复", "加载失败", "失败", "群消息待确认") || failed -> MessageStatus.Failed
+            status in setOf("待恢复", "加载失败", "失败", GroupMessageDelivery.NotSent.label, GroupMessageDelivery.Unconfirmed.label) ||
+                failed -> MessageStatus.Failed
             else -> MessageStatus.Idle
         }
     val summary =
@@ -154,7 +155,7 @@ internal fun groupMessageSummary(
     room: HostedGroupRoom,
     history: HostedGroupHistory,
     events: List<TaskResult>,
-    pendingSend: Boolean = false,
+    pendingDelivery: GroupMessageDelivery? = null,
     read: (String) -> Boolean = { false },
 ): MessageSummary {
     val matching =
@@ -178,7 +179,7 @@ internal fun groupMessageSummary(
     val status =
         when {
             room.needsAction || history.actions.isNotEmpty() -> "待输入"
-            pendingSend -> "群消息待确认"
+            pendingDelivery != null && pendingDelivery != GroupMessageDelivery.Accepted -> pendingDelivery.label
             history.working -> "运行中"
             else -> null
         }

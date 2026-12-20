@@ -58,6 +58,12 @@ internal class NativeGatewayConnection internal constructor(
         return socket.call(this, method, params, beforeSend)
     }
 
+    suspend fun sendGroupMessage(
+        params: JSONObject,
+        beforeSend: () -> Unit,
+        onWritten: () -> Unit,
+    ): JSONObject = socket.sendGroupMessage(this, params, beforeSend, onWritten)
+
     fun verifyUploadOwner(owner: NativeUploadOwner?) {
         val identity = socket.accountIdentity
         if (owner == null || identity == null || owner.profile != socket.profile || owner.accountKey != identity) {

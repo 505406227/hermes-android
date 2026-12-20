@@ -419,11 +419,23 @@ internal class NativeGatewaySocket(
         }
     }
 
+    /** A room creation or media upload can share this connection without sending a message. */
+    suspend fun sendGroupMessage(
+        handle: NativeGatewayConnection,
+        params: JSONObject,
+        beforeSend: () -> Unit,
+        onWritten: () -> Unit,
+    ): JSONObject = request(
+        handle, "groups.send", boundRpcInput("groups.send", params, profile),
+        onWritten = onWritten, beforeSend = beforeSend,
+    )
+
     private suspend fun request(
         handle: NativeGatewayConnection?,
         method: String,
         params: JSONObject,
         binding: Binding? = null,
+        onWritten: (() -> Unit)? = null,
         beforeSend: () -> Unit = {},
     ): JSONObject {
         val caller = currentCoroutineContext()
@@ -511,6 +523,7 @@ internal class NativeGatewaySocket(
             throw error
         }
         return try {
+            onWritten?.invoke()
             withTimeoutOrNull(rpcTimeoutMillis) { reply.await() }
                 ?: throw ApiException("连接已中断", retryable = true, maybeAccepted = true)
         } finally {
@@ -863,7 +876,9 @@ internal class NativeGatewaySocket(
                         code == -32601 -> "method_not_found"
                         else -> ""
                     }
-                rpc.response.completeExceptionally(NativeGatewayRpcException(code, reason))
+                val refused = rpc.method == "groups.send" && data?.opt("admitted") == false &&
+                    matchesProfile(data) && matchesProfile(error) && matchesProfile(frame)
+                rpc.response.completeExceptionally(NativeGatewayRpcException(code, reason, groupNotAdmitted = refused))
             }
             else -> rpc.response.completeExceptionally(invalidReply())
         }
@@ -1634,6 +1649,7 @@ private val nonMutatingCalls =
 private val strictReplyMethods =
     projectWriteMethods +
         setOf(
+            "groups.send",
             "profiles.describe",
             "projects.list",
             "projects.for_cwd",
