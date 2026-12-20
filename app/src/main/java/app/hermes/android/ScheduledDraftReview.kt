@@ -43,6 +43,7 @@ internal fun ScheduledDraftReview(
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("请先在「全部计划」中查看，避免重复创建。")
                     Text("执行 Bot · ${form.target}", modifier = Modifier.padding(top = 16.dp))
+                    if (form.pausedInstall != null) Text("请求保存为暂停，请确认任务是否存在、是否已启用。")
                     Text(form.title.ifBlank { taskNameFromPrompt(form.prompt) }, style = MaterialTheme.typography.titleMedium)
                     SelectionContainer { Text(form.prompt, modifier = Modifier.padding(top = 8.dp)) }
                 }

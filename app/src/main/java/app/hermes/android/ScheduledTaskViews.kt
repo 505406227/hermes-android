@@ -183,6 +183,7 @@ internal fun ScheduledTaskDetail(
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     var confirmRun by remember(job.id) { mutableStateOf(false) }
+    var confirmResume by remember(job, ownerBotProfile, enabled, allowItemWrites) { mutableStateOf(false) }
     var confirmDelete by remember(job.id) { mutableStateOf(false) }
     var confirmCancel by remember(job.id) { mutableStateOf(false) }
     val resolvedOwnerLabel = ownerBotLabel?.takeIf(String::isNotBlank) ?: ownerBotProfile
@@ -292,13 +293,24 @@ internal fun ScheduledTaskDetail(
                     title = "启用定时任务",
                     checked = job.scheduleEnabled,
                     onCheckedChange = { requested ->
-                        if (requested != job.scheduleEnabled) onAction(if (requested) TaskAction.RESUME else TaskAction.PAUSE)
+                        if (requested != job.scheduleEnabled) {
+                            if (requested) confirmResume = true else onAction(TaskAction.PAUSE)
+                        }
                     },
                     enabled = enabled,
                 )
             }
         }
 
+        if (!allowItemWrites && job.paused) {
+            ProfileSettingSwitch(
+                title = "启用定时任务",
+                supporting = "当前连接无法安全确认单条任务的写入范围。请在 ${resolvedOwnerLabel} 的管理端核对后启用。",
+                checked = false,
+                enabled = false,
+                onCheckedChange = {},
+            )
+        }
         if (job.prompt.isNotBlank()) {
             SelectionContainer {
                 Text(
@@ -395,6 +407,25 @@ internal fun ScheduledTaskDetail(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            },
+        )
+    }
+
+    if (confirmResume && allowItemWrites && enabled && !job.scheduleEnabled) {
+        AlertDialog(
+            onDismissRequest = { confirmResume = false },
+            title = { Text("启用定时任务？") },
+            text = {
+                Text("${resolvedOwnerLabel} 将按计划执行「${job.name}」。\n${job.schedule.label()}\n${job.prompt.take(240)}")
+            },
+            dismissButton = {
+                HermesButton(text = "取消", style = HermesButtonStyle.Tonal, onClick = { confirmResume = false })
+            },
+            confirmButton = {
+                HermesButton(text = "确认启用", onClick = {
+                    confirmResume = false
+                    onAction(TaskAction.RESUME)
+                })
             },
         )
     }
