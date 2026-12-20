@@ -124,7 +124,8 @@ internal class MobileConnectorClient(
         val row = send("requests/${task.id}")
         require(row.opt("profile") == profile && row.opt("device_id") == binding.id && row.opt("id") == task.id)
         require(row.opt("operation") == task.operation && row.opt("status") == "running")
-        require(row.has("result") && row.isNull("result") && sameMobileJson(row.opt("arguments"), task.arguments))
+        val arguments = requireNotNull(row.optJSONObject("arguments"))
+        require(row.has("result") && row.isNull("result") && sameMobileJson(arguments, task.arguments))
         require((row.opt("expires_at") as? Number)?.toDouble() == task.expiresAt)
     }
 
