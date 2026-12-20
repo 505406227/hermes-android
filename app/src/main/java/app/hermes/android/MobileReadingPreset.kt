@@ -12,11 +12,7 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Cards(
         "互动卡片",
-        """<chat mode="private">
-<choices fence="$CARD_CHOICES" lines="2-6" header="title=" send="one"/>
-<callout fence="$CARD_CALLOUT" header="kind=" kinds="info,tip,warn,danger,success"/>
-<calendar fence="ics" VEVENT="SUMMARY,DTSTART,DTEND"/>
-</chat>""",
+        """<chat mode="private" fences="$CARD_CHOICES(title=,2-6 lines,send one),$CARD_CALLOUT(kind=info/tip/warn/danger/success),ics(VEVENT SUMMARY DTSTART DTEND)"/>""",
     ),
     Files(
         "图片、音视频和文件",
@@ -26,7 +22,8 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Device(
         "手机操作",
-        """<device ask-each="calendar,location,folder,timer,alarm" tool="computer_use" device="user" scope="if-enabled,foreground" capture="som,ax,vision" fill="draft-only" permissions="tool-result-only"/>""",
+        """<device ask-each="calendar,location,folder,timer,alarm" tool="computer_use" device="user" scope="if-enabled,foreground" capture="som,ax,vision" fill="draft-only" permissions="tool-result-only"/>
+<connector>日程和提醒写入需临时授权并逐次确认。单次提醒和整数秒倒计时仅发应用通知，静音时不保证响铃。scheduled 只表示已安排。</connector>""",
     ),
 }
 

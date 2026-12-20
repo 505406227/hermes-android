@@ -36,6 +36,27 @@ class MobileReadingGuideTest {
     }
 
     @Test
+    fun temporaryConnectorConsentAndAppNoticeLimitsStayInTheOptionalDevicePart() {
+        val snapshot = PhoneContextSnapshot(now)
+        val first = prompts.forTurn(true, now)
+        val preview = previewPhonePrompt(prompts, first = true, snapshot = snapshot)
+        assertEquals(first, preview.text)
+        for (phrase in listOf("临时授权", "逐次确认", "单次提醒", "整数秒倒计时", "仅发应用通知", "静音时不保证响铃", "scheduled 只表示已安排")) {
+            assertTrue(phrase, phrase in first)
+        }
+        assertTrue("title=,2-6 lines,send one" in first && "kind=info/tip/warn/danger/success" in first)
+        assertTrue("VEVENT SUMMARY DTSTART DTEND" in first && first.length < 1024)
+        val disabled = prompts.toggleReadingPart(ReadingPart.Device, false)
+        assertTrue("<connector>" !in disabled.forTurn(true, now))
+        assertEquals(disabled.forTurn(true, now), previewPhonePrompt(disabled, first = true, snapshot = snapshot).text)
+        val custom = prompts.withReadingPart(ReadingPart.Device, "只使用我的设备说明")
+        assertTrue("<connector>" !in custom.forTurn(true, now))
+        assertTrue("只使用我的设备说明" in custom.forTurn(true, now))
+        assertEquals(custom.forTurn(true, now), previewPhonePrompt(custom, first = true, snapshot = snapshot).text)
+        assertEquals("", custom.forTurn(false, now))
+    }
+
+    @Test
     fun customizeDisableAndRestoreUseTheSameFirstTurnAsSettings() {
         val snapshot = PhoneContextSnapshot(now)
         val custom = prompts.withReadingPart(ReadingPart.Format, """<style size="short"/>""")
