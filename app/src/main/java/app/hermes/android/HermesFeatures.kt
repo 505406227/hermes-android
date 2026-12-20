@@ -7,6 +7,7 @@ internal data class HermesFeatures(
     val structuredReply get() = allows(8)
     val mediaInput get() = allows(7)
     val targetedReplacement get() = allows(7)
+    val promptSuggestions get() = allows(7)
     val goalEdit get() = allows(8)
     val projectSharing get() = allows(8)
     val providerUsage get() = allows(4)

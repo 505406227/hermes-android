@@ -65,6 +65,8 @@ internal class NativeGatewayConnection internal constructor(
 
     fun ownsExecution(target: RunningTarget): Boolean = socket.ownsExecution(this, target)
 
+    fun suggestionLease(target: RunningTarget): SuggestionLease? = socket.suggestionLease(this, target)
+
     suspend fun submitReplacement(request: ReplacementRequest, beforeSend: () -> Unit): JSONObject {
         val params = request.params()
         if (contract != NativeChatContract.SessionAuthority || !ownsExecution(request.target) || !params.validReplacementSubmit()) {

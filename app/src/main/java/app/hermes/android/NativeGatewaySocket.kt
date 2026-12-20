@@ -120,6 +120,7 @@ internal class NativeGatewaySocket(
         var sequence: Long,
         val retiredEpochs: List<String> = emptyList(),
         var replayGap: Boolean = false,
+        val suggestions: SuggestionTrack = SuggestionTrack(),
     )
 
     private class Binding(
@@ -174,6 +175,28 @@ internal class NativeGatewaySocket(
         failure == null && handle in handles && handle.receivePrompts && !route.replayGap &&
             profile == target.profile && route.epoch == target.epoch && route.execution == target.admission &&
             handle.subscription == NativeGatewaySubscription(target.sessionId, target.epoch)
+    }
+
+    internal fun suggestionLease(handle: NativeGatewayConnection, target: RunningTarget): SuggestionLease? = synchronized(lock) {
+        val binding = NativeGatewaySubscription(target.sessionId, target.epoch)
+        val route = sessions[target.sessionId] ?: return null
+        val anchor = route.suggestions.current ?: return null
+        if (failure != null || handle !in handles || !handle.receivePrompts || profile != target.profile ||
+            handle.contract != NativeChatContract.SessionAuthority || handle.subscription != binding ||
+            route.epoch != target.epoch || route.replayGap || route.execution != null ||
+            !anchor.completed || anchor.admission != target.admission
+        ) return null
+        val viewer = acquire(receivePrompts = false).also { it.subscription = binding }
+        SuggestionLease(viewer) {
+            synchronized(lock) {
+                val live = sessions[target.sessionId]
+                if (viewer !in handles || failure != null || live == null || live.suggestions !== route.suggestions ||
+                    live.replayGap || live.epoch != target.epoch || live.execution != null
+                ) null else live.suggestions.current?.takeIf {
+                    it.completed && it.id == anchor.id && it.admission == target.admission
+                }
+            }
+        }
     }
 
     /** Only this internal channel may advertise device support. Regular RPC callers cannot change it. */
@@ -1067,6 +1090,8 @@ internal class NativeGatewaySocket(
                 snapshot.activeAdmission(sessionId),
                 sequence,
                 oldEpochs,
+                suggestions = previous?.takeIf { it.epoch == epoch && !it.replayGap && it.sequence >= sequence }
+                    ?.suggestions ?: SuggestionTrack(),
             )
         if (previous?.epoch == epoch && previous.sequence > sequence) {
             route.sequence = previous.sequence
@@ -1379,6 +1404,7 @@ internal class NativeGatewaySocket(
             deliveredReverse.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
         }
         route.execution = updated
+        route.suggestions.observe(event, updated)
         if (type == "request.cancel" && payload?.opt("method") == "clarify") {
             val id = payload.string("id") ?: return
             reverseRequests.complete(id, sessionId)
