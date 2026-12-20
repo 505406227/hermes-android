@@ -49,7 +49,8 @@ internal fun runningAction(
 /** A stop is tied to the observed turn. It can never clear, resume, or replace anything the user typed. */
 internal fun SessionState.holdWaitingForStop(turn: LiveTurn): Boolean {
     if (live !== turn || turn.finished) return false
-    return queue.entries.isEmpty() || queue.paused || saveComposer(queue.copy(paused = true, resumedTurn = null))
+    pauseLocalDispatch()
+    return true
 }
 
 internal fun SessionState.clearPausedQueue(expected: ComposerQueue): Boolean {

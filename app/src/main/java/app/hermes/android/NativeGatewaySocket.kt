@@ -92,6 +92,7 @@ internal class NativeGatewaySocket(
     private val handles = LinkedHashSet<NativeGatewayConnection>()
     private val workspaceHandles = mutableMapOf<NativeGatewayConnection, NativeWorkspaceAccess>()
     private val sessions = mutableMapOf<String, SessionRoute>()
+    private val stoppedPhoneWork = mutableSetOf<RunningTarget>()
     private val pending = mutableMapOf<Long, PendingRpc>()
     private val reverseOwners = mutableMapOf<String, NativeGatewayConnection>()
     private val deliveredReverse = mutableMapOf<String, NativeGatewayConnection>()
@@ -166,8 +167,19 @@ internal class NativeGatewaySocket(
         synchronized(lock) {
             val route = sessions[sid] ?: return null
             if (failure != null || route.replayGap || controller(sid, route.epoch) == null) return null
-            PhoneCallScope(sid, route.epoch, route.execution ?: return null)
+            val execution = route.execution ?: return null
+            if (RunningTarget(profile, sid, route.epoch, execution) in stoppedPhoneWork) return null
+            PhoneCallScope(sid, route.epoch, execution)
         }
+
+    internal fun stopPhoneWork(handle: NativeGatewayConnection, target: RunningTarget) {
+        synchronized(lock) {
+            if (!ownsExecution(handle, target)) return
+            stoppedPhoneWork.removeAll { it.sessionId == target.sessionId }
+            stoppedPhoneWork.add(target)
+            bridge?.detach(target.sessionId)
+        }
+    }
 
     /** Consult the physical socket as well as the screen. A completion may already be waiting in the UI inbox. */
     internal fun ownsExecution(handle: NativeGatewayConnection, target: RunningTarget): Boolean = synchronized(lock) {
@@ -1461,6 +1473,7 @@ internal class NativeGatewaySocket(
                 supportsActivity = false
                 consumers = 0
                 sessions.clear()
+                stoppedPhoneWork.clear()
                 workspaceHandles.clear()
                 reverseOwners.clear()
                 deliveredReverse.clear()

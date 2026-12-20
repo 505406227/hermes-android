@@ -234,7 +234,11 @@ internal fun MessageList(
 
                     val turn = row.local?.live?.takeUnless { it.finished }
                     val task =
-                        when (row.summary.status) {
+                        if (turn != null && row.local.feedback.pendingStop() != null) {
+                            "核对停止结果"
+                        } else if (turn != null && row.local.canRequestStop(turn) && row.summary.status == MessageStatus.Idle) {
+                            "停止任务"
+                        } else when (row.summary.status) {
                             MessageStatus.Waiting ->
                                 when (row.summary.preview) {
                                     "等待审批" -> "查看审批"
@@ -243,9 +247,7 @@ internal fun MessageList(
                                 }
                             MessageStatus.Failed -> "查看错误"
                             MessageStatus.Working ->
-                                if (turn?.native?.canControl == true &&
-                                    !row.local.directoryViewOnly
-                                ) {
+                                if (turn != null && row.local.canRequestStop(turn)) {
                                     "停止任务"
                                 } else {
                                     null

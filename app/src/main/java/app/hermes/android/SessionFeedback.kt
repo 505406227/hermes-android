@@ -22,7 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class SessionIssue {
-    Access, Receipt, Sending, DraftStore, FirstTurn, Sources, Attachments, Rewrite, Interjection, Group, Stop, Organization,
+    Access, Receipt, Sending, DraftStore, FirstTurn, Sources, Attachments, Rewrite, Interjection, Group, Stop, StopOutcome, Organization,
 }
 
 /** A new instance is a new acknowledgement target, even if two attempts have identical text. */
@@ -53,6 +53,7 @@ internal class SessionFeedback(private val save: (List<SessionNotice>) -> Unit) 
     val current get() = issues.firstOrNull() ?: brief
     val count get() = issues.size
     fun pendingReviewIds() = issues.filter { it.issue == SessionIssue.Interjection }.map { it.operation }
+    fun pendingStop() = issues.firstOrNull { it.issue == SessionIssue.Stop }
 
     fun draftSubmitted(queued: List<QueuedPrompt>) {
         update(issues.filterNot { item ->
@@ -94,7 +95,12 @@ internal class SessionFeedback(private val save: (List<SessionNotice>) -> Unit) 
 
 /** Keep a single compact row above the keyboard. Reading the full text never acknowledges other issues. */
 @Composable
-internal fun SessionIssueRow(feedback: SessionFeedback, notice: SessionNotice) {
+internal fun SessionIssueRow(
+    feedback: SessionFeedback,
+    notice: SessionNotice,
+    action: String? = null,
+    onReview: () -> Unit = {},
+) {
     var expanded by remember(notice) { mutableStateOf(false) }
     val count = feedback.count
     val label = if (count > 1) "下一条 · $count" else "知道了"
@@ -104,6 +110,7 @@ internal fun SessionIssueRow(feedback: SessionFeedback, notice: SessionNotice) {
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
+        if (action != null) TextButton(onClick = onReview) { Text(action) }
         TextButton(onClick = { feedback.acknowledge(notice) }) { Text(label) }
     }
     if (expanded) {

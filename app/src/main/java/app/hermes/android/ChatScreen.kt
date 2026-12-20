@@ -1314,7 +1314,12 @@ internal fun ChatScreen(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 if (pendingNotice?.issue != null) {
-                    SessionIssueRow(session.feedback, pendingNotice)
+                    val stopReview = if (pendingNotice.issue == SessionIssue.Stop && live != null) session.stopAction(live) else null
+                    SessionIssueRow(session.feedback, pendingNotice, stopReview) {
+                        if (live != null && session.live === live && session.feedback.pendingStop() === pendingNotice &&
+                            stopReview != null && session.stopAction(live) == stopReview
+                        ) onStop(live)
+                    }
                 } else {
                     Text(visibleHint, color = scheme.primary, style = typography.labelMedium)
                 }

@@ -667,6 +667,7 @@ class SessionState(
 
     internal fun holdForAccessLoss() {
         accessRevision++
+        feedback.resolve(SessionIssue.Stop)
         sideImageDispatch = null
         sideImageOutcome = null
         suggestion?.close()
@@ -683,6 +684,14 @@ class SessionState(
         observedNative = null
         // Keep pendingText, lastCreateKey and nativePending together. They are either the only copy
         // of pre-submit content or the identity required for a read-only receipt check on regrant.
+    }
+
+    internal fun pauseLocalDispatch() {
+        val held = queue.pauseWaiting()
+        if (held != queue && !saveComposer(held)) {
+            queue = held
+            unsavedQueueOrder = true
+        }
     }
     internal val feedback = SessionFeedback { notices ->
         inputSlot?.let { inputDraftStore?.writeIssues(it, notices) }
@@ -3292,6 +3301,7 @@ internal fun Root(
             s.observedNative = null
             return
         }
+        s.endStop(turn)
         native.completion = result
         if (native.confirmedInputRow != null) s.reconcileLiveInput()
         val referenceRow = result.userRowId
@@ -3437,6 +3447,10 @@ internal fun Root(
         val keep = recoverDesktopDraft(pending, s.lastCreateKey, s.pendingText, s.queue, s.input, s.draftAttachments)
         val paused = keep.queue
         s.desktopUnconfirmed = true
+        s.feedback.pendingStop()?.let { stop ->
+            s.feedback.resolve(SessionIssue.Stop, stop.operation)
+            s.feedback.report(SessionIssue.StopOutcome, "旧版服务未确认停止，请核对原会话。本机待发已暂停。", stop.operation)
+        }
         s.feedback.report(SessionIssue.Receipt, DESKTOP_DELIVERY_NOTICE, "desktop")
         val text = s.pendingText
         val key = s.lastCreateKey
@@ -3506,7 +3520,7 @@ internal fun Root(
                 auth == state.authGeneration &&
                 gateway.authenticationGeneration == gatewayAuth &&
                 state.sessions[s.key] === s &&
-                s.live === turn &&
+                s.live === turn && !turn.finished &&
                 s.botProfile == target &&
                 profiles.canReceiveChat(target, grant) &&
                 !isSessionDenied(s) &&
@@ -3618,7 +3632,7 @@ internal fun Root(
 
                         fun canReceive(): Boolean = ownsTurn(attached) && s.sessionId == attached.resumeSessionId
 
-                        fun canSubmit(): Boolean = canReceive() && canChat(target)
+                        fun canSubmit(): Boolean = canReceive() && canChat(target) && s.feedback.pendingStop() == null
 
                         if (!persist(sync = true)) throw ApiException("发送记录未能保存")
                         clearDraft(submissionId)
@@ -3634,6 +3648,9 @@ internal fun Root(
                                 saved,
                                 retry,
                                 onLive = reconnect::connected,
+                                onReceipt = { receipt ->
+                                    if (canReceive()) s.reviewStop(turn, connection, receipt)
+                                },
                                 readAttachment = attachmentStore::read,
                                 uploadOwner = NativeUploadOwner(dashboardAccount?.storage?.identity ?: accountKey, target),
                                 checkPlacement = { placement, afterUpload ->
@@ -3785,7 +3802,7 @@ internal fun Root(
                                     else -> "还不确定消息是否送达"
                                 }
                             native.recoveryAction =
-                                if (error is NativeSubmissionUnconfirmed) {
+                                if (error is NativeSubmissionUnconfirmed && s.feedback.pendingStop() == null) {
                                     NativeRecoveryAction.RetryMessage
                                 } else {
                                     NativeRecoveryAction.Reconnect
@@ -3813,6 +3830,7 @@ internal fun Root(
                         }
                     } finally {
                         native.connection = null
+                        native.stopCheckedOn = null
                         native.stopping = false
                         connection?.close()
                     }
@@ -3857,6 +3875,7 @@ internal fun Root(
         }
         native.recoveryAction = null
         s.observedNative = checkpoint
+        s.invalidateStaleStop(turn)
         s.queueIdleConfirmed = false
         persist(sync = true)
         val result =
@@ -3865,6 +3884,11 @@ internal fun Root(
                 attached,
                 turn,
                 onLive = onLive,
+                onReceipt = { receipt ->
+                    if (auth == state.authGeneration && state.sessions[s.key] === s && !isSessionDenied(s) &&
+                        (observeSessionEpoch == null || sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
+                    ) s.reviewStop(turn, connection, receipt)
+                },
                 onSubagentEvent = { event ->
                     if (state.sessions[s.key] === s &&
                         s.live === turn &&
@@ -4073,7 +4097,11 @@ internal fun Root(
                         if (directoryObservationFailed(s, auth, reconnect, error)) return@launch
                     } finally {
                         val native = s.live?.native
-                        if (connection != null && native != null && native.connection === connection) native.connection = null
+                        if (connection != null && native != null && native.connection === connection) {
+                            native.connection = null
+                            native.stopCheckedOn = null
+                            native.stopping = false
+                        }
                         connection?.close()
                     }
                     NativeReconnectWake.pause(reconnect.nextDelayMs())
@@ -4459,6 +4487,7 @@ internal fun Root(
             stream.onInputEvidence = { if (s.live === turn) s.reconcileLiveInput() }
         }
         s.live = turn
+        s.invalidateStaleStop(turn)
         s.reconcileLiveInput()
         foregroundReplies.started(s, turn, restoring)
         s.queueIdleConfirmed = false
@@ -4638,53 +4667,91 @@ internal fun Root(
         s: SessionState,
         turn: LiveTurn,
     ) {
-        if (!state.logged ||
-            (state.current !== s && state.sessions[s.key] !== s) ||
-            isSessionDenied(s) ||
-            !canDisplayProfile(s.botProfile) ||
-            s.live !== turn ||
-            turn.finished ||
-            s.directoryViewOnly
-        ) {
+        if (!state.logged || state.sessions[s.key] !== s || isSessionDenied(s) ||
+            !canDisplayProfile(s.botProfile) || s.live !== turn || turn.finished || s.directoryViewOnly ||
+            s.replacement.writing
+        ) return
+        val native = turn.native ?: return
+        if (native.stopping || native.held != null || !s.holdWaitingForStop(turn)) return
+        // Before hand-off the local coroutine is the only possible writer. Once uncertain,
+        // keep its receipt reader alive and block any new submission until explicit review.
+        if (s.stillBeforeSubmission(turn)) {
+            val saved = s.nativePending ?: return
+            s.runJob?.cancel()
+            if (s.nativePending === saved && s.stillBeforeSubmission(turn)) {
+                finishNative(
+                    s, turn, NativeCompletion("cancelled"),
+                    refusal = ApiException("已停止发送，原稿已保留", maybeAccepted = false),
+                )
+            }
             return
         }
-        val native = turn.native ?: return
-        val connection = native.connection ?: return
-        val sessionId = connection.subscription?.sessionId ?: return
-        val generation = native.generation
-        if (s.sessionId != null && s.sessionId != sessionId) return
-        if (!native.canControl || native.stopping || !s.holdWaitingForStop(turn)) return
-        val stopAuth = state.authGeneration
-        val stopEpoch = sprint.captureSessionEpoch(s.key)
+        val previous = s.feedback.pendingStop()
+        val record = if (previous == null) StopRecord.capture(s, turn) else StopRecord.read(previous.operation)
+        if (record == null || !record.belongsTo(s, turn)) {
+            s.feedback.resolve(SessionIssue.Stop)
+            s.feedback.report(SessionIssue.StopOutcome, if (previous == null) STOP_UNKNOWN else STOP_CHANGED)
+            return
+        }
+        val key = previous?.operation ?: record.key()
+        val connection = native.connection
+        val desktop = connection?.contract == NativeChatContract.PlainDesktop
+        val target = connection?.let { record.verifiedExecution(s, turn, it) }
+        val confirmed = previous == null || s.stopAction(turn) == "重试停止"
+        native.stopCheckedOn = null
+        s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, key)
+        if (!confirmed || connection == null || !canChat(s.botProfile) ||
+            connection.subscription?.sessionId != record.sid || target == null && !desktop
+        ) {
+            when {
+                connection != null && !desktop -> native.checkStopReceipt()
+                s.runJob?.isActive == true -> NativeReconnectWake.fire()
+                s.observedNative != null -> observeDirectorySession(s)
+                s.nativePending?.maybeAccepted == true -> connectNative(s, turn, retrySubmission = false)
+                else -> s.feedback.report(SessionIssue.Stop, "本机待发已暂停，请查阅原会话确认任务状态", key)
+            }
+            return
+        }
+        if (target != null) connection.stopPhoneWork(target)
+        val auth = state.authGeneration
+        val access = s.accessRevision
+        val sessionEpoch = sprint.captureSessionEpoch(s.key)
+        val grant = profiles.profileGrant(record.profile)
+        val stopIssue = s.feedback.pendingStop()
         native.stopping = true
         native.notice = null
         scope.launch {
+            fun retained() =
+                state.logged && state.authGeneration == auth && state.sessions[s.key] === s &&
+                    s.accessRevision == access && sprint.isSessionEpochCurrent(s.key, sessionEpoch) &&
+                    profiles.canReceiveChat(record.profile, grant) && !isSessionDenied(s) &&
+                    s.botProfile == record.profile && s.sessionId == record.sid
             fun current() =
-                state.logged &&
-                    !isSessionDenied(s) &&
-                    canDisplayProfile(s.botProfile) &&
-                    !turn.finished &&
-                    s.live === turn &&
-                    native.connection === connection &&
-                    native.generation == generation
+                retained() && record.belongsTo(s, turn) && native.connection === connection &&
+                    connection.subscription?.sessionId == record.sid && !s.replacement.writing &&
+                    s.feedback.pendingStop() === stopIssue
             try {
                 if (!current()) return@launch
                 val holdQueue = sprint.serverQueueSupportsHold[s.key] == true
-                val temporary = connection.interruptTurn(sessionId, generation, holdQueue = holdQueue)
-                if (temporary && state.logged && state.authGeneration == stopAuth && state.sessions[s.key] === s &&
-                    sprint.captureSessionEpoch(s.key) == stopEpoch && !isSessionDenied(s) && canDisplayProfile(s.botProfile) &&
-                    s.sessionId == sessionId && (current() || turn.finished && (s.live == null || s.live === turn)) &&
+                val temporary = connection.interruptTurn(record.sid, record.generation, holdQueue = holdQueue) {
+                    if (!current() || !canChat(record.profile) ||
+                        !desktop && (target == null || record.verifiedExecution(s, turn, connection) != target)
+                    ) throw NativeTurnUnconfirmed()
+                }
+                if (current()) s.feedback.report(SessionIssue.Stop, STOP_SENT, key)
+                if (temporary && retained() && (s.live === turn || turn.finished && s.live == null) &&
                     sprint.serverQueueResuming[s.key] != true
                 ) {
                     sprint.serverQueueHeld[s.key] = true
                     sprint.serverQueueError[s.key] = TEMPORARY_HOLD_NOTICE
+                    s.feedback.report(SessionIssue.StopOutcome, TEMPORARY_HOLD_NOTICE, key)
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                if (current()) native.notice = "停止结果未确认"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current() && !desktop) native.checkStopReceipt()
             } finally {
-                native.stopping = false
+                if (native.connection === connection) native.stopping = false
             }
         }
     }
@@ -4696,7 +4763,7 @@ internal fun Root(
         if (s.observedNative != null) {
             observeDirectorySession(s)
         } else {
-            connectNative(s, turn, retrySubmission = action == NativeRecoveryAction.RetryMessage)
+            connectNative(s, turn, retrySubmission = action == NativeRecoveryAction.RetryMessage && s.feedback.pendingStop() == null)
         }
     }
 
@@ -6747,8 +6814,7 @@ internal fun Root(
                         reads = reads,
                         open = ::openMessage,
                         stop = { target, turn ->
-                            if (target.live === turn &&
-                                turn.native?.canControl == true &&
+                            if (target.canRequestStop(turn) &&
                                 !isSessionDenied(target) &&
                                 canDisplayProfile(target.botProfile)
                             ) {
