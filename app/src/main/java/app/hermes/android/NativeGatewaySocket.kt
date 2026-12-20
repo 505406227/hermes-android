@@ -313,6 +313,9 @@ internal class NativeGatewaySocket(
             hello.accept(answer)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: NativeGatewayRpcException) {
+            // A server may advertise the optional handshake but refuse its method or shape.
+            // No data was accepted. Each session must still resume with its own permission check.
         } catch (_: ApiException) {
             // An advertised but unavailable hello is safe to skip. It never submits a prompt.
         }
