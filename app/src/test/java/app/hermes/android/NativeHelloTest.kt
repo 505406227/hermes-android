@@ -91,6 +91,26 @@ class NativeHelloTest {
         }
     }
 
+    @Test fun aRejectedHandshakeLeavesTheAuthorizedSessionOnItsOrdinaryReadPath() = runBlocking {
+        for (code in listOf(-32601, -32602, 4003)) {
+            val wire = AuthoritySocketFixture { method, _ ->
+                assertEquals("session.events.since", method)
+                row("a")
+            }
+            wire.errorFor = { method ->
+                if (method == "client.hello") JSONObject().put("code", code).put("message", "unsupported") else null
+            }
+            wire.socket.hello.offer(cursor) { true }
+            val handle = wire.attach(resumedHandshake = true)
+            try {
+                assertNotNull(handle.call("session.events.since", params()))
+                assertEquals(listOf("client.hello", "session.resume", "session.events.since"), wire.methods)
+            } finally {
+                handle.close()
+            }
+        }
+    }
+
     @Test fun doNotOfferUnsubmittedOrRevokedCheckpoints() {
         val chat = SessionState("local").apply { botProfile = "default"; sessionId = "a" }
         val pending = NativeCheckpoint("epoch", 0, "admission")
