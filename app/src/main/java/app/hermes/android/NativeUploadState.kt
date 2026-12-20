@@ -111,6 +111,7 @@ internal fun NativeCheckpoint.submitParams(
         }
     return JSONObject().put("session_id", sessionId).put("text", body).put("submission_id", submissionId).apply {
         if (phonePrompt.isNotBlank()) put("api_text", phonePrompt + "\n\n" + body)
+        reply?.let { put("reply_to", it.message.wire()) }
         if (images.length() > 0) put("attachments", images)
         if (batch) put("clarify_batch", true)
         if (fromQueue) put("queued", true)

@@ -116,6 +116,8 @@ internal fun ChatComposer(
     attachmentIntake: AttachmentIntake? = null,
     attachmentDock: AttachmentDock? = null,
     references: ConversationReferences? = null,
+    features: HermesFeatures = HermesFeatures(),
+    onReplyJump: (Long) -> Unit = {},
     onInsertInquiry: ((ScheduledInquiry) -> Unit)? = null,
     photoDrag: ComposerPhotoDrag? = null,
     locationSharingRoom: HostedGroupRoom? = null,
@@ -191,7 +193,7 @@ internal fun ChatComposer(
         writable &&
             locationSharingRoom == null &&
             !btwModeActive &&
-            queue.draftReferences == null &&
+            !queue.hasSources &&
             voiceState !is VoiceDictationState.Recording &&
             voiceState !is VoiceDictationState.Transcribing &&
             slashCapabilities != null &&
@@ -270,7 +272,10 @@ internal fun ChatComposer(
             isShortLandscapeWindow(availableHeight.value) -> 3
             else -> 6
         }
-    val enabled =
+    val draftReply = queue.draftReply
+    val canUseReply = draftReply == null ||
+        (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
+    val enabled = (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
         when (action) {
             ComposerAction.Clear -> queue.steering == null
             ComposerAction.Stop -> canStop
@@ -439,6 +444,9 @@ internal fun ChatComposer(
         }
     }
     if (references != null && queue.draftReferences != null) ReferenceDraftBar(references)
+    if (draftReply != null && allowDraft && !isGroupChat) {
+        ReplyHeader(draftReply.message, session, onReplyJump, draftReply, features)
+    }
     Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 2.dp else 4.dp)) {
         when (voiceState) {
             is VoiceDictationState.Recording -> {
@@ -612,7 +620,7 @@ internal fun ChatComposer(
                                                 blockedNotice = blocked
                                                 return@ComposerRightActionButton
                                             }
-                                            if (queue.draftReferences != null &&
+                                            if (queue.hasSources &&
                                                 (
                                                     btwModeActive ||
                                                         trimmed.startsWith("/btw ") ||

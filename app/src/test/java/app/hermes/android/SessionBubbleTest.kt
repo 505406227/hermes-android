@@ -89,7 +89,8 @@ class SessionBubbleTest {
         val other = conversation("b").apply { input = "other text" }
         val file = ComposerAttachment("id", "note.txt", "text/plain", 30)
         val references = ReferenceSelection(ReferenceTarget("iris", "project", "stored-a"), listOf(SessionReference("source", "note")))
-        assertTrue(s.saveComposer(ComposerQueue(draftReferences = references), "ordinary draft", listOf(file)))
+        val quote = DraftReply("iris", "server-a", MessageReply("user", "example", 1L, null))
+        assertTrue(s.saveComposer(ComposerQueue(draftReferences = references, draftReply = quote), "ordinary draft", listOf(file)))
         val shell = NativeGatewaySocket(1000, profile = "iris")
         val stream = NativeTurnStream(NativeCheckpoint()).apply {
             connection = NativeGatewayConnection(shell, NativeChatContract.SessionAuthority, true)
@@ -111,6 +112,8 @@ class SessionBubbleTest {
         assertEquals("ordinary draft", s.input)
         assertEquals(listOf(file), s.draftAttachments)
         assertEquals(references, s.queue.draftReferences)
+        assertEquals(quote, s.queue.draftReply)
+        assertNull(s.queue.entries.single().reply)
         assertEquals("other text", other.input)
         assertTrue(s.queue.entries.single().attachments.isEmpty())
         assertNull(s.queue.entries.single().references)

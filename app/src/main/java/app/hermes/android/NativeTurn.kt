@@ -33,6 +33,7 @@ internal data class NativeCheckpoint(
     val inputAfterRow: Long? = null,
     val inputQueued: Boolean = false,
     val separateDraft: Boolean = false,
+    val reply: DraftReply? = null,
 ) {
     fun encode(): JSONObject =
         JSONObject()
@@ -51,6 +52,7 @@ internal data class NativeCheckpoint(
                 if (uploads != NativeUploadState()) put("uploads", uploads.encode())
                 writePhoneSnapshot(phonePrompt, locationUse)
                 writeReferences(references)
+                writeReply(reply)
                 placement?.let { put("placement", it.encode()) }
                 writeFirstTurn(firstTurn)
                 if (inputSentAt > 0L) put("inputSentAt", inputSentAt)
@@ -93,6 +95,7 @@ internal data class NativeCheckpoint(
                 phonePrompt = value.optString("phonePrompt", ""),
                 locationUse = value.readPhoneLocationUse(),
                 references = value.readReferences(),
+                reply = value.readReply(),
                 placement = ProjectPlacement.decode(value),
                 firstTurn = value.readFirstTurn(),
                 inputSentAt = value.nativeInteger("inputSentAt")?.takeIf { it > 0L } ?: 0L,
@@ -500,7 +503,9 @@ internal class NativeTurnStream(
         onLive: () -> Unit = {},
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
-        if (checkpoint.references != null && connection.contract != NativeChatContract.SessionAuthority) throw ReferenceUnavailable()
+        if ((checkpoint.references != null || checkpoint.reply != null) && connection.contract != NativeChatContract.SessionAuthority) {
+            throw ReferenceUnavailable()
+        }
         if (checkpoint.plainDesktop && checkpoint.maybeAccepted) throw DesktopDeliveryUnknown()
         if (connection.contract == NativeChatContract.PlainDesktop) {
             if (checkpoint.maybeAccepted || checkpoint.epoch.isNotBlank() || checkpoint.admissionId.isNotBlank()) {
@@ -555,6 +560,7 @@ internal class NativeTurnStream(
                     }
 
                     suspend fun verifyReferences() {
+                        if (checkpoint.reply?.matches(connection.profile, attached.sessionId) == false) throw ReferenceUnavailable()
                         val selection = checkpoint.references ?: return
                         if (!selection.valid || selection.target.session != attached.storedSessionId) throw ReferenceUnavailable()
                         try {

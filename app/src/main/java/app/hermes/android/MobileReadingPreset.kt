@@ -13,14 +13,14 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     Cards(
         "互动卡片",
         """<chat mode="private">
-  <choices fence="$CARD_CHOICES" lines="2-6" header="title=" action="send-one"/>
-  <callout fence="$CARD_CALLOUT" header="kind=" kinds="info,tip,warn,danger,success"/>
-  <calendar fence="ics" event="VEVENT" fields="SUMMARY,DTSTART,DTEND"/>
+<choices fence="$CARD_CHOICES" lines="2-6" header="title=" action="send-one"/>
+<callout fence="$CARD_CALLOUT" header="kind=" kinds="info,tip,warn,danger,success"/>
+<calendar fence="ics" event="VEVENT" fields="SUMMARY,DTSTART,DTEND"/>
 </chat>""",
     ),
     Files(
         "图片和文件",
-        """<input images="10" files="yes" office="docx,xlsx,pptx:if-phone_office" group-attachments="8" group-bytes="25000000"/>
+        """<input images="10" files="yes" reply="if-supported" office="docx,xlsx,pptx:if-phone_office" group-attachments="8" group-bytes="25000000"/>
 <output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="if-present"/>
 <read url="https" formats="html,rss,atom,jsonfeed" tool="if-phone_feed"/>""",
     ),

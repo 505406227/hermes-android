@@ -10,11 +10,13 @@ internal data class QueuedPrompt(
     val references: ReferenceSelection? = null,
     // Only the running app can follow up outside the chat. Restored drafts use the usual foreground checks.
     val fromBubble: Boolean = false,
+    val reply: DraftReply? = null,
 ) {
     fun encode(): JSONObject =
         JSONObject().put("id", id).put("text", text).apply {
             if (attachments.isNotEmpty()) put("attachments", attachments.toAttachmentJson())
             writeReferences(references)
+            writeReply(reply)
         }
 }
 
@@ -43,6 +45,7 @@ internal data class ComposerQueue(
     val resumedTurn: String? = null,
     val draftReferences: ReferenceSelection? = null,
     val firstTurn: FirstTurnModel? = null,
+    val draftReply: DraftReply? = null,
 ) {
     fun afterTurn(
         status: String,
@@ -54,7 +57,7 @@ internal data class ComposerQueue(
     }
 
     fun discardWaiting(): ComposerQueue =
-        ComposerQueue(steering = steering?.copy(originalIndex = null), draftReferences = draftReferences, firstTurn = firstTurn)
+        copy(entries = emptyList(), paused = false, resumedTurn = null, steering = steering?.copy(originalIndex = null))
 
     fun pauseWaiting(): ComposerQueue =
         if (entries.isEmpty()) this else copy(paused = true, resumedTurn = null)
@@ -98,7 +101,7 @@ internal data class ComposerQueue(
             restored.add(staged.originalIndex.coerceIn(0, restored.size), staged.prompt)
             return QueueEdit(cleared.copy(entries = restored, paused = true, resumedTurn = null), draft)
         }
-        if (cleared.draftReferences != null || staged.originalIndex != null || draft.isNotEmpty()) {
+        if (cleared.hasSources || staged.originalIndex != null || draft.isNotEmpty()) {
             return QueueEdit(cleared.holdForReview(staged.prompt), draft)
         }
         return QueueEdit(cleared, appendQueuedText(draft, staged.prompt.text))
@@ -109,7 +112,8 @@ internal data class ComposerQueue(
         incoming: ReferenceSelection?,
         text: String,
         files: List<ComposerAttachment>,
-    ): Boolean = draftReferences != null || (incoming != null && (text.isNotEmpty() || files.isNotEmpty()))
+        incomingReply: DraftReply? = null,
+    ): Boolean = hasSources || ((incoming != null || incomingReply != null) && (text.isNotEmpty() || files.isNotEmpty()))
 
     fun holdForReview(item: QueuedPrompt): ComposerQueue =
         copy(
@@ -125,6 +129,7 @@ internal data class ComposerQueue(
             steering = steering ?: source.steering,
             resumedTurn = resumedTurn ?: source.resumedTurn,
             draftReferences = draftReferences ?: source.draftReferences,
+            draftReply = draftReply ?: source.draftReply,
             firstTurn = firstTurn ?: source.firstTurn,
         )
 
@@ -134,6 +139,7 @@ internal data class ComposerQueue(
         steering?.let { json.put("steer", it.prompt.encode().put("index", it.originalIndex)) }
         resumedTurn?.let { json.put("resumedTurn", it) }
         json.writeReferences(draftReferences)
+        json.writeReply(draftReply)
         json.writeFirstTurn(firstTurn)
         return json.toString()
     }
@@ -154,6 +160,7 @@ internal data class ComposerQueue(
                 json.clean("resumedTurn").ifBlank { null },
                 json.readReferences(),
                 json.readFirstTurn(),
+                json.readReply(),
             )
         }
 
@@ -163,11 +170,11 @@ internal data class ComposerQueue(
             val text = json.optString("text")
             val attachments = json.editableAttachments()
             return if (id.isBlank() ||
-                (text.isBlank() && attachments.isEmpty())
+                (text.isBlank() && attachments.isEmpty() && json.readReply() == null)
             ) {
                 null
             } else {
-                QueuedPrompt(id, text, attachments, json.readReferences())
+                QueuedPrompt(id, text, attachments, json.readReferences(), reply = json.readReply())
             }
         }
     }

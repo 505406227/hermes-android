@@ -38,6 +38,7 @@ private fun NativeCheckpoint.uploadDigest(): String? {
 
 internal fun ChatMsg.sameInputKind(other: ChatMsg): Boolean {
     if (role != "user") return true
+    if (replyTo != other.replyTo) return false
     if (interjectionLabel != other.interjectionLabel) return false
     if (inputFilesDigest != null || other.inputFilesDigest != null) return inputFilesDigest != null && inputFilesDigest == other.inputFilesDigest
     if (hasHiddenOriginalAttachments || other.hasHiddenOriginalAttachments) return false

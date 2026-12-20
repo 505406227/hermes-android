@@ -15,6 +15,7 @@ class MobileReadingGuideTest {
         assertEquals(prompts.readingTags, preview.text)
         assertTrue(preview.text.startsWith("<mobile "))
         assertTrue(preview.text.endsWith("</mobile>"))
+        assertTrue("""reply="if-supported"""" in preview.text)
         assertTrue(preview.text.length < 1024)
         listOf(CARD_CHOICES, CARD_CALLOUT, "html", "svg", "mermaid", "ics", "tool-result-only", "if-phone_feed", "computer_use", "som,ax,vision", "if-enabled,foreground").forEach {
             assertTrue(it in preview.text)
