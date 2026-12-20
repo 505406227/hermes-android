@@ -1394,6 +1394,8 @@ private fun isAllowedSessionControlCall(
         "session.control" -> params.validGoalChange()
         "prompt.submit" -> params.validGoalContinuation()
         "config.set" -> params.string("key") == "service_tier"
+        "image.attach_bytes",
+        "slash.exec",
         "prompt.btw",
         "prompt.background",
         "prompt.resume_queue",

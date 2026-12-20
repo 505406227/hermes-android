@@ -481,8 +481,16 @@ internal fun chatCallAllowed(
                     "service_tier" -> params.opt("value") in allowedServiceTiers
                     else -> false
                 }
-        "prompt.btw" -> authority && session("text") && params.strictNonBlankString("text", 4000)
-        "prompt.background" -> authority && session("text") && params.strictNonBlankString("text", 4000)
+        "prompt.btw", "prompt.background" ->
+            authority && session("text", "attachments") && params.strictNonBlankString("text", 4000) &&
+                (!params.has("attachments") || params.validPromptSubmitAttachments("attachments"))
+        "slash.exec" -> {
+            val command = params.nativeText("command")
+            val target = ImageDestination.parse(command)
+            authority && session("command", "attachments") && target?.slash == true &&
+                command.startsWith(target.prefix + " ") && command.removePrefix(target.prefix + " ").validSideText() &&
+                params.validPromptSubmitAttachments("attachments")
+        }
         "command.dispatch" ->
             authority &&
                 session("name", "arg") &&

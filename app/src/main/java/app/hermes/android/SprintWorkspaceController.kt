@@ -2112,16 +2112,18 @@ internal class SprintWorkspaceController(
         text: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        transfer: SideImageDelivery? = null,
     ) {
         if (session.sessionId.isNullOrBlank() ||
             session.previewUnavailable ||
             isPhysicalSessionDenied(profile, session.sessionId) ||
             isPhysicalSessionDenied(profile, session.storedSessionId)
         ) {
+            transfer?.finish()
             return
         }
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return transfer?.finish() ?: Unit
         val sessionKey = session.key
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(sessionKey)
@@ -2159,6 +2161,7 @@ internal class SprintWorkspaceController(
                             connectionGeneration = handle.connectionGeneration,
                             text = trimmed,
                             correlator = btwCorrelator,
+                            transfer = transfer,
                             beforeSend = {
                                 if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                     session.previewUnavailable ||
@@ -2207,6 +2210,8 @@ internal class SprintWorkspaceController(
                             }
                         }
                 }
+            } finally {
+                transfer?.finish()
             }
         }
     }

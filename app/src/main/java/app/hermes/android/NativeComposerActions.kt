@@ -32,6 +32,9 @@ internal class NativeComposerActions(
     val uploadOwner: NativeUploadOwner,
     val store: ComposerAttachmentStore,
     val controller: SprintWorkspaceController,
+    val wave: Wave2WorkspaceController,
+    val onUnauthorized: (Int) -> Unit,
+    val reviewAvailable: () -> Boolean,
     private val features: () -> HermesFeatures,
 ) {
     val session get() = owner.session
@@ -139,6 +142,7 @@ internal class NativeComposerActions(
 @Composable
 internal fun rememberComposerActions(
     controller: SprintWorkspaceController,
+    wave: Wave2WorkspaceController,
     session: SessionState,
     state: ChatState,
     profile: String,
@@ -148,14 +152,17 @@ internal fun rememberComposerActions(
     store: ComposerAttachmentStore,
     onUnauthorized: (Int) -> Unit,
     features: () -> HermesFeatures,
+    canReview: () -> Boolean,
     current: () -> Boolean,
 ): NativeComposerActions {
     val isCurrent by rememberUpdatedState(current)
     val latestFeatures by rememberUpdatedState(features)
-    return remember(controller, session, profile, state, auth, session.sessionId, identity,
+    val canUseReview by rememberUpdatedState(canReview)
+    return remember(controller, wave, session, profile, state, auth, session.sessionId, identity,
         controller.captureSessionEpoch(session.key), controller.captureProfileEpoch(profile),
     ) {
         val owner = SessionActionOwner(controller, session, profile, auth, prefs, onUnauthorized) { isCurrent() }
-        NativeComposerActions(owner, state, NativeUploadOwner(identity, profile), store, controller) { latestFeatures() }
+        NativeComposerActions(owner, state, NativeUploadOwner(identity, profile), store, controller, wave,
+            onUnauthorized, { canUseReview() }) { latestFeatures() }
     }
 }

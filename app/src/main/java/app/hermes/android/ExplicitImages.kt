@@ -46,6 +46,15 @@ internal suspend fun NativeGatewayConnection.stageExplicitImages(
     files: List<ComposerAttachment>,
     read: (ComposerAttachment) -> ByteArray,
     allowed: () -> Boolean,
+): NativeCheckpoint = stageExplicitImages(owner, sessionId, files, read, false, allowed)
+
+internal suspend fun NativeGatewayConnection.stageExplicitImages(
+    owner: NativeUploadOwner,
+    sessionId: String,
+    files: List<ComposerAttachment>,
+    read: (ComposerAttachment) -> ByteArray,
+    requireSlash: Boolean,
+    allowed: () -> Boolean,
 ): NativeCheckpoint {
     fun verify() {
         verifyUploadOwner(owner)
@@ -58,6 +67,9 @@ internal suspend fun NativeGatewayConnection.stageExplicitImages(
     val capabilities = describe.optJSONArray("capabilities")
     if (capabilities == null || (0 until capabilities.length()).none { capabilities.opt(it) == "durable-admission-v1" }) {
         throw NativeAttachmentInvalid("当前服务无法确认独立上传，图片已保留")
+    }
+    if (requireSlash && (0 until capabilities.length()).none { capabilities.opt(it) == SLASH_MEDIA_CAPABILITY }) {
+        throw NativeAttachmentInvalid("当前服务不支持审阅图片，原稿已保留")
     }
     verify()
     // Keep the original draft durable. These receipts are valid only inside this operation and never reused on restart.
