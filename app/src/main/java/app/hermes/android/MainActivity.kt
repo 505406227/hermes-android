@@ -668,7 +668,7 @@ class SessionState(
     internal fun holdForAccessLoss() {
         accessRevision++
         queueIdleConfirmed = false
-        val held = queue.steering?.let { queue.copy(steering = null).holdForReview(it.prompt) } ?: queue.pauseWaiting()
+        val held = queue.settleSteer(SteerDelivery.Unknown, input).queue.pauseWaiting()
         if (held != queue && !saveComposer(held)) queue = held
         rewrite?.let { saveRewrite(it) }
         rewrite = null
@@ -4073,6 +4073,7 @@ internal fun Root(
             state.hint = "此记录仅支持查看，请在绑定 Bot 的会话中发送"
             return false
         }
+        if (!restoring && fromQueue && s.queue.awaitingReview) return false
         if (!restoring && !fromQueue && s.desktopUnconfirmed) s.desktopUnconfirmed = false
         if (!restoring) {
             if (s.nativePending != null) {
@@ -4166,7 +4167,7 @@ internal fun Root(
                             currentHead.text == text &&
                             currentHead.attachments == attachments &&
                             currentHead.references == sources && currentHead.reply == reply
-                    val queueInvalid = fromQueue && (!queueHeadValid || (!resumingPausedComposer && s.queue.paused))
+                    val queueInvalid = fromQueue && (s.queue.awaitingReview || !queueHeadValid || (!resumingPausedComposer && s.queue.paused))
                     if (!state.logged ||
                         state.authGeneration != auth ||
                         s.accessRevision != startAccess ||

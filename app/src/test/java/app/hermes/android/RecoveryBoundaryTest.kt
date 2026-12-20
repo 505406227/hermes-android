@@ -115,6 +115,36 @@ class RecoveryBoundaryTest {
             assertEquals("main", result.draft)
             assertTrue(result.queue.paused)
             assertEquals("bubble", result.queue.entries.single().id)
+            assertEquals(status == SteerDelivery.Unknown, result.queue.awaitingReview)
+        }
+    }
+
+    @Test fun unknownSteerNeedsAnExplicitReviewBeforeResumeEvenAfterProcessDeath() {
+        for (index in listOf(null, 0)) {
+            val prompt = QueuedPrompt("steer", "after the deadline")
+            val transfer = SteeringPrompt(prompt, index)
+            val saved = ComposerQueue(steering = transfer)
+            assertTrue(store.save("new", saved, ""))
+            val state = ChatState(store).apply { logged = true }
+            val restored = state.composer
+            assertEquals("", restored.input)
+            assertTrue(restored.queue.awaitingReview)
+            assertTrue(restored.messages.isEmpty())
+            val cold = ChatState(ComposerDraftStore(prefs)).apply { logged = true }
+            val session = cold.composer
+            val resumed = mutableListOf<QueuedPrompt>()
+            val actions = composerQueueActions(cold, session, { resumed += it })
+            actions.resume(prompt.id)
+            actions.toComposer(prompt.id)
+            actions.edit(prompt.id, "changed")
+            assertTrue(resumed.isEmpty())
+            assertEquals("", session.input)
+            assertEquals(prompt.copy(uncertain = true), session.queue.entries.single())
+            actions.reviewed(prompt.id)
+            assertTrue(session.queue.paused)
+            assertTrue(resumed.isEmpty())
+            actions.resume(prompt.id)
+            assertEquals(listOf(prompt), resumed)
         }
     }
 }
