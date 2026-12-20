@@ -4149,7 +4149,7 @@ internal fun Root(
             return false
         }
         s.feedback.resolve(SessionIssue.Access)
-        if (!restoring && fromQueue && s.queue.awaitingReview) return false
+        if (!restoring && fromQueue && s.reviewedQueueHead()?.id != key) return false
         if (!restoring && consumeDraft && s.queue.steering?.keptDraft == true) {
             s.queueNotice = "图片插话还在核对中，请稍候"
             return false
@@ -4247,14 +4247,14 @@ internal fun Root(
                         if (!restoring) s.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
                         return false
                     }
-                    val currentHead = s.queue.entries.firstOrNull()
+                    val currentHead = s.reviewedQueueHead()
                     val queueHeadValid =
                         currentHead != null &&
                             currentHead.id == key &&
                             currentHead.text == text &&
                             currentHead.attachments == attachments &&
                             currentHead.references == sources && currentHead.reply == reply
-                    val queueInvalid = fromQueue && (s.queue.awaitingReview || !queueHeadValid || (!resumingPausedComposer && s.queue.paused))
+                    val queueInvalid = fromQueue && (!queueHeadValid || (!resumingPausedComposer && s.queue.paused))
                     if (!state.logged ||
                         state.authGeneration != auth ||
                         s.accessRevision != startAccess ||
@@ -4666,8 +4666,9 @@ internal fun Root(
             s.feedback.report(SessionIssue.Access, "当前不可对话，草稿已保留")
             return
         }
-        if (!s.canSubmitInDirectory() || s.queue.paused) return
-        if (s.queue.entries.isNotEmpty()) {
+        val onlyDrafts = s.onlySavedFirstDrafts
+        if (!s.canSubmitInDirectory() || (s.queue.paused && !onlyDrafts)) return
+        if (s.queue.entries.isNotEmpty() && !onlyDrafts) {
             s.enqueuePrompt(text)
             return
         }
@@ -5370,10 +5371,7 @@ internal fun Root(
                 ?: targets.first()
         val latestDraft = draftSessions.maxByOrNull { it.updatedAt }
         val activeComposer = state.composer
-        val hasComposerDraft =
-            activeComposer.input.isNotEmpty() ||
-                activeComposer.draftAttachments.isNotEmpty() ||
-                activeComposer.queue.entries.isNotEmpty()
+        val hasComposerDraft = activeComposer.hasComposerDraft
         state.currentKey =
             if (latestDraft != null && latestDraft.updatedAt > cur.second.updatedAt) {
                 latestDraft.key

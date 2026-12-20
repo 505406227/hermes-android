@@ -230,7 +230,8 @@ internal fun ChatComposer(
                 )
             }
 
-    val paused = queue.paused && queue.entries.isNotEmpty()
+    val hasQueuedMessages = queue.entries.isNotEmpty() && !session.onlySavedFirstDrafts
+    val paused = queue.paused && hasQueuedMessages
     val canUseMic =
         voiceAction != null &&
             !importing &&
@@ -240,7 +241,7 @@ internal fun ChatComposer(
             !hasAttachments &&
             !paused &&
             !btwModeActive &&
-            queue.entries.isEmpty()
+            !hasQueuedMessages
 
     val action =
         when {
@@ -251,8 +252,8 @@ internal fun ChatComposer(
                 imageChoice = !queue.hasSources && session.draftAttachments.onlyImages() && !isGroupChat,
             )
             running -> ComposerAction.Stop
-            (hasAttachments || importing) && queue.entries.isNotEmpty() -> ComposerAction.AttachmentsQueue
-            hasText && queue.entries.isNotEmpty() -> ComposerAction.Queue
+            (hasAttachments || importing) && hasQueuedMessages -> ComposerAction.AttachmentsQueue
+            hasText && hasQueuedMessages -> ComposerAction.Queue
             paused && queue.clearableCount > 0 -> ComposerAction.Clear
             canUseMic -> ComposerAction.Mic
             else -> ComposerAction.Send
@@ -484,6 +485,7 @@ internal fun ChatComposer(
                 QueueCards(
                     p = p,
                     queue = queue,
+                    resumeId = session.reviewedQueueHead()?.id,
                     actions = actions,
                     live = live,
                     composerBounds = frame,

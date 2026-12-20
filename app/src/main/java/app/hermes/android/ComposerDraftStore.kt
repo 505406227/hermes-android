@@ -217,14 +217,24 @@ internal class ComposerDraftStore(
             }
 
             val text = read(from)
-            val queue = readQueue(from)
+            val source = readQueue(from)
+            // Only genuine follow-ups belong to the conversation being created. A saved
+            // first message (including its own model and files) still starts a separate chat.
+            val promotingNew = to.startsWith("pending:") && (from == "new" || from == newComposerSlot(profile))
+            val retained = if (promotingNew) source.entries.filter { it.draftOnly } else emptyList()
+            val queue = if (retained.isEmpty()) source else {
+                val waiting = source.entries.filterNot { it.draftOnly }
+                source.copy(entries = waiting, paused = waiting.isNotEmpty() && source.paused, resumedTurn = null)
+            }
             val files = readAttachments(from)
             val editor = prefs.edit()
-            if (from == "new" && initialProfile != null) editor.remove("mo_composer_initial_bot")
+            if (retained.isEmpty() && from == "new" && initialProfile != null) editor.remove("mo_composer_initial_bot")
             val issues = readIssues(from)
             if (issues.isNotEmpty()) {
-                val moved = (issues + readIssues(to)).distinctBy { it.key }
-                editor.remove(issuesKey(from)).putString(issuesKey(to), moved.encodeNotices())
+                val (kept, forwarded) = issues.partition { issue -> retained.any { it.id == issue.operation } }
+                val moved = (forwarded + readIssues(to)).distinctBy { it.key }
+                if (kept.isEmpty()) editor.remove(issuesKey(from)) else editor.putString(issuesKey(from), kept.encodeNotices())
+                if (moved.isNotEmpty()) editor.putString(issuesKey(to), moved.encodeNotices())
             }
 
             val target = read(to)
@@ -259,7 +269,9 @@ internal class ComposerDraftStore(
             }
             val useSource = incoming && !occupied
             writeTo(editor, to, combined, if (useSource) text else target, if (useSource) files else targetFiles)
-            editor.remove(key(from)).remove(queueKey(from)).remove(attachmentKey(from)).commit()
+            val left = ComposerQueue(entries = retained, paused = retained.isNotEmpty())
+            writeTo(editor, from, left, "", emptyList())
+            editor.commit()
         }
 
     /** Return only this not-yet-created conversation. A second edit belongs to its own slot. */
