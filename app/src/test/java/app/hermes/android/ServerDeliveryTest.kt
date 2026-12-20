@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerDeliveryTest {
+    private val versionRecords = mutableMapOf<String, String>()
     private val path = "/opt/data/reports/周报.md"
 
     @Test fun windowsDevWorkspacesAreNotTheUnixDeviceTree() {
@@ -44,6 +45,8 @@ class ServerDeliveryTest {
         assertFalse(row.toString().contains("files_modified"))
         assertNotEquals(row.id, item(profile = "lily").id)
         assertNotEquals(row.id, item(session = "s2").id)
+        assertNotEquals(row.id, item(receipt.copy(serverMessageId = 22)).id)
+        assertNull(row.copy(messageId = 22).deliveryReference())
         assertNotEquals(row.id, item(receipt.copy(result = write("/opt/data/archive/周报.md"))).id)
         assertNull(row.copy(profile = "lily").deliveryReference())
         assertNull(row.copy(id = row.id + "a").deliveryReference())
@@ -154,6 +157,7 @@ class ServerDeliveryTest {
             response
         },
         permission = { _, _ -> permitted },
+        versions = DeliveryVersions(versionRecords::get) { key, value -> versionRecords[key] = value; true },
     )
 
     @Test fun downloadsRecheckTheMessageDirectoryAndSnapshot() = runBlocking {
@@ -200,6 +204,25 @@ class ServerDeliveryTest {
             server.enqueue(stat())
             server.enqueue(content().setHeader("Content-Disposition", "attachment; filename=wrong.md"))
             assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
+        }
+    }
+
+    @Test fun sameSizeReplacementDoesNotBecomeAnEarlierVerifiedDownload() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            fun files(body: String) {
+                server.enqueue(root())
+                server.enqueue(stat())
+                server.enqueue(content().setBody(body))
+                server.enqueue(stat())
+            }
+            files("report")
+            assertEquals("report", client(server).download(item()) { true }.decodeToString())
+            files("second")
+            val changed = runCatching { client(server).download(item()) { true } }.exceptionOrNull()
+            assertTrue(changed is ApiException && changed.message!!.contains("上次取回"))
+            assertFalse(versionRecords.toString().contains("report"))
+            assertFalse(versionRecords.toString().contains(path))
         }
     }
 

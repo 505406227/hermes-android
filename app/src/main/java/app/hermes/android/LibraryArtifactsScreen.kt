@@ -584,7 +584,11 @@ private fun LibraryArtifactPreviewSheet(
                     actions.downloadable(artifact) -> {
                         val mime = artifact.picture?.mime ?: artifact.deliveryReference()?.mime ?: requireNotNull(artifact.group?.file).mime
                         HermesButton(
-                            text = if (artifact.picture == null) "保存原件" else "保存图片",
+                            text = when {
+                                artifact.deliveryReference() != null -> "保存当前文件"
+                                artifact.picture != null -> "保存图片"
+                                else -> "保存原件"
+                            },
                             style = HermesButtonStyle.Tonal,
                             leadingIcon = AppIconName.Download,
                             modifier = Modifier.weight(1f),

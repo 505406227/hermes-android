@@ -165,7 +165,7 @@ internal fun GeneratedFileRow(file: SafeLibraryArtifact, source: PrivateFileSour
     ) { message ->
         if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
-    DocumentCard(file.title, "generated-file", image = reference.mime.startsWith("image/")) {
+    DocumentCard("${file.title} · 取回当前路径的文件", "generated-file", image = reference.mime.startsWith("image/")) {
         save(file.title, reference.mime) { client.download(file, ::allowed) }
     }
 }

@@ -52,6 +52,7 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                 Text(sanitizeLibraryTextPayload(report.content.take(4096)), Modifier.hermesSegmentedCard(0, 1).padding(12.dp),
                     maxLines = 12, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                 Text("导出完整报告", style = MaterialTheme.typography.titleSmall)
+                Text("预览的是当前路径中的内容。首次取回前被覆盖的历史版本无法还原。", style = MaterialTheme.typography.bodySmall)
                 Text("文件生成在服务端原报告旁的新文件夹中，可再单独保存到手机。", style = MaterialTheme.typography.bodySmall)
             } else if (failure == null) {
                 Text("正在核实报告与可用格式…")
@@ -60,19 +61,22 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
             for (format in ReportFormat.entries) {
                 val existing = report?.let { exports.receipt(it, format) }
                 if (report != null && existing != null) {
-                    key(format) { PublishedFileRow(actions, exports, report, existing) }
-                    continue
+                    key(format, existing.marker) { PublishedFileRow(actions, exports, report, existing) }
                 }
                 val unavailable = report?.unavailable?.get(format)
                 val uncertain = report != null && exports.uncertain(report, format)
-                val confirm = uncertain && confirmRetry == format
+                val retry = uncertain || existing != null
+                val confirm = retry && confirmRetry == format
                 if (uncertain) {
                     Text("上次${format.label}导出尚未确认，请先核对原工作区。再次导出可能生成第二份。", style = MaterialTheme.typography.bodySmall)
+                } else if (existing != null && confirm) {
+                    Text("请先检查原工作区。重新生成会另建导出文件夹，之前的文件会保留。", style = MaterialTheme.typography.bodySmall)
                 }
                 HermesButton(
                     text = when {
                         working == format -> "正在导出 ${format.label}…"
                         confirm -> "已核对，再次导出 ${format.label}"
+                        existing != null -> "重新生成 ${format.label}"
                         uncertain -> "重新导出 ${format.label}"
                         else -> "导出 ${format.label}"
                     },
@@ -81,7 +85,7 @@ internal fun ReportExportPreview(item: SafeLibraryArtifact, actions: LibraryActi
                     modifier = Modifier.fillMaxWidth().testTag("report-export-${format.extension}"),
                     onClick = {
                         if (report != null && working == null && actions.canRead(item)) {
-                            if (uncertain && !confirm) {
+                            if (retry && !confirm) {
                                 confirmRetry = format
                             } else {
                                 working = format
@@ -122,13 +126,18 @@ private fun PublishedFileRow(
     val context = LocalContext.current
     val item = report.item
     val client = actions.deliveries ?: return
+    var saveFailure by remember(published.marker) { mutableStateOf<String?>(null) }
     val save = rememberDeliverySaver(
         owner = "${actions.owner}:${item.id}:${report.digest}:${published.name}:${published.marker}",
         allowed = { actions.canRead(item) },
         capture = { actions.capture(item.profile, item.sessionId) },
         recheck = { client.source(item, report.lease) },
-    ) { if (it != null) Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
-    Text("已生成到服务端 · ${published.folder} / ${published.name}", style = MaterialTheme.typography.bodyMedium)
+    ) {
+        saveFailure = it?.takeUnless { message -> message == "文件已保存" }
+        if (it != null) Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+    }
+    Text("上次导出位置 · ${published.folder} / ${published.name}", style = MaterialTheme.typography.bodyMedium)
+    saveFailure?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     if (published.images > 0) {
         Text("只保存 Markdown 正文。配图保留在服务端的导出文件夹中。", style = MaterialTheme.typography.bodySmall)
     }

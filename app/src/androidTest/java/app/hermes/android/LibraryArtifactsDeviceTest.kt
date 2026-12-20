@@ -49,6 +49,12 @@ class LibraryArtifactsDeviceTest {
             assertFalse(preferences.all.toString().contains("/opt/data"))
             val loaded = LibraryArtifactIndex(preferences, "synthetic").all()
             assertEquals(setOf(4L, 5L), loaded.map { it.messageId }.toSet())
+            val older = loaded.single { it.messageId == 4L }
+            assertTrue(index.setKept(older, true))
+            index.indexSessionMessages("rose", "s1", "更新", listOf(row(6)))
+            assertFalse(index.currentReceipt(older))
+            assertTrue(index.all().single { it.messageId == 4L }.kept)
+            assertFalse(index.all().single { it.messageId == 6L }.kept)
             assertTrue(loaded.all { it.title == "周报.md" && it.deliveryReference() != null })
             assertTrue(LibraryArtifactIndex(preferences, "another").all().isEmpty())
         } finally {

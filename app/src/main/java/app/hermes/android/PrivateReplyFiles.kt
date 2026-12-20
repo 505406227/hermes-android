@@ -75,7 +75,8 @@ internal fun privateReplyRows(
                     ?: part.deliveryLookup(profile, historyId, row)?.let(confirmed)
                     ?: continue
                 if (artifact.profile != profile || artifact.sessionId != historyId) continue
-                generated[artifact.id] = artifact
+                val path = artifact.deliveryReference()?.pathKey ?: continue
+                if ((generated[path]?.messageId ?: 0L) <= (artifact.messageId ?: 0L)) generated[path] = artifact
             }
         }
         if (parts.any { it is Part.Text && it.text.isNotBlank() }) answer = index
