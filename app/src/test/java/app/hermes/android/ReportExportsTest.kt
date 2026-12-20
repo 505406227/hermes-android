@@ -34,8 +34,13 @@ class ReportExportsTest {
         .put("formats", JSONObject("""{"md":{"available":true}}"""))
         .put("outputs", JSONObject("""{"md":{"path":"$folder/demo.md","verified":true,"images":0}}"""))
 
-    private fun service(server: MockWebServer): ReportExports {
-        val files = ServerDeliveryClient(server.url("/"), OkHttpClient(), { _, _, _, verify ->
+    private fun service(server: MockWebServer, revokeAfterPost: Boolean = false): ReportExports {
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            chain.proceed(chain.request()).also {
+                if (revokeAfterPost && chain.request().method == "POST") authorized = false
+            }
+        }.build()
+        val files = ServerDeliveryClient(server.url("/"), transport, { _, _, _, verify ->
             verify()
             ExpandedMessageResult.Loaded(tool)
         }, { _, _ -> { authorized } })
@@ -139,6 +144,38 @@ class ReportExportsTest {
         checkReply(result().apply { getJSONObject("outputs").getJSONObject("md").put("path", "/opt/data/work/other.md") })
         checkReply(result().apply { getJSONObject("outputs").put("docx", JSONObject()) })
         assertNull(PublishedReport.restore(item, ReportFormat.Word, "v1:../outside:0"))
+    }
+
+    @Test fun localRevocationAfterServerSuccessAndRejectedRetryKeepTheFirstUnknown() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val client = service(server, revokeAfterPost = true)
+            server.file()
+            server.enqueue(json(formats))
+            val preview = client.preview(item) { true }
+            server.file()
+            server.enqueue(json(result().toString()))
+            val format = ReportFormat.Markdown
+            val error = runCatching { client.export(preview, format, false) }.exceptionOrNull()
+            assertTrue(error is ApiException && error.maybeAccepted)
+            assertFalse(authorized)
+            assertEquals(listOf("pending"), memory.values.toList())
+            authorized = true
+            val restored = service(server)
+            server.file()
+            server.enqueue(json(formats))
+            val fresh = restored.preview(item) { true }
+            assertTrue(restored.uncertain(fresh, format))
+            assertNull(restored.receipt(fresh, format))
+            assertTrue(runCatching { restored.export(fresh, format, false) }.isFailure)
+            assertEquals(15, server.requestCount)
+            server.file()
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertTrue(runCatching { restored.export(fresh, format, true) }.isFailure)
+            assertTrue(restored.uncertain(fresh, format))
+            assertNull(restored.receipt(fresh, format))
+            assertEquals(20, server.requestCount)
+        }
     }
 
     @Test fun changedSourcesAndUnknownOutcomesNeverTriggerAnAutomaticRetry() = runBlocking {

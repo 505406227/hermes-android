@@ -185,6 +185,16 @@ internal class ServerDeliveryClient(
     ): T {
         lease.verify()
         val writing = body != null
+        fun verifyResponse() {
+            try {
+                lease.verify()
+            } catch (revoked: ApiException) {
+                // The server may already have committed a write. A local access change is
+                // never a confirmed rejection of an operation sent on the wire.
+                if (writing) throw ApiException(UNKNOWN, maybeAccepted = true)
+                throw revoked
+            }
+        }
         val request = Request.Builder()
             .url(url)
             .header("Cache-Control", "no-store")
@@ -207,8 +217,8 @@ internal class ServerDeliveryClient(
                 override fun onResponse(call: Call, response: Response) {
                     val decoded = runCatching {
                         response.use {
-                            lease.verify()
                             if (it.code != 200) throw responseError(it.code, writing)
+                            verifyResponse()
                             decode(it)
                         }
                     }.recoverCatching { throw (it as? ApiException ?: readFailure(writing)) }
@@ -216,7 +226,7 @@ internal class ServerDeliveryClient(
                 }
             })
         }
-        lease.verify()
+        verifyResponse()
         return result
     }
 
