@@ -60,7 +60,8 @@ class EmbeddedGatewayDeviceTest {
         }
         val worker = RuntimeWorker(context) { ModelRelay(it, model) }
         try {
-            worker.start(listOf(Provider("https://model.invalid/v1".toHttpUrl(), "sample", "", label = "Sample"))) {}
+            worker.start(listOf(Provider("https://model.invalid/v1".toHttpUrl(), "sample", "", label = "Sample")),
+                phoneTextDigest("isolated")) {}
             withTimeout(300_000L) {
                 while (true) {
                     when (val state = JSONObject(worker.status()).getString("state")) {

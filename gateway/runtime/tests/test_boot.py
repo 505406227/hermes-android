@@ -22,9 +22,11 @@ class ConfigTests(unittest.TestCase):
             cfg.write_text('{"custom_providers": [{"name": "Cloud", models: {remote:1214: {}, remote:1017: {}}}], '
                            '"platform_toolsets": {"cli": ["todo"]}, "agent": {"max_turns": 15}}', encoding="utf8")
             entry = dict(port=42680, grant="a"*64, model="remote:1214", id="1"*32, label="Cloud")
-            settings = {**entry, "profiles": [entry, {**entry, "port": 42567, "id": "2"*32, "label": "备用"}]}
+            settings = {**entry, "export_owner": "f"*64, "profiles": [entry, {**entry, "port": 42567, "id": "2"*32, "label": "备用"}]}
             for _ in range(2):
                 boot.configure(settings)
+                self.assertEqual(os.environ["PHONE_EXPORT_OWNER"], "f"*64)
+                self.assertNotIn("f"*64, cfg.read_text(encoding="utf8"))
                 saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
                 self.assertEqual(saved["agent"]["max_turns"], 15)
                 self.assertEqual(saved["model"]["default"], "remote:1214")

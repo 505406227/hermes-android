@@ -6,6 +6,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
+import app.hermes.android.phoneTextDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -92,7 +93,7 @@ class GatewayService : Service() {
                     check(current.idle())
                     vault.save(JSONObject(requireNotNull(input)))
                 }
-                PhoneProtocol.START -> if (current.idle()) current.start(vault.read(), vault::store)
+                PhoneProtocol.START -> if (current.idle()) current.start(vault.read(), phoneTextDigest(vault.instance), vault::store)
                 PhoneProtocol.STATE -> Unit
                 PhoneProtocol.HTTP, PhoneProtocol.SOCKET -> return@synchronized current.grant(opcode == PhoneProtocol.SOCKET)
                 PhoneProtocol.STOP -> current.stop()

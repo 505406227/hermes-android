@@ -1,8 +1,10 @@
 """Phone documents. Pure data in, OOXML out. No command, path, URL or formula execution."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 import re
 import secrets
 import sys
@@ -202,18 +204,40 @@ def extract(blob, fmt):
     raise ValueError("format")
 
 
+def current_scope():
+    # Never accept a profile, session or owner from model arguments. In the
+    # multiplexed gateway the process-wide HERMES_SESSION_* mirror can be stale.
+    from gateway.session_context import bound_session_env
+    account = os.environ.get("PHONE_EXPORT_OWNER", "")
+    profile = bound_session_env("HERMES_SESSION_PROFILE")
+    session = bound_session_env("HERMES_SESSION_ID")
+    if (not re.fullmatch("[a-f0-9]{64}", account)
+            or not re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", profile)
+            or profile in ("all", "current")
+            or not isinstance(session, str) or not 1 <= len(session) <= 256
+            or not session.strip() or session.startswith("group:")
+            or any(ord(c) < 32 for c in session)):
+        raise ValueError("unbound document")
+    return {"account": account, "profile": profile, "session": session}
+
+
 def store(data):
+    scope = current_scope()
     content = render(data)
     fmt = data["format"]
     # Issue a file card only after reopening the bytes, never from a model-authored path.
     extract(content, fmt)
     EXPORTS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if EXPORTS.is_symlink():
+        raise ValueError("directory")
     key = secrets.token_hex(16)
     document = EXPORTS / f"{key}.{fmt}"
     with document.open("xb") as out:
         out.write(content)
     info = {"format": fmt, "title": data["title"], "bytes": len(content)}
-    (EXPORTS / f"{key}.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+    metadata = {**info, "scope": scope, "sha256": hashlib.sha256(content).hexdigest()}
+    with (EXPORTS / f"{key}.json").open("x", encoding="utf-8") as out:
+        json.dump(metadata, out, ensure_ascii=False)
     fence = chr(96) * 3
     return {**info, "id": key, "attach_to_reply_verbatim": f"{fence}hermes-file\n{key}\n{fence}"}
 
@@ -221,13 +245,24 @@ def store(data):
 def read(key):
     if not ID.fullmatch(key):
         raise ValueError("id")
-    info = json.loads((EXPORTS / f"{key}.json").read_text(encoding="utf-8"))
+    scope = current_scope()
+    meta = EXPORTS / f"{key}.json"
+    if EXPORTS.is_symlink() or meta.is_symlink() or not meta.is_file() or meta.stat().st_size > 4096:
+        raise ValueError("metadata")
+    info = json.loads(meta.read_text(encoding="utf-8"))
+    # Unattributed legacy documents remain available to their human owner in
+    # the phone's personal files section. Never grant them to a conversation.
+    if info.get("scope") != scope:
+        raise ValueError("scope")
     fmt = info["format"]
     if fmt not in FORMATS:
         raise ValueError("format")
-    content = (EXPORTS / f"{key}.{fmt}").read_bytes()
-    if len(content) != info["bytes"]:
-        raise ValueError("length")
+    document = EXPORTS / f"{key}.{fmt}"
+    if document.is_symlink() or not document.is_file() or not 1 <= document.stat().st_size <= MAX_OUTPUT:
+        raise ValueError("document")
+    content = document.read_bytes()
+    if len(content) != info["bytes"] or hashlib.sha256(content).hexdigest() != info.get("sha256"):
+        raise ValueError("changed document")
     return extract(content, fmt)
 
 

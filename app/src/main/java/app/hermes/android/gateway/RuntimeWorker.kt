@@ -67,8 +67,10 @@ internal class RuntimeWorker(
     @Synchronized
     fun start(
         profiles: List<Provider>,
+        exportOwner: String,
         persist: (List<Provider>) -> Unit,
     ) {
+        require(exportOwner.matches(Regex("[a-f0-9]{64}")))
         val provider = profiles.first()
         check(!disposed)
         if (!idle()) return
@@ -113,6 +115,7 @@ internal class RuntimeWorker(
                         JSONObject()
                             .put("port", proxy.port)
                             .put("grant", proxy.grant)
+                            .put("export_owner", exportOwner)
                             .put("profiles", JSONArray(choices))
                             .put("zone", TimeZone.getDefault().id)
                             .put("login", provider.account?.slug)

@@ -59,7 +59,10 @@ def configure(data):
         raise ValueError("relay")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+@~-]{0,191}", name):
         raise ValueError("model")
-    os.environ.update(PHONE_FEED_PORT=str(port), PHONE_FEED_GRANT=grant)
+    owner = data.get("export_owner", "")
+    if owner and not re.fullmatch("[a-f0-9]{64}", owner):
+        raise ValueError("invalid document owner")
+    os.environ.update(PHONE_FEED_PORT=str(port), PHONE_FEED_GRANT=grant, PHONE_EXPORT_OWNER=owner)
     zone = str(data.get("zone", "UTC"))
     os.environ["TZ"] = zone if re.fullmatch("[a-zA-Z0-9+_/-]+", zone) and not zone.startswith("/") else "UTC"
     time.tzset()
