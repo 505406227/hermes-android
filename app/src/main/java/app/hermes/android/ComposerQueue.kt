@@ -26,6 +26,7 @@ internal data class QueuedPrompt(
 internal data class SteeringPrompt(
     val prompt: QueuedPrompt,
     val originalIndex: Int?,
+    val keptDraft: Boolean = false,
 )
 
 internal enum class SteerDelivery { Accepted, Rejected, Unknown }
@@ -104,7 +105,7 @@ internal data class ComposerQueue(
     ): QueueEdit {
         val staged = steering ?: return QueueEdit(this, draft)
         val cleared = copy(steering = null)
-        if (delivery == SteerDelivery.Accepted) return QueueEdit(cleared, draft)
+        if (staged.keptDraft || delivery == SteerDelivery.Accepted) return QueueEdit(cleared, draft)
         if (delivery == SteerDelivery.Unknown) {
             return QueueEdit(cleared.holdForReview(staged.prompt.copy(uncertain = true)), draft)
         }
@@ -148,7 +149,11 @@ internal data class ComposerQueue(
     fun encode(): String {
         val json = JSONObject().put("entries", JSONArray().also { array -> entries.forEach { array.put(it.encode()) } })
         if (paused) json.put("paused", true)
-        steering?.let { json.put("steer", it.prompt.encode().put("index", it.originalIndex)) }
+        steering?.let {
+            val row = it.prompt.encode().put("index", it.originalIndex)
+            if (it.keptDraft) row.put("keptDraft", true)
+            json.put("steer", row)
+        }
         resumedTurn?.let { json.put("resumedTurn", it) }
         json.writeReferences(draftReferences)
         json.writeReply(draftReply)
@@ -163,7 +168,9 @@ internal data class ComposerQueue(
             val rows = (0 until array.length()).mapNotNull { promptFrom(array.optJSONObject(it)) }.distinctBy { it.id }
             val transfer =
                 json.optJSONObject("steer")?.let { obj ->
-                    promptFrom(obj)?.let { SteeringPrompt(it, obj.optInt("index", -1).takeIf { index -> index >= 0 }) }
+                    promptFrom(obj)?.let {
+                        SteeringPrompt(it, obj.optInt("index", -1).takeIf { index -> index >= 0 }, obj.opt("keptDraft") == true)
+                    }
                 }
             return ComposerQueue(
                 rows,

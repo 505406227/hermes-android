@@ -4074,6 +4074,10 @@ internal fun Root(
             return false
         }
         if (!restoring && fromQueue && s.queue.awaitingReview) return false
+        if (!restoring && consumeDraft && s.queue.steering?.keptDraft == true) {
+            s.queueNotice = "图片插话还在核对中，请稍候"
+            return false
+        }
         if (!restoring && !fromQueue && s.desktopUnconfirmed) s.desktopUnconfirmed = false
         if (!restoring) {
             if (s.nativePending != null) {
@@ -7925,6 +7929,22 @@ internal fun Root(
                                                 state.current === session && canEditTarget(session) && session.appendToDraft(quote)
                                             },
                                             features = if (isPrivateAuthority) wave2.hermesFeatures(api) else HermesFeatures(),
+                                            nativeActions = if (isPrivateAuthority && !minimal && activeChatProfile != null &&
+                                                !session.sessionId.isNullOrBlank()
+                                            ) {
+                                                rememberComposerActions(
+                                                    sprint, session, state, activeChatProfile, uiAuth, prefs,
+                                                    dashboardAccount?.storage?.identity ?: accountKey, attachmentStore, ::handle401,
+                                                    features = { wave2.hermesFeatures(api) },
+                                                    current = {
+                                                        state.current === session && canChat(activeChatProfile) &&
+                                                            !isSessionDenied(session) && canEditTarget(session) &&
+                                                            navigation.page == HomePage.Chat && workspace == null &&
+                                                            !attachmentIntake.isImporting(session) &&
+                                                            session.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
+                                                    },
+                                                )
+                                            } else null,
                                             onReplyJump = { rowId ->
                                                 if (state.current === session && showSessionHistory && !isSessionDenied(session)) {
                                                     requestedLocation = TimelineLocation(session.key, rowId)

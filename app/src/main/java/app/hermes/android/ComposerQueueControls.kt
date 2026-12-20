@@ -94,7 +94,7 @@ internal fun SessionState.enqueuePrompt(
     consumeDraft: Boolean = true,
     fromBubble: Boolean = false,
 ): Boolean {
-    if ((text.isBlank() && attachments.isEmpty()) || directoryViewOnly) return false
+    if ((text.isBlank() && attachments.isEmpty()) || directoryViewOnly || (consumeDraft && queue.steering?.keptDraft == true)) return false
     val entries = queue.entries.toMutableList()
     val sources = if (consumeDraft) queue.draftReferences else null
     entries += QueuedPrompt(Api.newIdempotencyKey(), text, attachments, sources, fromBubble, queue.draftReply.takeIf { consumeDraft })
