@@ -20,6 +20,7 @@ internal class LibraryActions(
     val privateAllowed: (String, String) -> Boolean = { _, _ -> false },
     val deliveries: ServerDeliveryClient? = null,
     val confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
+    val reportExports: ReportExports? = null,
 )
 
 /** One permission check for workbench, split pane, search and all result callbacks. */
@@ -250,6 +251,7 @@ internal class AccountLibrary(
         current = current,
         deliveries = controller.serverDeliveries,
         confirmed = controller.confirmedDeliveries::get,
+        reportExports = controller.reportExports,
         privateAllowed = { profile, session ->
             current() && canDisplay(profile) && privateLibrarySourceAllowed(profile, session, denied, aliases)
         },

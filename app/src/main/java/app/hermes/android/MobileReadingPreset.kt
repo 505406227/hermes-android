@@ -20,8 +20,8 @@ internal enum class ReadingPart(val label: String, val tags: String) {
     ),
     Files(
         "图片和文件",
-        """<input images="10" files="yes" reply="if-supported" office="docx,xlsx,pptx:if-phone_office" group-attachments="8" group-bytes="25000000"/>
-<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="if-present"/>
+        """<input images="10" files="yes" reply="if-supported" office="docx,xlsx,pptx:if-phone_office" group-limit="8 files/25MB"/>
+<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="if-any" report="md:optional"/>
 <read url="https" formats="html,rss,atom,jsonfeed" tool="if-phone_feed"/>""",
     ),
     Device(

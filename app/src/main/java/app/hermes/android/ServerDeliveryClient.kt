@@ -191,8 +191,10 @@ internal class ServerDeliveryClient(
                 if (body != null) post(OneShotRequestBody(body.toString().encodeToByteArray(), "application/json".toMediaType()))
             }.build()
         val result = suspendCancellableCoroutine<T> { continuation ->
-            val call = http.newCall(request)
-            if (writing) call.timeout().timeout(310L, TimeUnit.SECONDS)
+            val client = if (writing) {
+                http.newBuilder().readTimeout(310L, TimeUnit.SECONDS).callTimeout(310L, TimeUnit.SECONDS).build()
+            } else http
+            val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
