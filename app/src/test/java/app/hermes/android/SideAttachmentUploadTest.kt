@@ -103,7 +103,10 @@ class SideAttachmentUploadTest {
                     assertArrayEquals(payload[ext], bytes)
                     media(ext, bytes.size)
                 }
-                "slash.exec" -> JSONObject().put("type", "exec").put("output", "").put("attachments_used", true)
+                "slash.exec" -> JSONObject().put(
+                    "type",
+                    "exec"
+                ).put("output", "").put("attachments_used", true)
                 "prompt.btw" -> JSONObject().put("task_id", "btw_001abc")
                 else -> JSONObject().put("task_id", "bg_001abc")
             }.also { alter(method, it) }
@@ -244,7 +247,13 @@ class SideAttachmentUploadTest {
 
     @Test fun wrongFileClipOrOwnerReceiptNeverSubmitsOrResends() = runBlocking {
         for (to in SideDestination.entries) {
-            val failed = fixture { method, reply -> if (method == to.method) reply.put("ok", false) }
+            val failed = fixture { method, reply ->
+                if (method ==
+                    to.method
+                ) {
+                    reply.put("ok", false)
+                }
+            }
             assertTrue(attempt(failed, to, file("png")).isFailure)
             assertEquals(1, failed.methods.count { it == to.method })
         }

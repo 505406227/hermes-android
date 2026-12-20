@@ -13,9 +13,15 @@ class MobilePresenceTest {
 
     private fun wire(supported: Boolean) = AuthoritySocketFixture { method, _ ->
         when (method) {
-            "client.hello" -> JSONObject().put("capabilities_result", JSONObject()
-                .put("server_requests", JSONArray()).put("client_activity", supported))
-            "session.create" -> JSONObject().put("session_id", "created").put("last_sequence", 0).put("replay_epoch", "e")
+            "client.hello" -> JSONObject().put(
+                "capabilities_result",
+                JSONObject()
+                    .put("server_requests", JSONArray()).put("client_activity", supported)
+            )
+            "session.create" -> JSONObject().put(
+                "session_id",
+                "created"
+            ).put("last_sequence", 0).put("replay_epoch", "e")
             else -> JSONObject()
         }
     }
@@ -25,9 +31,20 @@ class MobilePresenceTest {
             val wire = wire(enabled)
             val handle = wire.attach(resumedHandshake = true)
             try {
-                assertFalse(wire.socket.showReading(MobileReader("other", "default", "a"), 1, 1, true))
-                assertFalse(wire.socket.showReading(MobileReader("synthetic", "other", "a"), 1, 1, true))
-                assertFalse(wire.socket.showReading(MobileReader("synthetic", "default", "a".repeat(257)), 1, 1, true))
+                assertFalse(
+                    wire.socket.showReading(MobileReader("other", "default", "a"), 1, 1, true)
+                )
+                assertFalse(
+                    wire.socket.showReading(MobileReader("synthetic", "other", "a"), 1, 1, true)
+                )
+                assertFalse(
+                    wire.socket.showReading(
+                        MobileReader("synthetic", "default", "a".repeat(257)),
+                        1,
+                        1,
+                        true
+                    )
+                )
                 assertEquals(enabled, wire.socket.showReading(reader, 7000, 1000, false))
                 assertEquals(if (enabled) 1 else 0, wire.methods.count { it == "client.activity" })
                 if (enabled) {
@@ -44,7 +61,7 @@ class MobilePresenceTest {
         }
     }
 
-    @Test fun staleActivityCannotWithdrawAnotherReaderAndWithdrawalWorksWithoutConnectionLevelGrant() = runBlocking {
+    @Test fun onlyTheCurrentActivityCanWithdrawEvenAfterLosingItsConnectionGrant() = runBlocking {
         val wire = wire(true)
         val handle = wire.attach(resumedHandshake = true)
         try {

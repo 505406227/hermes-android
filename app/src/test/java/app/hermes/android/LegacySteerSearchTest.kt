@@ -1,14 +1,17 @@
 package app.hermes.android
 
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class LegacySteerSearchTest {
     private val path = "/offline/native-inputs/${"c".repeat(64)}/upload_sample.png"
-    private val marker = STEER_IMAGE_PREFIX + path + ". Its content is not inlined here: look at it yourself " +
-        "with vision_analyze using image_url: $path instead of asking the user to describe it.]"
+    private val marker =
+        STEER_IMAGE_PREFIX + path + ". Its content is not inlined here: look at it yourself " +
+            "with vision_analyze using image_url: $path instead of asking the user to describe it.]"
     private val raw = "先确认\n$marker\n\n图片说明\n$marker\n末句"
-    private val preview = SessionMessage("user", "先确认\n图片说明\n末句", displayKind = "steer", serverId = 27L)
+    private val preview =
+        SessionMessage("user", "先确认\n图片说明\n末句", displayKind = "steer", serverId = 27L)
 
     @Test fun cameraPathsAreAbsentEvenWhenTheOldSnippetWouldStartInsideTheInstruction() {
         for (message in listOf(preview, null)) {

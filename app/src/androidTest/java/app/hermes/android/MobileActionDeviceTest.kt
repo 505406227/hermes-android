@@ -76,7 +76,11 @@ class MobileActionDeviceTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val origin = "https://actions.invalid/".toHttpUrl()
         val api = Api(app, origin)
-        fun account(id: String) = DashboardAccount(api, AccountStorageScope.forAccount(origin, NativeAccountIdentity(id, "test")), id)
+        fun account(id: String) = DashboardAccount(
+            api,
+            AccountStorageScope.forAccount(origin, NativeAccountIdentity(id, "test")),
+            id
+        )
         val owner = account("a")
         val other = account("b")
         val chat = SessionState("editor-a").also { it.botProfile = "rose" }
@@ -85,10 +89,11 @@ class MobileActionDeviceTest {
         val scope = MobileActionScope()
         val grant = PhoneProfileAccess()
         var opens = 0
-        fun plan(target: SessionState = chat) = MobileChatPlan(owner, "rose", grant, "私聊", { true }) {
-            opens++
-            MobileChatDestination(target) { visible.value }
-        }
+        fun plan(target: SessionState = chat) =
+            MobileChatPlan(owner, "rose", grant, "私聊", { true }) {
+                opens++
+                MobileChatDestination(target) { visible.value }
+            }
         val controller = MobileActionChat(owner, { true }) { _, _ -> plan() }
         assertNull(controller.prepare(other, "rose"))
         assertNull(controller.prepare(owner, "lily"))
@@ -170,7 +175,12 @@ class MobileActionDeviceTest {
     @Test fun freshChatWaitPreservesBothDraftsAndNeverSendsOrPromisesToolDiscovery() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val origin = "https://actions.invalid/".toHttpUrl()
-        val owner = DashboardAccount(Api(app, origin), AccountStorageScope.forAccount(origin, NativeAccountIdentity("a", "test")), "a")
+        val owner =
+            DashboardAccount(
+                Api(app, origin),
+                AccountStorageScope.forAccount(origin, NativeAccountIdentity("a", "test")),
+                "a"
+            )
         val original = SessionState("session").also {
             it.botProfile = "rose"
             it.sessionId = "old"

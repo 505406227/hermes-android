@@ -86,14 +86,16 @@ internal class MobileActionConsent {
 internal fun MobileActionControls(
     enabled: Boolean,
     checking: Boolean = false,
-    select: (MobileActionScope) -> Unit,
+    select: (MobileActionScope) -> Unit
 ) {
     val context = LocalContext.current
     val resume = rememberProfileResumeRevision()
     val scope = rememberCoroutineScope()
     val reminders = remember(context) { MobileReminders(context) }
     var message by remember { mutableStateOf<String?>(null) }
-    var calendars by remember(resume, enabled) { mutableStateOf<List<WritableCalendar>>(emptyList()) }
+    var calendars by remember(resume, enabled) {
+        mutableStateOf<List<WritableCalendar>>(emptyList())
+    }
     var reading by remember(resume, enabled) { mutableStateOf(false) }
     var readAfterGrant by remember { mutableStateOf(false) }
     var permissionsChanged by remember { mutableIntStateOf(0) }
@@ -121,7 +123,12 @@ internal fun MobileActionControls(
     }
     val calendarRequest =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            if (context.canWriteMobileCalendar()) readAfterGrant = true else message = "未允许日历读写。聊天日程卡仍可打开系统编辑器。"
+            if (context.canWriteMobileCalendar()) {
+                readAfterGrant = true
+            } else {
+                message =
+                    "未允许日历读写。聊天日程卡仍可打开系统编辑器。"
+            }
         }
     LaunchedEffect(readAfterGrant, enabled, checking) {
         if (readAfterGrant && !checking) {
@@ -157,7 +164,7 @@ internal fun MobileActionControls(
     )
     Text(
         "切换或退出账号会收起已显示的提醒。到期时若原账号未在使用，手机不发通知。返回原账号核对 Bot 后可查看最近 24 小时的记录。",
-        style = MaterialTheme.typography.bodySmall,
+        style = MaterialTheme.typography.bodySmall
     )
     if (enabled && !notifications) {
         TextButton(onClick = {
@@ -196,7 +203,11 @@ internal fun MobileActionControls(
 
 /** Manual cancellation remains local and available even without a working connector. */
 @Composable
-internal fun MobileReminderList(account: DashboardAccount, profile: String, verified: PhoneProfileAccess?) {
+internal fun MobileReminderList(
+    account: DashboardAccount,
+    profile: String,
+    verified: PhoneProfileAccess?
+) {
     val context = LocalContext.current
     val owner = remember(account, profile) { mobileReminderOwner(account, profile) }
     val reminders = remember(context) { MobileReminders(context) }
@@ -279,8 +290,14 @@ internal fun MobileReminderList(account: DashboardAccount, profile: String, veri
     }
     for (item in snapshot.active) {
         val description = if (reveal) {
-            item.summary(ZoneId.systemDefault(), System.currentTimeMillis(), SystemClock.elapsedRealtime())
-        } else "待提醒 · ${item.id}"
+            item.summary(
+                ZoneId.systemDefault(),
+                System.currentTimeMillis(),
+                SystemClock.elapsedRealtime()
+            )
+        } else {
+            "待提醒 · ${item.id}"
+        }
         Text(description)
         TextButton(onClick = { selected = item.id }) { Text("取消这条提醒") }
         if (selected == item.id) {
@@ -295,7 +312,11 @@ internal fun MobileReminderList(account: DashboardAccount, profile: String, veri
                         scope.launch {
                             val cancelled = try {
                                 withContext(Dispatchers.IO) {
-                                    reminders.cancel(owner, item.id) { check(current() && phone.unlocked()) }
+                                    reminders.cancel(owner, item.id) {
+                                        check(
+                                            current() && phone.unlocked()
+                                        )
+                                    }
                                 }
                             } catch (cancel: CancellationException) {
                                 throw cancel

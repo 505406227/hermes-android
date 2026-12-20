@@ -57,7 +57,9 @@ class GoalControlTest {
         for (failed in listOf(
             read(revision = "after", title = "新目标").put("ok", false),
             read(revision = "after", title = "新目标").put("error", "rejected"),
-            read(revision = "after", title = "新目标").apply { getJSONObject("control").put("ok", false) },
+            read(revision = "after", title = "新目标").apply {
+                getJSONObject("control").put("ok", false)
+            }
         )) {
             assertNull(failed.sessionGoal("epoch"))
             assertFalse(change.acknowledged(failed.sessionGoal("epoch")))

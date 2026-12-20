@@ -8,7 +8,7 @@ internal class MobileChatPlan(
     val label: String,
     val available: () -> Boolean,
     val newChat: Boolean = false,
-    private val destination: () -> MobileChatDestination?,
+    private val destination: () -> MobileChatDestination?
 ) {
     private var used = false
 
@@ -16,21 +16,28 @@ internal class MobileChatPlan(
         if (owner !== account || used || !access.current || !available()) return null
         used = true
         return destination()?.takeIf {
-            it.session.botProfile == profile && it.session.hostedRoomKey == null && (!newChat || it.session.mobileDraftEligible())
+            it.session.botProfile == profile &&
+                it.session.hostedRoomKey == null &&
+                (!newChat || it.session.mobileDraftEligible())
         }
     }
 }
 
-internal class MobileChatDestination(
-    val session: SessionState,
-    val visible: () -> Boolean,
-)
+internal class MobileChatDestination(val session: SessionState, val visible: () -> Boolean)
 
 /** Preserve any text and attachments in the Bot's private draft. Never take over pending sends. */
-internal fun SessionState.mobileDraftEligible(): Boolean =
-    hostedRoomKey == null && sessionId == null && storedSessionId == null && confirmedRealSid == null &&
-        lastCreateKey.isBlank() && live == null && nativePending == null && projectStart == null &&
-        !directoryViewOnly && !previewUnavailable && (queue.entries.isEmpty() || onlySavedFirstDrafts) && queue.steering == null
+internal fun SessionState.mobileDraftEligible(): Boolean = hostedRoomKey == null &&
+    sessionId == null &&
+    storedSessionId == null &&
+    confirmedRealSid == null &&
+    lastCreateKey.isBlank() &&
+    live == null &&
+    nativePending == null &&
+    projectStart == null &&
+    !directoryViewOnly &&
+    !previewUnavailable &&
+    (queue.entries.isEmpty() || onlySavedFirstDrafts) &&
+    queue.steering == null
 
 internal fun planMobileChat(
     account: DashboardAccount,
@@ -43,26 +50,35 @@ internal fun planMobileChat(
     inChat: () -> Boolean,
     privateSession: (SessionState) -> Boolean,
     privateDraft: () -> Boolean,
-    reveal: () -> Unit,
+    reveal: () -> Unit
 ): MobileChatPlan? {
     val generation = state.authGeneration
     val access = account.api.nativeGateway.phoneProfileAccess(profile)
     val grant = profiles.avatarGrant(profile) ?: return null
     val original = state.current
-    fun authorized() =
-        state.logged && state.authGeneration == generation && access.current &&
-            profiles.canStartChat(profile) && profiles.avatarGrant(profile) == grant && !sprint.isDirectoryDenied(profile)
+    fun authorized() = state.logged &&
+        state.authGeneration == generation &&
+        access.current &&
+        profiles.canStartChat(profile) &&
+        profiles.avatarGrant(profile) == grant &&
+        !sprint.isDirectoryDenied(profile)
 
-    fun eligible(session: SessionState) =
-        session.botProfile == profile && session.hostedRoomKey == null && !session.directoryViewOnly &&
-            !session.previewUnavailable && privateSession(session)
+    fun eligible(session: SessionState) = session.botProfile == profile &&
+        session.hostedRoomKey == null &&
+        !session.directoryViewOnly &&
+        !session.previewUnavailable &&
+        privateSession(session)
 
     if (!authorized() || !inSettings()) return null
     val existing = if (newChat) {
         null
     } else {
         original.takeIf {
-            it !== state.composer && it.sessionId != null && !it.placeholderSid && !it.directoryNeedsAttach && eligible(it)
+            it !== state.composer &&
+                it.sessionId != null &&
+                !it.placeholderSid &&
+                !it.directoryNeedsAttach &&
+                eligible(it)
         } ?: return null
     }
     val evidence = mutableMapOf<String, DeliveryPermission>()
@@ -71,15 +87,30 @@ internal fun planMobileChat(
         // A draft gains its physical session after the first send. Keep each observed alias bound
         // to its initial grant even if the selected Bot is removed and immediately restored.
         return synchronized(evidence) {
-            for (id in listOfNotNull(session.sessionId, session.storedSessionId, session.confirmedRealSid)) {
+            for (id in listOfNotNull(
+                session.sessionId,
+                session.storedSessionId,
+                session.confirmedRealSid
+            )) {
                 evidence.getOrPut(id) { sprint.captureDeliveryAccess(profile, id) }
             }
             evidence.values.all { it() }
         }
     }
 
-    fun available() = authorized() && inSettings() && state.current === original &&
-        (existing?.let(::permitted) ?: (privateDraft() && (state.composer.botProfile != profile || state.composer.mobileDraftEligible())))
+    fun available() = authorized() &&
+        inSettings() &&
+        state.current === original &&
+        (
+            existing?.let(::permitted)
+                ?: (
+                    privateDraft() &&
+                        (
+                            state.composer.botProfile != profile ||
+                                state.composer.mobileDraftEligible()
+                            )
+                    )
+            )
     if (!available()) return null
     return MobileChatPlan(
         account,
@@ -87,7 +118,7 @@ internal fun planMobileChat(
         access,
         if (newChat) "新私聊" else "当前私聊",
         ::available,
-        newChat,
+        newChat
     ) {
         if (!available()) return@MobileChatPlan null
         if (newChat) original.flushEditorDraft()

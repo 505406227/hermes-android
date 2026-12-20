@@ -148,7 +148,8 @@ internal data class QueueChange(
         }
 
     fun acknowledged(reply: JSONObject): Boolean {
-        if (reply.has("error") || reply.hasReceiptError() ||
+        if (reply.has("error") ||
+            reply.hasReceiptError() ||
             reply.optJSONObject("ref")?.opt("session_id") != sessionId
         ) {
             return false
