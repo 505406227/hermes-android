@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -48,6 +50,55 @@ internal class ConversationReads(
     private val active: () -> Boolean,
 ) {
     var total by mutableStateOf(UnreadSnapshot())
+    private class Entry(val target: SessionState, val snapshot: UnreadSnapshot) {
+        val profile = target.botProfile
+        val access = target.accessRevision
+        val room = target.hostedRoomKey
+        val ids = target.knownSessionKeys()
+
+        fun matches(session: SessionState): Boolean =
+            target === session && profile == session.botProfile && room == session.hostedRoomKey &&
+                access == session.accessRevision && !session.previewUnavailable &&
+                (ids.isEmpty() || session.knownSessionKeys().any(ids::contains))
+    }
+
+    private var entry by mutableStateOf<Entry?>(null)
+
+    fun snapshot(
+        session: SessionState?,
+        directory: DirectorySession?,
+        canPresent: (ResultSource) -> Boolean,
+    ): UnreadSnapshot =
+        privateEntrySnapshot(
+            session,
+            directory,
+            store.state.value.entries.filter { canPresent(it.source) },
+            markers::marked,
+            markers::hasRead,
+        )
+
+    fun snapshot(room: HostedGroupRoom, history: HostedGroupHistory): UnreadSnapshot =
+        groupEntrySnapshot(room, history, store.state.value.entries, markers::marked, markers::hasRead)
+
+    /** Capture before the navigation can fetch newer results. Consume only when the destination is visible. */
+    fun entering(session: SessionState, snapshot: UnreadSnapshot) {
+        if (active()) entry = Entry(session, snapshot)
+    }
+
+    @Composable
+    fun AcknowledgeEntry(session: SessionState, visible: Boolean, allowed: Boolean) {
+        val captured = entry ?: return
+        if (!allowed || !captured.matches(session)) {
+            SideEffect { if (entry === captured) entry = null }
+        } else if (visible) {
+            WhileReaderFocused(session, captured) {
+                if (entry === captured && captured.matches(session)) {
+                    entry = null
+                    mark(captured.snapshot)
+                }
+            }
+        }
+    }
 
     fun mark(snapshot: UnreadSnapshot) {
         if (!active()) return

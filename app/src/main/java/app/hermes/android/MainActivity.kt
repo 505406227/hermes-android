@@ -2898,6 +2898,7 @@ internal fun Root(
                     if (error != null || absent) failures += profile
                     if (error is ApiException && error.httpCode == 403) {
                         sprint.setDirectoryDenied(profile, true)
+                        resultInbox.invalidateDeniedNotifications()
                         sprint.archivedEntries.remove(profile)
                         applied = true
                     } else {
@@ -5969,7 +5970,14 @@ internal fun Root(
         if (workspace == null) scheduleCacheRevision++
     }
     val resultProfiles = if (profiles.directoryDenied) emptyList() else botDirectory?.profiles
-    val visibleResults = if (state.logged) visibleResultEntries(resultInbox, workspaces, groups, resultProfiles) else emptyList()
+    fun canPresentResult(source: ResultSource) =
+        source.canListInInbox(sprint::isDirectoryDenied, sprint::isPhysicalSessionDenied)
+    val visibleResults =
+        if (state.logged) {
+            visibleResultEntries(resultInbox, workspaces, groups, resultProfiles).filter { canPresentResult(it.source) }
+        } else {
+            emptyList()
+        }
     val resultEntries = visibleResults.filterNot { it.source.kind == ResultKind.Schedule }
     val reads = remember(resultInbox, markers, state.authGeneration) {
         val generation = state.authGeneration
@@ -5979,7 +5987,7 @@ internal fun Root(
         organization.entries.count { row ->
             row.shelf == SessionShelf.Archived &&
                 row.entry?.storedSessionId !in personalAccess.pending &&
-                canDisplayProfile(row.entry?.sessionId?.sessionProfile())
+                canListSessions(row.entry?.sessionId?.sessionProfile())
         }
     val cachedScheduleJobs =
         remember(resultCache, scheduleCacheRevision, state.logged) {
@@ -6028,6 +6036,9 @@ internal fun Root(
             requestedResult = null
             state.hint = "此结果目前无法访问"
         }
+    }
+    LaunchedEffect(openResult, resultEntries) {
+        if (openResult != null && resultEntries.none { it.key == openResult }) openResult = null
     }
     resultEntries.firstOrNull { it.key == openResult }?.let { item ->
         val source = item.source
@@ -6562,27 +6573,38 @@ internal fun Root(
                         val sid = s.sessionId ?: s.storedSessionId ?: return@mapNotNull null
                         profileSessionKey(s.botProfile, sid)
                     }.toSet()
+            fun localSnapshot(target: SessionState): UnreadSnapshot {
+                if (!canListSessions(target.botProfile)) return UnreadSnapshot()
+                val match = state.directory.sessions().singleOrNull { it.findLocal(listOf(target)) === target }
+                return reads.snapshot(target, match, ::canPresentResult)
+            }
             val openLocal: (String) -> Unit = { key ->
                 val target = state.sessions[key] ?: state.composer.takeIf { it.key == key }
                 if (target != null && !isSessionDenied(target) && canListSessions(target.botProfile)) {
+                    val snapshot = localSnapshot(target)
                     switchTo(key)
                     if (target.hostedRoomKey == null) historyLoader.requestSessionHistory(target)
                     if (target.directoryNeedsAttach || target.observedNative != null) observeDirectorySession(target)
                     revealDestinationChat()
+                    if (state.current === target) reads.entering(target, snapshot)
                 }
             }
             val openDirect: (DirectorySession) -> Unit = { entry ->
                 val owner = entry.sessionId.sessionProfile()
                 if (canListSessions(owner) && entry.allKnownKeys().none { sprint.isPhysicalSessionDenied(owner, it) }) {
+                    val snapshot = reads.snapshot(entry.findLocal(state.sessions.values), entry, ::canPresentResult)
                     selectDirectorySession(entry)
                     if (entry.archived) state.current.directoryViewOnly = true
                     revealDestinationChat()
+                    if (entry.findLocal(listOf(state.current)) === state.current) reads.entering(state.current, snapshot)
                 }
             }
             val openRoom: (HostedGroupRoom) -> Unit = { room ->
                 if (canDisplayProfile(room.profile) && groups.canReadRoom(room)) {
+                    val snapshot = reads.snapshot(room, groups.history(room))
                     openGroup(room)
                     revealDestinationChat()
+                    if (state.current.hostedRoomKey == room.key) reads.entering(state.current, snapshot)
                 }
             }
 
@@ -6596,9 +6618,10 @@ internal fun Root(
                 ) {
                     return
                 }
+                val snapshot = row.unreadSnapshot(markers.marked(row.key))
                 target.onSelect()
-                if (navigation.page != HomePage.Chat) return
-                reads.mark(row.unreadSnapshot(markers.marked(row.key)))
+                if (navigation.page != HomePage.Chat || !row.namesDestination(state.current)) return
+                reads.entering(state.current, snapshot)
                 if (row.archived && row.room == null) state.current.directoryViewOnly = true
                 if (row.summary.status == MessageStatus.Waiting) {
                     val pending =
@@ -7026,7 +7049,7 @@ internal fun Root(
                                 status = if (room.needsAction) "待输入" else "群聊",
                                 selected = currentRoom?.key == room.key,
                                 lastActiveAt = room.updatedAt,
-                                onSelect = { openGroup(room) },
+                                onSelect = { openRoom(room) },
                                 profileName = room.profile,
                             )
                         },
@@ -7706,8 +7729,10 @@ internal fun Root(
                                                                             }
                                                                         },
                                                                         visit = { s ->
-                                                                            state.currentKey = s.key
+                                                                            val snapshot = localSnapshot(s)
+                                                                            switchTo(s.key)
                                                                             revealDestinationChat()
+                                                                            if (state.current === s) reads.entering(s, snapshot)
                                                                         },
                                                                     ),
                                                                 actions = structuredActions,
@@ -7799,6 +7824,13 @@ internal fun Root(
                                                 wave2.splitState.activePane == null &&
                                                 showSessionHistory &&
                                                 !isSessionDenied(session)
+                                        reads.AcknowledgeEntry(
+                                            session,
+                                            mayRead,
+                                            state.authGeneration == uiAuth && !isSessionDenied(session) &&
+                                                if (currentRoom == null) canListSessions(session.botProfile)
+                                                else canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom),
+                                        )
                                         val librarySessionId = session.historySessionId
                                         val libraryProfile = session.botProfile
                                         val sharing =
