@@ -654,6 +654,30 @@ class SessionState(
     private var savedInput = ""
     private var inputDraftStore: ComposerDraftStore? = null
     private var inputSlot: String? = null
+    internal var rewrite by mutableStateOf<InlineRewrite?>(null)
+    internal var rewriteText by mutableStateOf<String?>(null)
+        private set
+
+    internal fun saveRewrite(edit: InlineRewrite, sync: Boolean = false): Boolean {
+        if (rewrite !== edit || previewUnavailable) return false
+        val text = edit.editor.text.toString()
+        if (!sync && text == rewriteText) return true
+        if (inputDraftStore?.writeRewrite(composerSlot, text, sync) == false) return false
+        rewriteText = text.takeIf { it.isNotEmpty() }
+        return true
+    }
+
+    internal fun finishRewrite(edit: InlineRewrite?, handedOff: Boolean) {
+        if (rewrite !== edit) return
+        if (!handedOff) {
+            edit?.submitting = false
+            edit?.failed = true
+            return
+        }
+        rewrite = null
+        rewriteText = null
+        inputDraftStore?.writeRewrite(composerSlot, null, sync = true)
+    }
     internal val composerSlot: String get() = inputSlot ?: newComposerSlot(botProfile)
     internal val hasComposerDraft: Boolean get() = inputText.isNotEmpty() || draftAttachments.isNotEmpty() || queue != ComposerQueue()
     internal var draftAttachments by mutableStateOf<List<ComposerAttachment>>(emptyList())
@@ -731,6 +755,7 @@ class SessionState(
         inputDraftStore = store
         inputSlot = slot
         if (store != null) {
+            rewriteText = store.readRewrite(slot)
             inputText = store.read(slot)
             savedInput = inputText
             draftAttachments = store.readAttachments(slot)
@@ -760,6 +785,9 @@ class SessionState(
 
     /** 解除草稿槽绑定但不删磁盘数据，确保绝不会有两个会话对象同时写入同一槽位。 */
     internal fun detachDraft() {
+        rewrite?.let { saveRewrite(it) }
+        rewrite = null
+        rewriteText = null
         inputDraftStore = null
         inputSlot = null
         unsavedQueueOrder = false
@@ -4411,6 +4439,7 @@ internal fun Root(
         text: String,
         files: List<ComposerAttachment>,
         consumeDraft: Boolean,
+        finishEdit: (Boolean) -> Unit = {},
     ): Boolean {
         val slot = roomSlot(s) ?: return false
         val sourceRoom = groups.roomForDraft(slot) ?: return false
@@ -4420,9 +4449,11 @@ internal fun Root(
         val auth = state.authGeneration
         s.groupSending = true
         scope.launch {
+            var accepted = false
             try {
                 val confirmed = groups.send(slot, text, files, consumeDraft = consumeDraft)
                 if (auth != state.authGeneration || !state.logged) return@launch
+                accepted = true
                 if (consumeDraft) {
                     val remainingText = if (s.input.trim() == text.trim()) "" else s.input
                     check(s.saveComposer(s.queue, remainingText, s.draftAttachments - files.toSet())) { "原草稿未能更新，可重新确认发送" }
@@ -4459,6 +4490,7 @@ internal fun Root(
                 }
             } finally {
                 s.groupSending = false
+                finishEdit(accepted)
             }
         }
         return true
@@ -7775,15 +7807,15 @@ internal fun Root(
                                                 when {
                                                     !mayRead || !toolsEditable || session.queue.draftReferences != null -> null
                                                     currentRoom != null && groups.pending(currentRoom) == null && groups.followUp(currentRoom) == null ->
-                                                        { text ->
+                                                        { text, finishEdit ->
                                                             state.logged && uiAuth == state.authGeneration &&
                                                                 state.current === session && groups.canReadRoom(currentRoom) &&
                                                                 roomSlot(session)?.let(groups::roomForDraft)?.key == currentRoom.key &&
                                                                 groups.pending(currentRoom) == null && groups.followUp(currentRoom) == null &&
-                                                                sendGroup(session, text, emptyList(), consumeDraft = false)
+                                                                sendGroup(session, text, emptyList(), consumeDraft = false, finishEdit = finishEdit)
                                                         }
                                                     currentRoom == null && chatContracts[activeChatProfile] == NativeChatContract.PlainDesktop ->
-                                                        { text ->
+                                                        { text, finishEdit ->
                                                             val ok =
                                                                 state.logged && uiAuth == state.authGeneration &&
                                                                     state.current === session && canChat(session.botProfile) &&
@@ -7791,7 +7823,14 @@ internal fun Root(
                                                                     session.nativePending == null && session.queue.entries.isEmpty()
                                                             if (ok) {
                                                                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                                    startNative(session, text, Api.newIdempotencyKey(), attachments = emptyList(), consumeDraft = false)
+                                                                    var handedOff = false
+                                                                    try {
+                                                                        handedOff = startNative(
+                                                                            session, text, Api.newIdempotencyKey(), attachments = emptyList(), consumeDraft = false,
+                                                                        )
+                                                                    } finally {
+                                                                        finishEdit(handedOff)
+                                                                    }
                                                                 }
                                                             }
                                                             ok
@@ -8037,7 +8076,7 @@ internal fun Root(
                                                     session.live?.finished != false,
                                             onEditResend =
                                                 if (authoritativeHistoryCurrent) {
-                                                    { targetMsg, newText ->
+                                                    { targetMsg, newText, finishEdit ->
                                                         val currentTarget =
                                                             session.messages.lastOrNull {
                                                                 it.serverId == targetMsg.serverId && it.role == "user"
@@ -8050,6 +8089,7 @@ internal fun Root(
                                                             profile = activeChatProfile,
                                                             targetMsg = currentTarget,
                                                             newText = newText,
+                                                            finishEdit = finishEdit,
                                                             authGen = uiAuth,
                                                             onRewindConfirmed = { targetId, newHeadId ->
                                                                 applyLocalRewind(session, targetId, newHeadId)
@@ -8058,7 +8098,7 @@ internal fun Root(
                                                             onSubmitRewound = { subId, draft, submitFiles ->
                                                                 submitRewoundTurn(session, subId, draft, submitFiles)
                                                             },
-                                                            onHint = { state.hint = it },
+                                                            onHint = { session.queueNotice = it },
                                                             onUnauthorized = ::handle401,
                                                             attachments = files,
                                                             attachmentsReady = ready,

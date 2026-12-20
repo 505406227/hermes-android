@@ -39,6 +39,8 @@ internal class InlineRewrite(
     val laterTurns: Int = 0,
 ) {
     val editor = TextFieldState(original)
+    var submitting by mutableStateOf(false)
+    var failed by mutableStateOf(false)
     val hasFiles = message?.let { it.attachmentNames.isNotEmpty() || it.attachmentIds.isNotEmpty() || it.hasHiddenOriginalAttachments } == true ||
         roomEvent?.files?.isNotEmpty() == true
 
@@ -67,20 +69,23 @@ internal fun InlineRewriteComposer(
     val focus = remember(draft) { FocusRequester() }
     val text = draft.editor.text.toString()
     var confirming by remember(draft) { mutableStateOf(false) }
-    var failed by remember(draft) { mutableStateOf(false) }
     LaunchedEffect(draft) { focus.requestFocus() }
-    BackHandler(enabled = LocalPaneBackEnabled.current) { onCancel() }
+    BackHandler(enabled = LocalPaneBackEnabled.current && !draft.submitting) { onCancel() }
 
     fun send() {
         confirming = false
-        if (valid && text.isNotBlank()) failed = !submit(text.trim())
+        if (valid && !draft.submitting && text.isNotBlank()) draft.failed = !submit(text.trim())
     }
     Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(horizontal = 12.dp, vertical = 8.dp)) {
-        if (!valid || failed) {
+        if (draft.submitting || !valid || draft.failed) {
             Text(
-                if (!valid) "会话已更新，修改已保留" else "未能发送，修改已保留",
+                when {
+                    draft.submitting -> "正在核对，修改已保留"
+                    !valid -> "会话已更新，修改已保留"
+                    else -> "未能发送，修改已保留"
+                },
                 style = MaterialTheme.typography.labelMedium,
-                color = scheme.error,
+                color = if (draft.submitting) scheme.onSurfaceVariant else scheme.error,
                 modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
             )
         }
@@ -95,6 +100,7 @@ internal fun InlineRewriteComposer(
                 editor = {
                     BasicTextField(
                         state = draft.editor,
+                        readOnly = draft.submitting,
                         modifier =
                             Modifier
                                 .fillMaxWidth()
@@ -107,13 +113,13 @@ internal fun InlineRewriteComposer(
                         cursorBrush = SolidColor(scheme.primary),
                     )
                 },
-                leading = { HermesIconButton(AppIconName.Close, "取消重写", onClick = onCancel) },
+                leading = { HermesIconButton(AppIconName.Close, "取消重写", onClick = onCancel, enabled = !draft.submitting) },
                 trailing = {
                     HermesIconButton(
                         AppIconName.Send,
                         "发送修改",
                         onClick = { if (draft.rewind) confirming = true else send() },
-                        enabled = valid && text.isNotBlank(),
+                        enabled = valid && !draft.submitting && text.isNotBlank(),
                     )
                 },
             )

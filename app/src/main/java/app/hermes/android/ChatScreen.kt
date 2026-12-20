@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -120,7 +121,7 @@ internal fun ChatScreen(
     sharing: TranscriptSharing? = null,
     onCloseTranscriptTool: () -> Unit = {},
     onQuote: (String) -> Boolean = session::appendToDraft,
-    onRewriteAsNew: ((String) -> Boolean)? = null,
+    onRewriteAsNew: ((String, (Boolean) -> Unit) -> Boolean)? = null,
     groupHistory: HostedGroupHistory? = null,
     onRevealGroupEvent: (String) -> Unit = {},
     resultInbox: ResultInboxStore? = null,
@@ -136,7 +137,7 @@ internal fun ChatScreen(
     onOpenTeammateTarget: ((TeammateDeliveryWait) -> Unit)? = null,
     messageAttachments: (ChatMsg) -> List<UserBubbleAttachment> = { msg -> userBubbleAttachmentsFromNames(msg.attachmentNames) },
     canEditResend: Boolean = false,
-    onEditResend: ((ChatMsg, String) -> Unit)? = null,
+    onEditResend: ((ChatMsg, String, (Boolean) -> Unit) -> Unit)? = null,
     onUndoLastTurn: (() -> Unit)? = null,
     canRegenerateLast: Boolean = false,
     regenerateBusy: Boolean = false,
@@ -192,12 +193,18 @@ internal fun ChatScreen(
     onOpenBranches: (() -> Unit)? = null,
 ) {
     val fillReply = PhoneAssist.rememberReplyFiller(phoneAssistAccount.takeUnless { minimal || !allowHistory || !allowChat })
-    var rewrite by remember(session, session.historySessionId, locationSharingRoom?.key, allowHistory) {
-        mutableStateOf<InlineRewrite?>(null)
+    val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
+    val savedRewrite = session.rewriteText?.takeIf {
+        allowHistory && !session.previewUnavailable && editing == null && pendingRewindRecovery == null
     }
-    val editing = rewrite
+    if (editing != null) {
+        LaunchedEffect(session, editing) {
+            snapshotFlow { editing.editor.text.toString() }.collect { session.saveRewrite(editing) }
+        }
+        DisposableEffect(session, editing) { onDispose { session.saveRewrite(editing) } }
+    }
     val canBeginRewrite =
-        editing == null && allowHistory && allowChat && !minimal && !session.directoryViewOnly &&
+        editing == null && savedRewrite == null && allowHistory && allowChat && !minimal && !session.directoryViewOnly &&
             !session.previewUnavailable && !session.groupSending && !session.running && !session.preparingPhonePrompt &&
             voiceState == VoiceDictationState.Idle && pendingRewindRecovery == null && transcriptRequest == null
     val messages = if (allowHistory) session.displayHistory else emptyList()
@@ -800,7 +807,7 @@ internal fun ChatScreen(
     fun beginRewrite(draft: InlineRewrite) {
         if (dock.open) dock.close()
         rewindSheetOpen = false
-        rewrite = draft
+        if (canBeginRewrite) session.rewrite = draft
     }
     PhotoDragChatColumn(p, photoDrag, session, modifier) {
         if (pick != null) {
@@ -1224,6 +1231,17 @@ internal fun ChatScreen(
             }
         }
 
+        if (savedRewrite != null && allowChat && !session.directoryViewOnly) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("未提交的修改 · $savedRewrite", maxLines = 1, modifier = Modifier.weight(1f))
+                androidx.compose.material3.TextButton(
+                    onClick = { requestReplacement(DraftReplacement(session, savedRewrite, fromEditor = true)) },
+                ) { Text("取回文字") }
+                androidx.compose.material3.TextButton(onClick = {
+                    if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
+                }) { Text("丢弃") }
+            }
+        }
         val canShowFeedback = readState != null && editing == null && replacement == null && !handoffDialogOpen && !localContextSheetOpen &&
             !undoDialogOpen && !rewindSheetOpen && moaSheetTarget == null && previewTurn == null &&
             sessionChoices?.menu == null && sessionChoices?.confirmation == null
@@ -1455,25 +1473,27 @@ internal fun ChatScreen(
                 draft = editing,
                 valid = valid,
                 onCancel = {
-                    rewrite = null
+                    session.finishRewrite(editing, handedOff = true)
                     onComposerFocusChanged?.invoke(false)
                 },
                 onFocusChanged = onComposerFocusChanged,
             ) { text ->
-                val accepted =
-                    if (!valid) {
-                        false
-                    } else if (editing.rewind && editing.message != null && onEditResend != null) {
-                        onEditResend(editing.message, text)
-                        true
-                    } else {
-                        onRewriteAsNew?.invoke(text) == true
+                if (!valid || editing.submitting || !session.saveRewrite(editing, sync = true)) {
+                    false
+                } else {
+                    editing.submitting = true
+                    editing.failed = false
+                    val complete: (Boolean) -> Unit = { accepted ->
+                        session.finishRewrite(editing, handedOff = accepted)
                     }
-                if (accepted) {
-                    rewrite = null
                     onComposerFocusChanged?.invoke(false)
+                    if (editing.rewind && editing.message != null && onEditResend != null) {
+                        onEditResend(editing.message, text, complete)
+                    } else {
+                        if (onRewriteAsNew?.invoke(text, complete) != true) complete(false)
+                    }
+                    !editing.failed
                 }
-                accepted
             }
         }
     }

@@ -22,6 +22,7 @@ internal data class DraftReplacement(
     val existing: String = owner.input,
     val files: List<ComposerAttachment> = owner.draftAttachments,
     val references: ReferenceSelection? = owner.queue.draftReferences,
+    val fromEditor: Boolean = false,
 ) {
     val needsConfirmation get() = existing.isNotEmpty() || files.isNotEmpty() || references != null
 }
@@ -31,7 +32,8 @@ internal fun SessionState.replaceDraft(
     files: List<ComposerAttachment> = emptyList(),
 ): Boolean {
     if (previewUnavailable || directoryViewOnly ||
-        approved != DraftReplacement(this, approved.incoming, approved.recovery) ||
+        approved != DraftReplacement(this, approved.incoming, approved.recovery, fromEditor = approved.fromEditor) ||
+        approved.fromEditor && (rewriteText != approved.incoming || rewrite != null) ||
         approved.recovery?.canCheckProgressOnly == true ||
         approved.recovery?.attachmentIds.orEmpty() != files.map { it.id } ||
         approved.incoming.isBlank() && files.isEmpty()
@@ -39,7 +41,9 @@ internal fun SessionState.replaceDraft(
         queueNotice = "草稿或会话已变化，未替换。请重新核对"
         return false
     }
-    return fitsComposerAttachments(files) && saveComposer(queue.copy(draftReferences = null), approved.incoming, files)
+    if (!fitsComposerAttachments(files) || !saveComposer(queue.copy(draftReferences = null), approved.incoming, files)) return false
+    if (approved.fromEditor) finishRewrite(null, handedOff = true)
+    return true
 }
 
 @Composable

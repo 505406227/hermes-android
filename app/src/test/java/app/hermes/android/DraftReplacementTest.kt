@@ -7,6 +7,41 @@ class DraftReplacementTest {
     private val file = ComposerAttachment("sample", "note.txt", "text/plain", 10)
     private val source = ReferenceSelection(ReferenceTarget("bot", "project", "chat"), listOf(SessionReference("other", "引用")))
 
+    @Test fun preflightFailureAndPageChangeKeepAnIndependentRewriteBuffer() {
+        val context = OfflineComposerFixture()
+        val drafts = ComposerDraftStore(context.getSharedPreferences("drafts", 0))
+        val current = SessionState("chat").apply {
+            botProfile = "bot"
+            sessionId = "chat"
+            bindDraft(drafts, "chat")
+            saveComposer(ComposerQueue(draftReferences = source), "main", listOf(file))
+        }
+        val row = ChatMsg("user", listOf(Part.Text("original")), serverId = 9)
+        val edit = InlineRewrite("edited", message = row, rewind = true)
+        current.rewrite = edit
+        assertTrue(current.saveRewrite(edit, sync = true))
+        edit.submitting = true
+        context.controller().editResend(
+            current, "bot", row, "edited", 1,
+            onReloadHistory = { fail() }, onSubmitRewound = { _, _, _ -> fail() },
+            onHint = {}, onUnauthorized = { fail() }, finishEdit = { current.finishRewrite(edit, it) },
+        )
+        assertSame(edit, current.rewrite)
+        assertTrue(edit.failed)
+        assertFalse(edit.submitting)
+        assertEquals("main", drafts.read("chat"))
+        assertEquals(listOf(file), drafts.readAttachments("chat"))
+        assertEquals(source, drafts.readQueue("chat").draftReferences)
+        current.detachDraft()
+        val restored = SessionState("chat").apply { bindDraft(drafts, "chat") }
+        assertEquals("edited", restored.rewriteText)
+        val approved = DraftReplacement(restored, "edited", fromEditor = true)
+        assertTrue(approved.needsConfirmation)
+        assertTrue(restored.replaceDraft(approved))
+        assertEquals("edited", drafts.read("chat"))
+        assertNull(drafts.readRewrite("chat"))
+    }
+
     @Test fun recoveryRequiresExplicitConsentAndReplacesAllThreeFieldsAtomically() {
         for (phase in RewindResendPhase.entries) {
             val context = OfflineComposerFixture()
