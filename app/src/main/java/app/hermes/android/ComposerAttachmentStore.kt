@@ -106,9 +106,9 @@ internal class ComposerAttachmentStore(
         return writeAttachment(if (captured) null else uri.toString()) { target ->
             val name = displayName(uri)
             val declared = resolverMime(uri, name)
-            val mime = stageComposerContent(app, uri, declared, photoOnly, target, pdfOnly)
-            val filename = if (pdfOnly && !name.endsWith(".pdf", true)) "$name.pdf" else nameForMime(name, mime)
-            filename to mime
+            val staged = stageComposerContent(app, uri, declared, photoOnly, target, pdfOnly)
+            val filename = if (pdfOnly && !name.endsWith(".pdf", true)) "$name.pdf" else nameForMime(name, staged.mime)
+            filename to staged
         }
     }
 
@@ -120,13 +120,13 @@ internal class ComposerAttachmentStore(
         return writeAttachment(null) { target ->
             val mime = renderScreenshotCopy(app, previewUri(original), marks, target)
             val stem = original.name.substringBeforeLast('.', original.name).removeSuffix("-标注")
-            "$stem-标注.${if (mime == "image/png") "png" else "jpg"}" to mime
+            "$stem-标注.${if (mime == "image/png") "png" else "jpg"}" to StagedAttachment(mime, processedCopy = true)
         }
     }
 
     private fun writeAttachment(
         sourceUri: String?,
-        write: (File) -> Pair<String, String>,
+        write: (File) -> Pair<String, StagedAttachment>,
     ): ComposerAttachment {
         val (target, epoch) =
             synchronized(guard) {
@@ -136,8 +136,10 @@ internal class ComposerAttachmentStore(
                 part to revision
             }
         try {
-            val (name, mime) = write(target)
-            val item = ComposerAttachment(UUID.randomUUID().toString(), name, mime, target.length(), sourceUri)
+            val (name, staged) = write(target)
+            val item = ComposerAttachment(
+                UUID.randomUUID().toString(), name, staged.mime, target.length(), sourceUri, staged.processedCopy,
+            )
             synchronized(guard) {
                 if (epoch != revision) throw IOException("登录状态已变化，请重新选择附件")
                 blobs.mkdirs()

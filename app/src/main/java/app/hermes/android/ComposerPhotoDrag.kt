@@ -94,21 +94,29 @@ internal fun rememberChatPhotoDrag(
 ): ComposerPhotoDrag {
     val open by rememberUpdatedState(dock.open)
     val send by rememberUpdatedState(onSend)
+    val owner = intake.dropOwner(session)
+    val review = remember(owner, intake, session.botProfile, session.hostedRoomKey, session.sessionId) { PhotoDropReview() }
     val drag =
-        remember(session, intake) {
+        remember(review) {
             ComposerPhotoDrag({ open }) { photo, target ->
                 when (target) {
                     PhotoDropTarget.Draft -> intake.selectRecent(session, photo.uri)
                     PhotoDropTarget.Message ->
                         if (session.photoDropDelivery() != PhotoDropDelivery.Unavailable) {
-                            intake.sendRecent(session, photo.uri, send)
+                            intake.sendRecent(session, photo.uri, review, send)
                         }
                 }
             }
         }
     val delivery = session.photoDropDelivery()
-    SideEffect { drag.canSend = delivery != PhotoDropDelivery.Unavailable }
+    SideEffect { drag.canSend = owner != null && delivery != PhotoDropDelivery.Unavailable }
     LaunchedEffect(drag, dock.open) { if (!dock.open) drag.cancel() }
-    DisposableEffect(drag) { onDispose { drag.cancel() } }
+    DisposableEffect(drag) {
+        onDispose {
+            drag.cancel()
+            review.dispose()
+        }
+    }
+    review.file?.let { DroppedPhotoPreview(session, intake, review, it, delivery) }
     return drag
 }

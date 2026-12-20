@@ -8,6 +8,7 @@ internal data class SharedContentBatch(
     val id: String,
     val attachments: List<ComposerAttachment>,
     val text: String = "",
+    val importNotice: String? = null,
 ) {
     val itemCount: Int get() = attachments.size + if (text.isBlank()) 0 else 1
 }
@@ -31,7 +32,13 @@ internal data class SharedContentLedger(
     fun encode(): String {
         val rows = JSONArray()
         for (batch in batches) {
-            rows.put(JSONObject().put("id", batch.id).put("attachments", batch.attachments.toAttachmentJson()).put("text", batch.text))
+            rows.put(
+                JSONObject()
+                    .put("id", batch.id)
+                    .put("attachments", batch.attachments.toAttachmentJson())
+                    .put("text", batch.text)
+                    .putOpt("importNotice", batch.importNotice),
+            )
         }
         return JSONObject()
             .put("batches", rows)
@@ -54,7 +61,7 @@ internal data class SharedContentLedger(
                     val text = row.optString("text", "")
                     require(files.isNotEmpty() || text.isNotBlank()) { "分享记录损坏" }
                     require(files.size <= MAX_COMPOSER_IMAGES && files.all { it.isImage || it.mime == "application/pdf" }) { "分享记录损坏" }
-                    SharedContentBatch(row.getString("id"), files, text)
+                    SharedContentBatch(row.getString("id"), files, text, row.opt("importNotice") as? String)
                 }
             val seen = root.getJSONArray("handled")
             return SharedContentLedger(batches, List(seen.length()) { seen.getString(it) }, root.getLong("generation"))

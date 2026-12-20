@@ -16,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.IOException
 
 internal enum class AttachmentSource { Camera, Photos, Files }
 
@@ -87,6 +86,8 @@ internal class AttachmentIntake(
     private val order = Mutex()
 
     private fun owns(owner: AttachmentOwner) = owner.valid(state) && canEdit(owner.session)
+
+    fun dropOwner(session: SessionState) = AttachmentOwner(session, state.authGeneration).takeIf(::owns)
 
     suspend fun markPhoto(
         session: SessionState,
@@ -190,28 +191,38 @@ internal class AttachmentIntake(
     fun sendRecent(
         session: SessionState,
         uri: Uri,
+        review: PhotoDropReview,
         onReady: suspend (SessionState, ComposerAttachment) -> Boolean,
     ): Boolean {
         val owner = AttachmentOwner(session, state.authGeneration)
         if (!owns(owner)) return false
         val key = AttachmentSourceKey(owner, uri)
-        if (key in sending) return false
+        if (sending.keys.any { it.owner == owner }) return false
         sending[key] = Unit
         state.appScope.launch {
             var privateCopy: ComposerAttachment? = null
             try {
-                order.withLock {
-                    if (!owns(owner)) return@withLock
+                val attachment = order.withLock {
+                    if (!owns(owner)) return@launch
                     val existing = session.draftAttachments.firstOrNull { it.isImage && it.sourceUri == uri.toString() }
                     if (existing == null) {
                         val error = readSelected(uri, photoOnly = true, captured = false) { privateCopy = it }
-                        if (!owns(owner)) return@withLock
+                        if (!owns(owner)) return@launch
                         if (error != null) {
                             session.feedback.report(SessionIssue.Attachments, "图片未发送，$error")
-                            return@withLock
+                            return@launch
                         }
                     }
-                    val attachment = existing ?: checkNotNull(privateCopy)
+                    existing ?: checkNotNull(privateCopy)
+                }
+                // Never block another conversation's imports while the user reads the preview.
+                val action = review.confirm(attachment) ?: return@launch
+                if (!owns(owner) || !review.current || action != session.photoDropDelivery()) return@launch
+                if (privateCopy == null && attachment !in session.draftAttachments) {
+                    session.feedback.report(SessionIssue.Attachments, "原图片已经改变，请重新选择")
+                    return@launch
+                }
+                if (action != PhotoDropDelivery.Unavailable) {
                     try {
                         val previous = session.queueFeedback
                         if (onReady(session, attachment)) {
@@ -308,7 +319,11 @@ internal class AttachmentIntake(
                     if (ready.isEmpty() || onAdd(session, ready)) {
                         val kept = session.draftAttachments.toSet()
                         imported.values.removeAll(kept)
-                        if (failures.isNotEmpty()) session.queueNotice = failures.joinToString("；")
+                        if (failures.isNotEmpty()) {
+                            session.feedback.report(SessionIssue.Attachments, failures.joinToString("。"))
+                        } else if (ready.isNotEmpty()) {
+                            session.feedback.resolve(SessionIssue.Attachments)
+                        }
                     } else if (session.queueNotice == null) {
                         session.queueNotice = "附件未能保存，请重新选择"
                     }
@@ -339,14 +354,8 @@ internal class AttachmentIntake(
                 null
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: AttachmentTooLarge) {
-                "文件太大，请选择较小的文件"
-            } catch (_: SecurityException) {
-                "无法访问所选附件，请重新选择"
-            } catch (_: IOException) {
-                "附件读取或保存失败，请重新选择"
-            } catch (_: RuntimeException) {
-                "无法读取该附件"
+            } catch (error: Exception) {
+                attachmentFailure(error)
             }
         }
 }

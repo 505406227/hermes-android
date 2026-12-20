@@ -59,6 +59,13 @@ internal fun ComposerPhotoViewer(
                 val picture = pages.photos[index]
                 ComposerPicture(picture.uri, 1440, p, Modifier.fillMaxSize(), ContentScale.Fit, picture.name)
             }
+            if (session.draftAttachments.any { it.id == current.attachmentId && it.processedCopy }) {
+                Text(
+                    PROCESSED_PHOTO_NOTICE,
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().background(Color.Black.copy(alpha = .7f)).padding(8.dp),
+                )
+            }
             Row(
                 Modifier
                     .fillMaxWidth()

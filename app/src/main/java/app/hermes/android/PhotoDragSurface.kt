@@ -58,7 +58,7 @@ internal fun PhotoDragChatColumn(
             when (target) {
                 PhotoDropTarget.Draft ->
                     if (session.draftAttachments.any { it.sourceUri == photo.uri.toString() }) "已在输入框" else "松手加入输入框"
-                PhotoDropTarget.Message -> if (delivery == PhotoDropDelivery.Queue) "松手排队" else "松手发送"
+                PhotoDropTarget.Message -> if (delivery == PhotoDropDelivery.Queue) "松手预览后排队" else "松手预览后发送"
                 null -> if (delivery == PhotoDropDelivery.Unavailable) "拖到输入框添加" else "拖到输入框或消息区"
             }
         Box(Modifier.matchParentSize().clipToBounds()) {

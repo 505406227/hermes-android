@@ -146,26 +146,20 @@ internal class SharedContentInbox(
                         if (initial.generation != current.generation || initial.handled(deliveryId)) return@withLock
                         val failure =
                             withContext(Dispatchers.IO) {
-                                try {
-                                    for (uri in input.uris) {
+                                val errors = linkedSetOf<String>()
+                                for (uri in input.uris) {
+                                    try {
                                         ensureActive()
                                         if (!canReceiveSharedFile(app, uri)) throw SecurityException()
-                                        val file = store.importUri(uri, photoOnly = !input.pdf, pdfOnly = input.pdf)
-                                        owned += file
-                                        if (file.isImage) {
-                                            val preview = loadComposerPreview(app, store.previewUri(file), 32) ?: throw IOException()
-                                            preview.recycle()
-                                        }
+                                        owned += store.importUri(uri, photoOnly = !input.pdf, pdfOnly = input.pdf)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        errors += attachmentFailure(error, sharing = true)
                                     }
-                                    null
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: SecurityException) {
-                                    "没有读取附件的授权，请从原应用重新分享"
-                                } catch (_: AttachmentTooLarge) {
-                                    "分享的附件过大，请选择较小的文件"
-                                } catch (_: Exception) {
-                                    "分享附件读取失败，请从原应用重新分享"
+                                }
+                                errors.takeIf { it.isNotEmpty() }?.let {
+                                    "${input.uris.size - owned.size} 个附件未加入。" + it.joinToString("。")
                                 }
                             }
                         val repeated =
@@ -181,10 +175,10 @@ internal class SharedContentInbox(
                             val seen = latest.record(deliveryId)
                             if (repeated) {
                                 write(seen)
-                            } else if (failure != null) {
+                            } else if (failure != null && owned.isEmpty() && input.text.isBlank()) {
                                 if (write(seen)) notice = failure
                             } else {
-                                val batch = SharedContentBatch(deliveryId, owned.toList(), input.text)
+                                val batch = SharedContentBatch(deliveryId, owned.toList(), input.text, failure)
                                 write(seen.copy(batches = latest.batches + batch))
                                 // On a disk error the in-memory preferences can still refer to this batch.
                                 // Reconcile those files with the durable owner table on the next prune.
