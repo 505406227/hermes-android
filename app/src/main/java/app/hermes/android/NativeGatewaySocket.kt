@@ -126,6 +126,7 @@ internal class NativeGatewaySocket(
         val retiredEpochs: List<String> = emptyList(),
         var replayGap: Boolean = false,
         val suggestions: SuggestionTrack = SuggestionTrack(),
+        var inputSeen: Boolean = false,
     )
 
     private class Binding(
@@ -191,6 +192,14 @@ internal class NativeGatewaySocket(
         failure == null && handle in handles && handle.receivePrompts && !route.replayGap &&
             profile == target.profile && route.epoch == target.epoch && route.execution == target.admission &&
             handle.subscription == NativeGatewaySubscription(target.sessionId, target.epoch)
+    }
+
+    // Invoked under the final socket write lock as well as before any slow upload.
+    internal fun allowsFirstInput(handle: NativeGatewayConnection, sessionId: String, epoch: String): Boolean = synchronized(lock) {
+        val route = sessions[sessionId] ?: return false
+        failure == null && handle in handles && handle.receivePrompts && !route.replayGap &&
+            route.epoch == epoch && route.execution == null && !route.inputSeen &&
+            handle.subscription == NativeGatewaySubscription(sessionId, epoch)
     }
 
     internal fun suggestionLease(handle: NativeGatewayConnection, target: RunningTarget): SuggestionLease? = synchronized(lock) {
@@ -1114,6 +1123,7 @@ internal class NativeGatewaySocket(
                 oldEpochs,
                 suggestions = previous?.takeIf { it.epoch == epoch && !it.replayGap && it.sequence >= sequence }
                     ?.suggestions ?: SuggestionTrack(),
+                inputSeen = snapshot.hasInputActivity() || previous?.epoch == epoch && previous.inputSeen,
             )
         if (previous?.epoch == epoch && previous.sequence > sequence) {
             route.sequence = previous.sequence
@@ -1399,6 +1409,9 @@ internal class NativeGatewaySocket(
         val type = event.string("type")
         val claim = event.nativeAdmission()
         val payload = event.optJSONObject("payload")
+        if (type in executionEdges || type == "session.info" && payload?.hasInputActivity() == true) {
+            route.inputSeen = true
+        }
         if (type == "message.complete" && claim != null && claim == previous && deviceEndpoint != null &&
             payload?.optBoolean("response_reused") == false
         ) {

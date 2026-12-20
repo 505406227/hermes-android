@@ -23,6 +23,7 @@ internal suspend fun preparePhonePrompt(
     model: PhonePrompts,
     first: Boolean,
     freshLocation: Boolean = false,
+    onOrdinary: ((PhonePromptPreview) -> Unit)? = null,
 ): PhonePromptPreview {
     val now = ZonedDateTime.now()
     val active = model.activeBlocks(first)
@@ -61,6 +62,7 @@ internal suspend fun preparePhonePrompt(
                     null
                 },
         )
+    if (first) onOrdinary?.invoke(previewPhonePrompt(model, false, snapshot))
     return previewPhonePrompt(model, first, snapshot)
 }
 

@@ -286,6 +286,7 @@ internal data class SavedSession(
     val desktopUnconfirmed: Boolean = false,
     val sourceChannel: String? = null,
     val directoryViewOnly: Boolean = false,
+    val firstPhoneInput: FirstPhoneInput? = null,
 ) {
     val running: Boolean get() = !localArchive && (nativePending != null || observedNative != null)
 }
@@ -301,6 +302,7 @@ internal fun encodeSavedSession(item: SavedSession): JSONObject {
     item.createKey?.takeIf(String::isNotBlank)?.let { o.put("ck", it) }
     item.pendingText?.takeIf(String::isNotBlank)?.let { o.put("pt", it) }
     item.nativePending?.takeUnless { item.localArchive }?.let { o.put("ws", it.encode()) }
+    item.firstPhoneInput?.takeUnless { item.localArchive }?.let { o.put("firstPhone", it.encode()) }
     item.subagents?.let { o.put("subagents", it.encode()) }
     item.historySid?.takeIf(String::isNotBlank)?.let { o.put("historySid", it) }
     item.observedNative?.takeUnless { item.localArchive }?.let { o.put("observeWs", it.encode()) }
@@ -327,6 +329,7 @@ internal fun decodeSavedSession(o: JSONObject): SavedSession? {
         createKey = o.str("ck").ifBlank { null },
         pendingText = o.str("pt").ifBlank { null },
         nativePending = o.optJSONObject("ws")?.takeUnless { localArchive }?.let(NativeCheckpoint::decode),
+        firstPhoneInput = FirstPhoneInput.decode(o.optJSONObject("firstPhone"))?.takeUnless { localArchive },
         subagents = o.optJSONObject("subagents")?.let(::decodeSavedSubagents),
         historySid = o.clean("historySid").ifBlank { null },
         observedNative =
@@ -364,6 +367,7 @@ internal fun sessionRowsForPersist(
                 createKey = s.lastCreateKey,
                 pendingText = s.pendingText,
                 nativePending = s.nativePending,
+                firstPhoneInput = s.firstPhoneInput,
                 subagents = s.retainedSubagents.takeIf { it.isNotEmpty() }?.let { SavedSubagents(s.subagentCursor, it) },
                 historySid = s.storedSessionId,
                 observedNative = s.observedNative,
@@ -927,6 +931,7 @@ class SessionState(
 
     var pendingText: String = ""
     internal var nativePending: NativeCheckpoint? = null
+    internal var firstPhoneInput: FirstPhoneInput? = null
 
     /**
      * 冷启动/重试拉历史失败的可见错误（null = 没出错）。
@@ -3351,8 +3356,9 @@ internal fun Root(
             finishedQueue = recovered.queue
             draft = recovered.draft
             files = recovered.files
-            recoveredNotice = recovered.notice
-            s.feedback.report(SessionIssue.Sending, recovered.notice, submissionId)
+            val notice = if (refusal is FirstPhoneInputChanged) refusal.message ?: recovered.notice else recovered.notice
+            recoveredNotice = notice
+            s.feedback.report(SessionIssue.Sending, notice, submissionId)
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
             native.userMessage = null
         }
@@ -3592,7 +3598,12 @@ internal fun Root(
                         s.placeholderSid = false
                         s.stale = false
                         val recovery = checkpoint.epoch.isNotBlank()
-                        val anchored = checkpoint.beforeSubmit(attached.snapshot)
+                        val phone = checkpoint.bindPhoneInput(
+                            accountKey, target, attached, submissionId, originalId.isNullOrBlank() || first != null,
+                            s.firstPhoneInput, native.ordinaryPhonePreview,
+                        )
+                        s.firstPhoneInput = phone.pending
+                        val anchored = phone.checkpoint.beforeSubmit(attached.snapshot)
                         s.nativePending = anchored
                         if (!recovery && connection.contract == NativeChatContract.SessionAuthority) {
                             val epoch = attached.snapshot.clean("replay_epoch")
@@ -3620,6 +3631,7 @@ internal fun Root(
                                 recovery,
                                 saved,
                                 retry,
+                                firstPhoneInput = phone.pending,
                                 onLive = reconnect::connected,
                                 onReceipt = { receipt ->
                                     if (canReceive()) s.reviewStop(turn, connection, receipt)
@@ -3721,6 +3733,7 @@ internal fun Root(
                                         }
                                     }
                                 }
+                                s.firstPhoneInput = s.firstPhoneInput?.afterCheckpoint(submissionId, next)
                                 s.nativePending = next
                                 persist(sync = true)
                             }
@@ -3746,6 +3759,7 @@ internal fun Root(
                             error is ReferenceUnavailable ||
                                 error is ProjectOpeningError ||
                                 error is NativeAttachmentInvalid ||
+                                error is FirstPhoneInputChanged ||
                                 error is FirstTurnMismatch ||
                                 (error is ApiException && error.httpCode == 403 && !error.maybeAccepted) ||
                                 (error is NativeGatewayRpcException && !retryableNativeFailure(error))
@@ -3754,6 +3768,7 @@ internal fun Root(
                                 when {
                                     target in profiles.chatUnavailable -> "这个 Bot 暂时无法回复"
                                     error is NativeAttachmentInvalid -> "请重新选择附件"
+                                    error is FirstPhoneInputChanged -> error.message ?: "会话已变化，请核对原稿"
                                     error is FirstTurnMismatch -> "请重新选择模型"
                                     error is ReferenceUnavailable -> "请重新选择引用的会话"
                                     error is ProjectOpeningError -> "请重新选择项目"
@@ -4098,7 +4113,6 @@ internal fun Root(
         fromQueue: Boolean = false,
         attachments: List<ComposerAttachment> = if (restoring) s.nativePending?.attachments.orEmpty() else s.draftAttachments,
         consumeDraft: Boolean = true,
-        firstMessageInSession: Boolean = false,
         onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
         displayText: String? = null,
         rewrittenReply: DraftReply? = null,
@@ -4150,6 +4164,10 @@ internal fun Root(
         val startPhysicalSid = s.sessionId
         val startStoredSid = s.storedSessionId
         val newSession = startPhysicalSid.isNullOrBlank()
+        if (!restoring && s.firstPhoneInput?.belongsTo(accountKey, s.botProfile, startPhysicalSid) != true) {
+            s.firstPhoneInput = null
+        }
+        val needsFirstPhoneInput = newSession || s.firstPhoneInput != null
         val firstTurn = if (restoring) s.nativePending?.firstTurn else s.queue.firstTurn
         if (!restoring &&
             firstTurn != null &&
@@ -4199,6 +4217,7 @@ internal fun Root(
         }
         val resumingPausedComposer = fromQueue && newSession && state.composer === s
         var locationUse = s.nativePending?.locationUse
+        var ordinaryPhonePreview: PhonePromptPreview? = null
         val phonePrompt =
             s.nativePending?.phonePrompt ?: run {
                 if (s.botProfile?.let(chatContracts::get) == NativeChatContract.PlainDesktop) return@run ""
@@ -4208,7 +4227,7 @@ internal fun Root(
                 try {
                     val profile = s.botProfile ?: return false
                     val settings = botPreferences.prompts(profile)
-                    val snapshot = preparePhonePrompt(activity, settings, first = newSession || firstMessageInSession)
+                    val snapshot = preparePhonePrompt(activity, settings, first = needsFirstPhoneInput) { ordinaryPhonePreview = it }
                     if (s.botProfile != profile || settings != botPreferences.prompts(profile)) {
                         if (!restoring) s.feedback.report(SessionIssue.Sending, "目标或提示词设置已变更，请核对草稿")
                         return false
@@ -4426,8 +4445,12 @@ internal fun Root(
             )
         s.nativePending = checkpoint
         if (ready != null) {
+            if (ready.attached.contract == NativeChatContract.SessionAuthority) {
+                s.firstPhoneInput = FirstPhoneInput.created(accountKey, ready.start.project.profile, ready.attached.sessionId, key)
+            }
             if (!state.admitProject(prefs, s, ready, remaining, nextText, nextFiles) { persist(sync = true, editComposer = it) }) {
                 ready.connection.close()
+                s.firstPhoneInput = null
                 s.nativePending = null
                 s.lastCreateKey = ""
                 s.pendingText = ""
@@ -4457,6 +4480,7 @@ internal fun Root(
         if (!restoring) s.updatedAt = now
         val turn = LiveTurn(createKey = key)
         turn.native = NativeTurnStream(checkpoint).also { stream ->
+            stream.ordinaryPhonePreview = ordinaryPhonePreview
             stream.userMessage = user
             stream.onInputEvidence = { if (s.live === turn) s.reconcileLiveInput() }
         }
@@ -5270,6 +5294,9 @@ internal fun Root(
                 s.lastCreateKey = item.createKey.orEmpty()
                 s.pendingText = item.pendingText.orEmpty()
                 s.nativePending = item.nativePending
+                s.firstPhoneInput = item.firstPhoneInput?.takeIf {
+                    it.belongsTo(accountKey, item.botProfile, item.sid) && item.nativePending?.admissionId.isNullOrBlank()
+                }
             }
             if (deniedOnColdStart) {
                 s.clearUnavailableHistory()

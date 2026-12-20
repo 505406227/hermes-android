@@ -67,6 +67,9 @@ internal class NativeGatewayConnection internal constructor(
 
     fun ownsExecution(target: RunningTarget): Boolean = socket.ownsExecution(this, target)
 
+    fun allowsFirstInput(attached: NativeAttachment) =
+        socket.allowsFirstInput(this, attached.sessionId, attached.snapshot.nativeText("replay_epoch"))
+
     fun stopPhoneWork(target: RunningTarget) = socket.stopPhoneWork(this, target)
 
     fun suggestionLease(target: RunningTarget): SuggestionLease? = socket.suggestionLease(this, target)

@@ -374,6 +374,8 @@ internal fun retryableNativeFailure(error: Exception): Boolean =
 internal class NativeTurnStream(
     initial: NativeCheckpoint,
 ) {
+    // Only until admission. Both variants use the same sensor readings and prompt settings.
+    var ordinaryPhonePreview: PhonePromptPreview? = null
     var userMessage by mutableStateOf<ChatMsg?>(null)
     var submittedRowId by mutableStateOf<Long?>(null)
         private set
@@ -508,6 +510,7 @@ internal class NativeTurnStream(
         checkPlacement: suspend (ProjectPlacement, Boolean) -> Unit = { _, _ -> throw ProjectOpeningError("项目归属未确认") },
         onLive: () -> Unit = {},
         onReceipt: (JSONObject) -> Unit = {},
+        firstPhoneInput: FirstPhoneInput? = null,
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
         if ((checkpoint.references != null || checkpoint.reply != null) && connection.contract != NativeChatContract.SessionAuthority) {
@@ -583,6 +586,12 @@ internal class NativeTurnStream(
                     verifyReferences()
 
                     fun ensureSubmitAllowed() {
+                        if (firstPhoneInput != null &&
+                            (firstPhoneInput.attempt != submissionId || !connection.allowsFirstInput(attached))
+                        ) {
+                            if (uncertain) throw NativeSubmissionUnconfirmed()
+                            throw FirstPhoneInputChanged()
+                        }
                         if (!allowSubmit()) {
                             throw ApiException(REVOKED_BOT_HISTORY_ERROR, httpCode = 403, retryable = false, maybeAccepted = false)
                         }
@@ -677,6 +686,7 @@ internal class NativeTurnStream(
             }
         }
         save(submitCheckpoint.copy(admissionId = admissionId, maybeAccepted = true, inputQueued = inputQueued))
+        ordinaryPhonePreview = null
         onSubmitAccepted()
         restorePrompts(turn, attached)
         if (held == null) restoreBatches(connection, attached.sessionId, turn, attached.snapshot)
