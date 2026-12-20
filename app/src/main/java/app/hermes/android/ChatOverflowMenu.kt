@@ -80,14 +80,18 @@ internal fun ChatOverflowMenu(
                 }
             }
             if (focused.isNotEmpty() || policy.canRename) HorizontalDivider()
-            if (item != null && policy.canPin && !archived) {
-                ContextActionItem(if (pinned) "取消置顶" else "置顶会话", R.drawable.ic_pin) {
+            val restriction = policy.shelfIssue?.let { " · ${it.label}" }.orEmpty()
+            if (item != null && !archived && (policy.canPin || policy.shelfIssue != null)) {
+                ContextActionItem((if (pinned) "取消置顶" else "置顶会话") + restriction, R.drawable.ic_pin, enabled = policy.canPin) {
                     expanded = false
                     mutations.onCloudPin?.invoke(item, !pinned)
                 }
             }
-            if (item != null && policy.canArchive) {
-                ContextActionItem(if (archived) "恢复会话" else "归档会话", R.drawable.ic_archive) {
+            if (item != null && (policy.canArchive || policy.shelfIssue != null)) {
+                ContextActionItem(
+                    (if (archived) "恢复会话" else "归档会话") + restriction,
+                    R.drawable.ic_archive, enabled = policy.canArchive,
+                ) {
                     expanded = false
                     mutations.onCloudArchive?.invoke(item, !archived)
                 }

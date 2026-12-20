@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 
 class ArchiveChangesTest {
     private val store = ArchiveChanges()
@@ -19,6 +20,53 @@ class ArchiveChangesTest {
 
     private fun archive(id: String, bot: String = "alpha") =
         requireNotNull(store.begin(row(id, bot), ShelfAction.Archive, 1, null))
+
+    @Test fun offlineOrDeniedShelvesAreVisibleButNeitherSwipeNorAccessibilityRunsThem() {
+        val item = row("a").copy(sourceChannel = "cli")
+        for (problem in listOf(ControlIssue.Offline, ControlIssue.Denied, ControlIssue.Unsupported)) {
+            val callbacks = SidebarMutationCallbacks(
+                onCloudArchive = { _, _ -> error("disabled") },
+                onCloudPin = { _, _ -> error("disabled") },
+                shelfIssue = { problem },
+            )
+            val menu = resolveSidebarRowActionPolicy(item, true, callbacks, null)
+            val swipe = resolveSidebarRowSwipePolicy(item, true, callbacks, null)
+            assertEquals(problem, menu.shelfIssue)
+            assertTrue(swipe.showArchive)
+            assertFalse(swipe.canArchive)
+            assertFalse(menu.canArchive)
+            assertFalse(menu.canPin)
+            assertTrue(sidebarAccessibilityActionLabels(menu, false, false).isEmpty())
+            assertTrue(sidebarSwipeAccessibilityActionLabels(swipe, false, false).isEmpty())
+        }
+    }
+
+    @Test fun aLateRefusalCannotDisableOtherSessionsOrAnAlreadyReconnectedBot() {
+        val a = archive("a")
+        val b = archive("b")
+        val route = store.route("alpha")
+        store.restrict(a, route, ControlIssue.Unsupported)
+        assertEquals(ControlIssue.Unsupported, store.restriction(a.target, 1))
+        assertNull(store.restriction(a.target, 2))
+        assertNull(store.restriction(b.target, 1))
+        store.reconnected("alpha")
+        store.restrict(a, route, ControlIssue.Denied)
+        assertNull(store.restriction(a.target, 1))
+        store.restrict(a, store.route("alpha"), ControlIssue.Denied)
+        assertEquals(ControlIssue.Denied, store.restriction(a.target, 1))
+        store.forget("alpha", "a")
+        assertNull(store.restriction(a.target, 1))
+        assertTrue(store.current(b))
+    }
+
+    @Test fun aMissingSessionDoesNotCountAsAnUnsupportedService() = runBlocking {
+        suspend fun patch(code: Int) = SessionWriteCoordinator().runSerializedMutation<Unit>(
+            SessionWriteKey("test", "alpha", "a"), true, execute = { throw ApiException("missing", code) },
+            refreshOnce = { null }, missingReason = "missing",
+        )
+        assertTrue(patch(404) is SessionMutationOutcome.Rejected)
+        assertEquals(SessionMutationOutcome.Unavailable, patch(405))
+    }
 
     @Test fun newerTapStaysFirstEvenWithLateAcknowledgementsAndUndoTargetsTheSelectedPhysicalRow() {
         val a = archive("a")

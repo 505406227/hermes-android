@@ -2678,6 +2678,7 @@ internal fun Root(
             profile, RuntimeRoute(grant, networkRevision, connection ?: 0L),
         )
         if (changed) sprint.invalidateModelSource(profile)
+        if (changed || manual) archives.reconnected(profile)
         if (changed && api.phone == null) {
             activity.dashboard.servers.firstOrNull { it.origin == api.origin }?.let { wave2.reconnectServer(it, auth) }
         }
@@ -6642,6 +6643,14 @@ internal fun Root(
 
             val shelves = ShelfActions(
                 archives, organization, sprint, uiAuth, profiles::avatarGrant,
+                directoryIssue = {
+                    when {
+                        profiles.directoryDenied || profiles.loginExpired -> ControlIssue.Denied
+                        profiles.directoryVerified -> null
+                        api.phone == null && !networkOnline -> ControlIssue.Offline
+                        else -> ControlIssue.Unknown
+                    }
+                },
                 allowed = { target ->
                     state.logged && state.authGeneration == uiAuth && canDisplayProfile(target.profile) &&
                         (!target.group || groups.rooms.any {
@@ -6680,6 +6689,7 @@ internal fun Root(
                     onCloudPin = shelves::pin,
                     onCloudArchive = shelves::archive,
                     onGroupArchive = shelves::archive,
+                    shelfIssue = shelves::issue,
                 )
             val currentServerOriginKey = api.origin.toString()
             val savedSidebarServers =

@@ -531,6 +531,7 @@ internal class SessionWriteCoordinator(
         execute: suspend () -> T,
         refreshOnce: suspend () -> T?,
         isAlreadySatisfied: (T) -> Boolean = { false },
+        missingReason: String? = null,
     ): SessionMutationOutcome<T> {
         val revocation = captureRevocationSnapshot(key)
         return mutexFor(key).withLock {
@@ -574,6 +575,8 @@ internal class SessionWriteCoordinator(
                         SessionMutationOutcome.Rejected("目标消息位于已压缩历史之前，无法回退", compacted = true)
                     error is NativeGatewayRpcException && error.code == -32601 ->
                         SessionMutationOutcome.Unavailable
+                    missingReason != null && error is ApiException && error.httpCode == 404 && !error.maybeAccepted ->
+                        SessionMutationOutcome.Rejected(missingReason)
                     error is ApiException && error.httpCode in setOf(404, 405, 501) && !error.maybeAccepted ->
                         SessionMutationOutcome.Unavailable
                     error.isUnknownOutcome() ->
