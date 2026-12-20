@@ -97,7 +97,11 @@ class FirstTurnReasoningTest {
         val readOnly = firstTurnParameters("alpha", caps.copy(reasoning = false), catalog, null)
         assertFalse(readOnly.canSwitchReasoning)
         assertNull(readOnly.reasoningEffort)
-        assertFalse(firstTurnParameters("alpha", FirstTurnCapabilities(), catalog, null).visible)
+        val legacy = firstTurnParameters("alpha", FirstTurnCapabilities(), catalog, null)
+        assertTrue(legacy.visible)
+        assertFalse(legacy.canSwitchModel)
+        assertEquals(ControlIssue.Unsupported, legacy.modelIssue)
+        assertEquals(ControlIssue.Unsupported, legacy.reasoningIssue)
     }
 
     @Test

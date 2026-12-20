@@ -23,6 +23,8 @@ internal fun rememberFirstTurnChoices(
     auth: Int,
     networkRevision: Int,
     onUnauthorized: (Int) -> Unit,
+    issue: ControlIssue?,
+    recheck: () -> Unit,
 ): SessionChoiceControls? {
     if (session.sessionId != null ||
         session.storedSessionId != null ||
@@ -39,12 +41,13 @@ internal fun rememberFirstTurnChoices(
     }
     val chosen = session.queue.firstTurn
     val caps = summary?.takeIf { authority }?.firstTurn ?: FirstTurnCapabilities()
-    if (!caps.model && chosen == null) return null
     val grant = if (profiles.canStartChat(profile)) profiles.profileGrant(profile) else null
     val slot = session.composerSlot
     val start = session.projectStart
-    val catalog = sprint.modelCatalogs[profile]
+    val catalog = sprint.modelCatalogs[profile]?.takeIf { grant != null && issue != ControlIssue.Denied }
+    val catalogIssue = sprint.modelCatalogIssues[profile] ?: if (catalog == null) ControlIssue.Checking else null
     val parameters = firstTurnParameters(profile, caps, catalog, chosen)
+        .withRestrictions(issue, catalogIssue)
     var menu by remember(session, slot, auth, grant) { mutableStateOf<SessionMenu?>(null) }
 
     fun eligible(checkChoice: Boolean = true) =
@@ -63,13 +66,13 @@ internal fun rememberFirstTurnChoices(
             !session.holdingQueue
 
     fun refresh() {
-        if (eligible(checkChoice = false) && grant != null && caps.model && profiles.canReceiveChat(profile, grant)) {
+        if (eligible(checkChoice = false) && grant != null && caps.model && issue == null && profiles.canReceiveChat(profile, grant)) {
             sprint.loadModelCatalog(
                 profile, auth, force = true, readFirstTurnDefault = caps.reasoning, onUnauthorized = onUnauthorized,
             )
         }
     }
-    LaunchedEffect(session, slot, profile, grant, auth, caps, networkRevision) {
+    LaunchedEffect(session, slot, profile, grant, auth, caps, networkRevision, issue) {
         // A catalog opened in settings may still be loading and contains no draft default.
         // Keep showing cached choices while waiting for that read to finish.
         snapshotFlow { sprint.modelCatalogLoading[profile] == true }.first { !it }
@@ -82,6 +85,8 @@ internal fun rememberFirstTurnChoices(
         if (next != null &&
             (
                 grant == null ||
+                    issue != null ||
+                    sprint.modelCatalogIssues[profile] != null ||
                     !profiles.canReceiveChat(profile, grant) ||
                     !profiles.canStartChat(profile) ||
                     !next.allowed(profile, caps, sprint.modelCatalogs[profile])
@@ -109,6 +114,8 @@ internal fun rememberFirstTurnChoices(
         catalogWatch = if (menu == SessionMenu.Models) sprint.modelCatalogWatch(profile, auth, features, onUnauthorized) else null,
         summary = null,
         busy = !eligible(),
+        firstTurn = true,
+        recheck = { if (issue == null) refresh() else recheck() },
         loading = loading,
         error = sprint.modelCatalogErrors[profile] ?: unavailable,
         open = { target ->

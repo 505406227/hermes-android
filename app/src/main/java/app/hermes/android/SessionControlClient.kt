@@ -2032,7 +2032,7 @@ internal class SessionControlClient(
             if (sessionId != null) params.put("session_id", sessionId)
             val reply = connection.call("config.get", params)
             // Only read `value`; never overwrite local `show_reasoning` using `display`.
-            if (reply.has("profile") && reply.opt("profile") != profile) return@probeWsOnce null
+            reply.checkControlOwner(profile, sessionId)
             (reply.opt("value") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
         }
     }
@@ -2065,6 +2065,7 @@ internal class SessionControlClient(
                         beforeSend = beforeSend,
                     )
                 beforeSend()
+                reply.checkControlOwner(profile, sessionId)
                 val value = (reply.opt("value") as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 val rawOptions = reply.optJSONArray("options")
                 val options =

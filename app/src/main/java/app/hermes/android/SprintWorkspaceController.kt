@@ -58,6 +58,8 @@ internal class SprintWorkspaceController(
     val modelCatalogs = mutableStateMapOf<String, ModelCatalogSnapshot>()
     val modelCatalogLoading = mutableStateMapOf<String, Boolean>()
     val modelCatalogErrors = mutableStateMapOf<String, String>()
+    val modelCatalogIssues = mutableStateMapOf<String, ControlIssue>()
+    private val catalogRequests = mutableMapOf<String, Any>()
     val serverQueueHeld = mutableStateMapOf<String, Boolean>()
     val serverQueueSupportsHold = mutableStateMapOf<String, Boolean>()
     val serverQueueResuming = mutableStateMapOf<String, Boolean>()
@@ -462,6 +464,8 @@ internal class SprintWorkspaceController(
         modelCatalogs.remove(profile)
         modelCatalogLoading.remove(profile)
         modelCatalogErrors.remove(profile)
+        modelCatalogIssues.remove(profile)
+        catalogRequests.remove(profile)
         subagentRosters.remove(profile)
         teammateWaits.remove(profile)
         if (pendingModelConfirmScope?.profile == profile) {
@@ -596,6 +600,8 @@ internal class SprintWorkspaceController(
         modelCatalogs.clear()
         modelCatalogLoading.clear()
         modelCatalogErrors.clear()
+        modelCatalogIssues.clear()
+        catalogRequests.clear()
         serverQueueHeld.clear()
         serverQueueSupportsHold.clear()
         serverQueueResuming.clear()
@@ -650,6 +656,8 @@ internal class SprintWorkspaceController(
         modelCatalogs.keys.retainAll(allowed)
         modelCatalogLoading.keys.retainAll(allowed)
         modelCatalogErrors.keys.retainAll(allowed)
+        modelCatalogIssues.keys.retainAll(allowed)
+        catalogRequests.keys.retainAll(allowed)
         archivedEntries.keys.retainAll(allowed)
 
         val revokedSessions =
@@ -1225,7 +1233,7 @@ internal class SprintWorkspaceController(
                         if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
                             controlReads.currentControls(sessionKey, readToken)
                         ) {
-                            sessionParameters[sessionKey] = SessionParameterState(visible = false)
+                            sessionParameters[sessionKey] = SessionParameterState().withRestrictions(ControlIssue.Unsupported, null)
                             contextSummaries.remove(sessionKey)
                         }
                     },
@@ -1293,9 +1301,11 @@ internal class SprintWorkspaceController(
                             canSwitchModel = true,
                             reasoningEffort = reasoningValue,
                             canSwitchReasoning = canSwitchReasoning,
+                            reasoningIssue = reasoningRes.controlIssue(),
                             serviceTier = normalizeServiceTierForUi(tierState?.value),
                             supportedServiceTiers = tierState?.options.orEmpty(),
                             canToggleFast = tierState?.canToggleFast == true,
+                            fastIssue = tierRes.controlIssue(),
                             promptCacheHitPercent = computePromptCacheHitPercent(contextSummary),
                             promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
                             applying = false,
@@ -1324,10 +1334,19 @@ internal class SprintWorkspaceController(
                 controlReads.loadControls(sessionKey, readToken, ::canOpen, ::read)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: ApiException) {
-                if (error.httpCode == 401) onUnauthorized(authGen)
-            } catch (_: Exception) {
-                // Defensive: never crash or block chat if optional v1.0.0 metadata probe fails.
+            } catch (error: Exception) {
+                if (!controlReads.currentControls(sessionKey, readToken) ||
+                    !isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
+                    session.sessionId != requestedSid
+                ) return@launch
+                if (error is ApiException && error.httpCode == 401) {
+                    onUnauthorized(authGen)
+                    return@launch
+                }
+                val issue = if (error is ApiException && error.httpCode == 404) ControlIssue.Missing else error.controlIssue()
+                val passive = sessionParameters[sessionKey]?.takeIf { issue.canCheck } ?: SessionParameterState()
+                sessionParameters[sessionKey] = passive.withRestrictions(issue, null)
+                if (!issue.canCheck) contextSummaries.remove(sessionKey)
             }
 
             if (!isAuthority || !isAllowedFor(authGen, profile, epoch)) return@launch
@@ -1459,6 +1478,15 @@ internal class SprintWorkspaceController(
         )
     }
 
+    /** A reconnected server can offer different models, even at the same address. */
+    fun invalidateModelSource(profile: String) {
+        catalogRequests.remove(profile)
+        modelCatalogLoading.remove(profile)
+        modelCatalogErrors.remove(profile)
+        modelCatalogIssues[profile] = ControlIssue.Checking
+        if (pendingModelConfirmScope?.profile == profile) clearPendingModelConfirm()
+    }
+
     fun loadModelCatalog(
         profile: String,
         authGen: Int,
@@ -1468,9 +1496,13 @@ internal class SprintWorkspaceController(
     ) {
         // Bypass only the in-memory snapshot. Normal opens keep the server's provider cache.
         if (!isAllowedFor(authGen, profile)) return
-        if (!force && modelCatalogs[profile] != null) return
+        if (!force && modelCatalogs[profile] != null && modelCatalogIssues[profile] == null) return
         if (modelCatalogLoading[profile] == true) return
         val epoch = captureProfileEpoch(profile)
+        val token = Any()
+        catalogRequests[profile] = token
+        fun current() = catalogRequests[profile] === token && isAllowedFor(authGen, profile, epoch)
+        if (modelCatalogs[profile] == null || modelCatalogIssues[profile] != null) modelCatalogIssues[profile] = ControlIssue.Checking
         modelCatalogLoading[profile] = true
         modelCatalogErrors.remove(profile)
         scope.launch {
@@ -1478,40 +1510,41 @@ internal class SprintWorkspaceController(
                 val publishModels: ((ModelCatalogSnapshot) -> Unit)? =
                     if (readFirstTurnDefault) {
                         { fresh ->
-                            if (!isAllowedFor(authGen, profile, epoch)) throw CancellationException()
+                            if (!current()) throw CancellationException()
                             val previous = modelCatalogs[profile]
                             val cached = previous?.takeIf {
                                 it.currentProvider.equals(fresh.currentProvider, true) && it.currentModel == fresh.currentModel
                             }?.defaultReasoningEffort
                             modelCatalogs[profile] = fresh.copy(defaultReasoningEffort = cached)
+                            modelCatalogIssues.remove(profile)
                         }
                     } else {
                         null
                     }
                 val snapshot = sessionControl.fetchModelCatalog(profile, onFirstTurnModels = publishModels)
-                if (!isAllowedFor(authGen, profile, epoch)) return@launch
+                if (!current()) return@launch
                 modelCatalogs[profile] = snapshot
                 modelCatalogErrors.remove(profile)
+                modelCatalogIssues.remove(profile)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: ApiException) {
-                if (!isAllowedFor(authGen, profile, epoch)) return@launch
-                if (error.httpCode == 401) {
-                    onUnauthorized(authGen)
-                } else if (error.httpCode == 403) {
-                    modelCatalogs.remove(profile)
-                    if (isAllowedFor(authGen, profile, epoch)) {
-                        modelCatalogErrors[profile] = "当前账号无权读取该 Bot 的模型目录"
-                    }
-                } else if (isAllowedFor(authGen, profile, epoch)) {
-                    modelCatalogErrors[profile] = "模型目录暂时不可用"
-                }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) {
-                    modelCatalogErrors[profile] = "模型目录暂时不可用"
+                if (!current()) return@launch
+                val issue = error.controlIssue()
+                modelCatalogIssues[profile] = issue
+                if (error is ApiException && error.httpCode == 401) {
+                    onUnauthorized(authGen)
+                } else if (issue == ControlIssue.Denied) {
+                    modelCatalogs.remove(profile)
+                    modelCatalogErrors[profile] = "当前账号无权读取该 Bot 的模型目录"
+                } else {
+                    modelCatalogErrors[profile] = issue.reason
                 }
             } finally {
-                if (isAllowedFor(authGen, profile, epoch)) modelCatalogLoading[profile] = false
+                if (catalogRequests[profile] === token) {
+                    catalogRequests.remove(profile)
+                    modelCatalogLoading[profile] = false
+                }
             }
         }
     }
@@ -1535,6 +1568,7 @@ internal class SprintWorkspaceController(
         val sessionKey = session.key
         val current = sessionParameters[sessionKey] ?: return
         if (!current.canSwitchModel ||
+            modelCatalogIssues[profile] != null ||
             current.applying ||
             !session.choiceAvailable(profile) ||
             deferredHints[sessionKey]?.let { it.review == ChoiceReview.Waiting && it.effort != null } == true ||
@@ -1598,6 +1632,7 @@ internal class SprintWorkspaceController(
                                     beforeSend = {
                                         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                             !session.choiceAvailable(profile) ||
+                                            modelCatalogIssues[profile] != null ||
                                             modelCatalogs[profile]?.offers(providerSlug, model) != true ||
                                             isPhysicalSessionDenied(profile, canonicalSid)
                                         ) {
@@ -1659,6 +1694,8 @@ internal class SprintWorkspaceController(
                 confirmScope != null &&
                 confirmScope.profile == profile &&
                 confirmScope.sessionKey == session.key &&
+                modelCatalogIssues[profile] == null &&
+                sessionParameters[sessionKey]?.canSwitchModel == true &&
                 modelCatalogs[profile]?.offers(confirmation.targetProvider, confirmation.targetModel) == true &&
                 (
                     confirmScope.physicalSessionId == sid ||
@@ -1724,6 +1761,7 @@ internal class SprintWorkspaceController(
                                     beforeSend = {
                                         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                             !session.choiceAvailable(profile) ||
+                                            modelCatalogIssues[profile] != null ||
                                             modelCatalogs[profile]?.offers(confirmation.targetProvider, confirmation.targetModel) != true ||
                                             isPhysicalSessionDenied(profile, canonicalSid)
                                         ) {
@@ -1846,6 +1884,7 @@ internal class SprintWorkspaceController(
         val current = sessionParameters[sessionKey] ?: return
         if (current.applying ||
             !session.choiceAvailable(profile) ||
+            modelCatalogIssues[profile] != null ||
             deferredHints[sessionKey]?.let { it.review == ChoiceReview.Waiting && it.effort == null } == true ||
             compactingSessionKey == sessionKey ||
             !current.forCatalog(modelCatalogs[profile]).allowsEffort(effort)
@@ -1885,6 +1924,7 @@ internal class SprintWorkspaceController(
                             beforeSend = {
                                 if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                     !session.choiceAvailable(profile) ||
+                                    modelCatalogIssues[profile] != null ||
                                     !current.forCatalog(modelCatalogs[profile]).allowsEffort(effort) ||
                                     isPhysicalSessionDenied(profile, canonicalSid)
                                 ) {

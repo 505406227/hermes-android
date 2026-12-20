@@ -154,12 +154,19 @@ internal fun firstTurnParameters(
         model != null && model.provider.equals(it.currentProvider, ignoreCase = true) && model.model == it.currentModel
     }?.defaultReasoningEffort
     return SessionParameterState(
-        visible = caps.model || chosen != null,
+        visible = true,
         model = model?.model ?: if (chosen != null) "重选模型" else "跟随 Bot",
         provider = model?.provider.orEmpty(),
         reasoningEffort = (chosen?.effort ?: inherited)?.takeIf { it in levels },
         supportedReasoningEfforts = levels,
         canSwitchReasoning = levels.isNotEmpty(),
+        reasoningIssue = when {
+            !caps.reasoning -> ControlIssue.Unsupported
+            catalog == null -> null
+            levels.isEmpty() -> ControlIssue.Model
+            else -> null
+        },
         canSwitchModel = caps.model,
+        modelIssue = if (caps.model) null else ControlIssue.Unsupported,
     )
 }

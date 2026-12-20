@@ -52,6 +52,7 @@ class SessionChoiceDeviceTest {
         running: Boolean = false,
         fontScale: Float = 1f,
         draft: ModelCatalogSnapshot? = null,
+        restriction: ControlIssue? = null,
     ) {
         ui.setContent {
             val density = LocalDensity.current.density
@@ -71,7 +72,7 @@ class SessionChoiceDeviceTest {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                         SessionChoiceBar(
                             SessionChoiceControls(
-                                state = state,
+                                state = if (restriction == null) state else state.withRestrictions(restriction, null),
                                 menu = menu,
                                 catalog = catalog,
                                 summary = summary,
@@ -96,6 +97,16 @@ class SessionChoiceDeviceTest {
         ui.waitUntil(4_000) { ui.onAllNodes(hasTestTag("choice-popup")).fetchSemanticsNodes().isNotEmpty() }
         val popup = ui.onNodeWithTag("choice-popup").assertIsDisplayed()
         assertTrue(popup.fetchSemanticsNode().boundsInWindow.bottom <= top + 1f)
+    }
+
+    @Test
+    fun unavailableChoicesStayVisibleAndExplainTheirState() {
+        show(SessionContextSummary(0, 0, 0), restriction = ControlIssue.Unsupported)
+        ui.onNodeWithTag("session-model").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithTag("session-reasoning").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithContentDescription("思考等级，当前服务不支持此功能").assertIsDisplayed()
+        ui.onNodeWithTag("choice-popup").assertDoesNotExist()
+        ui.runOnIdle { assertTrue(calls.isEmpty()) }
     }
 
     @Test
