@@ -5,10 +5,14 @@ import hashlib
 import json
 import posixpath
 import struct
+import sys
 import tarfile
 import zipfile
 from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runtime_payload import STAMP, verify_stamp
 
 
 def examine(prefix, name, data, rows):
@@ -33,7 +37,7 @@ def examine(prefix, name, data, rows):
 
 def scan_tar(tf, rows):
     expected = {"runtime/cli.py", "runtime/boot.py", "app/LICENSE", "app/hermes_cli/main.py",
-                "app/install-stamp.json", "usr/local/bin/python3.14"}
+                STAMP, "app/hermes_secret_port/__init__.py", "usr/local/bin/python3.14"}
     names = set()
     links = set()
     for entry in tf:
@@ -44,10 +48,8 @@ def scan_tar(tf, rows):
         names.add(name)
         if entry.issym():
             links.add(posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.linkname)))
-        if name == "app/install-stamp.json":
-            stamp = json.loads(tf.extractfile(entry).read())
-            if stamp["baseVersion"] != "1.0.4" or stamp["updateMechanism"] != "external":
-                raise ValueError("unexpected Hermes release")
+        if name == STAMP:
+            verify_stamp(json.loads(tf.extractfile(entry).read()))
             continue
         if not entry.isfile() or entry.size < 64:
             continue
@@ -73,7 +75,9 @@ def main():
     rows = []
     with zipfile.ZipFile(a.apk) as f:
         names = set(f.namelist())
-        required = {"classes.dex", "assets/runtime.tgz", "assets/omni.ja", "AndroidManifest.xml"}
+        if len(names) != len(f.infolist()):
+            raise ValueError("duplicate APK entry")
+        required = {"classes.dex", "assets/runtime.tgz", "assets/runtime.sha256", "assets/omni.ja", "AndroidManifest.xml"}
         if required - names:
             raise ValueError("incomplete APK " + str(sorted(required - names)))
         native_dirs = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
@@ -87,6 +91,9 @@ def main():
             if file.startswith("lib/") and file.endswith(".so"):
                 with f.open(file) as stream:
                     examine("", file, stream.read(65536), rows)
+        with f.open("assets/runtime.tgz") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii") != f.read("assets/runtime.sha256"):
+                raise ValueError("runtime digest mismatch")
         with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode="r|*") as tar:
             scan_tar(tar, rows)
     with a.apk.open("rb") as f:

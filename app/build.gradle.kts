@@ -182,7 +182,7 @@ android {
         minSdk = 34
         targetSdk = 34
         versionCode = 46
-        versionName = "1.0.4"
+        versionName = "1.0.8"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

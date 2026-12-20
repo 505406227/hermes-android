@@ -40,7 +40,7 @@ def package(cache, output, offline=False):
                 file.write_bytes(data)
             dest.writestr(name, data)
         for name in ("component-sources.json", "sources.json", "prepare.py", "rootfs.py",
-                     "boot.py", "cli.py", "phone_accounts.py", "verify_abi.py", "source_archive.py",
+                     "boot.py", "cli.py", "phone_accounts.py", "runtime_payload.py", "verify_abi.py", "source_archive.py",
                      "phone_documents/__init__.py", "phone_documents/plugin.yaml",
                      "phone_documents/office.py", "phone_documents/feeds.py",
                      "phone_documents/folder.py", "phone_documents/attachments.py"):

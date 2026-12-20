@@ -4,19 +4,19 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 ## 上游
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。同一应用可以连接用户指定的 Webapp，也可以在手机上运行 Hermes。本机模式采用 [Hermes Agent v1.0.4](https://github.com/NousResearch/hermes-agent/tree/3158e0779add50282a6fa69e16e4eb2a26a9a623) 的运行代码，按 [MIT 许可和凭据说明](gateway/notices/Hermes.txt) 分发。用户自行配置模型服务，本项目不提供上游的登录凭据。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。同一应用可以连接用户指定的 Webapp，也可以在手机上运行 Hermes。本机模式采用 [Hermes Agent v1.0.8](https://github.com/NousResearch/hermes-agent/tree/a6a705983d77be85fa50121eb5f7768f4f6c321d) 的运行代码，按 [MIT 许可和凭据说明](gateway/notices/Hermes.txt) 分发。用户自行配置模型服务，本项目不提供上游的登录凭据。
 
 ## 内置运行环境
 
 本机模式使用 [Termux](https://github.com/termux/termux-packages/tree/00564e78050100a7d815e82cb7640270845831b1) 提供的 [PRoot](gateway/notices/PRoot.txt)、[talloc](gateway/notices/talloc.txt) 和 [libandroid-shmem](gateway/notices/libandroid-shmem.txt)。PRoot 以独立进程启动。APK 还包含 [CPython](gateway/notices/CPython.txt)、Debian 运行文件和上游锁定的 Python 依赖。
 
-文档工具使用 python-docx、openpyxl 和 python-pptx。打包的文档依赖还包括 et-xmlfile、lxml、XlsxWriter、pypdf 和 ReportLab。订阅读取使用 Hermes 自带的 [RSS 解析器](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/optional-skills/research/rss-feeds/scripts/feed.py)。[Android 工具代码](gateway/runtime/phone_documents)与上游源码分开存放。
+文档工具使用 python-docx、openpyxl 和 python-pptx。打包的文档依赖还包括 et-xmlfile、lxml、XlsxWriter、pypdf 和 ReportLab。订阅读取使用 Hermes 自带的 [RSS 解析器](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/optional-skills/research/rss-feeds/scripts/feed.py)。[Android 工具代码](gateway/runtime/phone_documents)与上游源码分开存放。
 
 手机文件工具采用 [just-bash 3.6.4](https://github.com/vercel-labs/just-bash/tree/90521ae048d957909000eae53d30220b3c876c01) 浏览器版，配合 diff、sprintf-js 和 turndown。[构建脚本](gateway/phone-shell/prepare.py)校验软件包，替换浏览器入口依赖，在离线 Worker 中运行。许可与版权信息见 APK 中的 PhoneShell.txt 和[依赖声明](gateway/notices/PhoneShellModules.txt)。
 
 APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
 
-[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.4-45/Hermes-Android-1.0.4-45-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
+[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.8-46/Hermes-Android-1.0.8-46-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
 
 ## 内置浏览器
 
