@@ -144,11 +144,10 @@ internal fun QueueCardFace(
             }
         }
         FadingQueueText(
-            dragHint ?: if (entry.uncertain) "插话待核对 · ${entry.text}" else entry.text.ifBlank {
-                entry.attachments
-                    .firstOrNull()
-                    ?.name
-                    .orEmpty()
+            dragHint ?: when {
+                entry.uncertain -> "插话待核对 · ${entry.text}"
+                entry.draftOnly -> "独立草稿 · ${entry.text.ifBlank { entry.attachments.firstOrNull()?.name.orEmpty() }}"
+                else -> entry.text.ifBlank { entry.attachments.firstOrNull()?.name.orEmpty() }
             },
             if (dragHint == null) scheme.onSurface else scheme.primary,
             cardBg,
@@ -227,6 +226,7 @@ internal fun QueueCardDetail(
     onRemove: (String) -> Unit,
     close: () -> Unit,
     onReviewed: (String) -> Unit,
+    onReturnDraft: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -235,7 +235,14 @@ internal fun QueueCardDetail(
     AlertDialog(
         modifier = Modifier.testTag("queue-detail"),
         containerColor = scheme.surfaceContainerHigh,
-        title = { Text(if (entry.uncertain) "这条插话送达了吗？" else "队列消息 $number", style = typography.titleMediumEmphasized.tabular()) },
+        title = {
+            val title = when {
+                entry.uncertain -> "这条插话送达了吗？"
+                entry.draftOnly -> "独立草稿"
+                else -> "队列消息 $number"
+            }
+            Text(title, style = typography.titleMediumEmphasized.tabular())
+        },
         onDismissRequest = close,
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -245,6 +252,10 @@ internal fun QueueCardDetail(
                         onRemove(entry.id)
                         close()
                     }) { Text("已送达，移除本机待发副本") }
+                }
+                if (entry.draftOnly) {
+                    Text("这份草稿尚未发送。请先处理当前输入，再放回空输入框核对。")
+                    entry.firstTurn?.let { Text("新会话将恢复首轮选择 · ${it.model}") }
                 }
                 if (editing) {
                     OutlinedTextField(
@@ -276,17 +287,24 @@ internal fun QueueCardDetail(
             }
         },
         confirmButton = {
-            TextButton(enabled = !editing || draft.isNotBlank() || entry.attachments.isNotEmpty(), onClick = {
-                if (entry.uncertain) {
-                    onReviewed(entry.id)
+            if (entry.draftOnly && !entry.uncertain) {
+                TextButton(onClick = {
+                    onReturnDraft(entry.id)
                     close()
-                } else if (editing) {
-                    onEdit(entry.id, draft)
-                    close()
-                } else {
-                    editing = true
-                }
-            }) { Text(if (entry.uncertain) "已确认未送达，留在待发列表" else if (editing) "保存" else "编辑") }
+                }) { Text("放回输入框") }
+            } else {
+                TextButton(enabled = !editing || draft.isNotBlank() || entry.attachments.isNotEmpty(), onClick = {
+                    if (entry.uncertain) {
+                        onReviewed(entry.id)
+                        close()
+                    } else if (editing) {
+                        onEdit(entry.id, draft)
+                        close()
+                    } else {
+                        editing = true
+                    }
+                }) { Text(if (entry.uncertain) "已确认未送达，留在待发列表" else if (editing) "保存" else "编辑") }
+            }
         },
         dismissButton = {
             Row {

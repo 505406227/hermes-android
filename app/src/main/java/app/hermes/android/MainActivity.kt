@@ -265,20 +265,6 @@ internal fun finalOutputAction(
     return FinalOutputAction.Incomplete
 }
 
-/**
- * 把没发出去/没建成的文本退回输入框。
- * 输入框在请求期间可能已经有新内容：这时不能覆盖（会丢新字），拼在它前面，两边都保住。
- */
-internal fun restoreInput(
-    s: SessionState,
-    text: String,
-) {
-    val t = text.trim()
-    if (t.isEmpty()) return
-    val cur = s.input
-    s.input = if (cur.isBlank()) t else "$t\n$cur"
-}
-
 /** 本机索引保留原生检查点和未确认原稿。本机归档保留只读原稿。 */
 internal data class SavedSession(
     val sid: String,
@@ -525,7 +511,7 @@ internal fun draftSlotHoldsText(
 
 /**
  * 草稿是否已经在恢复出来的会话里（纯函数，防重复气泡）：
- * 同一 ck 一定算同一条；ck 为空时才退回按文本比对。
+ * 只有同一提交编号才算同一条，用户可以主动发送完全相同的内容。
  */
 internal fun draftAlreadySaved(
     draft: PendingDraft,
@@ -534,10 +520,7 @@ internal fun draftAlreadySaved(
     saved.any {
         it.botProfile == draft.botProfile &&
             (!draft.native || !it.localArchive) &&
-            (
-                (draft.createKey.isNotBlank() && it.createKey == draft.createKey) ||
-                    (draft.createKey.isBlank() && it.pendingText == draft.text)
-            )
+            draft.createKey.isNotBlank() && it.createKey == draft.createKey
     }
 
 /**
@@ -551,10 +534,7 @@ internal fun draftAlreadyShown(
     sessions.any {
         it.botProfile == draft.botProfile &&
             (!draft.native || !it.placeholderSid) &&
-            (
-                (draft.createKey.isNotBlank() && it.lastCreateKey == draft.createKey) ||
-                    (draft.createKey.isBlank() && it.pendingText == draft.text)
-            )
+            draft.createKey.isNotBlank() && it.lastCreateKey == draft.createKey
     }
 
 /**
@@ -657,7 +637,27 @@ class SessionState(
         inputDraftStore?.writeRewrite(composerSlot, null, sync = true)
     }
     internal val composerSlot: String get() = inputSlot ?: newComposerSlot(botProfile)
-    internal val hasComposerDraft: Boolean get() = inputText.isNotEmpty() || draftAttachments.isNotEmpty() || queue != ComposerQueue()
+
+    internal fun legacyDraftOffer(): LegacyDraftOffer? {
+        val store = inputDraftStore ?: return null
+        val profile = botProfile?.takeIf(nativeProfileName::matches) ?: return null
+        if (sessionId != null || hostedRoomKey != null || lastCreateKey.isNotBlank() || directoryViewOnly ||
+            previewUnavailable || inputSlot != store.newSlot(profile)
+        ) return null
+        val draft = store.legacyDraft(profile) ?: return null
+        return LegacyDraftOffer(this, composerSlot, profile, accessRevision, draft)
+    }
+
+    internal fun recoverLegacyDraft(offer: LegacyDraftOffer): Boolean {
+        if (offer != legacyDraftOffer() || queue.steering != null || holdingQueue || running) return false
+        flushEditorDraft()
+        val next = inputDraftStore?.recoverLegacy(offer, queue) ?: return false
+        setSavedComposer(next)
+        return true
+    }
+
+    internal val hasComposerDraft: Boolean
+        get() = inputText.isNotEmpty() || draftAttachments.isNotEmpty() || queue != ComposerQueue() || rewriteText != null
     internal var draftAttachments by mutableStateOf<List<ComposerAttachment>>(emptyList())
         private set
     internal var queue by mutableStateOf(ComposerQueue())
@@ -759,11 +759,12 @@ class SessionState(
         store: ComposerDraftStore?,
         slot: String,
     ) {
-        if (inputSlot == slot) return
+        if (inputSlot == slot && inputDraftStore === store) return
         val previous = inputSlot
+        var moved = true
         if (previous != null) {
             flushEditorDraft()
-            store?.move(previous, slot)
+            if (store != null && store === inputDraftStore) moved = store.move(previous, slot)
         }
         inputDraftStore = store
         inputSlot = slot
@@ -775,6 +776,7 @@ class SessionState(
             savedInput = inputText
             draftAttachments = store.readAttachments(slot)
             queue = store.readQueue(slot)
+            if (!moved) feedback.report(SessionIssue.DraftStore, "草稿转移未确认，请检查本机存储与原会话", "move")
             val transfer = queue.steering
             if (transfer != null && transfer.prompt.id != activeSteerId) {
                 val recovered = queue.settleSteer(SteerDelivery.Unknown, inputText)
@@ -795,6 +797,8 @@ class SessionState(
         inputDraftStore = store
         inputSlot = slot
         feedback.bind(store.readIssues(slot))
+        rewriteText = store.readRewrite(slot)
+        rewriteReply = store.readRewriteReply(slot)
         inputText = store.read(slot)
         savedInput = inputText
         draftAttachments = store.readAttachments(slot)
@@ -879,8 +883,11 @@ class SessionState(
 
     /** A deferred resume can resolve an alias onto an already visible session. Its queue follows that owner. */
     internal fun transferQueuedComposerTo(target: SessionState): Boolean {
-        if (!hasComposerDraft) return true
-        if (queue.steering != null || holdingQueue || target.holdingQueue) return false
+        if (this === target || !hasComposerDraft && rewriteText == null) return true
+        if (botProfile != target.botProfile || hostedRoomKey != target.hostedRoomKey || inputDraftStore !== target.inputDraftStore ||
+            previewUnavailable || target.previewUnavailable || rewrite != null || target.rewrite != null ||
+            queue.steering != null || target.queue.steering != null || holdingQueue || target.holdingQueue
+        ) return false
         val sourceSlot = inputSlot ?: return false
         val targetSlot = target.inputSlot ?: return false
         val store = inputDraftStore ?: return false
@@ -890,9 +897,10 @@ class SessionState(
             queueNotice = "草稿未能转入原会话，已保留原文"
             return false
         }
-        target.setSavedComposer(store.readQueue(targetSlot), store.read(targetSlot), store.readAttachments(targetSlot))
-        target.feedback.bind(store.readIssues(targetSlot))
+        target.reloadDraftFromStore(store, targetSlot)
         setSavedComposer(ComposerQueue(), "", emptyList())
+        rewriteText = null
+        rewriteReply = null
         return true
     }
 
@@ -1202,86 +1210,15 @@ class ChatState internal constructor(
             val existingDraft = activeComposer?.input ?: store.read(editorSlot)
             val existingFiles = activeComposer?.draftAttachments ?: store.readAttachments(editorSlot)
 
-            fun mergeEditorText(
-                base: String,
-                addition: String,
-            ): String =
-                if (addition.isEmpty() || base == addition) {
-                    base
-                } else {
-                    appendQueuedText(base, addition)
-                }
-
-            fun uniqueQueueId(
-                preferred: String,
-                used: Set<String>,
-            ): String = preferred.takeIf { it.isNotBlank() && it !in used } ?: Api.newIdempotencyKey()
-
-            // 第一步：先把常驻新建页草稿与临时待建页尚未发送的草稿/队列独立归并（绝不把临时页未发草稿混进原提交 X）
-            val usedIds = HashSet<String>()
-            existingQueue.entries.forEach { usedIds.add(it.id) }
-            queue.entries.forEach { usedIds.add(it.id) }
-            var mergedQueue = existingQueue.merge(queue.clearSources())
-            var mergedDraft = existingDraft
-            var mergedFiles = existingFiles
-            val editorCandidateFiles = (existingFiles + files).distinctBy { it.id }
-            val editorImageOverflow = files.isNotEmpty() && editorCandidateFiles.count { it.isImage } > MAX_COMPOSER_IMAGES
-            val separateDraft =
-                (draft.isNotEmpty() || files.isNotEmpty() || queue.hasSources) &&
-                    existingQueue.separateSources(queue.draftReferences, existingDraft, existingFiles, queue.draftReply)
-            if (editorImageOverflow || separateDraft) {
-                val overflowId =
-                    uniqueQueueId(
-                        preferred = if (unsentTurn == null) submissionId else "",
-                        used = usedIds,
-                    )
-                usedIds.add(overflowId)
-                val overflowItem = QueuedPrompt(overflowId, draft, files, queue.draftReferences, reply = queue.draftReply)
-                val existingHasId = existingQueue.entries.any { it.id == submissionId }
-                val queueHasId = queue.entries.any { it.id == submissionId }
-                val prepend = unsentTurn == null && submissionId.isNotBlank() && !existingHasId && !queueHasId
-                mergedQueue =
-                    if (prepend) {
-                        ComposerQueue(entries = listOf(overflowItem), paused = true).merge(mergedQueue).copy(paused = true)
-                    } else {
-                        mergedQueue.merge(ComposerQueue(entries = listOf(overflowItem), paused = true)).copy(paused = true)
-                    }
-            } else {
-                mergedQueue = mergedQueue.copy(
-                    draftReferences = existingQueue.draftReferences ?: queue.draftReferences,
-                    draftReply = existingQueue.draftReply ?: queue.draftReply,
-                )
-                mergedDraft = mergeEditorText(existingDraft, draft)
-                mergedFiles = editorCandidateFiles
-            }
-
-            // 第二步：若有独立的未提交首条消息 X，在最终归并点决定放回输入框还是以独立暂停项入队
-            if (unsentTurn != null) {
-                val withUnsentFiles = (mergedFiles + unsentTurn.attachments).distinctBy { it.id }
-                val unsentOverflow =
-                    unsentFromQueue ||
-                        mergedDraft.isNotEmpty() || mergedFiles.isNotEmpty() ||
-                        mergedQueue.separateSources(unsentTurn.references, mergedDraft, mergedFiles, unsentTurn.reply) ||
-                        (unsentTurn.attachments.isNotEmpty() && withUnsentFiles.count { it.isImage } > MAX_COMPOSER_IMAGES)
-                if (unsentOverflow) {
-                    val itemId = uniqueQueueId(unsentTurn.id.ifBlank { submissionId }, usedIds)
-                    usedIds.add(itemId)
-                    val queuedUnsent = unsentTurn.copy(id = itemId)
-                    mergedQueue =
-                        mergedQueue.copy(
-                            entries = listOf(queuedUnsent) + mergedQueue.entries,
-                            paused = true,
-                        )
-                } else {
-                    mergedQueue = mergedQueue.copy(
-                        draftReferences = unsentTurn.references ?: mergedQueue.draftReferences,
-                        draftReply = unsentTurn.reply ?: mergedQueue.draftReply,
-                    )
-                    mergedDraft = mergeEditorText(mergedDraft, unsentTurn.text)
-                    mergedFiles = withUnsentFiles
-                }
-            }
-            if (mergedQueue.entries.isNotEmpty()) mergedQueue = mergedQueue.copy(paused = true)
+            val recovered = NewChatDraft(existingQueue, existingDraft, existingFiles).recover(
+                NewChatDraft(queue, draft, files), submissionId, unsentTurn, unsentFromQueue,
+            )
+            val (mergedQueue, mergedDraft, mergedFiles) = recovered
+            val effectiveNotice = if (mergedQueue.entries.any { it.draftOnly }) {
+                "已分别保留未发送的内容，请查看本机待发列表里的独立草稿"
+            } else if (unsentTurn != null && mergedQueue.entries.any { it.id == submissionId }) {
+                "这条消息已放回本机待发列表，请核对后再发"
+            } else notice
 
             val committed =
                 if (prefs != null) {
@@ -1314,10 +1251,14 @@ class ChatState internal constructor(
                 } else {
                     null
                 }
-            if (!committed) editor?.setSavedComposer(mergedQueue, mergedDraft, mergedFiles)
-            if (notice.isNotBlank()) {
-                if (editor != null) editor.feedback.report(SessionIssue.Sending, notice, submissionId)
-                else store.recordRecovery(editorSlot, submissionId, notice)
+            if (!committed) {
+                editor?.setSavedComposer(mergedQueue, mergedDraft, mergedFiles)
+                val warning = "未能确认本机原稿已保存，请先保留这份内容并检查手机存储"
+                if (editor != null) editor.feedback.report(SessionIssue.DraftStore, warning, submissionId)
+                else store.recordRecovery(editorSlot, submissionId, warning)
+            } else if (effectiveNotice.isNotBlank()) {
+                if (editor != null) editor.feedback.report(SessionIssue.Sending, effectiveNotice, submissionId)
+                else store.recordRecovery(editorSlot, submissionId, effectiveNotice)
             }
             session.detachDraft()
             if (currentKey == session.key) {
@@ -5269,7 +5210,7 @@ internal fun Root(
             state.restoring = false
             state.restored = true
             // 建会话期间退出时，分别恢复每条提交的草稿和协议检查点。
-            // 分条读取（P1-8）：多条在飞的消息各自建壳，窗口里的第二次输入回输入框。
+            // 没有提交编号的历史编辑由原账号新建页单独取回，不能绑定到当前会话。
             val drafts = loadDrafts()
             val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
             sendDrafts.forEach { draft ->
@@ -5289,12 +5230,6 @@ internal fun Root(
                         )
                 }
                 restorePending(s)
-            }
-            // 文本已进输入框（内存里用户看得见）：槽位到此为止，
-            // 否则每次冷启动都会把同一条历史文本再拼一次（P1-3）
-            drafts.filter { it.createKey.isBlank() }.forEach {
-                restoreInput(state.current, it.text)
-                clearDraft(it.slot)
             }
             restoreDestination()
             state.queueRestoreReady = true
@@ -5487,12 +5422,6 @@ internal fun Root(
                 state.restoring = false
                 if (restoreSucceeded(allOk, state.logged)) state.restored = true
                 if (state.current.directoryNeedsAttach && !isSessionDenied(state.current)) observeDirectorySession(state.current)
-                // 建会话窗口里的第二次输入：回到当前会话输入框（没有 sid，无法归属更精确）。
-                // 文本已经进内存输入框，槽位到此为止 —— 留着会在每次冷启动重复拼进来（P1-3）。
-                drafts.filter { it.createKey.isBlank() }.forEach {
-                    restoreInput(state.current, it.text)
-                    clearDraft(it.slot)
-                }
                 persist()
             }
         }

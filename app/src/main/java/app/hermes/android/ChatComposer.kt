@@ -369,6 +369,9 @@ internal fun ChatComposer(
         }
     }
 
+    if (allowDraft && writable && !isGroupChat && !running && !needsAnswer && session.sessionId == null) {
+        LegacyDraftRecovery(session)
+    }
     if (nativeActions != null && allowDraft && writable) {
         if (!needsAnswer && !btwModeActive && !running && !importing && !dock.open &&
             !serverQueueHeld && serverQueueCount == 0 && sessionChoices?.menu == null &&

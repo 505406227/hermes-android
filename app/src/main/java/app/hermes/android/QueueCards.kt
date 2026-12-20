@@ -110,6 +110,7 @@ internal fun QueueCards(
             actions.remove,
             ::closeDetail,
             actions.reviewed,
+            actions.toComposer,
         )
     } else if (detail != null) {
         LaunchedEffect(detail) { closeDetail() }
@@ -252,7 +253,8 @@ internal fun QueueCards(
                 itemsIndexed(shown, key = { _, entry -> entry.id }) { index, entry ->
                     ReorderableItem(reorder, entry.id) { dragging ->
                         var cardLayout by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val canSteerCard = canSteer && !isStack && !entry.uncertain && entry.attachments.isEmpty() && !entry.hasSources
+                        val canSteerCard = canSteer && !isStack && !entry.uncertain && !entry.draftOnly &&
+                            entry.attachments.isEmpty() && !entry.hasSources
 
                         val detector =
                             rememberQueueDragDetector(
