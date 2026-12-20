@@ -145,6 +145,7 @@ internal fun QueueCardFace(
         }
         FadingQueueText(
             dragHint ?: when {
+                entry.uncertain && entry.draftOnly -> "追问待核对 · ${entry.text}"
                 entry.uncertain -> "插话待核对 · ${entry.text}"
                 entry.draftOnly -> "独立草稿 · ${entry.text.ifBlank { entry.attachments.firstOrNull()?.name.orEmpty() }}"
                 else -> entry.text.ifBlank { entry.attachments.firstOrNull()?.name.orEmpty() }
@@ -237,6 +238,7 @@ internal fun QueueCardDetail(
         containerColor = scheme.surfaceContainerHigh,
         title = {
             val title = when {
+                entry.uncertain && entry.draftOnly -> "这条追问送达了吗？"
                 entry.uncertain -> "这条插话送达了吗？"
                 entry.draftOnly -> "独立草稿"
                 else -> "队列消息 $number"
@@ -253,7 +255,7 @@ internal fun QueueCardDetail(
                         close()
                     }) { Text("已送达，移除本机待发副本") }
                 }
-                if (entry.draftOnly) {
+                if (entry.draftOnly && !entry.uncertain) {
                     Text("这份草稿尚未发送。请先处理当前输入，再放回空输入框核对。")
                     entry.firstTurn?.let { Text("新会话将恢复首轮选择 · ${it.model}") }
                 }
@@ -303,7 +305,14 @@ internal fun QueueCardDetail(
                     } else {
                         editing = true
                     }
-                }) { Text(if (entry.uncertain) "已确认未送达，留在待发列表" else if (editing) "保存" else "编辑") }
+                }) {
+                    Text(when {
+                        entry.uncertain && entry.draftOnly -> "已确认未送达，保留原稿"
+                        entry.uncertain -> "已确认未送达，留在待发列表"
+                        editing -> "保存"
+                        else -> "编辑"
+                    })
+                }
             }
         },
         dismissButton = {

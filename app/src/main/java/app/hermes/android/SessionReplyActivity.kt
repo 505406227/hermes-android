@@ -85,8 +85,8 @@ class SessionReplyActivity : ComponentActivity() {
                         } else {
                             GuideField(draft.text, { listening = it }, enabled = !draft.sending) { draft.text = it }
                         }
-                        if (draft.failed || blocked != null) {
-                            Text(blocked ?: "没能发送，草稿已保留", color = MaterialTheme.colorScheme.error)
+                        (draft.failure ?: blocked)?.let { message ->
+                            Text(message, color = MaterialTheme.colorScheme.error)
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             val action = host.action

@@ -66,7 +66,46 @@ internal class ComposerDraftStore(
     }
 
     fun bubble(profile: String, id: String?): BubbleDraftStore =
-        BubbleDraftStore(prefs, "mo_bubble:${profile.length}:$profile:" + (id?.let { "session:$it" } ?: "new"))
+        BubbleDraftStore(prefs, bubbleKey(profile, id?.let { localSessionSlot(profile, it, false) } ?: "new"))
+
+    fun bubbleFor(session: SessionState, profile: String): BubbleDraftStore =
+        BubbleDraftStore(prefs) {
+            session.boundDraftSlot(this, profile)?.let { bubbleKey(profile, it) }
+        }
+
+    private fun bubbleKey(profile: String, slot: String): String {
+        val target = if (slot == "new") newComposerSlot(profile) else slot
+        return "mo_bubble:${profile.length}:$profile:$target"
+    }
+
+    /** Promote an open bubble and its editor in the same preferences transaction.
+     * If there is a second bubble edit, keep both without granting background delivery. */
+    private fun moveBubble(
+        editor: SharedPreferences.Editor,
+        profile: String?,
+        from: String,
+        to: String,
+        queue: ComposerQueue,
+    ): ComposerQueue {
+        if (profile == null) return queue
+        val source = bubbleKey(profile, from)
+        val target = bubbleKey(profile, to)
+        if (source == target) return queue
+        val raw = prefs.getString(source, null) ?: return queue
+        val existing = prefs.getString(target, null)
+        if (existing == null || existing == raw) {
+            editor.remove(source).putString(target, raw)
+            return queue
+        }
+        val copy = BubbleDraftStore(prefs, source).read() ?: return queue
+        editor.remove(source)
+        return queue.holdForReview(
+            QueuedPrompt(
+                Api.newIdempotencyKey(), copy.text,
+                uncertain = copy.uncertain, draftOnly = true, separateDraft = true,
+            ),
+        )
+    }
 
     fun readRewrite(slot: String): String? = prefs.getString(rewriteKey(slot), null)
 
@@ -163,13 +202,17 @@ internal class ComposerDraftStore(
     fun move(
         from: String,
         to: String,
+        boundProfile: String? = null,
     ): Boolean =
         synchronized(prefs) {
             if (from == to) return@synchronized true
             val sourceProfile = slotProfile(from)
             val targetProfile = slotProfile(to)
             if (sourceProfile != null && targetProfile != null && sourceProfile != targetProfile) return@synchronized false
-            if ((from != "new" || initialProfile == null) && archivePreferenceMoves(from, to).none { prefs.contains(it.first) }) {
+            val profile = sourceProfile ?: targetProfile ?: boundProfile
+            if (boundProfile != null && profile != boundProfile) return@synchronized false
+            val hasBubble = profile != null && prefs.contains(bubbleKey(profile, from))
+            if (!hasBubble && (from != "new" || initialProfile == null) && archivePreferenceMoves(from, to).none { prefs.contains(it.first) }) {
                 return@synchronized true
             }
 
@@ -191,7 +234,7 @@ internal class ComposerDraftStore(
             val occupied = target.isNotEmpty() || targetFiles.isNotEmpty() || destination.hasSources || destination.firstTurn != null
             val separate = incoming && occupied
             val transfer = if (separate) queue.clearSources().copy(firstTurn = null) else queue
-            var combined = destination.merge(transfer)
+            var combined = moveBubble(editor, profile, from, to, destination.merge(transfer))
             if (separate) {
                 val held = QueuedPrompt(
                     Api.newIdempotencyKey(), text, files, queue.draftReferences,
@@ -218,6 +261,30 @@ internal class ComposerDraftStore(
             writeTo(editor, to, combined, if (useSource) text else target, if (useSource) files else targetFiles)
             editor.remove(key(from)).remove(queueKey(from)).remove(attachmentKey(from)).commit()
         }
+
+    /** Return only this not-yet-created conversation. A second edit belongs to its own slot. */
+    fun returnToNewChat(
+        profile: String?,
+        newSlot: String,
+        submissionId: String,
+        draft: NewChatDraft,
+        removeCheckpoint: Boolean,
+        now: Long,
+    ): Pair<ComposerQueue, Boolean> = synchronized(prefs) {
+        val editor = prefs.edit()
+        val pending = "pending:$submissionId"
+        val queue = if (submissionId.isBlank()) draft.queue else moveBubble(editor, profile, pending, newSlot, draft.queue)
+        writeTo(editor, newSlot, queue, draft.text, draft.files)
+        if (submissionId.isNotBlank()) {
+            writeTo(editor, pending, ComposerQueue(), "", emptyList())
+            if (removeCheckpoint) {
+                val next = readDraftTableWithout(prefs, submissionId, now)
+                if (next.isEmpty()) editor.remove(KEY_DRAFT)
+                else editor.putString(KEY_DRAFT, encodeDraftTable(next).toString())
+            }
+        }
+        queue to editor.commit()
+    }
 
     private fun slotProfile(slot: String): String? = when {
         slot == "new" -> initialProfile
