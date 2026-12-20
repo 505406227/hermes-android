@@ -517,6 +517,9 @@ private fun LibraryArtifactPreviewSheet(
                     }
                     if (pages.size > 1) Text("${pager.currentPage + 1} / ${pages.size}", Modifier.align(Alignment.CenterHorizontally))
                 }
+                artifact.deliveryReference()?.mime == "text/markdown" && actions.reportExports != null -> {
+                    ReportExportPreview(artifact, actions)
+                }
                 artifact.kind == LibraryArtifactKind.ATTACHMENT -> {
                     Text(artifact.subtitle)
                 }
