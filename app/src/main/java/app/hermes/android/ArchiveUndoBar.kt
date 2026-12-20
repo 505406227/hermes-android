@@ -1,0 +1,109 @@
+package app.hermes.android
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+/** Only the successful archive expires on its own. Failed actions remain reviewable on
+ * their original conversation and the list. Never move the reader to another chat. */
+@Composable
+internal fun BoxScope.ArchiveUndoBar(
+    history: ArchiveChanges,
+    actions: ShelfActions,
+    session: SessionState,
+    visible: Boolean,
+    list: Boolean,
+) {
+    if (history.items.isEmpty()) return
+    val invalid = history.items.filterNot(actions::retained)
+    if (invalid.isNotEmpty()) SideEffect { invalid.forEach(history::remove) }
+    if (!visible) return
+    val notices = history.notices.filter { it !in invalid && (list || it.names(session)) }
+    val latest = notices.firstOrNull() ?: return
+    var expanded by remember(history) { mutableStateOf(false) }
+    val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+        originalTimeoutMillis = 8000, containsText = true, containsControls = true,
+    ) ?: 8000L
+    if (latest.undo && !expanded) {
+        WhileReaderFocused(history, latest, timeout) {
+            delay(timeout)
+            history.remove(latest)
+        }
+    }
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding()
+            .padding(start = 12.dp, end = 12.dp, bottom = if (list) 74.dp else 88.dp)
+            .widthIn(max = 520.dp).fillMaxWidth().testTag("recent-archive"),
+        color = colors.inverseSurface,
+        contentColor = colors.inverseOnSurface,
+        shape = MaterialTheme.shapes.medium,
+        shadowElevation = 4.dp,
+    ) {
+        Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            val prefix = if (notices.size == 1) "" else "${notices.size} 项 · "
+            Text(
+                prefix + latest.summary,
+                modifier = Modifier.weight(1f).clickable(onClickLabel = "查看最近整理") { expanded = true },
+                style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = { if (latest.undo) actions.review(latest) else expanded = true }) {
+                Text(if (latest.undo) "撤销" else "查看", color = colors.inversePrimary)
+            }
+            if (notices.size > 1) {
+                TextButton(onClick = { expanded = true }) { Text("全部", color = colors.inverseOnSurface) }
+            } else {
+                TextButton(onClick = { history.remove(latest) }) { Text("收起", color = colors.inverseOnSurface) }
+            }
+        }
+    }
+    if (expanded) {
+        AlertDialog(
+            onDismissRequest = { expanded = false },
+            title = { Text("最近整理") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (change in notices) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(change.summary, style = MaterialTheme.typography.titleSmall)
+                            Text(change.target.profile, style = MaterialTheme.typography.labelMedium)
+                            change.failure?.let { Text(it, color = colors.error) }
+                            Row {
+                                TextButton(onClick = { actions.review(change) }) { Text(if (change.undo) "撤销归档" else "重试") }
+                                TextButton(onClick = { history.remove(change) }) { Text("关闭提示") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { expanded = false }) { Text("完成") } },
+        )
+    }
+}

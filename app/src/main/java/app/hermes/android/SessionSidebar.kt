@@ -656,6 +656,7 @@ internal data class SidebarMutationCallbacks(
     val onDelete: (suspend (SessionSidebarItem) -> Result<Unit>)? = null,
     val onCloudPin: ((SessionSidebarItem, Boolean) -> Unit)? = null,
     val onCloudArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
+    val onGroupArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
 )
 
 private val LocalSessionOrganization = staticCompositionLocalOf<SessionOrganization?> { null }
@@ -2281,6 +2282,8 @@ internal fun SidebarSessionRow(
         latestOnRevealChanged(false)
         if (!isGroupRow && mutations.onCloudArchive != null) {
             mutations.onCloudArchive.invoke(targetItem, !isArchived)
+        } else if (isGroupRow && mutations.onGroupArchive != null) {
+            mutations.onGroupArchive.invoke(targetItem, !isArchived)
         } else {
             organization?.change(targetItem, if (isArchived) null else SessionShelf.Archived)
         }
