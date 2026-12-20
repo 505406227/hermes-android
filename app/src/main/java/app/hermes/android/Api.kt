@@ -683,7 +683,7 @@ internal fun readHistoryRows(
                     },
                 photoPreview = preview,
                 inputFilesDigest = if (truncated && steer) null else if (photoSteer != null) {
-                    inputFilesDigest(emptyList(), photoSteer.images)
+                    photoSteer.steerFilesDigest
                 } else if (storedSteer) {
                     o.nativeText("mo_steer_files_digest").verifiedSteerDigest()
                 } else if (role == "user" && display == null && (album != null || historyAttachments.names.isNotEmpty())) {
