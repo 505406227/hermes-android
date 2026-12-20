@@ -4091,6 +4091,24 @@ internal fun Root(
         job.start()
     }
 
+    val mobileActions = rememberMobileActionChat(dashboardAccount, notice = { if (state.logged) state.hint = it }) { profile, newChat ->
+        val owner = dashboardAccount ?: return@rememberMobileActionChat null
+        val settings = workspace as? HermesWorkspace.Settings ?: return@rememberMobileActionChat null
+        planMobileChat(
+            owner, profile, newChat, state, profiles, sprint,
+            inSettings = { workspace === settings },
+            inChat = { workspace == null && navigation.page == HomePage.Chat && !showResults && openResult == null },
+            privateSession = { canEditTarget(it) && !isSessionDenied(it) && groups.roomForDraft(it.composerSlot) == null },
+            privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
+        ) {
+            botPreferences.select(profile)
+            nextProfile = profile
+            persist()
+            wave2.closeSplit()
+            revealDestinationChat()
+        }
+    }
+
     suspend fun startNative(
         s: SessionState,
         text: String,
@@ -4103,6 +4121,12 @@ internal fun Root(
         displayText: String? = null,
         rewrittenReply: DraftReply? = null,
     ): Boolean {
+        if (!restoring) {
+            mobileActions?.holdFirstSend(s)?.let { reason ->
+                state.hint = reason
+                return false
+            }
+        }
         if ((text.isBlank() && attachments.isEmpty() && s.nativePending?.uploads?.damaged != true) ||
             key.isBlank() ||
             s.live != null ||
@@ -4626,6 +4650,10 @@ internal fun Root(
         text: String,
         fromEditor: Boolean = false,
     ) {
+        mobileActions?.holdFirstSend(s)?.let { reason ->
+            state.hint = reason
+            return
+        }
         if (s.queue.hasSources && (!fromEditor || roomSlot(s)?.let(groups::roomForDraft) != null)) {
             s.feedback.report(SessionIssue.Sources, "请先处理输入框中的会话引用")
             return
@@ -6502,23 +6530,6 @@ internal fun Root(
             !inviteGroup,
     ) { backToMessages() }
 
-    val mobileActions = rememberMobileActionChat(dashboardAccount, notice = { if (state.logged) state.hint = it }) { profile ->
-        val owner = dashboardAccount ?: return@rememberMobileActionChat null
-        val settings = workspace as? HermesWorkspace.Settings ?: return@rememberMobileActionChat null
-        planMobileChat(
-            owner, profile, state, profiles, sprint,
-            inSettings = { workspace === settings },
-            inChat = { workspace == null && navigation.page == HomePage.Chat && !showResults && openResult == null },
-            privateSession = { canEditTarget(it) && !isSessionDenied(it) && groups.roomForDraft(it.composerSlot) == null },
-            privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
-        ) {
-            botPreferences.select(profile)
-            nextProfile = profile
-            persist()
-            wave2.closeSplit()
-            revealDestinationChat()
-        }
-    }
     AccountSurface(profiles, Modifier.fillMaxSize().background(p.bg), accountLibrary, mobileActions) {
         if (state.logged) {
             val uiAuth = state.authGeneration

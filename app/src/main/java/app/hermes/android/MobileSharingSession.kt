@@ -80,6 +80,7 @@ internal class MobileSharingSession(
     private val actionScope: MobileActionScope? = null,
     private val confirmAction: (suspend (MobileActionReview) -> Boolean)? = null,
     private val actionStatus: (String) -> Unit = {},
+    private val onRegistered: (Long) -> Unit = {},
     private val actionWindow: MobileActionWindow? = null,
 ) {
     @Volatile private var deadline = Long.MAX_VALUE
@@ -207,7 +208,7 @@ internal class MobileSharingSession(
                 checkAccess()
                 client.register(binding, alias, write = actionScope.grant)
                 checkAccess()
-                actionStatus("已就绪，可以在这里提出请求。")
+                onRegistered(clock())
                 withTimeoutOrNull(window.remaining(clock())) {
                     listen(client, binding, alias, status, confirm, flow)
                 }

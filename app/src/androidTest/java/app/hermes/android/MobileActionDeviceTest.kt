@@ -89,7 +89,7 @@ class MobileActionDeviceTest {
             opens++
             MobileChatDestination(target) { visible.value }
         }
-        val controller = MobileActionChat(owner, { true }) { plan() }
+        val controller = MobileActionChat(owner, { true }) { _, _ -> plan() }
         assertNull(controller.prepare(other, "rose"))
         assertNull(controller.prepare(owner, "lily"))
         assertNull(plan().open(other))
@@ -164,6 +164,54 @@ class MobileActionDeviceTest {
             )) {
                 app.deleteSharedPreferences(accountPreferenceName(feature, key))
             }
+        }
+    }
+
+    @Test fun freshChatWaitPreservesBothDraftsAndNeverSendsOrPromisesToolDiscovery() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val origin = "https://actions.invalid/".toHttpUrl()
+        val owner = DashboardAccount(Api(app, origin), AccountStorageScope.forAccount(origin, NativeAccountIdentity("a", "test")), "a")
+        val original = SessionState("session").also {
+            it.botProfile = "rose"
+            it.sessionId = "old"
+            it.input = "原稿"
+        }
+        val draft = SessionState("editor").also {
+            it.botProfile = "rose"
+            it.input = "新私聊的草稿"
+        }
+        assertFalse(original.mobileDraftEligible())
+        assertTrue(draft.mobileDraftEligible())
+        val grant = PhoneProfileAccess()
+        val controller = MobileActionChat(owner, { true }) { profile, fresh ->
+            MobileChatPlan(owner, profile, grant, if (fresh) "新私聊" else "当前私聊", { true }, fresh) {
+                MobileChatDestination(if (fresh) draft else original) { true }
+            }
+        }
+        assertEquals("当前私聊", controller.prepare(owner, "rose")?.label)
+        val next = requireNotNull(controller.prepare(owner, "rose", true))
+        assertEquals("新私聊", next.label)
+        assertTrue(controller.start(next, MobileActionScope()))
+        val request = requireNotNull(controller.current)
+        assertTrue(request.chat.session === draft)
+        assertNull(controller.holdFirstSend(original))
+        assertTrue(requireNotNull(controller.holdFirstSend(draft)).contains("登记"))
+        ui.setContent {
+            HermesTheme { controller.Banner(draft, true) }
+        }
+        ui.runOnIdle { request.registeredAt = SystemClock.elapsedRealtime() }
+        ui.onNodeWithText("等待服务更新工具列表", substring = true).assertExists()
+        ui.onNodeWithText("未找到工具？").performClick()
+        ui.onNodeWithText("mobile_device", substring = true).assertExists()
+        ui.onNodeWithText("返回私聊").performClick()
+        ui.runOnIdle {
+            request.registeredAt = SystemClock.elapsedRealtime() - MOBILE_TOOL_CHECK_WAIT
+            assertNull(controller.holdFirstSend(draft))
+            assertNull(draft.sessionId)
+            assertTrue(draft.lastCreateKey.isBlank())
+            assertEquals("原稿", original.input)
+            assertEquals("新私聊的草稿", draft.input)
+            controller.stop(request)
         }
     }
 

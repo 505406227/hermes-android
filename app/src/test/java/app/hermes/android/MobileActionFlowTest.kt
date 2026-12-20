@@ -144,6 +144,24 @@ class MobileActionFlowTest {
         assertEquals(0L, last.remaining(10_014L))
     }
 
+    @Test fun discoveryWaitStartsOnlyAfterRegistrationAndNeverClaimsTheToolWasFound() {
+        val grant = MobileActionWindow(PhoneProfileAccess(), 10_000L) { true }
+        val registered = 28_400L
+        assertTrue(requireNotNull(mobileFirstSendHold(true, null, 28_000L)).contains("草稿已保留"))
+        assertNull(mobileFirstSendHold(false, null, 28_000L))
+        assertTrue(requireNotNull(mobileFirstSendHold(true, registered, registered)).contains("30 秒"))
+        assertTrue(requireNotNull(mobileFirstSendHold(true, registered, registered + 29_999)).contains("1 秒"))
+        assertNull(mobileFirstSendHold(true, registered, registered + 30_000))
+        assertEquals(251_600L, grant.remaining(registered + 30_000))
+        assertTrue(mobileDiscoveryNotice(false, registered, registered + 60_000).contains("可能仍看不到工具"))
+        assertTrue(mobileDiscoveryNotice(true, registered, registered + 30_000).contains("手动发送"))
+        for (fresh in listOf(false, true)) {
+            for (at in listOf(null, registered)) {
+                assertFalse("已就绪" in mobileDiscoveryNotice(fresh, at, registered + 60_000))
+            }
+        }
+    }
+
     @Test fun aLateApprovalCannotOutliveTheRemainingForegroundSeconds() = runBlocking {
         elapsed = 297_000L
         val processor = MobileActionFlow(

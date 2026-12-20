@@ -7,6 +7,7 @@ internal class MobileChatPlan(
     val access: PhoneProfileAccess,
     val label: String,
     val available: () -> Boolean,
+    val newChat: Boolean = false,
     private val destination: () -> MobileChatDestination?,
 ) {
     private var used = false
@@ -14,7 +15,9 @@ internal class MobileChatPlan(
     fun open(account: DashboardAccount): MobileChatDestination? {
         if (owner !== account || used || !access.current || !available()) return null
         used = true
-        return destination()?.takeIf { it.session.botProfile == profile && it.session.hostedRoomKey == null }
+        return destination()?.takeIf {
+            it.session.botProfile == profile && it.session.hostedRoomKey == null && (!newChat || it.session.mobileDraftEligible())
+        }
     }
 }
 
@@ -23,9 +26,16 @@ internal class MobileChatDestination(
     val visible: () -> Boolean,
 )
 
+/** Preserve any text and attachments in the Bot's private draft. Never take over pending sends. */
+internal fun SessionState.mobileDraftEligible(): Boolean =
+    hostedRoomKey == null && sessionId == null && storedSessionId == null && confirmedRealSid == null &&
+        lastCreateKey.isBlank() && live == null && nativePending == null && projectStart == null &&
+        !directoryViewOnly && !previewUnavailable && queue.entries.isEmpty() && queue.steering == null
+
 internal fun planMobileChat(
     account: DashboardAccount,
     profile: String,
+    newChat: Boolean,
     state: ChatState,
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
@@ -48,7 +58,13 @@ internal fun planMobileChat(
             !session.previewUnavailable && privateSession(session)
 
     if (!authorized() || !inSettings()) return null
-    val existing = original.takeIf(::eligible)
+    val existing = if (newChat) {
+        null
+    } else {
+        original.takeIf {
+            it !== state.composer && it.sessionId != null && !it.placeholderSid && !it.directoryNeedsAttach && eligible(it)
+        } ?: return null
+    }
     val evidence = mutableMapOf<String, DeliveryPermission>()
     fun permitted(session: SessionState): Boolean {
         if (!eligible(session)) return false
@@ -63,17 +79,20 @@ internal fun planMobileChat(
     }
 
     fun available() = authorized() && inSettings() && state.current === original &&
-        (existing?.let(::permitted) ?: privateDraft())
+        (existing?.let(::permitted) ?: (privateDraft() && (state.composer.botProfile != profile || state.composer.mobileDraftEligible())))
     if (!available()) return null
     return MobileChatPlan(
         account,
         profile,
         access,
-        if (existing == null || existing === state.composer) "前往 $profile 的新私聊" else "回到 $profile 的当前私聊",
+        if (newChat) "新私聊" else "当前私聊",
         ::available,
+        newChat,
     ) {
         if (!available()) return@MobileChatPlan null
+        if (newChat) original.flushEditorDraft()
         val chosen = existing ?: state.composerFor(profile)
+        if (newChat && !chosen.mobileDraftEligible()) return@MobileChatPlan null
         if (!permitted(chosen)) return@MobileChatPlan null
         if (existing == null) {
             state.nextBot = profile

@@ -4,6 +4,10 @@ import android.Manifest
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -18,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -119,7 +124,7 @@ private class SharingScope(
         ).joinToString("、")
 }
 
-private class ChatSelection(val plan: MobileChatPlan, val scope: MobileActionScope)
+private class ChatSelection(val plans: List<MobileChatPlan>, val scope: MobileActionScope)
 
 @Composable
 internal fun MobileSharingControls(
@@ -394,9 +399,12 @@ internal fun MobileSharingControls(
             }
             if (unconfirmedAction == null) {
                 MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) {
-                    val plan = chat?.prepare(account, profile)
-                    if (availability == SharingAvailability.Ready && plan != null) {
-                        selection = ChatSelection(plan, it)
+                    val plans = listOfNotNull(
+                        chat?.prepare(account, profile),
+                        chat?.prepare(account, profile, newChat = true),
+                    )
+                    if (availability == SharingAvailability.Ready && plans.isNotEmpty()) {
+                        selection = ChatSelection(plans, it)
                         actionStatus = null
                     } else {
                         actionStatus = "请先核对 Bot 权限和私聊草稿，再重新选择。"
@@ -421,9 +429,10 @@ internal fun MobileSharingControls(
     }
     consent.Dialogs(account.api.origin.host, profile)
     selection?.let { choice ->
-        val plan = choice.plan
+        var selected by remember(choice) { mutableStateOf(choice.plans.singleOrNull()) }
+        val plan = selected
         LaunchedEffect(choice) {
-            plan.access.awaitRevocation()
+            choice.plans.first().access.awaitRevocation()
             if (selection === choice) {
                 selection = null
                 actionStatus = "Bot 权限已变化，请重新选择。"
@@ -431,22 +440,36 @@ internal fun MobileSharingControls(
         }
         AlertDialog(
             onDismissRequest = { selection = null },
-            title = { Text(plan.label) },
+            title = { Text("选择 $profile 的私聊") },
             text = {
-                Text(
-                    "${account.api.origin.toString().removeSuffix("/")} · $profile\n\n${choice.scope.label}\n\n" +
-                        "从同意起仅在该私聊前台接收 5 分钟。此 Bot 的其他会话也可能申请，每次操作都要单独确认。" +
-                        "结果会返回发起申请的会话，可能发给模型服务。\n\n" +
-                        "将替换原共享范围，原请求和结果可能失效。离开私聊、锁屏、停止或到期后尝试撤销临时登记，" +
-                        "服务器会清除本次请求结果。已设置的日程和提醒保留。"
-                )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("${account.api.origin.toString().removeSuffix("/")} · $profile\n${choice.scope.label}")
+                    Row {
+                        for (option in choice.plans) {
+                            HermesFilterChip(
+                                option.label,
+                                selected = plan === option,
+                                enabled = option.available(),
+                                onClick = { selected = option },
+                            )
+                        }
+                    }
+                    Text(
+                        "原私聊可能沿用旧工具列表。新私聊会保留原稿，先打开此 Bot 的新私聊草稿。" +
+                            "手机登记后等待约 30 秒，再由你发送。等待不保证工具可用。\n\n" +
+                            "从同意起仅在所选私聊前台接收 5 分钟。此 Bot 的其他会话也可能申请，每次操作都要单独确认。" +
+                            "结果会返回发起申请的会话，可能发给模型服务。\n\n" +
+                            "将替换原共享范围，原请求和结果可能失效。离开私聊、锁屏、停止或到期后尝试撤销临时登记，" +
+                            "服务器会清除本次请求结果。已设置的日程和提醒保留。"
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
-                    enabled = chat != null && plan.available() && availability == SharingAvailability.Ready,
+                    enabled = chat != null && plan?.available() == true && availability == SharingAvailability.Ready,
                     onClick = {
                         selection = null
-                        if (availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending ||
+                        if (plan == null || availability != SharingAvailability.Ready || registration.withdrawalPending || receipts.hasPending ||
                             ledger.unconfirmed != null || chat?.start(plan, choice.scope) != true
                         ) actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
                     },
