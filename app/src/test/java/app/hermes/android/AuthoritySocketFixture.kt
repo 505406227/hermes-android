@@ -21,6 +21,7 @@ internal class AuthoritySocketFixture(
     var errorFor: (String) -> JSONObject? = { null }
     var failBeforeWrite: String? = null
     var dropReply: String? = null
+    var resumeSnapshot: JSONObject? = null
     var onBtwSignal: (BtwCompleteSignal) -> Unit = {}
     var onBackgroundSignal: (BackgroundCompleteSignal) -> Unit = {}
     val owner = NativeUploadOwner("synthetic", "default")
@@ -76,7 +77,7 @@ internal class AuthoritySocketFixture(
         }
         val params = frame.getJSONObject("params")
         val answer = when (method) {
-            "session.resume" -> JSONObject().put("session_id", target.sessionId).put("replay_epoch", target.epoch)
+            "session.resume" -> resumeSnapshot ?: JSONObject().put("session_id", target.sessionId).put("replay_epoch", target.epoch)
                 .put("last_sequence", 0L).put("subscription_id", "sub").put("running", true)
                 .put("execution_generation", target.admission.generation)
                 .put("pending", JSONArray().put(JSONObject().put("ref", JSONObject().put("session_id", target.sessionId))
