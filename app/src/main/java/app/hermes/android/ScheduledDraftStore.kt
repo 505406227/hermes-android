@@ -66,6 +66,8 @@ internal class ScheduledDraftStore(
         val submitted get() = entry?.submitted == true
         val savedId get() = entry?.savedId
         val partialSave get() = entry?.partialSave == true
+        val installation get() = entry?.install ?: draft?.pausedInstall
+        val request get() = entry?.request()
         val draftId = entry?.draftId ?: UUID.randomUUID()
 
         fun edit(form: ScheduledDraft): Boolean =
@@ -76,31 +78,47 @@ internal class ScheduledDraftStore(
                 update(Entry(form, draftId), durable = false)
 
         // Commit before POST. A cancelled coroutine cannot make the same draft editable again.
-        fun reserve(owner: String, pausedTarget: PausedCronTarget? = null): Boolean = synchronized(store.lock) {
+        fun reserve(
+            owner: String,
+            pausedTarget: PausedCronTarget? = null,
+            payload: JSONObject? = null,
+            install: String? = pausedTarget?.installId,
+        ): Boolean = synchronized(store.lock) {
             val form = draft ?: return@synchronized false
-            if (submitted || owner != form.target || matchingReceipt()) return@synchronized false
+            if (submitted || owner != form.target || install != null && !validCronInstall.matches(install)) return@synchronized false
             if (form.pausedInstall != pausedTarget?.installId ||
-                pausedTarget != null && (pausedTarget.profile != owner || pausedTarget.draftId != draftId)
+                pausedTarget != null && (pausedTarget.profile != owner || pausedTarget.draftId != draftId || pausedTarget.installId != install)
             ) return@synchronized false
-            update(Entry(form, draftId, submitted = true))
+            val fields = payload ?: runCatching { form.creationFields() }.getOrNull() ?: return@synchronized false
+            val effective = runCatching { ScheduledCreation.from(fields) }.getOrNull() ?: return@synchronized false
+            if (effective != request || pendingMatch(effective, install) != null) return@synchronized false
+            update(Entry(form, draftId, submitted = true, install = install, fields = fields.toString()))
         }
 
         // "All Bots", a single Bot and a seeded editor have separate drafts. They can still
         // submit the same job, so a pending receipt must outlive the surface that created it.
-        fun matchingReceipt(): Boolean = synchronized(store.lock) {
-            val form = draft ?: return@synchronized false
+        fun pendingMatch(
+            effective: ScheduledCreation? = request,
+            install: String? = installation,
+        ): Slot? = synchronized(store.lock) {
+            val form = draft ?: return@synchronized null
+            if (effective == null) return@synchronized null
             val records = store.prefs?.all ?: store.memory
-            records.any { (other, value) ->
-                if (other == key || !other.startsWith("draft:") || value !is String) return@any false
-                val saved = runCatching { store.readEntry(value) }.getOrNull()
-                saved?.submitted == true && saved.draft.copy(pausedInstall = null) == form.copy(pausedInstall = null)
+            for ((other, value) in records) {
+                if (other == key || !other.startsWith("draft:") || value !is String) continue
+                val saved = runCatching { store.readEntry(value) }.getOrNull() ?: continue
+                if (!saved.submitted || saved.draft.target != form.target) continue
+                val destination = saved.install ?: saved.draft.pausedInstall
+                if (destination != null && install != null && destination != install) continue
+                if (saved.request() == effective) return@synchronized Slot(store, other, value, form.target)
             }
+            null
         }
 
         fun recordId(id: String, partial: Boolean): Boolean =
             submitted && savedId == null && jobIdPattern.matches(id) && update(entry?.copy(savedId = id, partialSave = partial))
 
-        fun reject(): Boolean = submitted && savedId == null && update(entry?.copy(submitted = false))
+        fun reject(): Boolean = submitted && savedId == null && update(entry?.copy(submitted = false, install = null, fields = null))
 
         fun closeReview(owner: String): Boolean = submitted && owner == draft?.target && update(null)
 
@@ -133,7 +151,13 @@ internal class ScheduledDraftStore(
         val submitted: Boolean = false,
         val savedId: String? = null,
         val partialSave: Boolean = false,
+        val install: String? = null,
+        val fields: String? = null,
     ) {
+        fun request() = runCatching {
+            ScheduledCreation.from(fields?.let { JSONObject(it) } ?: draft.creationFields())
+        }.getOrNull()
+
         fun encode(): String =
             JSONObject()
                 .apply {
@@ -142,6 +166,8 @@ internal class ScheduledDraftStore(
                     put("draftId", draftId.toString())
                     put("submitted", submitted)
                     put("savedId", savedId)
+                    put("install", install)
+                    put("fields", fields)
                     if (savedId != null) put("partialSave", partialSave)
                     with(draft) {
                         put("target", target)
@@ -209,6 +235,8 @@ internal class ScheduledDraftStore(
             )
         require(form.day in 1..31 && form.interval in cronIntervalRange(form.unit))
         // Earlier versions only recorded an id after a partially completed create.
-        return Entry(form, draftId, submitted, id, partialSave = id != null && json.optBoolean("partialSave", true))
+        val install = optional("install")?.also { require(submitted && validCronInstall.matches(it)) }
+        val fields = optional("fields")?.also { require(submitted) }
+        return Entry(form, draftId, submitted, id, id != null && json.optBoolean("partialSave", true), install, fields)
     }
 }

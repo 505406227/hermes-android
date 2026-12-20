@@ -628,7 +628,7 @@ internal fun ScheduledTaskEditor(
                 if (!isLocalCronDeliver(normalizedSelectedDeliver)) add("投递 $deliverDisplayLabel")
                 selectedModel?.takeIf(String::isNotBlank)?.let { add(shortModelDisplayName(it)) }
                 if (!preserveOriginal && kind != CronScheduleKind.ONCE && parsedRepeat != null) add("最多 $parsedRepeat 次")
-                if (catchUpEnabled) add("补跑 $graceMinutes 分钟")
+                if (kind.usesCronClock && catchUpEnabled) add("补跑 $graceMinutes 分钟")
                 if (showReasoningEffort && !selectedReasoningEffort.isNullOrBlank()) add("思考 ${reasoningEffortLabel(selectedReasoningEffort)}")
             }.joinToString(" · ")
 
@@ -769,8 +769,8 @@ internal fun ScheduledTaskEditor(
                         }
                     }
 
-                    // Catch-up + grace_minutes
-                    Column(
+                    // Native grace_minutes only applies to a recurring wall-clock expression.
+                    if (kind.usesCronClock) Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -851,8 +851,8 @@ internal fun ScheduledTaskEditor(
                         provider = selectedProvider?.trim()?.takeIf(String::isNotEmpty),
                         reasoningEffort = if (showReasoningEffort) selectedReasoningEffort else null,
                         repeat = repeatVal,
-                        catchUp = if (catchUpEnabled || resolvedInitialAdvanced?.catchUp == true) catchUpEnabled else null,
-                        graceMinutes = if (catchUpEnabled) graceMinutes else null,
+                        catchUp = if (kind.usesCronClock && (catchUpEnabled || resolvedInitialAdvanced?.catchUp == true)) catchUpEnabled else null,
+                        graceMinutes = if (kind.usesCronClock && catchUpEnabled) graceMinutes else null,
                         roomDeliveryTarget =
                             normalizedSelectedDeliver?.takeIf { it.startsWith("room:", ignoreCase = true) },
                     )
