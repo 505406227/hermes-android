@@ -14,7 +14,9 @@ internal data class PromptActionReceipt(
 ) {
     val label get() = status.label
 
-    fun withReceipt(row: JSONObject): PromptActionReceipt {
+    fun withReceipt(row: JSONObject): PromptActionReceipt = withReceipt(row, liveRead = false)
+
+    private fun withReceipt(row: JSONObject, liveRead: Boolean): PromptActionReceipt {
         if (status.terminal || row.hasReceiptError() || row.optJSONObject("ref")?.opt("session_id") != session ||
             !row.matchesExpectedSubmissionId("input_id", submission) ||
             !row.matchesExpectedSubmissionId("submission_id", submission)
@@ -27,6 +29,7 @@ internal data class PromptActionReceipt(
             "started" -> ActionStatus.Started
             "terminal" -> when (row.opt("outcome")) {
                 "completed", "complete" -> ActionStatus.Completed
+                "steered" -> if (original.isNotBlank()) ActionStatus.Steered else ActionStatus.Ended
                 "interrupted" -> ActionStatus.Stopped
                 "cancelled" -> ActionStatus.Cancelled
                 "refused", "rejected" -> ActionStatus.Refused
@@ -35,7 +38,11 @@ internal data class PromptActionReceipt(
             }
             else -> return this
         }
-        return if (state.ordinal < status.ordinal) this else copy(admission = id, status = state)
+        // An undelivered steer can return to the queue. Only a fresh receipt read on this
+        // exact admission can establish that, never an older pending snapshot or replay.
+        val returned = liveRead && original.isNotBlank() && id == admission &&
+            status == ActionStatus.Started && state == ActionStatus.Queued
+        return if (!returned && state.ordinal < status.ordinal) this else copy(admission = id, status = state)
     }
 
     private fun pending(payload: JSONObject): PromptActionReceipt {
@@ -90,7 +97,7 @@ internal data class PromptActionReceipt(
         if (updated.admission.isNotBlank() && !updated.status.terminal) {
             try {
                 val row = connection.call("prompt.receipt", params.put("admission_id", updated.admission), ::guard)
-                updated = updated.withReceipt(row)
+                updated = updated.withReceipt(row, liveRead = true)
             } catch (error: NativeGatewayRpcException) {
                 if (error.reason != "not_found") throw error
             }
@@ -131,6 +138,7 @@ internal enum class ActionStatus(val label: String, val terminal: Boolean = fals
     Queued("已排队，等待执行结果"),
     Started("执行中"),
     Completed("已完成", true),
+    Steered("已作为插话转入本轮", true),
     Stopped("已停止", true),
     Cancelled("已取消", true),
     Refused("服务已拒绝执行", true),
