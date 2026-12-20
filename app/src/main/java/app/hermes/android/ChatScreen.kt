@@ -138,7 +138,6 @@ internal fun ChatScreen(
     canEditResend: Boolean = false,
     onEditResend: ((ChatMsg, String) -> Unit)? = null,
     onUndoLastTurn: (() -> Unit)? = null,
-    onPrefillDraft: ((String) -> Unit)? = null,
     canRegenerateLast: Boolean = false,
     regenerateBusy: Boolean = false,
     onRegenerateLast: ((ChatMsg) -> Unit)? = null,
@@ -156,7 +155,7 @@ internal fun ChatScreen(
     pendingRewindRecovery: PendingRewindRecovery? = null,
     onRestorePendingRewind: (() -> Unit)? = null,
     onCheckPendingRewindProgress: (() -> Unit)? = null,
-    onBringBackPendingRewindDraft: (() -> Unit)? = null,
+    onBringBackPendingRewindDraft: ((DraftReplacement) -> Boolean)? = null,
     onDismissPendingRewind: (() -> Unit)? = null,
     serverQueueHeld: Boolean = false,
     serverQueueCount: Int = 0,
@@ -677,6 +676,22 @@ internal fun ChatScreen(
     val editorFocus = remember(session) { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var focusAfterQuote by remember(session) { mutableIntStateOf(0) }
+    var replacement by remember(session, session.historySessionId, allowHistory, allowChat, pendingRewindRecovery) {
+        mutableStateOf<DraftReplacement?>(null)
+    }
+    fun applyReplacement(request: DraftReplacement) {
+        replacement = null
+        if (!allowHistory || !allowChat || session.previewUnavailable) return
+        val applied = if (request.recovery == null) session.replaceDraft(request)
+            else onBringBackPendingRewindDraft?.invoke(request) == true
+        if (applied) focusAfterQuote++
+    }
+    fun requestReplacement(request: DraftReplacement) {
+        if (request.needsConfirmation) replacement = request else applyReplacement(request)
+    }
+    replacement?.let { request ->
+        DraftReplacementDialog(request, onDismiss = { replacement = null }, onConfirm = { applyReplacement(request) })
+    }
     LaunchedEffect(focusAfterQuote) {
         if (focusAfterQuote > 0 && editorFocus.requestFocus()) keyboard?.show()
     }
@@ -1209,7 +1224,7 @@ internal fun ChatScreen(
             }
         }
 
-        val canShowFeedback = readState != null && editing == null && !handoffDialogOpen && !localContextSheetOpen &&
+        val canShowFeedback = readState != null && editing == null && replacement == null && !handoffDialogOpen && !localContextSheetOpen &&
             !undoDialogOpen && !rewindSheetOpen && moaSheetTarget == null && previewTurn == null &&
             sessionChoices?.menu == null && sessionChoices?.confirmation == null
         val pendingNotice = session.queueFeedback.takeIf { canShowFeedback }
@@ -1389,20 +1404,11 @@ internal fun ChatScreen(
                 onCancelBtwMode = { btwModeActive = false },
                 onSendBtw = onSendBtw,
                 pendingRewindRecovery = pendingRewindRecovery,
-                onRestorePendingRewind =
-                    onRestorePendingRewind ?: pendingRewindRecovery?.let { rec ->
-                        {
-                            session.input = rec.draftText
-                            focusAfterQuote++
-                        }
-                    },
+                onRestorePendingRewind = onRestorePendingRewind,
                 onCheckPendingRewindProgress = onCheckPendingRewindProgress,
                 onBringBackPendingRewindDraft =
-                    onBringBackPendingRewindDraft?.let { bringBack ->
-                        {
-                            bringBack()
-                            focusAfterQuote++
-                        }
+                    pendingRewindRecovery?.takeIf { onBringBackPendingRewindDraft != null }?.let { record ->
+                        { requestReplacement(DraftReplacement(session, record.draftText, record)) }
                     },
                 onDismissPendingRewind = onDismissPendingRewind,
                 serverQueueHeld = serverQueueHeld,
@@ -1531,14 +1537,7 @@ internal fun ChatScreen(
                 )
             },
             onBranchInstead = { chosen -> onBranch(chosen.message) },
-            onPrefillOnly = { text ->
-                if (onPrefillDraft != null) {
-                    onPrefillDraft(text)
-                } else {
-                    session.input = text
-                    focusAfterQuote++
-                }
-            },
+            onPrefillOnly = { text -> requestReplacement(DraftReplacement(session, text)) },
             onDismiss = { rewindSheetOpen = false },
         )
     }

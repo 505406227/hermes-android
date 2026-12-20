@@ -783,7 +783,7 @@ internal fun RewindTargetSheet(
                             onClick = {
                                 picked = null
                                 onDismiss()
-                                onPrefillOnly(chosen.previewText)
+                                onPrefillOnly(chosen.message.plainText)
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )

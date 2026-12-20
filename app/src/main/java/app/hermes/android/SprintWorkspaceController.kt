@@ -1124,10 +1124,16 @@ internal class SprintWorkspaceController(
     fun bringBackPendingRecoveryDraft(
         session: SessionState,
         store: ComposerAttachmentStore? = null,
+        approved: DraftReplacement? = null,
         onHint: ((String) -> Unit)? = null,
     ): Boolean {
         val rec = pendingRecoveryFor(session) ?: return false
-        if (rec.canCheckProgressOnly) return false
+        if (rec.canCheckProgressOnly || !isLogged() || !isProfileAllowed(session.botProfile ?: return false)) return false
+        val expected = DraftReplacement(session, rec.draftText, rec)
+        if (approved != expected && (approved != null || expected.needsConfirmation)) {
+            onHint?.invoke("当前草稿已保留，请先确认替换")
+            return false
+        }
         val restoredAttachments =
             if (rec.attachmentIds.isNotEmpty()) {
                 val activeStore = store
@@ -1144,14 +1150,7 @@ internal class SprintWorkspaceController(
             } else {
                 emptyList()
             }
-        val nextText = if (rec.draftText.isNotBlank()) rec.draftText else session.input
-        val mergedAttachments =
-            if (restoredAttachments.isNotEmpty()) {
-                (restoredAttachments + session.draftAttachments).distinctBy { it.sourceUri ?: it.id }
-            } else {
-                session.draftAttachments
-            }
-        if (!session.saveComposer(session.queue, nextText, mergedAttachments)) {
+        if (!session.replaceDraft(expected, restoredAttachments)) {
             onHint?.invoke("恢复草稿未能写入输入框，恢复记录已保留")
             return false
         }
@@ -3203,24 +3202,11 @@ internal class SprintWorkspaceController(
         when (outcome) {
             is SessionMutationOutcome.Applied -> Unit
             is SessionMutationOutcome.Conflict -> {
-                pendingRecoveryFor(session)?.let { rec ->
-                    if (rec.rewoundConfirmed && session.input.isBlank()) session.input = rec.draftText
-                }
                 onReloadHistory()
                 onHint(outcome.reason)
             }
-            is SessionMutationOutcome.Rejected -> {
-                pendingRecoveryFor(session)?.let { rec ->
-                    if (rec.rewoundConfirmed && session.input.isBlank()) session.input = rec.draftText
-                }
-                onHint(outcome.reason)
-            }
-            is SessionMutationOutcome.UnknownOutcome -> {
-                pendingRecoveryFor(session)?.let { rec ->
-                    if (rec.rewoundConfirmed && session.input.isBlank()) session.input = rec.draftText
-                }
-                onHint(outcome.reason)
-            }
+            is SessionMutationOutcome.Rejected -> onHint(outcome.reason)
+            is SessionMutationOutcome.UnknownOutcome -> onHint(outcome.reason)
             is SessionMutationOutcome.ConfirmationRequired -> onHint(outcome.summary)
             SessionMutationOutcome.Unavailable -> onHint("当前会话暂不支持编辑重发")
         }

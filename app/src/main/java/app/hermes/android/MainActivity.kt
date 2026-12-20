@@ -8090,7 +8090,6 @@ internal fun Root(
                                                 } else {
                                                     null
                                                 },
-                                            onPrefillDraft = { text -> session.input = text },
                                             canRegenerateLast =
                                                 authoritativeHistoryCurrent &&
                                                     session.live?.finished != false &&
@@ -8214,11 +8213,12 @@ internal fun Root(
                                                 },
                                             onBringBackPendingRewindDraft =
                                                 if (isPrivateAuthority) {
-                                                    {
+                                                    { approved ->
                                                         sprint.bringBackPendingRecoveryDraft(
                                                             session,
                                                             attachmentStore,
-                                                        ) { state.hint = it }
+                                                            approved,
+                                                        ) { session.queueNotice = it }
                                                     }
                                                 } else {
                                                     null
