@@ -3,30 +3,30 @@ package app.hermes.android
 import android.content.SharedPreferences
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.toByteString
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 private const val VERSION_CHANGED = "文件内容与上次取回时不同，请核对当前路径和最新消息"
 
 /** Pin bytes to one receipt, not just the path, without persisting paths or report data. */
 internal class DeliveryVersions(
     private val read: (String) -> String?,
-    private val write: (String, String) -> Boolean
+    private val write: (String, String) -> Boolean,
 ) {
     constructor(prefs: SharedPreferences) : this(
         read = { prefs.getString(it, null) },
-        write = { key, value -> prefs.edit().putString(key, value).commit() }
+        write = { key, value -> prefs.edit().putString(key, value).commit() },
     )
 
     suspend fun verify(
         item: SafeLibraryArtifact,
         variant: String,
         bytes: ByteArray,
-        lease: DeliveryLease
+        lease: DeliveryLease,
     ) = withContext(Dispatchers.IO) {
         verifyDigest(item, variant, bytes.toByteString().sha256().hex(), lease)
     }
@@ -39,7 +39,7 @@ internal class DeliveryVersions(
     ) {
         val key =
             phoneTextDigest(
-                "${item.profile}\u0000${item.sessionId}\u0000${item.id}\u0000${item.messageId}\u0000$variant"
+                "${item.profile}\u0000${item.sessionId}\u0000${item.id}\u0000${item.messageId}\u0000$variant",
             )
         synchronized(lock) {
             lease.verify()
@@ -60,8 +60,7 @@ internal class DeliveryVersions(
 internal fun ByteArray.completeOffice(extension: String): Boolean =
     matchesOffice(extension) && DeliveryView(size) { offset, length -> copyOfRange(offset, offset + length) }.zipIndex()
 
-internal fun ByteArray.hasPdfIndex(): Boolean =
-    DeliveryView(size) { offset, length -> copyOfRange(offset, offset + length) }.pdfIndex()
+internal fun ByteArray.hasPdfIndex(): Boolean = DeliveryView(size) { offset, length -> copyOfRange(offset, offset + length) }.pdfIndex()
 
 private val pdfEnd = Regex("""startxref\s+(\d{1,10})\s+%%EOF\s*$""")
 private val pdfIndexStart = Regex("""^(?:xref\s|\d+\s+\d+\s+obj\b)""")
@@ -71,7 +70,10 @@ internal class DeliveryView(
     private val size: Int,
     private val slice: (Int, Int) -> ByteArray,
 ) {
-    private fun block(offset: Int, length: Int) = ByteBuffer.wrap(slice(offset, length)).order(ByteOrder.LITTLE_ENDIAN)
+    private fun block(
+        offset: Int,
+        length: Int,
+    ) = ByteBuffer.wrap(slice(offset, length)).order(ByteOrder.LITTLE_ENDIAN)
 
     private fun ByteBuffer.shortAt(offset: Int) = getShort(offset).toInt() and 0xffff
 
@@ -79,9 +81,10 @@ internal class DeliveryView(
         if (size < 22) return false
         val first = maxOf(0, size - 22 - 65535)
         val tail = block(first, size - first)
-        val end = (tail.limit() - 22 downTo 0).firstOrNull {
-            tail.getInt(it) == 0x06054b50 && it + 22 + tail.shortAt(it + 20) == tail.limit()
-        } ?: return false
+        val end =
+            (tail.limit() - 22 downTo 0).firstOrNull {
+                tail.getInt(it) == 0x06054b50 && it + 22 + tail.shortAt(it + 20) == tail.limit()
+            } ?: return false
         val count = tail.shortAt(end + 10)
         if (count !in 2..2048 || tail.shortAt(end + 8) != count || tail.getInt(end + 4) != 0) return false
         val length = tail.getInt(end + 12)
@@ -103,7 +106,9 @@ internal class DeliveryView(
                 local + 30 + nameLength > start ||
                 offset + 46 + nameLength > limit ||
                 !slice(local + 30, nameLength).contentEquals(slice(offset + 46, nameLength))
-            ) return false
+            ) {
+                return false
+            }
             offset += 46 + nameLength + central.shortAt(30) + central.shortAt(32)
         }
         return offset == limit
@@ -121,7 +126,10 @@ internal class DeliveryView(
 }
 
 /** Have Android open the document as well. The private scratch name is unlinked before parsing. */
-internal fun readableReportPdf(directory: File, bytes: ByteArray): Boolean {
+internal fun readableReportPdf(
+    directory: File,
+    bytes: ByteArray,
+): Boolean {
     if (!bytes.hasPdfIndex()) return false
     val scratch = File.createTempFile("report-check-", ".tmp", directory)
     return try {

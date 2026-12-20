@@ -45,8 +45,8 @@ class SideDraftSafetyTest {
         assertNull(draft.copy(accessRevision = 1L).restoreEditing(raw))
         assertNull(
             draft.restoreEditing(
-                JSONObject(raw).put("ids", JSONArray(listOf("photo", "photo"))).toString()
-            )
+                JSONObject(raw).put("ids", JSONArray(listOf("photo", "photo"))).toString(),
+            ),
         )
     }
 
@@ -60,46 +60,48 @@ class SideDraftSafetyTest {
         assertNotNull(prompt.copy(chosen = listOf(photo)).plainIssue())
     }
 
-    @Test fun boundPlainSubmissionUsesTheLegacyWireAndPreservesWriteFailures() = runBlocking {
-        for (target in listOf(question, background)) {
-            val f = AuthoritySocketFixture { _, _ -> JSONObject().put("task_id", "btw_000002") }
-            val c = f.attach(receivePrompts = false, control = true)
-            val request = SelectedSideFiles(target, "A", emptyList())
-            try {
-                var prepared = false
-                var writes = 0
-                suspend fun attempt(
-                    value: SelectedSideFiles = request,
-                    owner: NativeUploadOwner = f.owner
-                ) = runCatching {
-                    c.sendSideText(owner, "a", value, { prepared = true }, {
-                        assertTrue(prepared)
-                        writes++
-                    })
+    @Test fun boundPlainSubmissionUsesTheLegacyWireAndPreservesWriteFailures() =
+        runBlocking {
+            for (target in listOf(question, background)) {
+                val f = AuthoritySocketFixture { _, _ -> JSONObject().put("task_id", "btw_000002") }
+                val c = f.attach(receivePrompts = false, control = true)
+                val request = SelectedSideFiles(target, "A", emptyList())
+                try {
+                    var prepared = false
+                    var writes = 0
+
+                    suspend fun attempt(
+                        value: SelectedSideFiles = request,
+                        owner: NativeUploadOwner = f.owner,
+                    ) = runCatching {
+                        c.sendSideText(owner, "a", value, { prepared = true }, {
+                            assertTrue(prepared)
+                            writes++
+                        })
+                    }
+                    assertTrue(attempt(request.copy(text = "B".repeat(4001))).isFailure)
+                    assertTrue(attempt(owner = f.owner.copy(accountKey = "other")).isFailure)
+                    assertFalse(prepared)
+                    assertTrue(attempt().isSuccess)
+                    assertEquals(1, writes)
+                    assertEquals(listOf("session.resume", target.method), f.methods)
+                    val params = f.frames.last().getJSONObject("params")
+                    assertEquals("A", params.getString("text"))
+                    assertFalse(params.has("attachments"))
+                    assertFalse(params.has("reply_to"))
+                    f.errorFor = { JSONObject().put("code", -32602) }
+                    assertTrue(
+                        (attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side),
+                    )
+                    f.errorFor = { null }
+                    f.dropReply = target.method
+                    assertFalse(
+                        (attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side),
+                    )
+                    assertEquals(3, f.methods.count { it == target.method })
+                } finally {
+                    c.close()
                 }
-                assertTrue(attempt(request.copy(text = "B".repeat(4001))).isFailure)
-                assertTrue(attempt(owner = f.owner.copy(accountKey = "other")).isFailure)
-                assertFalse(prepared)
-                assertTrue(attempt().isSuccess)
-                assertEquals(1, writes)
-                assertEquals(listOf("session.resume", target.method), f.methods)
-                val params = f.frames.last().getJSONObject("params")
-                assertEquals("A", params.getString("text"))
-                assertFalse(params.has("attachments"))
-                assertFalse(params.has("reply_to"))
-                f.errorFor = { JSONObject().put("code", -32602) }
-                assertTrue(
-                    (attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side)
-                )
-                f.errorFor = { null }
-                f.dropReply = target.method
-                assertFalse(
-                    (attempt().exceptionOrNull() as Exception).definitelyDeclined(NativeWrite.Side)
-                )
-                assertEquals(3, f.methods.count { it == target.method })
-            } finally {
-                c.close()
             }
         }
-    }
 }

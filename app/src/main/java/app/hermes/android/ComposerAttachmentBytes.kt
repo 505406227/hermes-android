@@ -22,9 +22,13 @@ internal data class StagedAttachment(
 )
 
 private class UnreadablePhoto : IOException()
+
 private class AnimatedPhoto : IOException()
 
-internal fun attachmentFailure(error: Exception, sharing: Boolean = false): String =
+internal fun attachmentFailure(
+    error: Exception,
+    sharing: Boolean = false,
+): String =
     when {
         error is AttachmentTooLarge -> "文件太大，请选择较小的文件"
         error is UnreadablePhoto -> "图片无法完整读取，请重选原图或另存为 PNG 后重试"
@@ -83,7 +87,12 @@ internal fun imageMime(bytes: ByteArray): String? {
     }
 }
 
-internal fun photoTargetDimensions(width: Int, height: Int, pixels: Long, edge: Int): Pair<Int, Int> {
+internal fun photoTargetDimensions(
+    width: Int,
+    height: Int,
+    pixels: Long,
+    edge: Int,
+): Pair<Int, Int> {
     require(width > 0 && height > 0 && pixels > 0 && edge > 0)
     val ratio = minOf(1.0, edge.toDouble() / maxOf(width, height), sqrt(pixels.toDouble() / width / height))
     return maxOf(1, (width * ratio).toInt()) to maxOf(1, (height * ratio).toInt())
@@ -107,18 +116,22 @@ internal fun hasPngAnimation(input: InputStream): Boolean {
 }
 
 /** Decode the bounded copy once. Never reopen a possibly one-shot provider URI. */
-internal fun preparePhoto(target: File, actual: String?): StagedAttachment {
+internal fun preparePhoto(
+    target: File,
+    actual: String?,
+): StagedAttachment {
     val keepBytes = actual != null && target.length() <= MAX_COMPOSER_ATTACHMENT_BYTES
     if (!keepBytes && actual == "image/png" && hasPngAnimation(target.inputStream().buffered())) throw AnimatedPhoto()
     val image =
         try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(target)) { decoder, info, _ ->
                 if (!keepBytes && info.isAnimated) throw AnimatedPhoto()
-                val (width, height) = if (keepBytes) {
-                    photoTargetDimensions(info.size.width, info.size.height, 16_384L, 128)
-                } else {
-                    photoTargetDimensions(info.size.width, info.size.height, 7_000_000L, 16_384)
-                }
+                val (width, height) =
+                    if (keepBytes) {
+                        photoTargetDimensions(info.size.width, info.size.height, 16_384L, 128)
+                    } else {
+                        photoTargetDimensions(info.size.width, info.size.height, 7_000_000L, 16_384)
+                    }
                 decoder.setTargetSize(width, height)
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setOnPartialImageListener { false }

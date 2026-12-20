@@ -48,10 +48,12 @@ internal class NativeGatewayConnection internal constructor(
         beforeSend: () -> Unit = {},
     ): JSONObject {
         if (method in setOf("file.attach", "image.attach_bytes", "media.attach_bytes", "slash.exec") ||
-            method in setOf("prompt.background", "prompt.btw") && params.nativeText("text").contains("@file:") ||
-            method == "prompt.submit" && (params.has("reply_to") || params.has("goal_resume") || params.has("interrupt_admission_id")) ||
+            method in setOf("prompt.background", "prompt.btw") &&
+            params.nativeText("text").contains("@file:") ||
+            method == "prompt.submit" &&
+            (params.has("reply_to") || params.has("goal_resume") || params.has("interrupt_admission_id")) ||
             method in setOf("prompt.submit", "session.steer", "prompt.background", "prompt.btw", "command.dispatch") &&
-                params.has("attachments")
+            params.has("attachments")
         ) {
             throw NativeGatewayRpcException(4003, "permission_denied")
         }
@@ -80,7 +82,10 @@ internal class NativeGatewayConnection internal constructor(
 
     fun suggestionLease(target: RunningTarget): SuggestionLease? = socket.suggestionLease(this, target)
 
-    suspend fun submitReplacement(request: ReplacementRequest, beforeSend: () -> Unit): JSONObject {
+    suspend fun submitReplacement(
+        request: ReplacementRequest,
+        beforeSend: () -> Unit,
+    ): JSONObject {
         val params = request.params()
         if (contract != NativeChatContract.SessionAuthority || !ownsExecution(request.target) || !params.validReplacementSubmit()) {
             throw NativeGatewayRpcException(4003, "permission_denied")
@@ -105,25 +110,31 @@ internal class NativeGatewayConnection internal constructor(
         prepare: () -> Unit,
         beforeSend: () -> Unit,
     ): JSONObject {
-        if (contract != NativeChatContract.SessionAuthority || !allowSessionControl ||
+        if (contract != NativeChatContract.SessionAuthority ||
+            !allowSessionControl ||
             !selection.belongsTo(selection.chosen)
-        ) throw NativeGatewayRpcException(4003, "permission_denied")
+        ) {
+            throw NativeGatewayRpcException(4003, "permission_denied")
+        }
         val binding = subscription ?: throw NativeGatewayRpcException(4003, "permission_denied")
+
         fun verify() {
             verifyUploadOwner(owner)
             if (binding != subscription || binding.sessionId != sessionId || binding.replayEpoch.isBlank() || !allowed()) {
                 throw NativeAttachmentInvalid("会话或附件已变化，未发送")
             }
         }
-        val params = stageSideAttachments(owner, sessionId, selection, read, socket.onDevice, ::verify) { method, input ->
-            socket.call(this, method, input, ::verify)
-        }
+        val params =
+            stageSideAttachments(owner, sessionId, selection, read, socket.onDevice, ::verify) { method, input ->
+                socket.call(this, method, input, ::verify)
+            }
         verify()
         prepare()
-        return socket.call(this, selection.destination.method, params) {
-            verify()
-            beforeSend()
-        }.also { it.requireSideOwner(sessionId, owner) }
+        return socket
+            .call(this, selection.destination.method, params) {
+                verify()
+                beforeSend()
+            }.also { it.requireSideOwner(sessionId, owner) }
     }
 
     suspend fun startGoalContinuation(
@@ -134,10 +145,16 @@ internal class NativeGatewayConnection internal constructor(
         beforeSend: () -> Unit,
     ): JSONObject {
         val params = next.params(sessionId)
-        if (contract != NativeChatContract.SessionAuthority || !allowSessionControl || next.attempted ||
+        if (contract != NativeChatContract.SessionAuthority ||
+            !allowSessionControl ||
+            next.attempted ||
             subscription != NativeGatewaySubscription(sessionId, next.epoch) ||
-            !current.accepts(next) || !params.validGoalContinuation()
-        ) throw NativeGatewayRpcException(4003, "permission_denied")
+            !current.accepts(next) ||
+            !params.validGoalContinuation()
+        ) {
+            throw NativeGatewayRpcException(4003, "permission_denied")
+        }
+
         fun verify() {
             if (subscription != NativeGatewaySubscription(sessionId, next.epoch)) {
                 throw NativeGatewayRpcException(4003, "permission_denied")

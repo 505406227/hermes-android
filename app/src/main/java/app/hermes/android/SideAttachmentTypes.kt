@@ -4,55 +4,62 @@ import java.io.InputStream
 import java.util.zip.ZipInputStream
 
 /** The side-agent envelope is separate from normal chat uploads and from interjections. */
-internal enum class SideFileKind(val label: String) {
+internal enum class SideFileKind(
+    val label: String,
+) {
     Photo("图片"),
     Audio("音频"),
     Video("视频"),
     Text("文本"),
-    Office("Office 文档")
+    Office("Office 文档"),
 }
 
 internal val ComposerAttachment.sideExtension get() = name.substringAfterLast('.', "").lowercase()
 
 // gateway/session_images.py _MEDIA_MIMES. A mismatched container or stream is refused,
 // including an audio-only upload renamed as a video. No MIME is guessed from a URL.
-internal fun sideClipMime(ext: String, declared: String? = null): String? = when (ext) {
-    "mp3" -> "audio/mpeg"
-    "wav" -> "audio/wav"
-    "m4a" -> "audio/mp4"
-    "aac" -> "audio/aac"
-    "ogg", "oga" -> "audio/ogg"
-    "opus" -> "audio/opus"
-    "flac" -> "audio/flac"
-    "weba" -> "audio/webm"
-    "aiff", "aif" -> "audio/aiff"
-    "amr" -> "audio/amr"
-    "mp4" -> if (declared == "audio/mp4") "audio/mp4" else "video/mp4"
-    "m4v" -> "video/mp4"
-    "mov" -> "video/quicktime"
-    "mkv" -> "video/x-matroska"
-    "avi" -> "video/x-msvideo"
-    "mpeg", "mpg" -> "video/mpeg"
-    "3gp" -> "video/3gpp"
-    "wmv" -> "video/x-ms-wmv"
-    "flv" -> "video/x-flv"
-    "webm" -> if (declared == "audio/webm") "audio/webm" else "video/webm"
-    else -> null
-}
-
-private fun ComposerAttachment.acceptsClip(canonical: String) = mime == canonical ||
-    when (sideExtension) {
-        "wav" -> mime in setOf("audio/x-wav", "audio/vnd.wave")
-        "mp3" -> mime == "audio/mp3"
-        "m4a" -> mime in setOf("audio/m4a", "audio/x-m4a")
-        "m4v" -> mime == "video/x-m4v"
-        "ogg", "oga" -> mime == "application/ogg"
-        "opus" -> mime == "audio/ogg"
-        "flac" -> mime == "audio/x-flac"
-        "aiff", "aif" -> mime == "audio/x-aiff"
-        "avi" -> mime == "video/avi"
-        else -> false
+internal fun sideClipMime(
+    ext: String,
+    declared: String? = null,
+): String? =
+    when (ext) {
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "m4a" -> "audio/mp4"
+        "aac" -> "audio/aac"
+        "ogg", "oga" -> "audio/ogg"
+        "opus" -> "audio/opus"
+        "flac" -> "audio/flac"
+        "weba" -> "audio/webm"
+        "aiff", "aif" -> "audio/aiff"
+        "amr" -> "audio/amr"
+        "mp4" -> if (declared == "audio/mp4") "audio/mp4" else "video/mp4"
+        "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "mkv" -> "video/x-matroska"
+        "avi" -> "video/x-msvideo"
+        "mpeg", "mpg" -> "video/mpeg"
+        "3gp" -> "video/3gpp"
+        "wmv" -> "video/x-ms-wmv"
+        "flv" -> "video/x-flv"
+        "webm" -> if (declared == "audio/webm") "audio/webm" else "video/webm"
+        else -> null
     }
+
+private fun ComposerAttachment.acceptsClip(canonical: String) =
+    mime == canonical ||
+        when (sideExtension) {
+            "wav" -> mime in setOf("audio/x-wav", "audio/vnd.wave")
+            "mp3" -> mime == "audio/mp3"
+            "m4a" -> mime in setOf("audio/m4a", "audio/x-m4a")
+            "m4v" -> mime == "video/x-m4v"
+            "ogg", "oga" -> mime == "application/ogg"
+            "opus" -> mime == "audio/ogg"
+            "flac" -> mime == "audio/x-flac"
+            "aiff", "aif" -> mime == "audio/x-aiff"
+            "avi" -> mime == "video/avi"
+            else -> false
+        }
 
 internal fun ComposerAttachment.sideKind(): SideFileKind? {
     if (size !in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong() ||
@@ -87,40 +94,47 @@ internal fun ComposerAttachment.sideKind(): SideFileKind? {
 internal fun SideDestination.unavailableFor(file: ComposerAttachment): String? =
     when (file.sideKind()) {
         SideFileKind.Photo, SideFileKind.Text -> null
-        SideFileKind.Audio, SideFileKind.Video -> if (this ==
-            SideDestination.Review
-        ) {
-            "审阅只能收到音视频路径，此处不上传"
-        } else {
-            null
-        }
-        SideFileKind.Office -> if (this ==
-            SideDestination.Background
-        ) {
-            null
-        } else {
-            "Office 需要后台任务的读取工具"
-        }
+        SideFileKind.Audio, SideFileKind.Video ->
+            if (this ==
+                SideDestination.Review
+            ) {
+                "审阅只能收到音视频路径，此处不上传"
+            } else {
+                null
+            }
+        SideFileKind.Office ->
+            if (this ==
+                SideDestination.Background
+            ) {
+                null
+            } else {
+                "Office 需要后台任务的读取工具"
+            }
         null -> "文件类型或大小不支持"
     }
 
 internal fun ComposerAttachment.requireSideContent(bytes: ByteArray) {
-    val valid = bytes.size.toLong() == size &&
-        when (sideKind()) {
-            SideFileKind.Audio, SideFileKind.Video -> bytes.matchesClipHeader(sideExtension)
-            SideFileKind.Text -> runCatching {
-                val text = bytes.decodeToString(throwOnInvalidSequence = true)
-                text.isNotBlank() && text.none { it.isISOControl() && it !in "\r\n\t" }
-            }.getOrDefault(false)
-            SideFileKind.Office -> bytes.matchesOffice(sideExtension)
-            SideFileKind.Photo -> imageMime(bytes) == mime
-            null -> false
-        }
+    val valid =
+        bytes.size.toLong() == size &&
+            when (sideKind()) {
+                SideFileKind.Audio, SideFileKind.Video -> bytes.matchesClipHeader(sideExtension)
+                SideFileKind.Text ->
+                    runCatching {
+                        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+                        text.isNotBlank() && text.none { it.isISOControl() && it !in "\r\n\t" }
+                    }.getOrDefault(false)
+                SideFileKind.Office -> bytes.matchesOffice(sideExtension)
+                SideFileKind.Photo -> imageMime(bytes) == mime
+                null -> false
+            }
     if (!valid) throw NativeAttachmentInvalid("「$name」的内容与类型不符、为空或无法核验，附件保留在输入框")
 }
 
 private fun ByteArray.matchesClipHeader(ext: String): Boolean {
-    fun at(offset: Int, value: String) = size >= offset + value.length &&
+    fun at(
+        offset: Int,
+        value: String,
+    ) = size >= offset + value.length &&
         value.indices.all { this[it + offset].toInt() and 255 == value[it].code }
     if (size < 12) return false
     return when (ext) {
@@ -145,13 +159,18 @@ private fun ByteArray.matchesClipHeader(ext: String): Boolean {
 // never extract a server-supplied archive path to the phone filesystem.
 internal fun ByteArray.matchesOffice(ext: String): Boolean = inputStream().matchesOffice(ext, 24 * 1024 * 1024) {}
 
-internal fun InputStream.matchesOffice(ext: String, limit: Int, verify: () -> Unit): Boolean {
-    val required = when (ext) {
-        "docx" -> "word/document.xml"
-        "xlsx" -> "xl/workbook.xml"
-        "pptx" -> "ppt/presentation.xml"
-        else -> return false
-    }
+internal fun InputStream.matchesOffice(
+    ext: String,
+    limit: Int,
+    verify: () -> Unit,
+): Boolean {
+    val required =
+        when (ext) {
+            "docx" -> "word/document.xml"
+            "xlsx" -> "xl/workbook.xml"
+            "pptx" -> "ppt/presentation.xml"
+            else -> return false
+        }
     return try {
         ZipInputStream(this).use { archive ->
             var remaining = limit

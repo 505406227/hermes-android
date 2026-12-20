@@ -35,16 +35,17 @@ class LibraryArtifactsDeviceTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = app.getSharedPreferences("large-delivery-${java.util.UUID.randomUUID()}", 0)
         val allowed = mutableStateOf(true)
-        val actions = LibraryActions(
-            owner = "fixture",
-            canRead = { allowed.value },
-            jump = { error("no automatic navigation") },
-            setKept = { _, _ -> false },
-            dismiss = { false },
-            undo = { false },
-            downloadable = { false },
-            download = { error("no full allocation") },
-        )
+        val actions =
+            LibraryActions(
+                owner = "fixture",
+                canRead = { allowed.value },
+                jump = { error("no automatic navigation") },
+                setKept = { _, _ -> false },
+                dismiss = { false },
+                undo = { false },
+                downloadable = { false },
+                download = { error("no full allocation") },
+            )
         try {
             val path = "/reports/budget.txt"
             val data = """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":${MAX_MANAGED_SAVE_BYTES + 1}}"""
@@ -66,31 +67,37 @@ class LibraryArtifactsDeviceTest {
     }
 
     @Test
-    fun privateScratchIsUnlinkedDuringDownloadAndAfterCancellation() = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = java.io.File(context.cacheDir, "large-delivery-${java.util.UUID.randomUUID()}")
-        check(directory.mkdir())
-        try {
-            var checked = false
-            val transfer = ManagedSave(
-                directory, MAX_COMPOSER_ATTACHMENT_BYTES + 1L, "test.txt", "text/plain",
-                DeliveryLease { true }, recheck = {},
-                fetch = {
-                    checked = true
-                    assertTrue(directory.list().orEmpty().isEmpty())
-                    throw kotlinx.coroutines.CancellationException()
-                },
-                pin = { error("cancelled") },
-            )
-            val failure = runCatching { transfer.write({}, { error("no destination expected") }) }.exceptionOrNull()
-            assertTrue(checked)
-            assertTrue(failure is kotlinx.coroutines.CancellationException)
-            assertTrue(directory.list().orEmpty().isEmpty())
-        } finally {
-            directory.delete()
+    fun privateScratchIsUnlinkedDuringDownloadAndAfterCancellation() =
+        runBlocking {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val directory = java.io.File(context.cacheDir, "large-delivery-${java.util.UUID.randomUUID()}")
+            check(directory.mkdir())
+            try {
+                var checked = false
+                val transfer =
+                    ManagedSave(
+                        directory,
+                        MAX_COMPOSER_ATTACHMENT_BYTES + 1L,
+                        "test.txt",
+                        "text/plain",
+                        DeliveryLease { true },
+                        recheck = {},
+                        fetch = {
+                            checked = true
+                            assertTrue(directory.list().orEmpty().isEmpty())
+                            throw kotlinx.coroutines.CancellationException()
+                        },
+                        pin = { error("cancelled") },
+                    )
+                val failure = runCatching { transfer.write({}, { error("no destination expected") }) }.exceptionOrNull()
+                assertTrue(checked)
+                assertTrue(failure is kotlinx.coroutines.CancellationException)
+                assertTrue(directory.list().orEmpty().isEmpty())
+            } finally {
+                directory.delete()
+            }
+            Unit
         }
-        Unit
-    }
 
     @Test
     fun committedServerFilesSurviveLibraryReloadWithoutPublishingHostPaths() {
@@ -99,7 +106,11 @@ class LibraryArtifactsDeviceTest {
         try {
             val index = LibraryArtifactIndex(preferences, "synthetic")
             val path = "/opt/data/reports/周报.md"
-            fun row(id: Long, directory: String = "reports"): SessionMessage {
+
+            fun row(
+                id: Long,
+                directory: String = "reports",
+            ): SessionMessage {
                 val file = path.replace("reports", directory)
                 val result = """{"resolved_path":"$file","files_modified":["$file"],"bytes_written":5}"""
                 val part = Part.Tool("op", "write_file", "completed", "", result, 1L, false, serverMessageId = id)

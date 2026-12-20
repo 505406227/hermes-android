@@ -20,30 +20,37 @@ class GroupReplyDeviceTest {
     @get:Rule val ui = createComposeRule()
 
     @Test
-    fun failingTheSeatLookupDoesNotCreateAnUnconfirmedMessage() = runBlocking {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val owner = "group-preflight-${UUID.randomUUID()}"
-        var attempts = 0
-        val groups = HostedGroups(app, owner) {
-            attempts++
-            throw ApiException("sensitive", maybeAccepted = true)
+    fun failingTheSeatLookupDoesNotCreateAnUnconfirmedMessage() =
+        runBlocking {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val owner = "group-preflight-${UUID.randomUUID()}"
+            var attempts = 0
+            val groups =
+                HostedGroups(app, owner) {
+                    attempts++
+                    throw ApiException("sensitive", maybeAccepted = true)
+                }
+            val room = HostedGroupRoom("host", "example", "讨论", listOf(HostedGroupMember("alpha")), true, 0)
+            try {
+                groups.bind(room.key, room)
+                val attempt = GroupSendAttempt()
+                val failure =
+                    runCatching {
+                        groups.send(room.key, "hello", emptyList(), attempt)
+                    }.exceptionOrNull() as ApiException
+                assertEquals(1, attempts)
+                assertNull(groups.pending(room))
+                assertTrue(attempt.notice(failure, emptyList()).contains("未发送"))
+            } finally {
+                groups.close()
+                groups.resultInbox.deactivate()
+                app
+                    .accountPreferences("groups", owner)
+                    .edit()
+                    .clear()
+                    .commit()
+            }
         }
-        val room = HostedGroupRoom("host", "example", "讨论", listOf(HostedGroupMember("alpha")), true, 0)
-        try {
-            groups.bind(room.key, room)
-            val attempt = GroupSendAttempt()
-            val failure = runCatching {
-                groups.send(room.key, "hello", emptyList(), attempt)
-            }.exceptionOrNull() as ApiException
-            assertEquals(1, attempts)
-            assertNull(groups.pending(room))
-            assertTrue(attempt.notice(failure, emptyList()).contains("未发送"))
-        } finally {
-            groups.close()
-            groups.resultInbox.deactivate()
-            app.accountPreferences("groups", owner).edit().clear().commit()
-        }
-    }
 
     @Test
     fun onlyTheNewTailPlaysInOrderAndReducedMotionFinishesIt() {

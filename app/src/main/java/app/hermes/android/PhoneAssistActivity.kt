@@ -91,7 +91,8 @@ class PhoneAssistActivity : ComponentActivity() {
         if (page == null || PhoneAssist.page(intent) !== page || !PhoneAssist.policy(this).permits(page)) return false
         val source = (page as? PhoneAssistPage.Pick)?.guide ?: return true
         return Build.VERSION.SDK_INT >= 30 &&
-            source.account === DashboardSessions.get(this).account && source.authorized()
+            source.account === DashboardSessions.get(this).account &&
+            source.authorized()
     }
 
     override fun onDestroy() {

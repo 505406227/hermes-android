@@ -154,11 +154,15 @@ internal data class PendingRewindResend(
                     rewoundNewHeadId = rewoundNewHeadId,
                     lastError = raw.optString("last_error", ""),
                     confirmedAdmissionId = (raw.opt("confirmed_admission_id") as? String)?.trim().orEmpty(),
-                    reply = raw.readReply()?.let {
-                        if (it.belongsToRewind(SessionWriteKey(accountKey, profile, sessionId), targetId)) it else invalidDraftReply
-                    },
-                    localFiles = runCatching { decodeComposerAttachments(raw.optJSONArray("local_files")) }
-                        .getOrNull()?.takeIf { files -> files.map { it.id } == attachments }.orEmpty(),
+                    reply =
+                        raw.readReply()?.let {
+                            if (it.belongsToRewind(SessionWriteKey(accountKey, profile, sessionId), targetId)) it else invalidDraftReply
+                        },
+                    localFiles =
+                        runCatching { decodeComposerAttachments(raw.optJSONArray("local_files")) }
+                            .getOrNull()
+                            ?.takeIf { files -> files.map { it.id } == attachments }
+                            .orEmpty(),
                 )
             }.getOrNull()
     }

@@ -206,22 +206,24 @@ internal fun MobileProjectsScreen(
             onClose = { refresh ->
                 editor = null
                 if (refresh) {
-                    catalog.entries = catalog.entries.filterNot {
-                        it.project.profile == target.owner || it.project.id == target.original?.id
-                    }
+                    catalog.entries =
+                        catalog.entries.filterNot {
+                            it.project.profile == target.owner || it.project.id == target.original?.id
+                        }
                     catalog.refresh()
                 }
             },
             onShared = { sharing, fresh ->
                 editor = null
                 val remaining = catalog.entries.filterNot { it.project.id == fresh.id && it.project.profile in sharing.grants }
-                catalog.entries = if (target.owner in sharing.members) {
-                    (remaining + ProjectListing(fresh.mobileProject())).orderedProjects()
-                } else {
-                    selectedId = null
-                    selectedBot = null
-                    remaining
-                }
+                catalog.entries =
+                    if (target.owner in sharing.members) {
+                        (remaining + ProjectListing(fresh.mobileProject())).orderedProjects()
+                    } else {
+                        selectedId = null
+                        selectedBot = null
+                        remaining
+                    }
                 sharing.grants.keys.forEach(access.changed)
                 catalog.refresh()
             },

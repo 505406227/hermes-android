@@ -15,16 +15,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 
 @Composable
-internal fun PromptSuggestionChip(actions: NativeComposerActions, editorFocus: FocusRequester) {
+internal fun PromptSuggestionChip(
+    actions: NativeComposerActions,
+    editorFocus: FocusRequester,
+) {
     val session = actions.session
     val candidate = session.suggestion ?: return
     val text = candidate.text ?: return
-    fun allowed() = actions.owner.allowed() &&
-        actions.state.current === session &&
-        session.suggestion === candidate &&
-        session.acceptsSuggestion() &&
-        candidate.valid(text)
+
+    fun allowed() =
+        actions.owner.allowed() &&
+            actions.state.current === session &&
+            session.suggestion === candidate &&
+            session.acceptsSuggestion() &&
+            candidate.valid(text)
     if (!allowed()) return
+
     fun dismiss() {
         if (session.suggestion === candidate) session.suggestion = null
         candidate.close()
@@ -37,14 +43,17 @@ internal fun PromptSuggestionChip(actions: NativeComposerActions, editorFocus: F
                     editorFocus.requestFocus()
                 }
             },
-            modifier = Modifier.weight(1f).testTag("prompt-suggestion")
-                .semantics { contentDescription = "将下一句建议填入草稿，$text" }
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .testTag("prompt-suggestion")
+                    .semantics { contentDescription = "将下一句建议填入草稿，$text" },
         ) {
             Text(
                 "建议 · $text",
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
             )
         }
         TextButton(onClick = ::dismiss) { Text("隐藏") }

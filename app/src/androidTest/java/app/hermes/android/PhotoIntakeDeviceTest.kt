@@ -4,9 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
@@ -17,6 +14,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 
 class PhotoIntakeDeviceTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -26,11 +26,12 @@ class PhotoIntakeDeviceTest {
         val groups = HostedGroups(context, id) { error("No network") }
         val state = ChatState().apply { logged = true }
         val room = HostedGroupRoom("host", "r", "讨论", listOf(HostedGroupMember("one")), true, 0)
-        val intake = AttachmentIntake(
-            state,
-            ComposerAttachmentStore(context),
-            roomScope = { groups.attachmentScope(it.hostedRoomKey ?: it.composerSlot) }
-        ) { _, _ -> false }
+        val intake =
+            AttachmentIntake(
+                state,
+                ComposerAttachmentStore(context),
+                roomScope = { groups.attachmentScope(it.hostedRoomKey ?: it.composerSlot) },
+            ) { _, _ -> false }
         try {
             groups.retainProfiles(setOf("host"))
             groups.bind(room.key, room)
@@ -50,47 +51,55 @@ class PhotoIntakeDeviceTest {
         } finally {
             groups.close()
             groups.resultInbox.deactivate()
-            context.accountPreferences("groups", id).edit().clear().commit()
+            context
+                .accountPreferences("groups", id)
+                .edit()
+                .clear()
+                .commit()
             state.dispose()
         }
     }
 
-    @Test fun cameraReadsKeepTheOriginalOwnerButNeverSurviveAccessRevocation() = runBlocking {
-        val state = ChatState().apply { logged = true }
-        val a = state.trackSession("same", "alpha")
-        val b = state.trackSession("same", "beta")
-        val store = ComposerAttachmentStore(context)
-        val received = mutableListOf<String>()
-        val intake = AttachmentIntake(state, store) { session, _ ->
-            received += session.key
-            false
-        }
-        try {
-            for (revoked in listOf(true, false)) {
-                val photo = store.newCapture()
-                val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
-                requireNotNull(context.contentResolver.openOutputStream(photo)).use {
-                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it))
+    @Test fun cameraReadsKeepTheOriginalOwnerButNeverSurviveAccessRevocation() =
+        runBlocking {
+            val state = ChatState().apply { logged = true }
+            val a = state.trackSession("same", "alpha")
+            val b = state.trackSession("same", "beta")
+            val store = ComposerAttachmentStore(context)
+            val received = mutableListOf<String>()
+            val intake =
+                AttachmentIntake(state, store) { session, _ ->
+                    received += session.key
+                    false
                 }
-                bitmap.recycle()
-                val jobs = withContext(Dispatchers.Main.immediate) {
-                    state.currentKey = a.key
-                    val owner = requireNotNull(intake.dropOwner(a))
-                    state.currentKey = b.key
-                    assertTrue(intake.accept(owner, listOf(photo), photoOnly = true, captured = true))
-                    if (revoked) {
-                        a.clearUnavailableHistory()
-                        a.previewUnavailable = false
+            try {
+                for (revoked in listOf(true, false)) {
+                    val photo = store.newCapture()
+                    val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+                    requireNotNull(context.contentResolver.openOutputStream(photo)).use {
+                        check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it))
                     }
-                    state.appScope.coroutineContext.job.children.toList()
+                    bitmap.recycle()
+                    val jobs =
+                        withContext(Dispatchers.Main.immediate) {
+                            state.currentKey = a.key
+                            val owner = requireNotNull(intake.dropOwner(a))
+                            state.currentKey = b.key
+                            assertTrue(intake.accept(owner, listOf(photo), photoOnly = true, captured = true))
+                            if (revoked) {
+                                a.clearUnavailableHistory()
+                                a.previewUnavailable = false
+                            }
+                            state.appScope.coroutineContext.job.children
+                                .toList()
+                        }
+                    jobs.joinAll()
+                    assertEquals(if (revoked) emptyList() else listOf(a.key), received)
                 }
-                jobs.joinAll()
-                assertEquals(if (revoked) emptyList() else listOf(a.key), received)
+            } finally {
+                state.dispose()
             }
-        } finally {
-            state.dispose()
         }
-    }
 
     @Test fun lastRowsOfALongPngAreDecodedAtReadingWidth() {
         val bitmap = Bitmap.createBitmap(540, 9000, Bitmap.Config.ARGB_8888)
@@ -118,9 +127,10 @@ class PhotoIntakeDeviceTest {
                 it.write(truncated)
             }
             assertEquals("image/jpeg", imageMime(truncated))
-            val error = runCatching {
-                store.importUri(uri, photoOnly = true, captured = true)
-            }.exceptionOrNull()
+            val error =
+                runCatching {
+                    store.importUri(uri, photoOnly = true, captured = true)
+                }.exceptionOrNull()
             assertTrue(error is Exception && attachmentFailure(error).contains("重选"))
         } finally {
             store.discardCapture(uri)
@@ -140,7 +150,7 @@ class PhotoIntakeDeviceTest {
             assertArrayEquals(bytes, file.readBytes())
             assertEquals(
                 StagedAttachment("image/png", processedCopy = true),
-                preparePhoto(file, null)
+                preparePhoto(file, null),
             )
             val result = requireNotNull(BitmapFactory.decodeFile(file.path))
             assertEquals(Color.TRANSPARENT, result.getPixel(1, 1))

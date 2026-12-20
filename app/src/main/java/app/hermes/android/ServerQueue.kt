@@ -9,15 +9,16 @@ internal data class ServerQueueRow(
     val status: String,
     val transferring: Boolean,
     val canEdit: Boolean,
-    val canSteer: Boolean
+    val canSteer: Boolean,
 ) {
     val label: String
-        get() = when {
-            transferring -> "转入执行中"
-            status == "queued" -> "服务器排队"
-            status == "started" -> "执行中"
-            else -> "待核对"
-        }
+        get() =
+            when {
+                transferring -> "转入执行中"
+                status == "queued" -> "服务器排队"
+                status == "started" -> "执行中"
+                else -> "待核对"
+            }
 }
 
 internal data class ServerQueue(
@@ -25,7 +26,7 @@ internal data class ServerQueue(
     val epoch: String,
     val running: NativeAdmission?,
     val held: Boolean,
-    val rows: List<ServerQueueRow>
+    val rows: List<ServerQueueRow>,
 ) {
     fun accepts(action: QueueChange): Boolean {
         if (sessionId != action.sessionId || epoch != action.epoch) return false
@@ -53,39 +54,41 @@ internal fun NativeAttachment.serverQueue(): ServerQueue? {
     val epoch = snapshot.nativeText("replay_epoch").takeIf(String::isNotBlank) ?: return null
     val active = snapshot.activeAdmission(sessionId)
     val ids = mutableSetOf<String>()
-    val rows = buildList {
-        for (index in 0 until source.length()) {
-            val item = source.optJSONObject(index) ?: return null
-            if (item.optJSONObject("ref")?.opt("session_id") != sessionId) return null
-            val id = item.nativeText("admission_id")
-            if (id.isBlank() || !ids.add(id)) return null
-            if (item.nativeText("display_kind") == "hidden") continue
-            val inputId = item.nativeText("input_id")
-            val status = item.nativeText("status")
-            if (status !in setOf("queued", "started", "unknown")) continue
-            val transferring = item.optBoolean("steering")
-            val text = item.nativeText("text")
-            val offered = item.optJSONArray("controls")
-            fun offered(name: String): Boolean =
-                offered != null && (0 until offered.length()).any { offered.opt(it) == name }
-            val editable = status == "queued" &&
-                !transferring &&
-                !item.optBoolean("automation") &&
-                inputId.isNotBlank() &&
-                text.isNotBlank()
-            add(
-                ServerQueueRow(
-                    id,
-                    inputId,
-                    text,
-                    status,
-                    transferring,
-                    canEdit = editable && offered("replace"),
-                    canSteer = editable && offered("steer") && active != null && !queueHeld
+    val rows =
+        buildList {
+            for (index in 0 until source.length()) {
+                val item = source.optJSONObject(index) ?: return null
+                if (item.optJSONObject("ref")?.opt("session_id") != sessionId) return null
+                val id = item.nativeText("admission_id")
+                if (id.isBlank() || !ids.add(id)) return null
+                if (item.nativeText("display_kind") == "hidden") continue
+                val inputId = item.nativeText("input_id")
+                val status = item.nativeText("status")
+                if (status !in setOf("queued", "started", "unknown")) continue
+                val transferring = item.optBoolean("steering")
+                val text = item.nativeText("text")
+                val offered = item.optJSONArray("controls")
+
+                fun offered(name: String): Boolean = offered != null && (0 until offered.length()).any { offered.opt(it) == name }
+                val editable =
+                    status == "queued" &&
+                        !transferring &&
+                        !item.optBoolean("automation") &&
+                        inputId.isNotBlank() &&
+                        text.isNotBlank()
+                add(
+                    ServerQueueRow(
+                        id,
+                        inputId,
+                        text,
+                        status,
+                        transferring,
+                        canEdit = editable && offered("replace"),
+                        canSteer = editable && offered("steer") && active != null && !queueHeld,
+                    ),
                 )
-            )
+            }
         }
-    }
     return ServerQueue(sessionId, epoch, active, queueHeld, rows)
 }
 
@@ -96,9 +99,12 @@ internal data class ServerQueueEdit(
     val submissionId: String,
     val attempted: Boolean = false,
     val receipt: PromptActionReceipt? = null,
-    val epoch: String = ""
+    val epoch: String = "",
 ) {
-    fun compatible(session: String, epoch: String): Boolean =
+    fun compatible(
+        session: String,
+        epoch: String,
+    ): Boolean =
         (this.epoch.isBlank() || this.epoch == epoch) &&
             (
                 receipt?.let {
@@ -108,27 +114,33 @@ internal data class ServerQueueEdit(
                         it.original == admissionId &&
                         it.status == ActionStatus.Unknown
                 } ?: !attempted
-                )
+            )
 
-    fun encode(): String = JSONObject().put("row", admissionId).put("text", text)
-        .put(
-            "id",
-            submissionId
-        ).put("attempted", attempted).put("receipt", receipt?.json()).put("epoch", epoch).toString()
+    fun encode(): String =
+        JSONObject()
+            .put("row", admissionId)
+            .put("text", text)
+            .put(
+                "id",
+                submissionId,
+            ).put("attempted", attempted)
+            .put("receipt", receipt?.json())
+            .put("epoch", epoch)
+            .toString()
 
     companion object {
-        fun decode(raw: String?): ServerQueueEdit? = runCatching {
-            val json = JSONObject(raw ?: return null)
-            ServerQueueEdit(
-                json.getString("row"),
-                json.getString("text"),
-                json.getString("id"),
-                json.getBoolean("attempted") || json.has("receipt"),
-                PromptActionReceipt.decode(json.optJSONObject("receipt")),
-                json.nativeText("epoch")
-            )
-                .takeIf { it.admissionId.isNotBlank() && it.submissionId.isNotBlank() }
-        }.getOrNull()
+        fun decode(raw: String?): ServerQueueEdit? =
+            runCatching {
+                val json = JSONObject(raw ?: return null)
+                ServerQueueEdit(
+                    json.getString("row"),
+                    json.getString("text"),
+                    json.getString("id"),
+                    json.getBoolean("attempted") || json.has("receipt"),
+                    PromptActionReceipt.decode(json.optJSONObject("receipt")),
+                    json.nativeText("epoch"),
+                ).takeIf { it.admissionId.isNotBlank() && it.submissionId.isNotBlank() }
+            }.getOrNull()
     }
 }
 
@@ -137,7 +149,7 @@ internal data class QueueChange(
     val epoch: String,
     val row: ServerQueueRow,
     val running: NativeAdmission?,
-    val edit: ServerQueueEdit?
+    val edit: ServerQueueEdit?,
 ) {
     val method: String get() = if (edit == null) "prompt.steer_queued" else "prompt.replace_queued"
 

@@ -305,7 +305,7 @@ internal fun ScheduledTaskDetail(
         if (!allowItemWrites && job.paused) {
             ProfileSettingSwitch(
                 title = "启用定时任务",
-                supporting = "当前连接无法安全确认单条任务的写入范围。请在 ${resolvedOwnerLabel} 的管理端核对后启用。",
+                supporting = "当前连接无法安全确认单条任务的写入范围。请在 $resolvedOwnerLabel 的管理端核对后启用。",
                 checked = false,
                 enabled = false,
                 onCheckedChange = {},
@@ -416,7 +416,7 @@ internal fun ScheduledTaskDetail(
             onDismissRequest = { confirmResume = false },
             title = { Text("启用定时任务？") },
             text = {
-                Text("${resolvedOwnerLabel} 将按计划执行「${job.name}」。\n${job.schedule.label()}\n${job.prompt.take(240)}")
+                Text("$resolvedOwnerLabel 将按计划执行「${job.name}」。\n${job.schedule.label()}\n${job.prompt.take(240)}")
             },
             dismissButton = {
                 HermesButton(text = "取消", style = HermesButtonStyle.Tonal, onClick = { confirmResume = false })

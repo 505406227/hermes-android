@@ -169,7 +169,11 @@ internal fun ProfileSettingsAssistance(
             index = 0, count = 2,
         ) { page = AssistancePage.Extract }
         ProfileSettingsRow(
-            "日历、位置与提醒", profile.orEmpty(), iconRes = R.drawable.ic_reply_calendar, index = 1, count = 2,
+            "日历、位置与提醒",
+            profile.orEmpty(),
+            iconRes = R.drawable.ic_reply_calendar,
+            index = 1,
+            count = 2,
         ) { page = AssistancePage.Sharing }
     }
 }

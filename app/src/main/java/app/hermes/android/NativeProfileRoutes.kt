@@ -131,7 +131,10 @@ internal fun JSONObject.profileNames(): List<String> {
     return names
 }
 
-internal fun JSONObject.profileDirectory(selection: JSONObject, names: List<String> = profileNames()): NativeProfileDirectory {
+internal fun JSONObject.profileDirectory(
+    selection: JSONObject,
+    names: List<String> = profileNames(),
+): NativeProfileDirectory {
     fun profile(key: String): String =
         (selection.opt(key) as? String)?.takeIf(nativeProfileName::matches) ?: throw invalidProfileDirectory()
 
@@ -455,10 +458,15 @@ internal fun chatCallAllowed(
                 session("admission_id", "include_result") &&
                 text("admission_id") &&
                 (!params.has("include_result") || params.strictBool("include_result"))
-        "session.steer" -> authority && session("execution_generation", "text", "attachments") && number("execution_generation") &&
-            if (params.has("attachments")) {
-                params.opt("text") is String && params.validPromptSubmitAttachments("attachments")
-            } else text("text")
+        "session.steer" ->
+            authority &&
+                session("execution_generation", "text", "attachments") &&
+                number("execution_generation") &&
+                if (params.has("attachments")) {
+                    params.opt("text") is String && params.validPromptSubmitAttachments("attachments")
+                } else {
+                    text("text")
+                }
         "subagent.list" -> authority && session()
         "clarify.respond" ->
             authority &&
@@ -489,15 +497,23 @@ internal fun chatCallAllowed(
                     else -> false
                 }
         "prompt.btw", "prompt.background" ->
-            authority && session("text", "attachments") && params.strictNonBlankString("text", 4000) &&
+            authority &&
+                session("text", "attachments") &&
+                params.strictNonBlankString("text", 4000) &&
                 (!params.has("attachments") || params.validPromptSubmitAttachments("attachments", sideClips = true))
         "slash.exec" -> {
             val command = params.nativeText("command")
             val target = SideDestination.parse(command)
-            authority && session("command", "attachments") && target?.slash == true &&
-                command.startsWith(target.prefix + " ") && command.removePrefix(target.prefix + " ").validSideText() &&
-                (params.validPromptSubmitAttachments("attachments", sideClips = target == SideDestination.Refine) ||
-                    params.optJSONArray("attachments")?.length() == 0 && command.hasUploadedSideRef())
+            authority &&
+                session("command", "attachments") &&
+                target?.slash == true &&
+                command.startsWith(target.prefix + " ") &&
+                command.removePrefix(target.prefix + " ").validSideText() &&
+                (
+                    params.validPromptSubmitAttachments("attachments", sideClips = target == SideDestination.Refine) ||
+                        params.optJSONArray("attachments")?.length() == 0 &&
+                        command.hasUploadedSideRef()
+                )
         }
         "command.dispatch" ->
             authority &&
@@ -606,7 +622,10 @@ private fun sessionMutateAllowed(params: JSONObject): Boolean {
 
 private const val MAX_PROMPT_ATTACHMENT_PATH_CHARS = 1024
 
-private fun JSONObject.validPromptSubmitAttachments(key: String, sideClips: Boolean = false): Boolean {
+private fun JSONObject.validPromptSubmitAttachments(
+    key: String,
+    sideClips: Boolean = false,
+): Boolean {
     val array = optJSONArray(key) ?: return false
     if (array.length() !in 1..MAX_COMPOSER_IMAGES) return false
     for (index in 0 until array.length()) {

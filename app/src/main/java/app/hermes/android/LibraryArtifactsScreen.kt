@@ -98,9 +98,12 @@ internal fun sanitizeLibraryArtifactForDisplay(artifact: SafeLibraryArtifact): S
     if (containsForbiddenHostPath(artifact.payloadText)) {
         return null
     }
-    if (artifact.kind == LibraryArtifactKind.ATTACHMENT && artifact.payloadText.startsWith("delivery:") &&
+    if (artifact.kind == LibraryArtifactKind.ATTACHMENT &&
+        artifact.payloadText.startsWith("delivery:") &&
         artifact.deliveryReference() == null
-    ) return null
+    ) {
+        return null
+    }
     val safeUrl = artifact.safeHttpsUrl?.let(::safeLibraryHttpsUrl)
     if (artifact.kind == LibraryArtifactKind.LINK && safeUrl == null) {
         return null
@@ -590,11 +593,12 @@ private fun LibraryArtifactPreviewSheet(
                     !large && actions.downloadable(artifact) -> {
                         val mime = artifact.picture?.mime ?: artifact.deliveryReference()?.mime ?: requireNotNull(artifact.group?.file).mime
                         HermesButton(
-                            text = when {
-                                artifact.deliveryReference() != null -> "保存当前文件"
-                                artifact.picture != null -> "保存图片"
-                                else -> "保存原件"
-                            },
+                            text =
+                                when {
+                                    artifact.deliveryReference() != null -> "保存当前文件"
+                                    artifact.picture != null -> "保存图片"
+                                    else -> "保存原件"
+                                },
                             style = HermesButtonStyle.Tonal,
                             leadingIcon = AppIconName.Download,
                             modifier = Modifier.weight(1f),

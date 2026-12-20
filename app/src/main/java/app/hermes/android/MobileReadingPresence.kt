@@ -10,22 +10,39 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A foreground reading lease never acknowledges a result or answers an approval. */
-internal class MobileReader(val account: String, val profile: String, val session: String) {
-    fun matches(account: String?, profile: String): Boolean = this.account == account &&
-        this.profile == profile &&
-        session.isNotBlank() &&
-        session.length <= 256
+internal class MobileReader(
+    val account: String,
+    val profile: String,
+    val session: String,
+) {
+    fun matches(
+        account: String?,
+        profile: String,
+    ): Boolean =
+        this.account == account &&
+            this.profile == profile &&
+            session.isNotBlank() &&
+            session.length <= 256
 
-    fun report(now: Long, inputAt: Long, alerts: Boolean): JSONObject =
-        JSONObject().put("sessions", JSONArray().put(session))
+    fun report(
+        now: Long,
+        inputAt: Long,
+        alerts: Boolean,
+    ): JSONObject =
+        JSONObject()
+            .put("sessions", JSONArray().put(session))
             .put("basis", "page")
             .put("idle_seconds", (now - inputAt.coerceIn(0, now)).toDouble() / 1000)
             .put("can_alert", alerts)
 
     companion object {
         // Empty without can_alert is a withdrawal on both generations of the protocol.
-        fun away(): JSONObject = JSONObject().put("sessions", JSONArray()).put("basis", "page")
-            .put("idle_seconds", 0).put("away", true)
+        fun away(): JSONObject =
+            JSONObject()
+                .put("sessions", JSONArray())
+                .put("basis", "page")
+                .put("idle_seconds", 0)
+                .put("away", true)
     }
 }
 
@@ -36,7 +53,7 @@ internal fun ReadingPresence(
     account: String,
     store: ResultInboxStore,
     session: SessionState,
-    visible: Boolean
+    visible: Boolean,
 ) {
     val profile = session.botProfile ?: return
     val sid = session.sessionId?.takeIf { it.isNotBlank() && it.length <= 256 } ?: return
@@ -55,10 +72,11 @@ internal fun ReadingPresence(
         val auth = gateway.authenticationGeneration
         var current: NativeGatewaySocket? = null
         var locked = false
-        val listener = lock.observe {
-            locked = true
-            current?.withdrawReading(reader)
-        }
+        val listener =
+            lock.observe {
+                locked = true
+                current?.withdrawReading(reader)
+            }
         try {
             var lastInput = -1L
             var lastAlert: Boolean? = null
@@ -72,10 +90,11 @@ internal fun ReadingPresence(
             ) {
                 val online = gateway.readingSocket(reader, auth)
                 val input = activity.lastInteractionAt
-                val alerts = store.state.value.notificationsEnabled &&
-                    runCatching {
-                        notificationAvailable(activity, ResultReminders.CHANNEL)
-                    }.getOrDefault(false)
+                val alerts =
+                    store.state.value.notificationsEnabled &&
+                        runCatching {
+                            notificationAvailable(activity, ResultReminders.CHANNEL)
+                        }.getOrDefault(false)
                 if (current !== online) {
                     current?.withdrawReading(reader)
                     current = online

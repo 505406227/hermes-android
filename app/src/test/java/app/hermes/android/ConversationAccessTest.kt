@@ -13,14 +13,16 @@ class ConversationAccessTest {
     private val stored = profileSessionKey("alpha", "stored")
     private val entry =
         DirectorySession(live, setOf(stored), "同名", 1L, false, storedSessionId = stored)
-    private val session = SessionState("a").apply {
-        botProfile = "alpha"
-        sessionId = "live"
-        storedSessionId = "stored"
-    }
+    private val session =
+        SessionState("a").apply {
+            botProfile = "alpha"
+            sessionId = "live"
+            storedSessionId = "stored"
+        }
 
     @Test fun denyingOnlyDirectoryHidesPrivateListingWithoutRevokingDirectOrGroupAccess() {
         val denied = setOf("alpha")
+
         fun ResultSource.visible() = canListInInbox(denied::contains) { _, _ -> false }
         assertFalse(source.visible())
         assertTrue(source.copy(profile = "beta").visible())
@@ -33,10 +35,11 @@ class ConversationAccessTest {
 
     @Test fun eitherPhysicalIdentityBeingDeniedBlocksListingForThisBot() {
         for (denied in listOf(live, stored)) {
-            fun ResultSource.visible() = canListInInbox({ false }) { bot, id ->
-                profileSessionKey(bot, id) ==
-                    denied
-            }
+            fun ResultSource.visible() =
+                canListInInbox({ false }) { bot, id ->
+                    profileSessionKey(bot, id) ==
+                        denied
+                }
             assertFalse(source.visible())
             assertTrue(source.copy(profile = "beta").visible())
         }
@@ -58,14 +61,14 @@ class ConversationAccessTest {
             snapshot.results,
             privateEntrySnapshot(null, entry, arrivals.dropLast(1), {
                 false
-            }, { false }).results
+            }, { false }).results,
         )
         session.previewUnavailable = true
         assertEquals(
             UnreadSnapshot(),
             privateEntrySnapshot(session, entry, arrivals, {
                 true
-            }, { false })
+            }, { false }),
         )
     }
 
@@ -80,7 +83,7 @@ class ConversationAccessTest {
             UnreadSnapshot(),
             privateEntrySnapshot(session, entry, listOf(result), {
                 true
-            }, { false })
+            }, { false }),
         )
         session.botProfile = "alpha"
         session.hostedRoomKey = "group"

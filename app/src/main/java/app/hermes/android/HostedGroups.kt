@@ -324,8 +324,12 @@ internal class HostedGroups(
     fun attachmentScope(slot: String): AttachmentScope {
         val room = bindings[slot]
         return AttachmentScope(
-            this, slot, draftVersions[slot], room?.key,
-            room?.let { roomVersions[it.key] }, room?.let { profileVersions[it.profile] },
+            this,
+            slot,
+            draftVersions[slot],
+            room?.key,
+            room?.let { roomVersions[it.key] },
+            room?.let { profileVersions[it.profile] },
         )
     }
 
@@ -334,8 +338,11 @@ internal class HostedGroups(
         val version = roomVersions[room.key]
         val access = gatewayFor(room.profile).phoneProfileAccess(room.profile)
         return {
-            access.current && !closed && canReadRoom(room) &&
-                profileVersions[room.profile] == profile && roomVersions[room.key] == version
+            access.current &&
+                !closed &&
+                canReadRoom(room) &&
+                profileVersions[room.profile] == profile &&
+                roomVersions[room.key] == version
         }
     }
 
@@ -1352,7 +1359,9 @@ internal class HostedGroups(
                     verifySendGuard(guard)
                     saveIntent(created.key, exact.copy(accepted = true))
                     following[created.key]?.trySend(Unit)
-                } else attempt.confirmed()
+                } else {
+                    attempt.confirmed()
+                }
                 verifySendGuard(guard)
                 created
             }

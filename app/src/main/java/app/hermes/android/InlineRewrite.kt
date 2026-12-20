@@ -80,7 +80,9 @@ internal fun InlineRewriteComposer(
     Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(horizontal = 12.dp, vertical = 8.dp)) {
         draft.originalReply?.let {
             Text(
-                "原消息引用 · ${it.excerpt}", maxLines = 2, style = MaterialTheme.typography.labelMedium,
+                "原消息引用 · ${it.excerpt}",
+                maxLines = 2,
+                style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
             )
         }

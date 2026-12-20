@@ -28,46 +28,64 @@ class PhoneBridgeTest {
         val actions = AtomicInteger()
         val receipts = AtomicInteger()
         val closed = CompletableDeferred<Unit>()
+
         @Volatile var unlocked = true
         var locked: (() -> Unit)? = null
         val roster = PhoneProfileGrants().apply { retain(listOf("rose", "lily")) }
         val originalAccess = roster.capture("rose")
-        val link = PhoneBridge(
-            "id-phone", "rose", PhoneProtocol(true, profiles, profiles), parent,
-            profileAccess = originalAccess,
-            phoneLock = object : PhoneLock {
-                override fun unlocked() = unlocked
-                override fun observe(onLock: () -> Unit): AutoCloseable {
-                    locked = onLock
-                    return AutoCloseable { locked = null }
-                }
-            },
-            onlyProfile = { only }, current = { enabled },
-            scope = { if (it == "c") PhoneCallScope(it, "epoch", run) else null },
-            canWrite = false, approve = { _, _ ->
-                asked.complete(Unit)
-                decision?.await() ?: allow
-            },
-            onPhone = { _, _, _ -> { completed -> if (completed) receipts.incrementAndGet() } }, clock = { now },
-            create = { _, _, valid ->
-                canContinue = valid
-                object : PhoneExecution {
-                    override suspend fun execute(command: String, cwd: String?, input: String?, seconds: Int): JSONObject {
-                        check(valid())
-                        actions.incrementAndGet()
-                        began.complete(Unit)
-                        if (command == "blocked") {
-                            withContext(NonCancellable) { wait?.await() }
-                        } else {
-                            wait?.await()
+        val link =
+            PhoneBridge(
+                "id-phone",
+                "rose",
+                PhoneProtocol(true, profiles, profiles),
+                parent,
+                profileAccess = originalAccess,
+                phoneLock =
+                    object : PhoneLock {
+                        override fun unlocked() = unlocked
+
+                        override fun observe(onLock: () -> Unit): AutoCloseable {
+                            locked = onLock
+                            return AutoCloseable { locked = null }
                         }
-                        return deviceOutput("ok", 0, false)
+                    },
+                onlyProfile = { only },
+                current = { enabled },
+                scope = { if (it == "c") PhoneCallScope(it, "epoch", run) else null },
+                canWrite = false,
+                approve = { _, _ ->
+                    asked.complete(Unit)
+                    decision?.await() ?: allow
+                },
+                onPhone = { _, _, _ -> { completed -> if (completed) receipts.incrementAndGet() } },
+                clock = { now },
+                create = { _, _, valid ->
+                    canContinue = valid
+                    object : PhoneExecution {
+                        override suspend fun execute(
+                            command: String,
+                            cwd: String?,
+                            input: String?,
+                            seconds: Int,
+                        ): JSONObject {
+                            check(valid())
+                            actions.incrementAndGet()
+                            began.complete(Unit)
+                            if (command == "blocked") {
+                                withContext(NonCancellable) { wait?.await() }
+                            } else {
+                                wait?.await()
+                            }
+                            return deviceOutput("ok", 0, false)
+                        }
+
+                        override suspend fun dispose() {
+                            closed.complete(Unit)
+                        }
                     }
-                    override suspend fun dispose() { closed.complete(Unit) }
-                }
-            },
-            send = { outputs.trySend(it) },
-        )
+                },
+                send = { outputs.trySend(it) },
+            )
 
         private var serial = 0
         fun request(name: String, params: JSONObject = JSONObject(), id: String = "srq-${++serial}") {
@@ -180,115 +198,123 @@ class PhoneBridgeTest {
         assertEquals(1, actions.get())
     }
 
-    @Test fun screenOffDismissesThePendingQuestionBeforeAnAnswerAndDoesNotReplayIt() = verify {
-        decision = CompletableDeferred()
-        request("authorize", auth())
-        withTimeout(2000) { asked.await() }
-        checkNotNull(locked).invoke()
-        assertEquals(4403, error())
-        decision?.complete(true)
-        request("authorize", auth())
-        assertTrue(result().getBoolean("denied"))
-        assertNull(canContinue)
-        request("authorize", auth("new"))
-        assertTrue(result().has("grant"))
-    }
+    @Test fun screenOffDismissesThePendingQuestionBeforeAnAnswerAndDoesNotReplayIt() =
+        verify {
+            decision = CompletableDeferred()
+            request("authorize", auth())
+            withTimeout(2000) { asked.await() }
+            checkNotNull(locked).invoke()
+            assertEquals(4403, error())
+            decision?.complete(true)
+            request("authorize", auth())
+            assertTrue(result().getBoolean("denied"))
+            assertNull(canContinue)
+            request("authorize", auth("new"))
+            assertTrue(result().has("grant"))
+        }
 
-    @Test fun authorizationReportsOnlyTheTimeLeftAfterWaitingForConsent() = verify {
-        decision = CompletableDeferred()
-        request("authorize", auth())
-        withTimeout(2000) { asked.await() }
-        now = 50_500L
-        decision?.complete(true)
-        val granted = result()
-        assertEquals("once", granted.getString("scope"))
-        assertEquals(129, granted.getInt("expires_in_s"))
-        now = 180_000L
-        request("exec", command(granted.getString("grant")))
-        assertEquals(4403, error())
-        assertEquals(0, actions.get())
-    }
+    @Test fun authorizationReportsOnlyTheTimeLeftAfterWaitingForConsent() =
+        verify {
+            decision = CompletableDeferred()
+            request("authorize", auth())
+            withTimeout(2000) { asked.await() }
+            now = 50_500L
+            decision?.complete(true)
+            val granted = result()
+            assertEquals("once", granted.getString("scope"))
+            assertEquals(129, granted.getInt("expires_in_s"))
+            now = 180_000L
+            request("exec", command(granted.getString("grant")))
+            assertEquals(4403, error())
+            assertEquals(0, actions.get())
+        }
 
-    @Test fun screenOffDisposesAnIdleFolderGrantWithoutRemovingTheFolderOrClosingTheSocket() = verify {
-        val token = grant()
-        checkNotNull(locked).invoke()
-        withTimeout(2000) { closed.await() }
-        assertFalse(checkNotNull(canContinue).invoke())
-        request("exec", command(token))
-        assertEquals(4403, error())
-        assertEquals(0, actions.get())
-        request("authorize", auth("new"))
-        val fresh = result().getString("grant")
-        request("exec", command(fresh))
-        assertEquals("ok", result().getString("output"))
-    }
+    @Test fun screenOffDisposesAnIdleFolderGrantWithoutRemovingTheFolderOrClosingTheSocket() =
+        verify {
+            val token = grant()
+            checkNotNull(locked).invoke()
+            withTimeout(2000) { closed.await() }
+            assertFalse(checkNotNull(canContinue).invoke())
+            request("exec", command(token))
+            assertEquals(4403, error())
+            assertEquals(0, actions.get())
+            request("authorize", auth("new"))
+            val fresh = result().getString("grant")
+            request("exec", command(fresh))
+            assertEquals("ok", result().getString("output"))
+        }
 
-    @Test fun aLockObservedBeforeTheBroadcastKillsPriorGrantsAndRejectsNewRequests() = verify {
-        val token = grant()
-        unlocked = false
-        request("authorize", auth("different"))
-        assertEquals(4403, error())
-        unlocked = true
-        request("exec", command(token))
-        assertEquals(4403, error())
-        assertEquals(0, actions.get())
-    }
+    @Test fun aLockObservedBeforeTheBroadcastKillsPriorGrantsAndRejectsNewRequests() =
+        verify {
+            val token = grant()
+            unlocked = false
+            request("authorize", auth("different"))
+            assertEquals(4403, error())
+            unlocked = true
+            request("exec", command(token))
+            assertEquals(4403, error())
+            assertEquals(0, actions.get())
+        }
 
-    @Test fun aBlockedProviderCannotContinueOrReturnBytesAfterAQuickUnlock() = verify {
-        val token = grant()
-        wait = CompletableDeferred()
-        request("exec", command(token).put("command", "blocked"))
-        withTimeout(2000) { began.await() }
-        checkNotNull(locked).invoke()
-        assertFalse(checkNotNull(canContinue).invoke())
-        wait?.complete(Unit)
-        assertEquals(4403, error())
-        assertEquals(0, receipts.get())
-        request("exec", command(token, "write"))
-        assertEquals(4403, error())
-        assertEquals(1, actions.get())
-    }
+    @Test fun aBlockedProviderCannotContinueOrReturnBytesAfterAQuickUnlock() =
+        verify {
+            val token = grant()
+            wait = CompletableDeferred()
+            request("exec", command(token).put("command", "blocked"))
+            withTimeout(2000) { began.await() }
+            checkNotNull(locked).invoke()
+            assertFalse(checkNotNull(canContinue).invoke())
+            wait?.complete(Unit)
+            assertEquals(4403, error())
+            assertEquals(0, receipts.get())
+            request("exec", command(token, "write"))
+            assertEquals(4403, error())
+            assertEquals(1, actions.get())
+        }
 
-    @Test fun aFolderOnlyGrantDiesImmediatelyAndCannotUseARestoredBotPeriod() = verify {
-        val other = roster.capture("lily")
-        val token = grant()
-        roster.restrict(listOf("lily"))
-        roster.retain(listOf("rose", "lily"))
-        assertTrue(other.current)
-        assertSame(other, roster.capture("lily"))
-        assertTrue(roster.capture("rose").current)
-        assertFalse(originalAccess.current)
-        assertFalse(checkNotNull(canContinue).invoke())
-        withTimeout(2000) { closed.await() }
-        request("exec", command(token))
-        assertEquals(4403, error())
-        request("authorize", auth("new"))
-        assertEquals(4403, error())
-        assertEquals(0, actions.get())
-    }
+    @Test fun aFolderOnlyGrantDiesImmediatelyAndCannotUseARestoredBotPeriod() =
+        verify {
+            val other = roster.capture("lily")
+            val token = grant()
+            roster.restrict(listOf("lily"))
+            roster.retain(listOf("rose", "lily"))
+            assertTrue(other.current)
+            assertSame(other, roster.capture("lily"))
+            assertTrue(roster.capture("rose").current)
+            assertFalse(originalAccess.current)
+            assertFalse(checkNotNull(canContinue).invoke())
+            withTimeout(2000) { closed.await() }
+            request("exec", command(token))
+            assertEquals(4403, error())
+            request("authorize", auth("new"))
+            assertEquals(4403, error())
+            assertEquals(0, actions.get())
+        }
 
-    @Test fun aPendingFolderApprovalCannotBeAnsweredUnderANewRoster() = verify {
-        decision = CompletableDeferred()
-        request("authorize", auth())
-        withTimeout(2000) { asked.await() }
-        roster.restrict(listOf("lily"))
-        roster.retain(listOf("rose", "lily"))
-        decision?.complete(true)
-        assertEquals(4403, error())
-        assertNull(canContinue)
-        assertEquals(0, actions.get())
-    }
+    @Test fun aPendingFolderApprovalCannotBeAnsweredUnderANewRoster() =
+        verify {
+            decision = CompletableDeferred()
+            request("authorize", auth())
+            withTimeout(2000) { asked.await() }
+            roster.restrict(listOf("lily"))
+            roster.retain(listOf("rose", "lily"))
+            decision?.complete(true)
+            assertEquals(4403, error())
+            assertNull(canContinue)
+            assertEquals(0, actions.get())
+        }
 
-    @Test fun aFolderReadInProgressCannotReturnDataAfterRosterRemovalAndRapidReadmission() = verify {
-        val token = grant()
-        wait = CompletableDeferred()
-        request("exec", command(token).put("command", "blocked"))
-        withTimeout(2000) { began.await() }
-        roster.restrict(listOf("lily"))
-        roster.retain(listOf("rose", "lily"))
-        wait?.complete(Unit)
-        assertFalse(checkNotNull(canContinue).invoke())
-        assertEquals(4403, error())
-        assertEquals(0, receipts.get())
-    }
+    @Test fun aFolderReadInProgressCannotReturnDataAfterRosterRemovalAndRapidReadmission() =
+        verify {
+            val token = grant()
+            wait = CompletableDeferred()
+            request("exec", command(token).put("command", "blocked"))
+            withTimeout(2000) { began.await() }
+            roster.restrict(listOf("lily"))
+            roster.retain(listOf("rose", "lily"))
+            wait?.complete(Unit)
+            assertFalse(checkNotNull(canContinue).invoke())
+            assertEquals(4403, error())
+            assertEquals(0, receipts.get())
+        }
 }

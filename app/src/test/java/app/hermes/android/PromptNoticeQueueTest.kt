@@ -1,18 +1,19 @@
 package app.hermes.android
 
-import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.UUID
 
 class PromptNoticeQueueTest {
-    private fun notice(section: String) = PrivatePromptNotice(
-        "lab",
-        "demo-session",
-        InboxTarget.Prompt("open-session", 123L, section)
-    )
+    private fun notice(section: String) =
+        PrivatePromptNotice(
+            "lab",
+            "demo-session",
+            InboxTarget.Prompt("open-session", 123L, section),
+        )
 
     private val approval = notice("approval:one")
     private val clarify = notice("clarify:two")
@@ -20,28 +21,34 @@ class PromptNoticeQueueTest {
     private val removed = mutableListOf<String>()
     private val queue = PromptNoticeQueue({ published.add(it) }, { removed.add(it) })
 
-    private fun awaiting(key: String, native: Boolean) = SessionState(key).apply {
+    private fun awaiting(
+        key: String,
+        native: Boolean,
+    ) = SessionState(key).apply {
         botProfile = "lab"
         sessionId = "session-$key"
-        live = LiveTurn("submit-$key").also { turn ->
-            if (native) turn.native = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn"))
-            turn.parts = listOf(Part.Approval("question", "private", "", listOf("once", "deny")))
-        }
+        live =
+            LiveTurn("submit-$key").also { turn ->
+                if (native) turn.native = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn"))
+                turn.parts = listOf(Part.Approval("question", "private", "", listOf("once", "deny")))
+            }
     }
 
     @Test fun openingAWithdrawsOnlyItsReadAlertWithoutResolvingItOrConsumingTheNextQuestion() {
         val markers = MessageReadState(ChatReadingPositionStoreTest.InMemoryReadingPrefs(), "owner")
         val a = awaiting("a", true)
         val b = awaiting("b", false)
+
         fun active() = privatePromptNotices(listOf(a, b), { true }, { _, _ -> false }, markers::hasRead)
         queue.refresh(emptySet(), background = false)
         queue.refresh(active(), background = true)
         val old = published.toList()
         assertEquals(2, old.size)
-        val entry = ConversationReads.Entry(
-            a,
-            privateEntrySnapshot(a, null, emptyList(), markers::marked, markers::hasRead)
-        )
+        val entry =
+            ConversationReads.Entry(
+                a,
+                privateEntrySnapshot(a, null, emptyList(), markers::marked, markers::hasRead),
+            )
         val turn = requireNotNull(a.live)
         turn.parts = turn.parts + Part.Clarify("later", emptyList(), false)
         markers.read(entry.snapshot.notices)
@@ -91,7 +98,7 @@ class PromptNoticeQueueTest {
             approval.copy(profile = "different"),
             approval.copy(sessionId = "different"),
             approval.copy(target = approval.target.copy(startedAt = 124)),
-            clarify
+            clarify,
         )) {
             queue.refresh(emptySet(), background = false)
             queue.refresh(setOf(approval), background = true)
@@ -108,10 +115,11 @@ class PromptNoticeQueueTest {
     }
 
     @Test fun disabledChannelNeverCreatesAnOpenableToken() {
-        val disabled = PromptNoticeQueue({
-            published += it
-            false
-        }, { error("not posted") })
+        val disabled =
+            PromptNoticeQueue({
+                published += it
+                false
+            }, { error("not posted") })
         disabled.refresh(emptySet(), background = true)
         disabled.refresh(setOf(approval), background = true)
         assertNull(disabled.take(published.single(), setOf(approval)))

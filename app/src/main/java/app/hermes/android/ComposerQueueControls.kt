@@ -20,7 +20,8 @@ internal fun JSONObject.steerDelivery(
     }
     return when (nativeText("status")) {
         "queued" ->
-            if (!hasReceiptError() && returned == generation &&
+            if (!hasReceiptError() &&
+                returned == generation &&
                 (!has("delivered") || opt("delivered") == true)
             ) {
                 SteerDelivery.Accepted
@@ -42,20 +43,30 @@ internal enum class PhotoDropDelivery { Send, Queue, Unavailable }
 
 /** Recovered first messages stay in the Bot's new editor when a real follow-up is resumed. */
 private val SessionState.keepsFirstDrafts: Boolean
-    get() = sessionId == null && hostedRoomKey == null && projectStart == null &&
-        (composerSlot == "new" || composerSlot == newComposerSlot(botProfile)) &&
-        nativePending == null && observedNative == null && live == null &&
-        !holdingQueue && !desktopUnconfirmed && feedback.pendingStop() == null &&
-        queue.steering == null && queue.entries.isNotEmpty() && queue.entries.none { it.uncertain }
+    get() =
+        sessionId == null &&
+            hostedRoomKey == null &&
+            projectStart == null &&
+            (composerSlot == "new" || composerSlot == newComposerSlot(botProfile)) &&
+            nativePending == null &&
+            observedNative == null &&
+            live == null &&
+            !holdingQueue &&
+            !desktopUnconfirmed &&
+            feedback.pendingStop() == null &&
+            queue.steering == null &&
+            queue.entries.isNotEmpty() &&
+            queue.entries.none { it.uncertain }
 
 internal val SessionState.onlySavedFirstDrafts: Boolean
     get() = keepsFirstDrafts && queue.entries.all { it.draftOnly }
 
-internal fun SessionState.reviewedQueueHead(): QueuedPrompt? = when {
-    !queue.awaitingReview -> queue.entries.firstOrNull()
-    keepsFirstDrafts -> queue.entries.firstOrNull { !it.draftOnly }
-    else -> null
-}
+internal fun SessionState.reviewedQueueHead(): QueuedPrompt? =
+    when {
+        !queue.awaitingReview -> queue.entries.firstOrNull()
+        keepsFirstDrafts -> queue.entries.firstOrNull { !it.draftOnly }
+        else -> null
+    }
 
 internal fun SessionState.photoDropDelivery(): PhotoDropDelivery {
     val turn = live
@@ -80,7 +91,9 @@ internal fun SessionState.queueDispatch(
     val first = queue.entries.firstOrNull() ?: return null
     if (desktopUnconfirmed ||
         previewUnavailable ||
-        queue.paused || queue.awaitingReview || feedback.pendingStop() != null ||
+        queue.paused ||
+        queue.awaitingReview ||
+        feedback.pendingStop() != null ||
         holdingQueue ||
         queue.steering != null ||
         sessionId.isNullOrBlank() ||
@@ -117,7 +130,10 @@ internal fun SessionState.enqueuePrompt(
             entries = entries,
             draftReferences = if (consumeDraft) null else queue.draftReferences,
             draftReply = if (consumeDraft) null else queue.draftReply,
-            paused = queue.paused || feedback.pendingStop() != null || (previousTurn?.finished == true && previousTurn.endedStatus != "completed"),
+            paused =
+                queue.paused ||
+                    feedback.pendingStop() != null ||
+                    (previousTurn?.finished == true && previousTurn.endedStatus != "completed"),
         )
     val remainingText = if (consumeDraft) draftWithoutQueuedText(input, text) else input
     return saveComposer(next, remainingText, if (consumeDraft) draftAttachments - attachments.toSet() else draftAttachments)
@@ -144,17 +160,21 @@ internal fun SessionState.returnPrompt(id: String) {
             return
         }
         if (item.reply?.matches(botProfile, sessionId) == false ||
-            item.firstTurn?.takeIf { it.valid }?.profile?.let { it != botProfile } == true
+            item.firstTurn
+                ?.takeIf { it.valid }
+                ?.profile
+                ?.let { it != botProfile } == true
         ) {
             queueNotice = "草稿来自其他会话或 Bot，未放入输入框"
             return
         }
         if (!fitsComposerAttachments(item.attachments)) return
-        val restored = queue.remove(id).copy(
-            draftReferences = item.references,
-            draftReply = item.reply,
-            firstTurn = if (sessionId == null) item.firstTurn ?: queue.firstTurn else queue.firstTurn,
-        )
+        val restored =
+            queue.remove(id).copy(
+                draftReferences = item.references,
+                draftReply = item.reply,
+                firstTurn = if (sessionId == null) item.firstTurn ?: queue.firstTurn else queue.firstTurn,
+            )
         saveComposer(restored, item.text, item.attachments)
         return
     }
@@ -166,7 +186,12 @@ internal fun SessionState.returnPrompt(id: String) {
         queueNotice = "请先处理当前草稿，避免混用会话引用"
         return
     }
-    val restored = queue.remove(id).copy(draftReferences = item.references ?: queue.draftReferences, draftReply = item.reply ?: queue.draftReply)
+    val restored =
+        queue.remove(id).copy(
+            draftReferences = item.references ?: queue.draftReferences,
+            draftReply =
+                item.reply ?: queue.draftReply,
+        )
     saveComposer(restored, appendQueuedText(input, item.text), merged)
 }
 
@@ -210,7 +235,8 @@ internal fun composerQueueActions(
             val item = session.queue.entries.firstOrNull { it.id == id }
             if (canSubmit() &&
                 item != null &&
-                !item.uncertain && !item.draftOnly &&
+                !item.uncertain &&
+                !item.draftOnly &&
                 item.attachments.isEmpty() &&
                 !item.hasSources &&
                 turn != null
@@ -244,9 +270,14 @@ internal fun steerPrompt(
         }
         return
     }
-    if (!native.canControl || native.stopping || native.steering || session.queue.steering != null ||
+    if (!native.canControl ||
+        native.stopping ||
+        native.steering ||
+        session.queue.steering != null ||
         session.feedback.pendingStop() != null
-    ) return
+    ) {
+        return
+    }
     if (turn.parts.any { it.pendingQuestionOrApproval() }) return
     val connection = native.connection ?: return
     val generation = native.generation ?: return
@@ -266,7 +297,10 @@ internal fun steerPrompt(
     state.appScope.launch {
         try {
             if (!allowSend() || session.accessRevision != access || session.live !== turn || turn.finished) {
-                if (session.queue.steering?.prompt?.id == item.id) {
+                if (session.queue.steering
+                        ?.prompt
+                        ?.id == item.id
+                ) {
                     session.saveComposer(session.queue.copy(steering = null).holdForReview(item))
                 }
                 return@launch
@@ -284,7 +318,8 @@ internal fun steerPrompt(
                 } catch (error: Exception) {
                     error.steerResult()
                 }
-            if (state.sessions[session.key] !== session || session.accessRevision != access ||
+            if (state.sessions[session.key] !== session ||
+                session.accessRevision != access ||
                 session.queue.steering
                     ?.prompt
                     ?.id != item.id

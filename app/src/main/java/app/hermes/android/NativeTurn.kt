@@ -125,10 +125,12 @@ internal enum class ReplyStorageIssue(val notice: String) {
 
 /** A missing row alone is normal on older gateways. Do not display raw storage paths. */
 internal fun JSONObject.replyStorageIssue(savedRow: Long?): ReplyStorageIssue? {
-    val diskFull = opt("failure_reason") == "disk_full" || nativeText("storage_warning").isNotBlank() ||
-        optJSONObject("error_surface")?.let {
-            it.opt("layer") == "disk" && it.opt("code") == "disk_full" && it.opt("retryable") is Boolean
-        } == true
+    val diskFull =
+        opt("failure_reason") == "disk_full" ||
+            nativeText("storage_warning").isNotBlank() ||
+            optJSONObject("error_surface")?.let {
+                it.opt("layer") == "disk" && it.opt("code") == "disk_full" && it.opt("retryable") is Boolean
+            } == true
     return when {
         diskFull && savedRow != null -> ReplyStorageIssue.Settlement
         diskFull -> ReplyStorageIssue.DiskFull
@@ -430,7 +432,10 @@ internal class NativeTurnStream(
     var stopping by mutableStateOf(false)
     var stopCheckedOn by mutableStateOf<NativeGatewayConnection?>(null)
 
-    fun checkStopReceipt() { checkReceipt.trySend(true) }
+    fun checkStopReceipt() {
+        checkReceipt.trySend(true)
+    }
+
     var steering by mutableStateOf(false)
     var supportsHoldQueue by mutableStateOf(false)
         private set
@@ -1187,9 +1192,12 @@ internal class NativeTurnStream(
         val storage = payload.replyStorageIssue(answerId)
         val error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") }
         val failed = status == "failed"
-        val notice = if (failed && storage == null) {
-            payload.failureSurfaceNotice(now) ?: transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText })
-        } else null
+        val notice =
+            if (failed && storage == null) {
+                payload.failureSurfaceNotice(now) ?: transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText })
+            } else {
+                null
+            }
         val finalText =
             if (failed && (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))) {
                 notice.orEmpty()

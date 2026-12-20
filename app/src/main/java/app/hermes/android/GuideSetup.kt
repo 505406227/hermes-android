@@ -319,18 +319,24 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
         label = { Text(if (voice == null) "说点什么" else "正在听…") },
         minLines = 2,
         maxLines = 6,
-        supportingText = when {
-            fallback -> ({ Text("这次没能听写，原稿已保留") })
-            value.isLongBubbleText() -> ({ Text("已保留全部 ${value.codePointCount(0, value.length)} 字，请核对后提交") })
-            else -> null
-        },
-        trailingIcon = if (available && enabled) {
-            {
-                IconButton(onClick = { if (voice == null) start() else stop() }) {
-                    Icon(painterResource(if (voice == null) R.drawable.ic_mic else R.drawable.ic_stop),
-                        if (voice == null) "语音输入" else "停止听写")
+        supportingText =
+            when {
+                fallback -> ({ Text("这次没能听写，原稿已保留") })
+                value.isLongBubbleText() -> ({ Text("已保留全部 ${value.codePointCount(0, value.length)} 字，请核对后提交") })
+                else -> null
+            },
+        trailingIcon =
+            if (available && enabled) {
+                {
+                    IconButton(onClick = { if (voice == null) start() else stop() }) {
+                        Icon(
+                            painterResource(if (voice == null) R.drawable.ic_mic else R.drawable.ic_stop),
+                            if (voice == null) "语音输入" else "停止听写",
+                        )
+                    }
                 }
-            }
-        } else null,
+            } else {
+                null
+            },
     )
 }

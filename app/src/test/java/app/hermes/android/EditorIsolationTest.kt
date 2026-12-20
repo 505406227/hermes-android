@@ -26,21 +26,24 @@ class EditorIsolationTest {
     private val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
     private val store = ComposerDraftStore(prefs)
 
-    private fun editor(profile: String = "one", drafts: ComposerDraftStore = store) =
-        SessionState("local").apply {
-            botProfile = profile
-            bindDraft(drafts, newComposerSlot(profile))
-        }
+    private fun editor(
+        profile: String = "one",
+        drafts: ComposerDraftStore = store,
+    ) = SessionState("local").apply {
+        botProfile = profile
+        bindDraft(drafts, newComposerSlot(profile))
+    }
 
     @Test fun threeSeparateEditorsAndTheirModelChoicesSurviveARejectedFirstMessage() {
         val fresh = NewChatDraft(ComposerQueue(firstTurn = selected), "同一句", listOf(active))
         val pending = NewChatDraft(ComposerQueue(firstTurn = choice), "第二句", emptyList())
-        val merged = fresh.recover(
-            pending,
-            "submit",
-            QueuedPrompt("submit", "同一句", listOf(old)),
-            false
-        )
+        val merged =
+            fresh.recover(
+                pending,
+                "submit",
+                QueuedPrompt("submit", "同一句", listOf(old)),
+                false,
+            )
         assertEquals("同一句", merged.text)
         assertEquals(listOf(active), merged.files)
         assertEquals(selected, merged.queue.firstTurn)
@@ -61,7 +64,12 @@ class EditorIsolationTest {
         session.returnPrompt("submit")
         assertEquals(listOf(old), session.draftAttachments)
         assertEquals(choice, session.queue.firstTurn)
-        assertEquals("第二句", session.queue.entries.single().text)
+        assertEquals(
+            "第二句",
+            session.queue.entries
+                .single()
+                .text,
+        )
     }
 
     @Test fun anUnqueuedFirstMessageCannotBecomeAnOrdinaryQueueItemAfterRecovery() {
@@ -69,15 +77,27 @@ class EditorIsolationTest {
         val empty = NewChatDraft(ComposerQueue(), "", emptyList())
         val first = QueuedPrompt("first", "同一句")
         val result = occupied.recover(empty, "first", first, false)
-        assertTrue(result.queue.entries.single().draftOnly)
+        assertTrue(
+            result.queue.entries
+                .single()
+                .draftOnly,
+        )
         assertEquals(0, result.queue.clearableCount)
         assertEquals("新的正文", result.text)
         assertEquals(listOf(active), result.files)
         val separate = empty.recover(empty, "first", first.copy(separateDraft = true), false)
-        assertTrue(separate.queue.entries.single().draftOnly)
+        assertTrue(
+            separate.queue.entries
+                .single()
+                .draftOnly,
+        )
         assertEquals("", separate.text)
         val queued = occupied.recover(empty, "first", first, true)
-        assertFalse(queued.queue.entries.single().draftOnly)
+        assertFalse(
+            queued.queue.entries
+                .single()
+                .draftOnly,
+        )
         assertTrue(queued.queue.paused)
     }
 
@@ -88,13 +108,14 @@ class EditorIsolationTest {
             val state = ChatState(drafts)
             if (initialEditor) state.composer.input = "开始"
             val activeChat = state.newChatFor("one")
-            val retained = QueuedPrompt(
-                "waiting",
-                "同一句",
-                listOf(old),
-                draftOnly = true,
-                firstTurn = choice
-            )
+            val retained =
+                QueuedPrompt(
+                    "waiting",
+                    "同一句",
+                    listOf(old),
+                    draftOnly = true,
+                    firstTurn = choice,
+                )
             val held = ComposerQueue(entries = listOf(retained), paused = true)
             activeChat.saveComposer(held.copy(firstTurn = selected), "同一句", listOf(active))
             activeChat.feedback.report(SessionIssue.Sending, "旧稿待核对", retained.id)
@@ -114,7 +135,12 @@ class EditorIsolationTest {
             activeChat.sessionId = "server"
             state.useSessionDraft(activeChat)
             assertTrue(activeChat.queue.entries.isEmpty())
-            assertTrue(state.newChatFor("two").queue.entries.isEmpty())
+            assertTrue(
+                state
+                    .newChatFor("two")
+                    .queue.entries
+                    .isEmpty(),
+            )
 
             val restored = ChatState(ComposerDraftStore(memory)).newChatFor("one")
             assertTrue(restored.onlySavedFirstDrafts)
@@ -132,7 +158,7 @@ class EditorIsolationTest {
         val chat = editor()
         for (items in listOf(
             listOf(saved.copy(uncertain = true)),
-            listOf(saved, QueuedPrompt("queued", "follow up"))
+            listOf(saved, QueuedPrompt("queued", "follow up")),
         )) {
             chat.saveComposer(ComposerQueue(entries = items, paused = true))
             assertFalse(chat.onlySavedFirstDrafts)
@@ -152,8 +178,8 @@ class EditorIsolationTest {
         val draft = QueuedPrompt("local", "草稿", draftOnly = true, firstTurn = choice)
         val reply = QueuedPrompt("wanted", "继续")
         val following = QueuedPrompt("following", "之后")
-        fun queue(first: QueuedPrompt) =
-            ComposerQueue(listOf(first, reply, following), paused = true)
+
+        fun queue(first: QueuedPrompt) = ComposerQueue(listOf(first, reply, following), paused = true)
         chat.saveComposer(queue(draft.copy(uncertain = true)))
         assertNull(chat.reviewedQueueHead())
         chat.saveComposer(queue(draft))
@@ -207,10 +233,12 @@ class EditorIsolationTest {
             PendingDraft("同一句", "", 2, "legacy", attachments = listOf(old), botProfile = "one")
         val pending =
             PendingDraft("同一句", "request", 1, "request", native = true, botProfile = "one")
-        prefs.edit().putString(
-            KEY_DRAFT,
-            encodeDraftTable(listOf(first, pending)).toString()
-        ).commit()
+        prefs
+            .edit()
+            .putString(
+                KEY_DRAFT,
+                encodeDraftTable(listOf(first, pending)).toString(),
+            ).commit()
         val one = editor()
         val other = editor("two")
         assertNull(other.legacyDraftOffer())
@@ -233,8 +261,8 @@ class EditorIsolationTest {
         assertFalse(
             draftAlreadySaved(
                 first,
-                listOf(SavedSession("sid", botProfile = "one", pendingText = first.text))
-            )
+                listOf(SavedSession("sid", botProfile = "one", pendingText = first.text)),
+            ),
         )
         assertFalse(
             draftAlreadyShown(
@@ -243,9 +271,9 @@ class EditorIsolationTest {
                     SessionState("sid").apply {
                         botProfile = "one"
                         pendingText = first.text
-                    }
-                )
-            )
+                    },
+                ),
+            ),
         )
     }
 
@@ -253,10 +281,12 @@ class EditorIsolationTest {
         var success = true
         val memory = ChatReadingPositionStoreTest.InMemoryReadingPrefs { success }
         val drafts = ComposerDraftStore(memory)
-        memory.edit().putString(
-            KEY_DRAFT,
-            encodeDraft(PendingDraft("旧版文字", "")).toString()
-        ).commit()
+        memory
+            .edit()
+            .putString(
+                KEY_DRAFT,
+                encodeDraft(PendingDraft("旧版文字", "")).toString(),
+            ).commit()
         val one = editor(drafts = drafts)
         val offer = requireNotNull(one.legacyDraftOffer())
         val elsewhere =
@@ -269,7 +299,12 @@ class EditorIsolationTest {
         assertTrue(drafts.readQueue(one.composerSlot).entries.isEmpty())
         assertTrue(one.recoverLegacyDraft(offer))
         assertFalse(one.recoverLegacyDraft(offer))
-        assertEquals("旧版文字", one.queue.entries.single().text)
+        assertEquals(
+            "旧版文字",
+            one.queue.entries
+                .single()
+                .text,
+        )
     }
 
     @Test fun crossBotAndCrossAccountTransfersFailWithoutChangingEitherEditor() {

@@ -108,7 +108,10 @@ internal class SprintWorkspaceController(
     private var lastRetainedProfiles: Set<String>? = null
     private val deliveryRevocations = DeliveryRevocations()
 
-    fun captureDeliveryAccess(profile: String, session: String): DeliveryPermission {
+    fun captureDeliveryAccess(
+        profile: String,
+        session: String,
+    ): DeliveryPermission {
         val aliases = sessionAliases(profile, session) + session
         val current = deliveryRevocations.capture(profile, aliases)
         return {
@@ -117,8 +120,10 @@ internal class SprintWorkspaceController(
     }
 
     /** A recheck starts with denied keys. Only the revocation generations can be reused here. */
-    fun captureSessionRecheck(profile: String, keys: Set<String>): () -> Boolean =
-        deliveryRevocations.capture(profile, keys.mapTo(mutableSetOf()) { it.rawSessionId() })
+    fun captureSessionRecheck(
+        profile: String,
+        keys: Set<String>,
+    ): () -> Boolean = deliveryRevocations.capture(profile, keys.mapTo(mutableSetOf()) { it.rawSessionId() })
 
     init {
         deniedPhysicalPrefs.all.keys.forEach { key ->
@@ -783,8 +788,14 @@ internal class SprintWorkspaceController(
         sessionId: String,
     ): String = "$profile\u0000$sessionId"
 
-    private fun canAccessLocalInput(profile: String, sessionId: String): Boolean =
-        isLogged() && profile.isNotBlank() && sessionId.isNotBlank() && isProfileAllowed(profile) &&
+    private fun canAccessLocalInput(
+        profile: String,
+        sessionId: String,
+    ): Boolean =
+        isLogged() &&
+            profile.isNotBlank() &&
+            sessionId.isNotBlank() &&
+            isProfileAllowed(profile) &&
             lastRetainedProfiles?.contains(profile) != false &&
             !isPhysicalSessionDenied(profile, sessionId) &&
             deniedRoutineBodies[routineDraftKey(profile, sessionId.rawSessionId())] != true
@@ -1014,8 +1025,9 @@ internal class SprintWorkspaceController(
         store: ComposerAttachmentStore,
     ): Pair<List<ComposerAttachment>, Boolean> {
         if (attachmentIds.isEmpty()) return emptyList<ComposerAttachment>() to true
-        val recovery = pendingRecoveryFor(session)?.takeIf { it.attachmentIds == attachmentIds }
-            ?: return emptyList<ComposerAttachment>() to false
+        val recovery =
+            pendingRecoveryFor(session)?.takeIf { it.attachmentIds == attachmentIds }
+                ?: return emptyList<ComposerAttachment>() to false
         val byId = recovery.localFiles.associateBy { it.id } + sentAttachmentsById[session.key].orEmpty()
         val recovered = ArrayList<ComposerAttachment>(attachmentIds.size)
         for (id in attachmentIds) {
@@ -1177,7 +1189,11 @@ internal class SprintWorkspaceController(
         return true
     }
 
-    private fun restoreChoice(sessionKey: String, profile: String, sid: String): DeferredChoice? {
+    private fun restoreChoice(
+        sessionKey: String,
+        profile: String,
+        sid: String,
+    ): DeferredChoice? {
         val stored = choiceReviews.current(profile, sid)
         if (stored == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = stored
         return stored
@@ -1340,10 +1356,14 @@ internal class SprintWorkspaceController(
                         // Never treat the Bot default or a cached route as a successful switch.
                         val (actualProvider, actualModel) = extractSessionModelAndProvider(attached.snapshot)
                         val readback = sessionParameters.getValue(sessionKey).copy(provider = actualProvider, model = actualModel)
-                        val remaining = choiceReviews.compare(
-                            profile, attached.sessionId, pending, readback,
-                            running = session.live?.finished == false || attached.snapshot.opt("running") == true,
-                        )
+                        val remaining =
+                            choiceReviews.compare(
+                                profile,
+                                attached.sessionId,
+                                pending,
+                                readback,
+                                running = session.live?.finished == false || attached.snapshot.opt("running") == true,
+                            )
                         if (remaining == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = remaining
                     }
                 }
@@ -1364,7 +1384,9 @@ internal class SprintWorkspaceController(
                 if (!controlReads.currentControls(sessionKey, readToken) ||
                     !isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                     session.sessionId != requestedSid
-                ) return@launch
+                ) {
+                    return@launch
+                }
                 if (error is ApiException && error.httpCode == 401) {
                     onUnauthorized(authGen)
                     return@launch
@@ -1494,10 +1516,18 @@ internal class SprintWorkspaceController(
             changes = route.modelCatalogChanges,
             auth = authGen,
             loading = { modelCatalogLoading[profile] == true },
-            quota = if (features.providerUsage) PickerQuotaSource(api.nativeGateway, profile, epoch,
-                permitted = { isAllowedFor(authGen, profile, epoch) },
-                onUnauthorized = { onUnauthorized(authGen) },
-            ) else null,
+            quota =
+                if (features.providerUsage) {
+                    PickerQuotaSource(
+                        api.nativeGateway,
+                        profile,
+                        epoch,
+                        permitted = { isAllowedFor(authGen, profile, epoch) },
+                        onUnauthorized = { onUnauthorized(authGen) },
+                    )
+                } else {
+                    null
+                },
             quotaUnavailable = features.unavailable.takeUnless { features.providerUsage },
             isCurrent = { generation ->
                 isAllowedFor(authGen, profile) && generation == route.currentConnectionGeneration
@@ -1528,6 +1558,7 @@ internal class SprintWorkspaceController(
         val epoch = captureProfileEpoch(profile)
         val token = Any()
         catalogRequests[profile] = token
+
         fun current() = catalogRequests[profile] === token && isAllowedFor(authGen, profile, epoch)
         if (modelCatalogs[profile] == null || modelCatalogIssues[profile] != null) modelCatalogIssues[profile] = ControlIssue.Checking
         modelCatalogLoading[profile] = true
@@ -1761,9 +1792,12 @@ internal class SprintWorkspaceController(
                         parameterErrors[sessionKey] = "确认信息已过期，请重新选择模型"
                         return@withAttachedAuthoritySession
                     }
-                    val attempt = choiceReviews.start(
-                        profile, canonicalSid, DeferredChoice(confirmation.targetProvider, confirmation.targetModel),
-                    )
+                    val attempt =
+                        choiceReviews.start(
+                            profile,
+                            canonicalSid,
+                            DeferredChoice(confirmation.targetProvider, confirmation.targetModel),
+                        )
                     val outcome =
                         writeCoordinator.confirmModelMutation(
                             confirmationHandle = confirmation.confirmationHandle,
@@ -2610,10 +2644,13 @@ internal class SprintWorkspaceController(
     ): Boolean {
         if (reply == null) return true
         return reply.verifyBeforeRewind(key, targetId, session.messages, current) { row ->
-            val result = sessionControl.expandMessage(
-                key.profile, key.physicalSessionId, row,
-                beforeSend = { if (!current()) throw ApiException(REWIND_REPLY_UNAVAILABLE) },
-            )
+            val result =
+                sessionControl.expandMessage(
+                    key.profile,
+                    key.physicalSessionId,
+                    row,
+                    beforeSend = { if (!current()) throw ApiException(REWIND_REPLY_UNAVAILABLE) },
+                )
             (result as? ExpandedMessageResult.Loaded)?.message
         }
     }
@@ -2668,8 +2705,10 @@ internal class SprintWorkspaceController(
             return finishEdit(false)
         }
         val originalReply = targetMsg.rewriteReply(session)
-        if (verifiedTarget.replyTo != targetMsg.replyTo || verifiedTarget.plainText != targetMsg.plainText ||
-            originalReply != null && (!supportsReply() || !originalReply.matches(profile, session.sessionId))
+        if (verifiedTarget.replyTo != targetMsg.replyTo ||
+            verifiedTarget.plainText != targetMsg.plainText ||
+            originalReply != null &&
+            (!supportsReply() || !originalReply.matches(profile, session.sessionId))
         ) {
             onHint(REWIND_REPLY_UNAVAILABLE)
             return finishEdit(false)
@@ -2725,14 +2764,23 @@ internal class SprintWorkspaceController(
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
                     val key = SessionWriteKey(accountKey, profile, canonicalSid)
-                    fun replyCurrent() = originalReply == null ||
-                        supportsReply() && originalReply.matches(session.botProfile, session.sessionId) &&
-                        originalReply.belongsToRewind(key, targetId) &&
-                        isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
-                        !isPhysicalSessionDenied(profile, canonicalSid) && !session.previewUnavailable && !session.directoryViewOnly
-                    fun targetCurrent() = replyCurrent() && session.messages.singleOrNull {
-                        it.serverId == targetId && it.role == "user"
-                    }?.sameRewriteSource(verifiedTarget) == true
+
+                    fun replyCurrent() =
+                        originalReply == null ||
+                            supportsReply() &&
+                            originalReply.matches(session.botProfile, session.sessionId) &&
+                            originalReply.belongsToRewind(key, targetId) &&
+                            isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
+                            !isPhysicalSessionDenied(profile, canonicalSid) &&
+                            !session.previewUnavailable &&
+                            !session.directoryViewOnly
+
+                    fun targetCurrent() =
+                        replyCurrent() &&
+                            session.messages
+                                .singleOrNull {
+                                    it.serverId == targetId && it.role == "user"
+                                }?.sameRewriteSource(verifiedTarget) == true
                     if (!verifyRewriteReply(session, key, targetId, originalReply, ::targetCurrent)) {
                         onHint(REWIND_REPLY_UNAVAILABLE)
                         return@withAttachedAuthoritySession
@@ -2835,9 +2883,12 @@ internal class SprintWorkspaceController(
                 if (isAllowedFor(authGen, profile, epoch)) onHint("编辑重发失败，原稿已保留")
             } finally {
                 val saved = if (isRegenerate) null else pendingRecoveryFor(session)
-                finishEdit(transferred || saved?.let {
-                    it.targetMessageId == targetId && it.draftText == newText.trim() && it.reply == originalReply
-                } == true)
+                finishEdit(
+                    transferred ||
+                        saved?.let {
+                            it.targetMessageId == targetId && it.draftText == newText.trim() && it.reply == originalReply
+                        } == true,
+                )
                 if (isRegenerate && regeneratingSessionKey == session.key) {
                     regeneratingSessionKey = null
                 }
@@ -2980,7 +3031,9 @@ internal class SprintWorkspaceController(
                                             if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                                 session.previewUnavailable ||
                                                 !stillVerifiedHistory ||
-                                                session.messages.singleOrNull { it.serverId == targetId }?.sameRewriteSource(target) != true ||
+                                                session.messages.singleOrNull { it.serverId == targetId }?.sameRewriteSource(
+                                                    target,
+                                                ) != true ||
                                                 isPhysicalSessionDenied(profile, canonicalSid)
                                             ) {
                                                 throw ApiException("当前会话已不可访问", 403)
@@ -3079,11 +3132,16 @@ internal class SprintWorkspaceController(
                     val initialRecovery = writeCoordinator.pendingRecovery(key)
                     if (initialRecovery != preflight || pendingRecoveryFor(session) != preflight) return@withAttachedAuthoritySession
                     val initialTargetId = preflight.targetMessageId
-                    fun replyCurrent() = preflight.reply == null ||
-                        supportsReply() && preflight.reply.matches(session.botProfile, session.sessionId) &&
-                        preflight.reply.belongsToRewind(key, initialTargetId) &&
-                        isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
-                        !isPhysicalSessionDenied(profile, canonicalSid) && !session.previewUnavailable && !session.directoryViewOnly
+
+                    fun replyCurrent() =
+                        preflight.reply == null ||
+                            supportsReply() &&
+                            preflight.reply.matches(session.botProfile, session.sessionId) &&
+                            preflight.reply.belongsToRewind(key, initialTargetId) &&
+                            isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
+                            !isPhysicalSessionDenied(profile, canonicalSid) &&
+                            !session.previewUnavailable &&
+                            !session.directoryViewOnly
                     if (!verifyRewriteReply(session, key, initialTargetId, preflight.reply, ::replyCurrent)) {
                         onHint(REWIND_REPLY_UNAVAILABLE)
                         return@withAttachedAuthoritySession
@@ -3759,17 +3817,24 @@ internal class SprintWorkspaceController(
         onRestriction: (ControlIssue) -> Unit,
     ) {
         val (profile, physicalId) = resolveSidebarPhysicalSessionId(item) ?: return invalidate()
-        if (!isAllowedFor(authGen, profile) || isPhysicalSessionDenied(profile, physicalId) ||
-            isDirectoryDenied(profile) || !current()
-        ) return invalidate()
+        if (!isAllowedFor(authGen, profile) ||
+            isPhysicalSessionDenied(profile, physicalId) ||
+            isDirectoryDenied(profile) ||
+            !current()
+        ) {
+            return invalidate()
+        }
         val epoch = captureProfileEpoch(profile)
         val matchingSessionEpochs =
             sessionCanonicalIds
                 .filter { (key, sid) -> sessionProfiles[key] == profile && sid == physicalId }
                 .keys
                 .associateWith(::captureSessionEpoch)
+
         fun allowed() =
-            current() && isAllowedFor(authGen, profile, epoch) && !isDirectoryDenied(profile) &&
+            current() &&
+                isAllowedFor(authGen, profile, epoch) &&
+                !isDirectoryDenied(profile) &&
                 !isPhysicalSessionDenied(profile, physicalId) &&
                 matchingSessionEpochs.all { (key, expected) -> isSessionEpochCurrent(key, expected) }
         val ensureCanWrite: () -> Unit = {
@@ -3811,7 +3876,9 @@ internal class SprintWorkspaceController(
                     val issue = error.controlIssue()
                     if (issue == ControlIssue.Denied) onRestriction(issue)
                     onHint(issue.reason)
-                } else invalidate()
+                } else {
+                    invalidate()
+                }
             } catch (error: Exception) {
                 if (allowed()) onHint("更新会话状态失败") else invalidate()
             }

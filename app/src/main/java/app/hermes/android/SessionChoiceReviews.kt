@@ -1,39 +1,47 @@
 package app.hermes.android
 
 import android.content.Context
-import java.util.UUID
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * A durable comparison target, never an instruction to write to the gateway.
  * The key is the attached physical conversation, so aliases cannot apply an old reply to a new session.
  */
-internal class SessionChoiceReviews(context: Context, account: String) {
-    private val prefs = context.applicationContext.accountPreferences(
-        "sessionChoiceReviews",
-        account
-    )
+internal class SessionChoiceReviews(
+    context: Context,
+    account: String,
+) {
+    private val prefs =
+        context.applicationContext.accountPreferences(
+            "sessionChoiceReviews",
+            account,
+        )
 
-    private fun key(profile: String, sid: String): String =
-        phoneTextDigest("choice:${profile.length}:$profile:$sid")
+    private fun key(
+        profile: String,
+        sid: String,
+    ): String = phoneTextDigest("choice:${profile.length}:$profile:$sid")
 
-    private fun encode(choice: DeferredChoice): String = JSONObject()
-        .put("id", choice.selectionId)
-        .put("provider", choice.provider)
-        .put("model", choice.model)
-        .putOpt("effort", choice.effort)
-        .put("review", choice.review.name)
-        .toString()
+    private fun encode(choice: DeferredChoice): String =
+        JSONObject()
+            .put("id", choice.selectionId)
+            .put("provider", choice.provider)
+            .put("model", choice.model)
+            .putOpt("effort", choice.effort)
+            .put("review", choice.review.name)
+            .toString()
 
     private fun read(key: String): DeferredChoice? {
         return try {
             val encoded = prefs.getString(key, null) ?: return null
             val row = JSONObject(encoded)
-            val effort = if (row.has("effort")) {
-                row.opt("effort") as? String ?: return null
-            } else {
-                null
-            }
+            val effort =
+                if (row.has("effort")) {
+                    row.opt("effort") as? String ?: return null
+                } else {
+                    null
+                }
             if (effort != null && effort !in sessionReasoningEfforts) return null
             val provider = row.opt("provider") as? String ?: return null
             val model = row.opt("model") as? String ?: return null
@@ -43,21 +51,29 @@ internal class SessionChoiceReviews(context: Context, account: String) {
                 model,
                 effort,
                 ChoiceReview.valueOf(row.getString("review")),
-                UUID.fromString(row.getString("id")).toString()
+                UUID.fromString(row.getString("id")).toString(),
             )
         } catch (_: Exception) {
             null
         }
     }
 
-    fun current(profile: String, sid: String): DeferredChoice? = synchronized(prefs) {
-        read(key(profile, sid))
-    }
+    fun current(
+        profile: String,
+        sid: String,
+    ): DeferredChoice? =
+        synchronized(prefs) {
+            read(key(profile, sid))
+        }
 
-    fun start(profile: String, sid: String, target: DeferredChoice): Attempt {
+    fun start(
+        profile: String,
+        sid: String,
+        target: DeferredChoice,
+    ): Attempt {
         require(
             sid.isNotBlank() &&
-                FirstTurnModel(profile, target.provider, target.model, target.effort).valid
+                FirstTurnModel(profile, target.provider, target.model, target.effort).valid,
         )
         val key = key(profile, sid)
         val original = synchronized(prefs) { read(key) }
@@ -66,12 +82,16 @@ internal class SessionChoiceReviews(context: Context, account: String) {
             original,
             target.copy(
                 review = ChoiceReview.Unverified,
-                selectionId = UUID.randomUUID().toString()
-            )
+                selectionId = UUID.randomUUID().toString(),
+            ),
         )
     }
 
-    private fun replace(key: String, expected: DeferredChoice?, next: DeferredChoice?): Boolean =
+    private fun replace(
+        key: String,
+        expected: DeferredChoice?,
+        next: DeferredChoice?,
+    ): Boolean =
         synchronized(prefs) {
             read(key) == expected &&
                 (expected == next || prefs.commitOrRestore(mapOf(key to next?.let(::encode))))
@@ -82,13 +102,16 @@ internal class SessionChoiceReviews(context: Context, account: String) {
         sid: String,
         expected: DeferredChoice,
         actual: SessionParameterState,
-        running: Boolean
+        running: Boolean,
     ): DeferredChoice? {
         val next = expected.afterRead(actual, running)
         return if (replace(key(profile, sid), expected, next)) next else current(profile, sid)
     }
 
-    fun remove(profile: String, ids: Set<String>) {
+    fun remove(
+        profile: String,
+        ids: Set<String>,
+    ) {
         synchronized(prefs) {
             prefs.commitOrRestore(ids.associate { key(profile, it) to null })
         }
@@ -97,7 +120,7 @@ internal class SessionChoiceReviews(context: Context, account: String) {
     inner class Attempt internal constructor(
         private val key: String,
         private val previous: DeferredChoice?,
-        val target: DeferredChoice
+        val target: DeferredChoice,
     ) {
         var recorded = false
             private set

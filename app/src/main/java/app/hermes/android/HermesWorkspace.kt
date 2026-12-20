@@ -91,10 +91,16 @@ internal data class TimelineLocation(
     val grantRevision: Long = 0,
 ) {
     fun belongsTo(session: SessionState): Boolean =
-        session.key == sessionKey && !session.previewUnavailable &&
-            (reply == null ||
-                reply.matches(session.botProfile, session.sessionId) && historyId == session.historySessionId &&
-                    historyEpoch == session.historyEpoch && grantRevision == session.accessRevision && session.hostedRoomKey == null)
+        session.key == sessionKey &&
+            !session.previewUnavailable &&
+            (
+                reply == null ||
+                    reply.matches(session.botProfile, session.sessionId) &&
+                    historyId == session.historySessionId &&
+                    historyEpoch == session.historyEpoch &&
+                    grantRevision == session.accessRevision &&
+                    session.hostedRoomKey == null
+            )
 
     fun hasCandidate(session: SessionState): Boolean {
         if (!belongsTo(session)) return false

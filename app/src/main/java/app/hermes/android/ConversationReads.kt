@@ -50,15 +50,22 @@ internal class ConversationReads(
     private val active: () -> Boolean,
 ) {
     var total by mutableStateOf(UnreadSnapshot())
-    class Entry(val target: SessionState, val snapshot: UnreadSnapshot) {
+
+    class Entry(
+        val target: SessionState,
+        val snapshot: UnreadSnapshot,
+    ) {
         val profile = target.botProfile
         val access = target.accessRevision
         val room = target.hostedRoomKey
         val ids = target.knownSessionKeys()
 
         fun matches(session: SessionState): Boolean =
-            target === session && profile == session.botProfile && room == session.hostedRoomKey &&
-                access == session.accessRevision && !session.previewUnavailable &&
+            target === session &&
+                profile == session.botProfile &&
+                room == session.hostedRoomKey &&
+                access == session.accessRevision &&
+                !session.previewUnavailable &&
                 (ids.isEmpty() || session.knownSessionKeys().any(ids::contains))
     }
 
@@ -72,23 +79,33 @@ internal class ConversationReads(
         privateEntrySnapshot(
             session,
             directory,
-            store.state.value.entries.filter { canPresent(it.source) },
+            store.state.value.entries
+                .filter { canPresent(it.source) },
             markers::marked,
             markers::hasRead,
         )
 
-    fun snapshot(room: HostedGroupRoom, history: HostedGroupHistory): UnreadSnapshot =
-        groupEntrySnapshot(room, history, store.state.value.entries, markers::marked, markers::hasRead)
+    fun snapshot(
+        room: HostedGroupRoom,
+        history: HostedGroupHistory,
+    ): UnreadSnapshot = groupEntrySnapshot(room, history, store.state.value.entries, markers::marked, markers::hasRead)
 
     /** Capture before the navigation can fetch newer results. Consume only when the destination is visible. */
-    fun entering(session: SessionState, snapshot: UnreadSnapshot) = entering(Entry(session, snapshot))
+    fun entering(
+        session: SessionState,
+        snapshot: UnreadSnapshot,
+    ) = entering(Entry(session, snapshot))
 
     fun entering(captured: Entry) {
         if (active() && captured.matches(captured.target)) entry = captured
     }
 
     @Composable
-    fun AcknowledgeEntry(session: SessionState, visible: Boolean, allowed: Boolean) {
+    fun AcknowledgeEntry(
+        session: SessionState,
+        visible: Boolean,
+        allowed: Boolean,
+    ) {
         val captured = entry ?: return
         if (!allowed || !captured.matches(session)) {
             SideEffect { if (entry === captured) entry = null }

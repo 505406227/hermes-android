@@ -81,21 +81,23 @@ internal data class TaskResult(
     val storageIssue: ReplyStorageIssue? = null,
 ) {
     val key: String get() = source.key
-    val displayLabel: String get() = when (storageIssue) {
-        ReplyStorageIssue.DiskFull -> "存储已满，回复未保存"
-        ReplyStorageIssue.Unsaved -> "回复未保存，请先复制"
-        ReplyStorageIssue.Settlement -> "回复已保存，状态待补记"
-        null -> label
-    }
+    val displayLabel: String get() =
+        when (storageIssue) {
+            ReplyStorageIssue.DiskFull -> "存储已满，回复未保存"
+            ReplyStorageIssue.Unsaved -> "回复未保存，请先复制"
+            ReplyStorageIssue.Settlement -> "回复已保存，状态待补记"
+            null -> label
+        }
 
     /** A generic duplicate must not erase an earlier warning. A positive saved row is new evidence. */
     fun mergeReceipt(incoming: TaskResult): TaskResult {
         if (incoming.key != key || (rowId != null && incoming.rowId != null && rowId != incoming.rowId)) return this
-        val warning = when {
-            incoming.rowId != null -> incoming.storageIssue
-            rowId != null -> storageIssue
-            else -> incoming.storageIssue ?: storageIssue
-        }
+        val warning =
+            when {
+                incoming.rowId != null -> incoming.storageIssue
+                rowId != null -> storageIssue
+                else -> incoming.storageIssue ?: storageIssue
+            }
         return copy(
             body = body.ifBlank { incoming.body },
             rowId = rowId ?: incoming.rowId,
@@ -106,12 +108,21 @@ internal data class TaskResult(
     }
 
     /** Only an authoritative answer of this very admission proves a previously unsaved reply was written. */
-    fun reconcileSavedReply(sid: String, rows: List<ChatMsg>): TaskResult {
+    fun reconcileSavedReply(
+        sid: String,
+        rows: List<ChatMsg>,
+    ): TaskResult {
         if (storageIssue == null || storageIssue == ReplyStorageIssue.Settlement || !source.belongsToSession(sid)) return this
-        val saved = rows.singleOrNull {
-            it.role == "assistant" && it.completedReply && it.serverId != null && it.serverId > 0 &&
-                it.nativeAdmissionId == source.task && body.isNotBlank() && it.plainText.trim() == body.trim()
-        } ?: return this
+        val saved =
+            rows.singleOrNull {
+                it.role == "assistant" &&
+                    it.completedReply &&
+                    it.serverId != null &&
+                    it.serverId > 0 &&
+                    it.nativeAdmissionId == source.task &&
+                    body.isNotBlank() &&
+                    it.plainText.trim() == body.trim()
+            } ?: return this
         return copy(rowId = saved.serverId, storageIssue = null)
     }
 
@@ -318,12 +329,19 @@ internal class ResultInboxStore private constructor(
     }
 
     @Synchronized
-    fun reconcileHistory(session: SessionState, page: HistoryPage) {
+    fun reconcileHistory(
+        session: SessionState,
+        page: HistoryPage,
+    ) {
         if (detached || page.messages.isEmpty() || session.previewUnavailable) return
         val sid = profileSessionKey(session.botProfile, session.historySessionId ?: return)
         val pending = data.value.entries.filter { it.storageIssue != null && it.source.belongsToSession(sid) }
         if (pending.isEmpty()) return
-        val confirmed = page.messages.filter { it.role == "assistant" && !it.truncated }.mapNotNull { it.serverId }.toSet()
+        val confirmed =
+            page.messages
+                .filter { it.role == "assistant" && !it.truncated }
+                .mapNotNull { it.serverId }
+                .toSet()
         val rows = session.messages.filter { it.serverId in confirmed && it.nativeAdmissionId != null }
         for (item in pending) {
             val revised = item.reconcileSavedReply(sid, rows)
@@ -332,7 +350,11 @@ internal class ResultInboxStore private constructor(
     }
 
     @Synchronized
-    fun applyStorageReceipt(original: TaskResult, checked: TaskResult, expected: Long): Boolean {
+    fun applyStorageReceipt(
+        original: TaskResult,
+        checked: TaskResult,
+        expected: Long,
+    ): Boolean {
         if (detached || expected != generation || !canKeep(original.source)) return false
         val current = data.value.entries.singleOrNull { it.key == original.key } ?: return false
         if (current.storageIssue != original.storageIssue || current.body != original.body) return false
@@ -351,7 +373,13 @@ internal class ResultInboxStore private constructor(
         val changed = before.entries.filter { it.unread && it.key in keys }
         if (changed.isEmpty()) return
         val next = before.entries.map { if (it.unread && it.key in keys) it.copy(unread = false) else it }
-        val expired = next.asSequence().filterNot { it.unread || it.storageIssue != null }.drop(100).map { it.key }.toSet()
+        val expired =
+            next
+                .asSequence()
+                .filterNot { it.unread || it.storageIssue != null }
+                .drop(100)
+                .map { it.key }
+                .toSet()
         prefs.edit {
             next.filter { it.key in keys && it.key !in expired }.forEach { putString("item:${it.key}", it.json()) }
             expired.forEach { key -> remove("item:$key").putBoolean("read:$key", true) }
@@ -375,9 +403,10 @@ internal class ResultInboxStore private constructor(
     // Opening a known conversation can remain allowed after its listing grant was revoked.
     // In that case keep its original receipt, but never list it in a system notification.
     private fun canPresent(source: ResultSource): Boolean =
-        canKeep(source) && source.canListInInbox(deniedDirectories::contains) { bot, sid ->
-            deniedSessions.contains(profileSessionKey(bot, sid.rawSessionId()))
-        }
+        canKeep(source) &&
+            source.canListInInbox(deniedDirectories::contains) { bot, sid ->
+                deniedSessions.contains(profileSessionKey(bot, sid.rawSessionId()))
+            }
 
     @Synchronized
     fun invalidateDeniedNotifications() {

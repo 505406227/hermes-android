@@ -29,21 +29,23 @@ internal fun JSONObject.hasWholeProjectList(): Boolean =
 internal class ProjectSharing private constructor(
     val original: List<String>,
     val members: List<String>,
-    val grants: Map<String, Long>
+    val grants: Map<String, Long>,
 ) {
     val added = members - original.toSet()
     val removed = original - members.toSet()
 
     fun visibleFrom(owner: String) = owner.takeIf { it in members } ?: members.first()
 
-    fun permits(current: Map<String, Long>): Boolean = grants.all { (name, grant) ->
-        current[name] ==
-            grant
-    }
+    fun permits(current: Map<String, Long>): Boolean =
+        grants.all { (name, grant) ->
+            current[name] ==
+                grant
+        }
 
-    fun exact(value: JSONArray?): Boolean = value != null &&
-        value.length() == members.size &&
-        members.indices.all { value.opt(it) == members[it] }
+    fun exact(value: JSONArray?): Boolean =
+        value != null &&
+            value.length() == members.size &&
+            members.indices.all { value.opt(it) == members[it] }
 
     override fun toString() = "ProjectSharing(added=${added.size}, removed=${removed.size})"
 
@@ -51,7 +53,7 @@ internal class ProjectSharing private constructor(
         fun review(
             record: ProjectRecord,
             selected: List<String>,
-            grants: Map<String, Long>
+            grants: Map<String, Long>,
         ): ProjectSharing? {
             val original = record.agents ?: return null
             if (record.archived ||
@@ -68,7 +70,7 @@ internal class ProjectSharing private constructor(
             return ProjectSharing(
                 original.sorted(),
                 selected.sorted(),
-                affected.associateWith(grants::getValue)
+                affected.associateWith(grants::getValue),
             )
         }
     }

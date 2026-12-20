@@ -17,7 +17,8 @@ internal val SafeLibraryArtifact.category: LibraryCategory
             LibraryArtifactKind.LINK -> LibraryCategory.Links
             LibraryArtifactKind.ATTACHMENT -> {
                 val file = group?.file
-                if (picture != null || deliveryReference()?.mime?.startsWith("image/") == true ||
+                if (picture != null ||
+                    deliveryReference()?.mime?.startsWith("image/") == true ||
                     file?.kind == "image" &&
                     file.mime.startsWith("image/")
                 ) {
@@ -65,9 +66,14 @@ internal fun privateLibrarySourceAllowed(
     sessionId: String,
     denied: (String, String) -> Boolean,
     aliases: (String, String) -> Set<String>,
-): Boolean = nativeProfileName.matches(profile) && profile !in setOf("all", "current") &&
-    sessionId.isNotBlank() && !sessionId.startsWith("group:") && sessionId.sessionProfile() == null &&
-    !denied(profile, sessionId) && aliases(profile, sessionId).none { denied(profile, it) }
+): Boolean =
+    nativeProfileName.matches(profile) &&
+        profile !in setOf("all", "current") &&
+        sessionId.isNotBlank() &&
+        !sessionId.startsWith("group:") &&
+        sessionId.sessionProfile() == null &&
+        !denied(profile, sessionId) &&
+        aliases(profile, sessionId).none { denied(profile, it) }
 
 internal fun filterLibraryArtifacts(
     artifacts: List<SafeLibraryArtifact>,

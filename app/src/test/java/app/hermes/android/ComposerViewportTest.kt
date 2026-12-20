@@ -17,7 +17,7 @@ class ComposerViewportTest {
                     0.dp,
                     needsAnswer = true,
                     compact = false,
-                    recording = false
+                    recording = false,
                 )
             assertTrue(viewport.inline)
             assertTrue(height.dp - viewport.height >= 68.dp)
@@ -34,7 +34,7 @@ class ComposerViewportTest {
                 250.dp,
                 needsAnswer = true,
                 compact = true,
-                recording = false
+                recording = false,
             )
         assertTrue(viewport.dockLimit < 250.dp)
         assertTrue(viewport.dockLimit + 56.dp + 48.dp <= viewport.height)

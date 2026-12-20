@@ -83,8 +83,7 @@ internal data class ComposerQueue(
         return copy(entries = protected, paused = protected.isNotEmpty(), resumedTurn = null)
     }
 
-    fun pauseWaiting(): ComposerQueue =
-        if (entries.isEmpty()) this else copy(paused = true, resumedTurn = null)
+    fun pauseWaiting(): ComposerQueue = if (entries.isEmpty()) this else copy(paused = true, resumedTurn = null)
 
     fun remove(id: String): ComposerQueue {
         val remaining = entries.filterNot { it.id == id }
@@ -111,7 +110,19 @@ internal data class ComposerQueue(
         id: String,
         text: String,
     ): ComposerQueue =
-        copy(entries = entries.map { if (it.id == id && !it.uncertain && (text.isNotBlank() || it.attachments.isNotEmpty())) it.copy(text = text) else it })
+        copy(
+            entries =
+                entries.map {
+                    if (it.id == id &&
+                        !it.uncertain &&
+                        (text.isNotBlank() || it.attachments.isNotEmpty())
+                    ) {
+                        it.copy(text = text)
+                    } else {
+                        it
+                    }
+                },
+        )
 
     fun settleSteer(
         delivery: SteerDelivery,
@@ -151,15 +162,16 @@ internal data class ComposerQueue(
         )
 
     fun merge(source: ComposerQueue): ComposerQueue {
-        val combined = copy(
-            entries = (entries + source.entries).distinctBy { it.id },
-            paused = paused || source.paused,
-            steering = steering ?: source.steering,
-            resumedTurn = resumedTurn ?: source.resumedTurn,
-            draftReferences = draftReferences ?: source.draftReferences,
-            draftReply = draftReply ?: source.draftReply,
-            firstTurn = firstTurn ?: source.firstTurn,
-        )
+        val combined =
+            copy(
+                entries = (entries + source.entries).distinctBy { it.id },
+                paused = paused || source.paused,
+                steering = steering ?: source.steering,
+                resumedTurn = resumedTurn ?: source.resumedTurn,
+                draftReferences = draftReferences ?: source.draftReferences,
+                draftReply = draftReply ?: source.draftReply,
+                firstTurn = firstTurn ?: source.firstTurn,
+            )
         val incoming = source.steering ?: return combined
         if (steering == null || incoming.keptDraft || incoming.prompt.id == steering.prompt.id) return combined
         // A merged editor only has one live socket. The other in-flight steer needs
@@ -218,7 +230,11 @@ internal data class ComposerQueue(
                 null
             } else {
                 QueuedPrompt(
-                    id, text, attachments, references, reply = reply,
+                    id,
+                    text,
+                    attachments,
+                    references,
+                    reply = reply,
                     uncertain = json.optBoolean("uncertain"),
                     draftOnly = json.optBoolean("draftOnly") || firstTurn != null,
                     firstTurn = firstTurn,

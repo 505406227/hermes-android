@@ -5,33 +5,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionBubbleTest {
-    @Test fun longPasteAndDictationKeepTheEntireDraftThroughReopenAndFailure() = runBlocking {
-        val prefs = OfflineComposerFixture().getSharedPreferences("bubble", 0)
-        fun draft() = BubbleDraft().apply { bind(BubbleDraftStore(prefs, "iris:one")) }
-        val original = "文".repeat(4095)
-        val dictated = "📚还有第二段"
-        val paste = "第三段".repeat(2000)
-        val first = draft()
-        first.text = appendBubbleDictation(original, dictated)
-        assertEquals(original + dictated, first.text)
-        first.text += paste
-        assertTrue(first.text.isLongBubbleText())
-        val restored = draft()
-        assertEquals("", restored.text)
-        restored.resolveRecovery(true)
-        assertEquals(original + dictated + paste, restored.text)
-        assertFalse(restored.send { false })
-        assertEquals(original + dictated + paste, draft().recovery?.text)
-        assertTrue(restored.send { it == original + dictated + paste })
-        assertNull(draft().recovery)
-    }
+    @Test fun longPasteAndDictationKeepTheEntireDraftThroughReopenAndFailure() =
+        runBlocking {
+            val prefs = OfflineComposerFixture().getSharedPreferences("bubble", 0)
 
-    private fun conversation(key: String) = SessionState(key).apply {
-        botProfile = "iris"
-        sessionId = "server-$key"
-        storedSessionId = "stored-$key"
-        messages = listOf(ChatMsg("assistant", listOf(Part.Text("上一条回答"))))
-    }
+            fun draft() = BubbleDraft().apply { bind(BubbleDraftStore(prefs, "iris:one")) }
+            val original = "文".repeat(4095)
+            val dictated = "📚还有第二段"
+            val paste = "第三段".repeat(2000)
+            val first = draft()
+            first.text = appendBubbleDictation(original, dictated)
+            assertEquals(original + dictated, first.text)
+            first.text += paste
+            assertTrue(first.text.isLongBubbleText())
+            val restored = draft()
+            assertEquals("", restored.text)
+            restored.resolveRecovery(true)
+            assertEquals(original + dictated + paste, restored.text)
+            assertFalse(restored.send { false })
+            assertEquals(original + dictated + paste, draft().recovery?.text)
+            assertTrue(restored.send { it == original + dictated + paste })
+            assertNull(draft().recovery)
+        }
+
+    private fun conversation(key: String) =
+        SessionState(key).apply {
+            botProfile = "iris"
+            sessionId = "server-$key"
+            storedSessionId = "stored-$key"
+            messages = listOf(ChatMsg("assistant", listOf(Part.Text("上一条回答"))))
+        }
 
     @Test fun pinsTheConversationAndNotWhicheverChatIsNowOnScreen() {
         val a = conversation("a")
@@ -82,64 +85,102 @@ class SessionBubbleTest {
         assertFalse(target.matches(s))
     }
 
-    @Test fun interruptedDraftRequiresExplicitRecoveryInTheSameAccountProfileAndSession() = runBlocking {
-        val context = OfflineComposerFixture()
-        val store = ComposerDraftStore(context.getSharedPreferences("account-a", 0))
-        val other = ComposerDraftStore(context.getSharedPreferences("account-b", 0))
-        val a = BubbleDraft().apply { bind(store.bubble("iris", "chat")) }
-        a.text = "unsent"
-        assertNull(other.bubble("iris", "chat").read())
-        assertNull(store.bubble("another", "chat").read())
-        assertNull(store.bubble("iris", "different").read())
-        val restored = BubbleDraft().apply { bind(store.bubble("iris", "chat")) }
-        assertEquals("", restored.text)
-        assertEquals("unsent", restored.recovery?.text)
-        assertFalse(restored.send { fail(); false })
-        restored.resolveRecovery(true)
-        assertEquals("unsent", restored.text)
-        assertFalse(a.send { fail(); false })
-        assertTrue(restored.send {
-            assertTrue(store.bubble("iris", "chat").read()?.uncertain == true)
-            true
-        })
-        assertNull(store.bubble("iris", "chat").read())
-    }
-
-    @Test fun interjectUsesOnlyTheBubbleEvenWhenAHasSourcesAndFilesAndBHasOtherText() = runBlocking {
-        val s = conversation("a")
-        val other = conversation("b").apply { input = "other text" }
-        val file = ComposerAttachment("id", "note.txt", "text/plain", 30)
-        val references = ReferenceSelection(ReferenceTarget("iris", "project", "stored-a"), listOf(SessionReference("source", "note")))
-        val quote = DraftReply("iris", "server-a", MessageReply("user", "example", 1L, null))
-        assertTrue(s.saveComposer(ComposerQueue(draftReferences = references, draftReply = quote), "ordinary draft", listOf(file)))
-        val shell = NativeGatewaySocket(1000, profile = "iris")
-        val stream = NativeTurnStream(NativeCheckpoint()).apply {
-            connection = NativeGatewayConnection(shell, NativeChatContract.SessionAuthority, true)
-            bind("turn", 7)
+    @Test fun interruptedDraftRequiresExplicitRecoveryInTheSameAccountProfileAndSession() =
+        runBlocking {
+            val context = OfflineComposerFixture()
+            val store = ComposerDraftStore(context.getSharedPreferences("account-a", 0))
+            val other = ComposerDraftStore(context.getSharedPreferences("account-b", 0))
+            val a = BubbleDraft().apply { bind(store.bubble("iris", "chat")) }
+            a.text = "unsent"
+            assertNull(other.bubble("iris", "chat").read())
+            assertNull(store.bubble("another", "chat").read())
+            assertNull(store.bubble("iris", "different").read())
+            val restored = BubbleDraft().apply { bind(store.bubble("iris", "chat")) }
+            assertEquals("", restored.text)
+            assertEquals("unsent", restored.recovery?.text)
+            assertFalse(
+                restored.send {
+                    fail()
+                    false
+                },
+            )
+            restored.resolveRecovery(true)
+            assertEquals("unsent", restored.text)
+            assertFalse(
+                a.send {
+                    fail()
+                    false
+                },
+            )
+            assertTrue(
+                restored.send {
+                    assertTrue(store.bubble("iris", "chat").read()?.uncertain == true)
+                    true
+                },
+            )
+            assertNull(store.bubble("iris", "chat").read())
         }
-        val turn = LiveTurn().apply { native = stream }
-        s.live = turn
-        assertEquals(ComposerAction.Interject, s.bubbleAction(RunningInput.Interject))
-        stream.stopping = true
-        assertEquals(ComposerAction.Queue, s.bubbleAction(RunningInput.Interject))
-        stream.stopping = false
-        var steered = false
-        assertTrue(deliverBubbleText(s, "follow-up", RunningInput.Interject, { observed, id ->
-            assertSame(turn, observed)
-            assertEquals(s.queue.entries.single().id, id)
-            steered = true
-        }) { fail(); false })
-        assertTrue(steered)
-        assertEquals("ordinary draft", s.input)
-        assertEquals(listOf(file), s.draftAttachments)
-        assertEquals(references, s.queue.draftReferences)
-        assertEquals(quote, s.queue.draftReply)
-        assertNull(s.queue.entries.single().reply)
-        assertEquals("other text", other.input)
-        assertTrue(s.queue.entries.single().attachments.isEmpty())
-        assertNull(s.queue.entries.single().references)
-        shell.close()
-    }
+
+    @Test fun interjectUsesOnlyTheBubbleEvenWhenAHasSourcesAndFilesAndBHasOtherText() =
+        runBlocking {
+            val s = conversation("a")
+            val other = conversation("b").apply { input = "other text" }
+            val file = ComposerAttachment("id", "note.txt", "text/plain", 30)
+            val references = ReferenceSelection(ReferenceTarget("iris", "project", "stored-a"), listOf(SessionReference("source", "note")))
+            val quote = DraftReply("iris", "server-a", MessageReply("user", "example", 1L, null))
+            assertTrue(s.saveComposer(ComposerQueue(draftReferences = references, draftReply = quote), "ordinary draft", listOf(file)))
+            val shell = NativeGatewaySocket(1000, profile = "iris")
+            val stream =
+                NativeTurnStream(NativeCheckpoint()).apply {
+                    connection = NativeGatewayConnection(shell, NativeChatContract.SessionAuthority, true)
+                    bind("turn", 7)
+                }
+            val turn = LiveTurn().apply { native = stream }
+            s.live = turn
+            assertEquals(ComposerAction.Interject, s.bubbleAction(RunningInput.Interject))
+            stream.stopping = true
+            assertEquals(ComposerAction.Queue, s.bubbleAction(RunningInput.Interject))
+            stream.stopping = false
+            var steered = false
+            assertTrue(
+                deliverBubbleText(s, "follow-up", RunningInput.Interject, { observed, id ->
+                    assertSame(turn, observed)
+                    assertEquals(
+                        s.queue.entries
+                            .single()
+                            .id,
+                        id,
+                    )
+                    steered = true
+                }) {
+                    fail()
+                    false
+                },
+            )
+            assertTrue(steered)
+            assertEquals("ordinary draft", s.input)
+            assertEquals(listOf(file), s.draftAttachments)
+            assertEquals(references, s.queue.draftReferences)
+            assertEquals(quote, s.queue.draftReply)
+            assertNull(
+                s.queue.entries
+                    .single()
+                    .reply,
+            )
+            assertEquals("other text", other.input)
+            assertTrue(
+                s.queue.entries
+                    .single()
+                    .attachments
+                    .isEmpty(),
+            )
+            assertNull(
+                s.queue.entries
+                    .single()
+                    .references,
+            )
+            shell.close()
+        }
 
     @Test fun busySessionQueuesOnlyTheNewTextAndKeepsItsOriginalDraft() = runBlocking {
         val s = conversation("a")

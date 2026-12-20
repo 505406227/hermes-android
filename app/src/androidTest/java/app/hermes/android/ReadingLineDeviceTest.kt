@@ -19,11 +19,11 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class ReadingLineDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -38,12 +38,14 @@ class ReadingLineDeviceTest {
         ui.setContent {
             val density = LocalDensity.current.density
             CompositionLocalProvider(
-                LocalDensity provides Density(density, if (enlarged) 2f else 1f)
+                LocalDensity provides Density(density, if (enlarged) 2f else 1f),
             ) {
                 Box(
-                    Modifier.width(
-                        if (enlarged) 190.dp else 280.dp
-                    ).height(180.dp).verticalScroll(rememberScrollState())
+                    Modifier
+                        .width(
+                            if (enlarged) 190.dp else 280.dp,
+                        ).height(180.dp)
+                        .verticalScroll(rememberScrollState()),
                 ) {
                     Column(Modifier.onGloballyPositioned(layout::contentPlaced)) {
                         if (!enlarged) Spacer(Modifier.height(80.dp))
@@ -56,7 +58,7 @@ class ReadingLineDeviceTest {
                                     onTextLayout = {
                                         measured = it
                                         anchor.onLayout(it)
-                                    }
+                                    },
                                 )
                             }
                         }
@@ -64,14 +66,21 @@ class ReadingLineDeviceTest {
                 }
             }
         }
-        val before = ui.runOnIdle {
-            val top = requireNotNull(layout.source(row))
-            val y = top + measured.getLineTop(8).roundToInt() + 1
-            val saved = requireNotNull(layout.capture(y, 240))
-            assertEquals(measured.getLineStart(8), saved.candidates.first().line?.character)
-            enlarged = true
-            saved
-        }
+        val before =
+            ui.runOnIdle {
+                val top = requireNotNull(layout.source(row))
+                val y = top + measured.getLineTop(8).roundToInt() + 1
+                val saved = requireNotNull(layout.capture(y, 240))
+                assertEquals(
+                    measured.getLineStart(8),
+                    saved.candidates
+                        .first()
+                        .line
+                        ?.character,
+                )
+                enlarged = true
+                saved
+            }
         ui.runOnIdle {
             val target = requireNotNull(layout.restore(before))
             val character = requireNotNull(before.candidates.first().line).character
@@ -83,8 +92,8 @@ class ReadingLineDeviceTest {
                     (
                         target -
                             requireNotNull(layout.source(row))
-                        ).toFloat()
-                )
+                    ).toFloat(),
+                ),
             )
         }
     }

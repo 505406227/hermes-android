@@ -8,22 +8,27 @@ data class MessageReply internal constructor(
     val author: String,
     val excerpt: String,
     val rowId: Long?,
-    val messageId: String?
+    val messageId: String?,
 ) {
-    internal val valid: Boolean get() = author in setOf("assistant", "user") &&
-        excerpt.isNotBlank() &&
-        excerpt == excerpt.trim() &&
-        excerpt.codePointCount(0, excerpt.length) <= MAX_REPLY_EXCERPT &&
-        (rowId == null || rowId > 0) &&
-        (
-            messageId == null ||
-                messageId.isNotBlank() &&
-                messageId.codePointCount(0, messageId.length) <= 256
+    internal val valid: Boolean get() =
+        author in setOf("assistant", "user") &&
+            excerpt.isNotBlank() &&
+            excerpt == excerpt.trim() &&
+            excerpt.codePointCount(0, excerpt.length) <= MAX_REPLY_EXCERPT &&
+            (rowId == null || rowId > 0) &&
+            (
+                messageId == null ||
+                    messageId.isNotBlank() &&
+                    messageId.codePointCount(0, messageId.length) <= 256
             ) &&
-        (rowId != null || messageId != null)
+            (rowId != null || messageId != null)
 
-    internal fun wire(): JSONObject = JSONObject().put("author", author).put("excerpt", excerpt)
-        .put("row_id", rowId).put("message_id", messageId)
+    internal fun wire(): JSONObject =
+        JSONObject()
+            .put("author", author)
+            .put("excerpt", excerpt)
+            .put("row_id", rowId)
+            .put("message_id", messageId)
 
     override fun toString() = "MessageReply"
 }
@@ -33,15 +38,19 @@ internal const val MAX_REPLY_EXCERPT = 2000
 internal data class DraftReply(
     val profile: String,
     val sessionId: String,
-    val message: MessageReply
+    val message: MessageReply,
 ) {
     val excerpt get() = message.excerpt
 
-    fun matches(bot: String?, id: String?): Boolean = nativeProfileName.matches(profile) &&
-        sessionId.isNotBlank() &&
-        profile == bot &&
-        sessionId == id &&
-        message.valid
+    fun matches(
+        bot: String?,
+        id: String?,
+    ): Boolean =
+        nativeProfileName.matches(profile) &&
+            sessionId.isNotBlank() &&
+            profile == bot &&
+            sessionId == id &&
+            message.valid
 
     override fun toString() = "DraftReply"
 }
@@ -60,19 +69,22 @@ internal fun JSONObject.replyQuote(): MessageReply? {
     }
 }
 
-internal fun JSONObject.historyReply(): MessageReply? = recoverableHistoryReply()?.takeIf {
-    it.valid
-}
+internal fun JSONObject.historyReply(): MessageReply? =
+    recoverableHistoryReply()?.takeIf {
+        it.valid
+    }
 
 /** Never rewrite a damaged structured quote as an ordinary user turn. */
 internal fun JSONObject.recoverableHistoryReply(): MessageReply? {
     val raw = opt("display_metadata")
-    val metadata = when (raw) {
-        is JSONObject -> raw
-        is String -> runCatching { JSONObject(raw) }.getOrNull()
-            ?: return if ("reply_to" in raw) invalidDraftReply.message else null
-        else -> return null
-    }
+    val metadata =
+        when (raw) {
+            is JSONObject -> raw
+            is String ->
+                runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return if ("reply_to" in raw) invalidDraftReply.message else null
+            else -> return null
+        }
     if (!metadata.has("reply_to") || metadata.isNull("reply_to")) return null
     return metadata.optJSONObject("reply_to")?.replyQuote() ?: invalidDraftReply.message
 }
@@ -82,10 +94,12 @@ internal fun JSONObject.writeReply(reply: DraftReply?) {
     put("hasReply", true)
     put(
         "reply",
-        JSONObject().put(
-            "profile",
-            reply.profile
-        ).put("session", reply.sessionId).put("message", reply.message.wire())
+        JSONObject()
+            .put(
+                "profile",
+                reply.profile,
+            ).put("session", reply.sessionId)
+            .put("message", reply.message.wire()),
     )
 }
 
@@ -106,13 +120,14 @@ internal fun ChatMsg.selectedReply(selected: String): MessageReply? {
     val value = selected.trim()
     if (value.isBlank() || value !in plainText || role !in setOf("assistant", "user")) return null
     val counted = value.codePointCount(0, value.length)
-    val excerpt = if (counted <=
-        MAX_REPLY_EXCERPT
-    ) {
-        value
-    } else {
-        value.substring(0, value.offsetByCodePoints(0, MAX_REPLY_EXCERPT))
-    }
+    val excerpt =
+        if (counted <=
+            MAX_REPLY_EXCERPT
+        ) {
+            value
+        } else {
+            value.substring(0, value.offsetByCodePoints(0, MAX_REPLY_EXCERPT))
+        }
     return MessageReply(role, excerpt.trimEnd(), id, messageUid).takeIf { it.valid }
 }
 

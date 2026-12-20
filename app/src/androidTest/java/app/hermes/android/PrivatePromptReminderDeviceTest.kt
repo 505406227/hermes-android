@@ -9,12 +9,12 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.UUID
 
 class PrivatePromptReminderDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -29,13 +29,15 @@ class PrivatePromptReminderDeviceTest {
         val old = TaskResult(source, 1L, "完成", "first")
         val fresh = old.copy(source = source.copy(task = "new"))
         val other = old.copy(source = source.copy(owner = "other", storedId = "other"))
-        val a = SessionState("a").apply {
-            botProfile = "lab"
-            sessionId = "sid"
-            live = LiveTurn().also {
-                it.parts = listOf(Part.Approval("approval", "private", "", listOf("once", "deny")))
+        val a =
+            SessionState("a").apply {
+                botProfile = "lab"
+                sessionId = "sid"
+                live =
+                    LiveTurn().also {
+                        it.parts = listOf(Part.Approval("approval", "private", "", listOf("once", "deny")))
+                    }
             }
-        }
         try {
             store.publish(old)
             store.publish(other)
@@ -48,13 +50,20 @@ class PrivatePromptReminderDeviceTest {
             ui.setContent { reads.AcknowledgeEntry(a, showing.value, allowed = true) }
             ui.runOnIdle {
                 assertTrue(markers.marked("local:a"))
-                assertTrue(store.state.value.entries.all { it.unread })
+                assertTrue(
+                    store.state.value.entries
+                        .all { it.unread },
+                )
                 showing.value = true
             }
             ui.waitUntil(5_000) { !markers.marked("local:a") }
             assertTrue(markers.marked("local:b"))
             assertTrue(markers.hasRead(a.messageRequests().single().key))
-            val remaining = store.state.value.entries.filter { it.unread }.map { it.key }.toSet()
+            val remaining =
+                store.state.value.entries
+                    .filter { it.unread }
+                    .map { it.key }
+                    .toSet()
             assertEquals(setOf(fresh.key, other.key), remaining)
         } finally {
             store.clear()
@@ -94,7 +103,11 @@ class PrivatePromptReminderDeviceTest {
         assertEquals(id, system.consume(intent))
         assertNull(system.consume(intent))
         val bad = system.intent(id)
-        bad.data = bad.data!!.buildUpon().appendQueryParameter("other", "value").build()
+        bad.data =
+            bad.data!!
+                .buildUpon()
+                .appendQueryParameter("other", "value")
+                .build()
         assertNull(system.consume(bad))
         try {
             val notification = system.notification(id)
@@ -107,26 +120,33 @@ class PrivatePromptReminderDeviceTest {
     }
 
     @Test fun onlyLiveAuthorizedPrivatePromptsSurviveFiltering() {
-        val turn = LiveTurn().apply {
-            parts = listOf(
-                Part.Approval("approve", "private-command", "", listOf("once", "deny")),
-                Part.Clarify("question", emptyList(), false),
-                Part.Approval("answered", "", "", emptyList(), resolved = "deny"),
-                Part.Approval("expired", "", "", emptyList(), expiresAt = 1L)
-            )
-        }
-        val session = SessionState("session").apply {
-            botProfile = "lab"
-            sessionId = "primary"
-            confirmedRealSid = "physical"
-            live = turn
-        }
-        fun active(allowed: Boolean = true, denied: String? = null) = privatePromptNotices(
+        val turn =
+            LiveTurn().apply {
+                parts =
+                    listOf(
+                        Part.Approval("approve", "private-command", "", listOf("once", "deny")),
+                        Part.Clarify("question", emptyList(), false),
+                        Part.Approval("answered", "", "", emptyList(), resolved = "deny"),
+                        Part.Approval("expired", "", "", emptyList(), expiresAt = 1L),
+                    )
+            }
+        val session =
+            SessionState("session").apply {
+                botProfile = "lab"
+                sessionId = "primary"
+                confirmedRealSid = "physical"
+                live = turn
+            }
+
+        fun active(
+            allowed: Boolean = true,
+            denied: String? = null,
+        ) = privatePromptNotices(
             listOf(session),
             {
                 allowed && it == "lab"
             },
-            { _, id -> denied != null && id == denied }
+            { _, id -> denied != null && id == denied },
         )
         val sections = active().map { it.target.section }.toSet()
         assertEquals(setOf("approval:approve", "clarify:question"), sections)

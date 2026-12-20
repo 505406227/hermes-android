@@ -74,6 +74,7 @@ private class GatewayFamily(
     var connectionGeneration = 0L
     val activeChatConnections = MutableStateFlow<Map<String, Long>>(emptyMap())
     var directory: NativeProfileDirectory? = null
+
     // A roster can revoke access independently of the subsequent active-profile lookup.
     var observedProfiles: Set<String>? = null
     val phoneGrants = PhoneProfileGrants()
@@ -171,7 +172,9 @@ internal class NativeGateway private constructor(
     )
 
     val authenticationGeneration: Long get() = synchronized(poolLock) { family.generation }
+
     internal fun phoneProfileAccess(profile: String) = family.phoneGrants.capture(profile)
+
     internal val activeChatConnections: StateFlow<Map<String, Long>> get() = family.activeChatConnections
 
     internal val knownDirectory: NativeProfileDirectory? get() = synchronized(poolLock) { family.directory }
@@ -227,7 +230,10 @@ internal class NativeGateway private constructor(
     }
 
     /** Presence can use only a connection already opened for this authenticated Bot. */
-    internal fun readingSocket(reader: MobileReader, auth: Long): NativeGatewaySocket? {
+    internal fun readingSocket(
+        reader: MobileReader,
+        auth: Long,
+    ): NativeGatewaySocket? {
         if (!family.phoneAccessActive || family.accountIdentity() != reader.account) return null
         return synchronized(poolLock) {
             if (family.generation != auth || reader.profile !in family.directory?.profiles.orEmpty()) return null
@@ -277,9 +283,10 @@ internal class NativeGateway private constructor(
     ): NativeGatewayConnection {
         val gateway =
             if (routeProfile == null) {
-                val directory = synchronized(poolLock) {
-                    family.directory?.takeIf { it.defaultProfile in it.profiles }
-                } ?: profileDirectory()
+                val directory =
+                    synchronized(poolLock) {
+                        family.directory?.takeIf { it.defaultProfile in it.profiles }
+                    } ?: profileDirectory()
                 withProfile(directory.defaultProfile)
             } else {
                 this
@@ -373,7 +380,10 @@ internal class NativeGateway private constructor(
         }
     }
 
-    private suspend fun fetchDirectory(generation: Long, owner: String?): NativeProfileDirectory {
+    private suspend fun fetchDirectory(
+        generation: Long,
+        owner: String?,
+    ): NativeProfileDirectory {
         val roster = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles"))).build(), 2_097_152)
         val names = roster.profileNames()
         restrictRoutes(generation, names, owner)
@@ -398,7 +408,11 @@ internal class NativeGateway private constructor(
 
     /** Revocation is final at the first authoritative read. A failed, cancelled or
      * malformed second read can delay new grants, but cannot preserve a removed Bot. */
-    private suspend fun restrictRoutes(generation: Long, names: List<String>, owner: String?) {
+    private suspend fun restrictRoutes(
+        generation: Long,
+        names: List<String>,
+        owner: String?,
+    ) {
         val allowed = names.toSet()
         val audio = mutableListOf<NativeVoiceSocket>()
         val refresh = mutableListOf<NativeGatewaySocket>()
@@ -406,18 +420,28 @@ internal class NativeGateway private constructor(
             synchronized(poolLock) {
                 requireAuthentication(generation)
                 if (family.observedProfiles?.size == 1 && allowed.size != 1) {
-                    refresh.addAll(family.routes.filterKeys { it in allowed }.values.mapNotNull { it.pooled?.connection })
+                    refresh.addAll(
+                        family.routes
+                            .filterKeys { it in allowed }
+                            .values
+                            .mapNotNull { it.pooled?.connection },
+                    )
                 }
                 family.observedProfiles = allowed
                 family.phoneGrants.restrict(names)
-                family.directory = family.directory?.let { old ->
-                    if (old.profiles.all { it in allowed }) old else old.copy(
-                        defaultProfile = old.defaultProfile.takeIf { it in allowed }.orEmpty(),
-                        activeProfile = old.activeProfile.takeIf { it in allowed }.orEmpty(),
-                        profiles = old.profiles.filter { it in allowed },
-                        summaries = old.summaries.filterKeys { it in allowed },
-                    )
-                }
+                family.directory =
+                    family.directory?.let { old ->
+                        if (old.profiles.all { it in allowed }) {
+                            old
+                        } else {
+                            old.copy(
+                                defaultProfile = old.defaultProfile.takeIf { it in allowed }.orEmpty(),
+                                activeProfile = old.activeProfile.takeIf { it in allowed }.orEmpty(),
+                                profiles = old.profiles.filter { it in allowed },
+                                summaries = old.summaries.filterKeys { it in allowed },
+                            )
+                        }
+                    }
                 family.activeChatConnections.value =
                     family.activeChatConnections.value.filterKeys { it in allowed }
                 family.routes.values.filter { it.routeProfile !in allowed }.mapNotNull { route ->
@@ -567,8 +591,11 @@ internal class NativeGateway private constructor(
             if (handle.contract != NativeChatContract.SessionAuthority) throw NativeGatewayRpcException(-32601, "method_not_found")
             block { method, params ->
                 val request = JSONObject(params.toString())
-                if (method == "groups.send") handle.sendGroupMessage(request, beforeSend, onMessageWritten)
-                else handle.call(method, request, beforeSend = beforeSend)
+                if (method == "groups.send") {
+                    handle.sendGroupMessage(request, beforeSend, onMessageWritten)
+                } else {
+                    handle.call(method, request, beforeSend = beforeSend)
+                }
             }
         } finally {
             handle.close()

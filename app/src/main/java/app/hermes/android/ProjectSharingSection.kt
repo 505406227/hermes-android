@@ -37,17 +37,18 @@ internal fun ProjectSharingSection(
     record: ProjectRecord,
     access: ProjectSessionAccess,
     enabled: Boolean,
-    onReview: (ProjectChange) -> Unit
+    onReview: (ProjectChange) -> Unit,
 ) {
     val grants = access.sharingGrants()
     val original = record.agents
     var selected by remember(record, grants) { mutableStateOf(original.orEmpty()) }
-    val blocked = access.sharingIssue(record.profile) ?: when {
-        original == null || record.profile !in original -> "未能核对完整成员名单"
-        original.any { it !in grants } -> "部分成员无管理权限"
-        record.archived -> "归档项目需要先恢复"
-        else -> null
-    }
+    val blocked =
+        access.sharingIssue(record.profile) ?: when {
+            original == null || record.profile !in original -> "未能核对完整成员名单"
+            original.any { it !in grants } -> "部分成员无管理权限"
+            record.archived -> "归档项目需要先恢复"
+            else -> null
+        }
     SettingsSectionHeader("共享给 Bot")
     Text(record.sharingSummary(grants.keys))
     if (blocked != null || original == null) {
@@ -68,30 +69,34 @@ internal fun ProjectSharingSection(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(record.fields.name, style = MaterialTheme.typography.titleMedium)
                 Text("共享后，成员能看见项目资料及关联的服务器目录。至少保留一个 Bot。")
-                grants.keys.sortedWith(
-                    compareBy<String> {
-                        it !in original
-                    }.thenBy { it }
-                ).forEach { name ->
-                    val checked = name in selected
-                    Row(
-                        modifier = Modifier.fillMaxWidth().toggleable(
-                            checked,
-                            role = Role.Checkbox
-                        ) { use ->
-                            selected = if (use) selected + name else selected - name
-                        }.padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Checkbox(checked, onCheckedChange = null)
-                        Text(if (name == record.profile) "$name · 当前 Bot" else name)
+                grants.keys
+                    .sortedWith(
+                        compareBy<String> {
+                            it !in original
+                        }.thenBy { it },
+                    ).forEach { name ->
+                        val checked = name in selected
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .toggleable(
+                                        checked,
+                                        role = Role.Checkbox,
+                                    ) { use ->
+                                        selected = if (use) selected + name else selected - name
+                                    }.padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Checkbox(checked, onCheckedChange = null)
+                            Text(if (name == record.profile) "$name · 当前 Bot" else name)
+                        }
                     }
-                }
                 if (selected.isEmpty()) Text("请选择至少一个成员", color = MaterialTheme.colorScheme.error)
             }
         },
@@ -103,15 +108,16 @@ internal fun ProjectSharingSection(
                 }
             }) { Text("核对变更") }
         },
-        dismissButton = { TextButton(onClick = { opened = false }) { Text("返回") } }
+        dismissButton = { TextButton(onClick = { opened = false }) { Text("返回") } },
     )
 }
 
-internal fun ProjectSharing.effect(owner: String): String = buildString {
-    appendLine("新增 · ${added.joinToString("、").ifEmpty { "无" }}")
-    appendLine("移除 · ${removed.joinToString("、").ifEmpty { "无" }}")
-    appendLine("保存后 · ${members.joinToString("、")}")
-    if (owner in removed) appendLine("当前 Bot 将失去本项目。保存后将返回项目列表。")
-    if (removed.isNotEmpty()) appendLine("被移除的 Bot 将看不到本项目，若正使用此项目，其当前项目选择会一并清除。")
-    append("服务器会写入整份名单。若有其他人同时编辑，请先刷新核对。")
-}
+internal fun ProjectSharing.effect(owner: String): String =
+    buildString {
+        appendLine("新增 · ${added.joinToString("、").ifEmpty { "无" }}")
+        appendLine("移除 · ${removed.joinToString("、").ifEmpty { "无" }}")
+        appendLine("保存后 · ${members.joinToString("、")}")
+        if (owner in removed) appendLine("当前 Bot 将失去本项目。保存后将返回项目列表。")
+        if (removed.isNotEmpty()) appendLine("被移除的 Bot 将看不到本项目，若正使用此项目，其当前项目选择会一并清除。")
+        append("服务器会写入整份名单。若有其他人同时编辑，请先刷新核对。")
+    }

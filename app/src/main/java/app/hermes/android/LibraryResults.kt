@@ -107,7 +107,8 @@ internal fun LibraryResults(
             item(key = "documents:$personal", span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     if (personal) "本机个人文件 · 早期文档，未关联 Bot" else "本机生成的文档",
-                    color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
             items(files, key = { "document:" + it.file.name }, span = { GridItemSpan(maxLineSpan) }) {

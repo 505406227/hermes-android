@@ -1,18 +1,21 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
-internal enum class ReportFormat(val extension: String, val label: String) {
+internal enum class ReportFormat(
+    val extension: String,
+    val label: String,
+) {
     Markdown("md", "Markdown"),
     Word("docx", "Word"),
-    Pdf("pdf", "PDF")
+    Pdf("pdf", "PDF"),
 }
 
 internal class ReportPreview(
@@ -20,7 +23,7 @@ internal class ReportPreview(
     val lease: DeliveryLease,
     val content: String,
     val digest: String,
-    val unavailable: Map<ReportFormat, String>
+    val unavailable: Map<ReportFormat, String>,
 )
 
 private const val UNCERTAIN = "导出结果尚未确认，请先到原工作区核对，避免重复生成"
@@ -36,7 +39,7 @@ internal class PublishedReport private constructor(
     val name: String,
     val format: ReportFormat,
     val images: Int,
-    val marker: String
+    val marker: String,
 ) {
     val mime = requireNotNull(generatedMime(name))
 
@@ -51,7 +54,7 @@ internal class PublishedReport private constructor(
         fun restore(
             item: SafeLibraryArtifact,
             format: ReportFormat,
-            marker: String?
+            marker: String?,
         ): PublishedReport? {
             if (marker == null || item.deliveryReference()?.mime != "text/markdown") return null
             val parts = marker.split(':')
@@ -69,7 +72,7 @@ internal class PublishedReport private constructor(
             result: JSONObject,
             original: ServerDelivery,
             preview: ReportPreview,
-            format: ReportFormat
+            format: ReportFormat,
         ): PublishedReport? {
             val key = format.extension
             val formats = result.optJSONObject("formats") ?: return null
@@ -93,15 +96,20 @@ internal class PublishedReport private constructor(
             if (!target.startsWith(prefix)) return null
             val suffix = target.removePrefix(prefix)
             if (!suffixPattern.matches(suffix)) return null
-            val images = if (format == ReportFormat.Markdown) {
-                output.nativeInteger("images")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt()
-                    ?: return null
-            } else {
-                0
-            }
+            val images =
+                if (format == ReportFormat.Markdown) {
+                    output.nativeInteger("images")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt()
+                        ?: return null
+                } else {
+                    0
+                }
             // Removing an export directory can make the next native export reuse that path.
             // A newly confirmed export needs its own first-read fingerprint even in that case.
-            val attempt = java.util.UUID.randomUUID().toString().replace("-", "")
+            val attempt =
+                java.util.UUID
+                    .randomUUID()
+                    .toString()
+                    .replace("-", "")
             val receipt =
                 restore(preview.item, format, "v2:$suffix:$images:$attempt") ?: return null
             return receipt.takeIf { it.resolve(original) == output.nativeText("path") }
@@ -112,84 +120,105 @@ internal class PublishedReport private constructor(
 /** Only source-bound digests and the verified native output suffix are retained per account. */
 internal class ReportLedger(
     private val read: (String) -> String?,
-    private val write: (String, String?) -> Boolean
+    private val write: (String, String?) -> Boolean,
 ) {
     constructor(prefs: SharedPreferences) : this(
         read = { prefs.getString(it, null) },
-        write = { key, value -> prefs.edit().putString(key, value).commit() }
+        write = { key, value -> prefs.edit().putString(key, value).commit() },
     )
 
-    fun key(preview: ReportPreview, format: ReportFormat): String {
+    fun key(
+        preview: ReportPreview,
+        format: ReportFormat,
+    ): String {
         val item = preview.item
         val path = item.deliveryReference()?.pathKey ?: item.id
         return "report." +
             phoneTextDigest("$path:${item.messageId}:${preview.digest}:${format.extension}")
     }
 
-    fun state(preview: ReportPreview, format: ReportFormat) = read(key(preview, format))
+    fun state(
+        preview: ReportPreview,
+        format: ReportFormat,
+    ) = read(key(preview, format))
 
-    suspend fun persist(key: String, value: String?) = withContext(Dispatchers.IO) {
+    suspend fun persist(
+        key: String,
+        value: String?,
+    ) = withContext(Dispatchers.IO) {
         if (!write(key, value)) throw ApiException("无法保存导出记录，请检查手机存储空间")
     }
 }
 
-internal fun reportUnavailable(response: JSONObject): Map<ReportFormat, String> = buildMap {
-    val formats = response.optJSONObject("formats")
-    for (format in ReportFormat.entries) {
-        val option = formats?.optJSONObject(format.extension)
-        if (option?.opt("available") == true && !option.has("reason")) continue
-        put(
-            format,
-            when (option?.nativeText("reason")) {
-                "remote_workspace" -> "当前远程工作区不支持导出"
-                "python_docx_missing", "needs_word", "documents_env_missing" -> "服务端缺少文档组件"
-                "libreoffice_missing" -> "服务端缺少 LibreOffice"
-                else -> if (option?.opt("available") == false) "当前格式不可用" else REJECTED
-            }
-        )
+internal fun reportUnavailable(response: JSONObject): Map<ReportFormat, String> =
+    buildMap {
+        val formats = response.optJSONObject("formats")
+        for (format in ReportFormat.entries) {
+            val option = formats?.optJSONObject(format.extension)
+            if (option?.opt("available") == true && !option.has("reason")) continue
+            put(
+                format,
+                when (option?.nativeText("reason")) {
+                    "remote_workspace" -> "当前远程工作区不支持导出"
+                    "python_docx_missing", "needs_word", "documents_env_missing" -> "服务端缺少文档组件"
+                    "libreoffice_missing" -> "服务端缺少 LibreOffice"
+                    else -> if (option?.opt("available") == false) "当前格式不可用" else REJECTED
+                },
+            )
+        }
     }
-}
 
 internal class ReportExports(
     private val files: ServerDeliveryClient,
-    private val ledger: ReportLedger
+    private val ledger: ReportLedger,
 ) {
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
-    fun receipt(preview: ReportPreview, format: ReportFormat) =
-        PublishedReport.restore(preview.item, format, ledger.state(preview, format))
+    fun receipt(
+        preview: ReportPreview,
+        format: ReportFormat,
+    ) = PublishedReport.restore(preview.item, format, ledger.state(preview, format))
 
-    fun uncertain(preview: ReportPreview, format: ReportFormat) =
-        ledger.state(preview, format) == PENDING
+    fun uncertain(
+        preview: ReportPreview,
+        format: ReportFormat,
+    ) = ledger.state(preview, format) == PENDING
 
-    suspend fun preview(item: SafeLibraryArtifact, allowed: () -> Boolean): ReportPreview {
+    suspend fun preview(
+        item: SafeLibraryArtifact,
+        allowed: () -> Boolean,
+    ): ReportPreview {
         if (item.deliveryReference()?.mime != "text/markdown") throw ApiException("请选择 Markdown 报告")
         val lease = files.lease(item, allowed)
         val original = files.source(item, lease)
         val bytes = files.readFile(item, original.path, original.size, lease)
-        val (content, digest) = withContext(Dispatchers.Default) {
-            val text = try {
-                bytes.decodeToString(throwOnInvalidSequence = true)
-            } catch (_: java.nio.charset.CharacterCodingException) {
-                throw ApiException("报告不是有效的 UTF-8 文本，可直接保存原件")
+        val (content, digest) =
+            withContext(Dispatchers.Default) {
+                val text =
+                    try {
+                        bytes.decodeToString(throwOnInvalidSequence = true)
+                    } catch (_: java.nio.charset.CharacterCodingException) {
+                        throw ApiException("报告不是有效的 UTF-8 文本，可直接保存原件")
+                    }
+                if ('\u0000' in text || text.isBlank()) throw ApiException("报告内容无法预览，可直接保存原件")
+                text to bytes.toByteString().sha256().hex()
             }
-            if ('\u0000' in text || text.isBlank()) throw ApiException("报告内容无法预览，可直接保存原件")
-            text to bytes.toByteString().sha256().hex()
-        }
-        val unavailable = try {
-            val url = files.scopedEndpoint("/api/fs/export-report/preflight", item, original.path)
-            reportUnavailable(files.json(url, lease))
-        } catch (failure: ApiException) {
-            if (failure.httpCode == 401 || failure.httpCode == 403) throw failure
-            val reason = if (failure.httpCode in
-                setOf(404, 405, 501)
-            ) {
-                UNSUPPORTED
-            } else {
-                "未能检查导出能力，请重试"
+        val unavailable =
+            try {
+                val url = files.scopedEndpoint("/api/fs/export-report/preflight", item, original.path)
+                reportUnavailable(files.json(url, lease))
+            } catch (failure: ApiException) {
+                if (failure.httpCode == 401 || failure.httpCode == 403) throw failure
+                val reason =
+                    if (failure.httpCode in
+                        setOf(404, 405, 501)
+                    ) {
+                        UNSUPPORTED
+                    } else {
+                        "未能检查导出能力，请重试"
+                    }
+                ReportFormat.entries.associateWith { reason }
             }
-            ReportFormat.entries.associateWith { reason }
-        }
         lease.verify()
         return ReportPreview(item, lease, content, digest, unavailable)
     }
@@ -197,7 +226,7 @@ internal class ReportExports(
     suspend fun export(
         preview: ReportPreview,
         format: ReportFormat,
-        retryConfirmed: Boolean
+        retryConfirmed: Boolean,
     ): PublishedReport {
         preview.lease.verify()
         preview.unavailable[format]?.let { throw ApiException(it) }
@@ -220,23 +249,32 @@ internal class ReportExports(
                         preview.digest
                 }
             if (!unchanged) throw ApiException(CHANGED_REPORT)
-            val url = files.endpoint(
-                "/api/fs/export-report"
-            ).addQueryParameter("profile", item.profile).build()
-            val body = JSONObject().put("path", original.path).put("content", preview.content)
-                .put("session_id", item.sessionId).put("formats", JSONArray().put(format.extension))
+            val url =
+                files
+                    .endpoint(
+                        "/api/fs/export-report",
+                    ).addQueryParameter("profile", item.profile)
+                    .build()
+            val body =
+                JSONObject()
+                    .put("path", original.path)
+                    .put("content", preview.content)
+                    .put("session_id", item.sessionId)
+                    .put("formats", JSONArray().put(format.extension))
             preview.lease.verify()
             ledger.persist(key, PENDING)
-            val result = try {
-                files.json(url, preview.lease, body)
-            } catch (error: ApiException) {
-                if (error.maybeAccepted) throw ApiException(UNCERTAIN, maybeAccepted = true)
-                // An explicit denial of this attempt says nothing about an earlier lost receipt.
-                if (previous != PENDING) ledger.persist(key, previous)
-                throw error
-            }
-            val delivered = PublishedReport.verified(result, original, preview, format)
-                ?: throw ApiException(UNCERTAIN, maybeAccepted = true)
+            val result =
+                try {
+                    files.json(url, preview.lease, body)
+                } catch (error: ApiException) {
+                    if (error.maybeAccepted) throw ApiException(UNCERTAIN, maybeAccepted = true)
+                    // An explicit denial of this attempt says nothing about an earlier lost receipt.
+                    if (previous != PENDING) ledger.persist(key, previous)
+                    throw error
+                }
+            val delivered =
+                PublishedReport.verified(result, original, preview, format)
+                    ?: throw ApiException(UNCERTAIN, maybeAccepted = true)
             try {
                 withContext(NonCancellable) {
                     preview.lease.verify()
@@ -257,25 +295,30 @@ internal class ReportExports(
         }
     }
 
-    suspend fun retrieve(preview: ReportPreview, report: PublishedReport): ByteArray {
+    suspend fun retrieve(
+        preview: ReportPreview,
+        report: PublishedReport,
+    ): ByteArray {
         preview.lease.verify()
         val saved =
             receipt(preview, report.format)?.takeIf { it.marker == report.marker }
                 ?: throw ApiException(CHANGED_REPORT)
         val original = files.source(preview.item, preview.lease)
-        val bytes = files.readFile(
-            preview.item,
-            saved.resolve(original),
-            expectedSize = null,
-            preview.lease
-        )
-        val verified = withContext(Dispatchers.IO) {
-            when (saved.format) {
-                ReportFormat.Markdown -> bytes.toByteString().sha256().hex() == preview.digest
-                ReportFormat.Pdf -> files.readablePdf(bytes)
-                ReportFormat.Word -> bytes.completeOffice("docx")
+        val bytes =
+            files.readFile(
+                preview.item,
+                saved.resolve(original),
+                expectedSize = null,
+                preview.lease,
+            )
+        val verified =
+            withContext(Dispatchers.IO) {
+                when (saved.format) {
+                    ReportFormat.Markdown -> bytes.toByteString().sha256().hex() == preview.digest
+                    ReportFormat.Pdf -> files.readablePdf(bytes)
+                    ReportFormat.Word -> bytes.completeOffice("docx")
+                }
             }
-        }
         preview.lease.verify()
         if (!verified) throw ApiException("导出文件不完整或格式不符，请回到原工作区核对")
         if (receipt(preview, report.format)?.marker !=
@@ -287,7 +330,7 @@ internal class ReportExports(
             preview.item,
             "report:${preview.digest}:${saved.format.extension}:${saved.marker}",
             bytes,
-            preview.lease
+            preview.lease,
         )
         return bytes
     }

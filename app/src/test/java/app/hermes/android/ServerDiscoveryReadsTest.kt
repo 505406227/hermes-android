@@ -26,35 +26,38 @@ class ServerDiscoveryReadsTest {
         cloud: suspend (Boolean, () -> Unit) -> CloudMachinesSnapshot = { _, _ -> throw AssertionError("unexpected cloud request") },
     ) = ServerDiscoveryReads(this, server.originKey, { auth == it }, { generation }, health, cloud, { now })
 
-    @Test fun aReopenedOriginRechecksItsVersionAndRejectsTheOlderReply() = runTest {
-        var calls = 0
-        val release = CompletableDeferred<Unit>()
-        val cache = fixture(health = {
-            val version = when (++calls) {
-                1 -> {
-                    withContext(NonCancellable) { release.await() }
-                    "1.0.8"
-                }
-                2 -> "1.0.0"
-                else -> "1.0.8"
-            }
-            ServerHealthSnapshot(it.originKey, ServerHealthState.HEALTHY, version = version)
-        })
-        cache.health(listOf(server), auth, false)
-        runCurrent()
-        cache.reconnect(server, auth)
-        assertEquals(ServerHealthState.CHECKING, cache.health.getValue(server.originKey).state)
-        runCurrent()
-        release.complete(Unit)
-        runCurrent()
-        val old = HermesFeatures.parse(cache.health.getValue(server.originKey).version)
-        assertFalse(old.mediaInput || old.structuredReply || old.goalEdit)
-        cache.reconnect(server, auth)
-        runCurrent()
-        val upgraded = HermesFeatures.parse(cache.health.getValue(server.originKey).version)
-        assertTrue(upgraded.mediaInput && upgraded.structuredReply && upgraded.goalEdit)
-        assertEquals(3, calls)
-    }
+    @Test fun aReopenedOriginRechecksItsVersionAndRejectsTheOlderReply() =
+        runTest {
+            var calls = 0
+            val release = CompletableDeferred<Unit>()
+            val cache =
+                fixture(health = {
+                    val version =
+                        when (++calls) {
+                            1 -> {
+                                withContext(NonCancellable) { release.await() }
+                                "1.0.8"
+                            }
+                            2 -> "1.0.0"
+                            else -> "1.0.8"
+                        }
+                    ServerHealthSnapshot(it.originKey, ServerHealthState.HEALTHY, version = version)
+                })
+            cache.health(listOf(server), auth, false)
+            runCurrent()
+            cache.reconnect(server, auth)
+            assertEquals(ServerHealthState.CHECKING, cache.health.getValue(server.originKey).state)
+            runCurrent()
+            release.complete(Unit)
+            runCurrent()
+            val old = HermesFeatures.parse(cache.health.getValue(server.originKey).version)
+            assertFalse(old.mediaInput || old.structuredReply || old.goalEdit)
+            cache.reconnect(server, auth)
+            runCurrent()
+            val upgraded = HermesFeatures.parse(cache.health.getValue(server.originKey).version)
+            assertTrue(upgraded.mediaInput && upgraded.structuredReply && upgraded.goalEdit)
+            assertEquals(3, calls)
+        }
 
     @Test fun healthReadsCoalescePerOriginAndLeaveUsableResultsVisibleOnFailure() = runTest {
         val reads = mutableListOf<String>()

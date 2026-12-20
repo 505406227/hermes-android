@@ -10,34 +10,47 @@ import org.junit.Test
 class ArchiveChangesTest {
     private val store = ArchiveChanges()
 
-    private fun row(id: String, bot: String = "alpha"): SessionSidebarItem {
+    private fun row(
+        id: String,
+        bot: String = "alpha",
+    ): SessionSidebarItem {
         val live = profileSessionKey(bot, "live-$id")
         val stored = profileSessionKey(bot, id)
         val entry =
             DirectorySession(live, setOf(stored), "相同标题", 1L, false, storedSessionId = stored)
         return SessionSidebarItem(
-            "session:$live", entry.title, null, false, 1L, {
+            "session:$live",
+            entry.title,
+            null,
+            false,
+            1L,
+            {
                 error("do not navigate")
             },
-            entry, entry.allKnownKeys(), profileName = bot
+            entry,
+            entry.allKnownKeys(),
+            profileName = bot,
         )
     }
 
-    private fun archive(id: String, bot: String = "alpha") =
-        requireNotNull(store.begin(row(id, bot), ShelfAction.Archive, 1, null))
+    private fun archive(
+        id: String,
+        bot: String = "alpha",
+    ) = requireNotNull(store.begin(row(id, bot), ShelfAction.Archive, 1, null))
 
     @Test fun offlineOrDeniedShelvesAreVisibleButNeitherSwipeNorAccessibilityRunsThem() {
         val item = row("a").copy(sourceChannel = "cli")
         for (problem in listOf(
             ControlIssue.Offline,
             ControlIssue.Denied,
-            ControlIssue.Unsupported
+            ControlIssue.Unsupported,
         )) {
-            val callbacks = SidebarMutationCallbacks(
-                onCloudArchive = { _, _ -> error("disabled") },
-                onCloudPin = { _, _ -> error("disabled") },
-                shelfIssue = { problem }
-            )
+            val callbacks =
+                SidebarMutationCallbacks(
+                    onCloudArchive = { _, _ -> error("disabled") },
+                    onCloudPin = { _, _ -> error("disabled") },
+                    shelfIssue = { problem },
+                )
             val menu = resolveSidebarRowActionPolicy(item, true, callbacks, null)
             val swipe = resolveSidebarRowSwipePolicy(item, true, callbacks, null)
             assertEquals(problem, menu.shelfIssue)
@@ -68,19 +81,21 @@ class ArchiveChangesTest {
         assertTrue(store.current(b))
     }
 
-    @Test fun aMissingSessionDoesNotCountAsAnUnsupportedService() = runBlocking {
-        suspend fun patch(code: Int) = SessionWriteCoordinator().runSerializedMutation<Unit>(
-            SessionWriteKey("test", "alpha", "a"),
-            true,
-            execute = {
-                throw ApiException("missing", code)
-            },
-            refreshOnce = { null },
-            missingReason = "missing"
-        )
-        assertTrue(patch(404) is SessionMutationOutcome.Rejected)
-        assertEquals(SessionMutationOutcome.Unavailable, patch(405))
-    }
+    @Test fun aMissingSessionDoesNotCountAsAnUnsupportedService() =
+        runBlocking {
+            suspend fun patch(code: Int) =
+                SessionWriteCoordinator().runSerializedMutation<Unit>(
+                    SessionWriteKey("test", "alpha", "a"),
+                    true,
+                    execute = {
+                        throw ApiException("missing", code)
+                    },
+                    refreshOnce = { null },
+                    missingReason = "missing",
+                )
+            assertTrue(patch(404) is SessionMutationOutcome.Rejected)
+            assertEquals(SessionMutationOutcome.Unavailable, patch(405))
+        }
 
     @Test fun newerTapStaysFirstEvenWithLateAcknowledgementsAndUndoTargetsTheSelectedPhysicalRow() {
         val a = archive("a")
@@ -135,10 +150,11 @@ class ArchiveChangesTest {
         assertFalse(store.applied(a))
         assertTrue(store.applied(b))
         val beta = store.notices.single()
-        val reader = SessionState("chat").apply {
-            sessionId = "same"
-            botProfile = "alpha"
-        }
+        val reader =
+            SessionState("chat").apply {
+                sessionId = "same"
+                botProfile = "alpha"
+            }
         assertFalse(beta.names(reader))
         reader.botProfile = "beta"
         assertTrue(beta.names(reader))

@@ -44,7 +44,10 @@ internal class LibraryPhotos {
             .forEach(previews::remove)
     }
 
-    private suspend fun authorizedBytes(entry: SafeLibraryArtifact, actions: LibraryActions): ByteArray {
+    private suspend fun authorizedBytes(
+        entry: SafeLibraryArtifact,
+        actions: LibraryActions,
+    ): ByteArray {
         require(actions.canRead(entry) && actions.downloadable(entry))
         val bytes = actions.download(entry)
         val generated = entry.deliveryReference()
@@ -54,8 +57,10 @@ internal class LibraryPhotos {
         return bytes
     }
 
-    suspend fun open(entry: SafeLibraryArtifact, actions: LibraryActions): PhotoPixels =
-        reads.withPermit { PhotoPixels.fromLibrary(authorizedBytes(entry, actions)) }
+    suspend fun open(
+        entry: SafeLibraryArtifact,
+        actions: LibraryActions,
+    ): PhotoPixels = reads.withPermit { PhotoPixels.fromLibrary(authorizedBytes(entry, actions)) }
 
     suspend fun thumbnail(
         entry: SafeLibraryArtifact,
@@ -109,8 +114,10 @@ internal fun LibraryPicture(
         if (available) {
             androidx.compose.runtime.key(entry, cache) {
                 PhotoReader(
-                    "library:${entry.id}", entry.title,
-                    modifier.testTag("library-photo-preview"), MaterialTheme.colorScheme.onSurface,
+                    "library:${entry.id}",
+                    entry.title,
+                    modifier.testTag("library-photo-preview"),
+                    MaterialTheme.colorScheme.onSurface,
                 ) { cache.open(entry, actions) }
             }
         } else {

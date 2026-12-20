@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 internal const val DEVICE_HEADER = "X-Hermes-Mobile-Device-Token"
 private val mobileId = Regex("[A-Za-z0-9_-]{1,96}")
 private val mobileLease = Regex("[A-Za-z0-9_-]{32}")
+
 internal fun supportsMobileActions(version: String) = version == "2.0.3" || version == "2.0.4"
 
 internal class MobileBinding(
@@ -119,7 +120,10 @@ internal class MobileConnectorClient(
     suspend fun pushConfiguration(): ServerPushConfiguration = parseServerPushConfiguration(send("pair"))
 
     /** The plugin cancels queued work if another device changes its grants. Check again after user review. */
-    suspend fun verifyActive(binding: MobileBinding, task: MobileTask) {
+    suspend fun verifyActive(
+        binding: MobileBinding,
+        task: MobileTask,
+    ) {
         require(mobileId.matches(task.id))
         val row = send("requests/${task.id}")
         require(row.opt("profile") == profile && row.opt("device_id") == binding.id && row.opt("id") == task.id)

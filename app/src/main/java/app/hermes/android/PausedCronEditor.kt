@@ -19,14 +19,14 @@ import androidx.compose.ui.unit.dp
 internal class PausedCronOption(
     val target: PausedCronTarget? = null,
     val reason: String = "",
-    val retry: (() -> Unit)? = null
+    val retry: (() -> Unit)? = null,
 )
 
 @Composable
 internal fun rememberPausedCronOption(
     client: ScheduledTaskClient?,
     slot: ScheduledDraftStore.Slot,
-    onUnauthorized: () -> Unit
+    onUnauthorized: () -> Unit,
 ): PausedCronOption {
     if (client == null) return PausedCronOption(reason = "请先选择有权限的 Bot")
     var revision by remember(client, slot) { mutableIntStateOf(0) }
@@ -34,19 +34,20 @@ internal fun rememberPausedCronOption(
         mutableStateOf(PausedCronOption(reason = "正在检查能否保存为暂停…"))
     }
     LaunchedEffect(client, slot, revision) {
-        status = try {
-            PausedCronOption(target = client.pausedTarget(slot.draftId))
-        } catch (error: ApiException) {
-            when (error.httpCode) {
-                401 -> {
-                    onUnauthorized()
-                    PausedCronOption(reason = "请重新登录")
+        status =
+            try {
+                PausedCronOption(target = client.pausedTarget(slot.draftId))
+            } catch (error: ApiException) {
+                when (error.httpCode) {
+                    401 -> {
+                        onUnauthorized()
+                        PausedCronOption(reason = "请重新登录")
+                    }
+                    403 -> PausedCronOption(reason = "无法核实目标 Bot 或权限，暂不能保存为暂停")
+                    404, 405, 501 -> PausedCronOption(reason = "此服务不支持暂停创建。未提交的草稿保留在手机上。")
+                    else -> PausedCronOption(reason = "暂时无法核实目标服务器，草稿保留在手机上。", retry = { revision++ })
                 }
-                403 -> PausedCronOption(reason = "无法核实目标 Bot 或权限，暂不能保存为暂停")
-                404, 405, 501 -> PausedCronOption(reason = "此服务不支持暂停创建。未提交的草稿保留在手机上。")
-                else -> PausedCronOption(reason = "暂时无法核实目标服务器，草稿保留在手机上。", retry = { revision++ })
             }
-        }
     }
     return status
 }
@@ -57,7 +58,7 @@ internal fun PausedCronPicker(
     option: PausedCronOption,
     install: String?,
     editable: Boolean,
-    select: (String?) -> Unit
+    select: (String?) -> Unit,
 ) {
     val target = option.target
     val changed = install != null && target != null && install != target.installId
@@ -71,21 +72,22 @@ internal fun PausedCronPicker(
                 "先保存，暂不执行",
                 selected = install != null,
                 enabled = editable && target != null,
-                onClick = { if (target != null) select(target.installId) }
+                onClick = { if (target != null) select(target.installId) },
             )
         }
-        val instruction = when {
-            changed -> "目标服务器已变化。请核对后重新选择保存方式。"
-            target == null -> option.reason
-            install == null -> ""
-            target.issuedBy.allowItemWrites -> "将保存到 ${target.profile}，确认启用后才会定时执行。"
-            else -> "将保存到 ${target.profile}。请在该 Bot 的管理端核对并启用，手机不会自动启动任务。"
-        }
+        val instruction =
+            when {
+                changed -> "目标服务器已变化。请核对后重新选择保存方式。"
+                target == null -> option.reason
+                install == null -> ""
+                target.issuedBy.allowItemWrites -> "将保存到 ${target.profile}，确认启用后才会定时执行。"
+                else -> "将保存到 ${target.profile}。请在该 Bot 的管理端核对并启用，手机不会自动启动任务。"
+            }
         if (instruction.isNotBlank()) {
             Text(
                 instruction,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         option.retry?.let { retry ->

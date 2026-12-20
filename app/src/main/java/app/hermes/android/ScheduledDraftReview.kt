@@ -13,8 +13,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -26,13 +26,14 @@ private enum class ReviewChoice { Keep, Delete }
 
 private fun ScheduledDraft.whenAndWhere(): String {
     val clock = time.withSecond(0).withNano(0)
-    val clockText = when (kind) {
-        CronScheduleKind.ONCE -> "$date $clock"
-        CronScheduleKind.INTERVAL -> "每 $interval ${unit.label}"
-        CronScheduleKind.MONTHLY -> "每月 $day 日 $clock"
-        CronScheduleKind.DAILY -> "每天 $clock"
-        CronScheduleKind.WEEKLY -> weekdays.sorted().joinToString("、") { weekDayNames[it % 7] } + " $clock"
-    }
+    val clockText =
+        when (kind) {
+            CronScheduleKind.ONCE -> "$date $clock"
+            CronScheduleKind.INTERVAL -> "每 $interval ${unit.label}"
+            CronScheduleKind.MONTHLY -> "每月 $day 日 $clock"
+            CronScheduleKind.DAILY -> "每天 $clock"
+            CronScheduleKind.WEEKLY -> weekdays.sorted().joinToString("、") { weekDayNames[it % 7] } + " $clock"
+        }
     val zone = timezone ?: if (kind == CronScheduleKind.ONCE) phoneZone else null
     return "$clockText · ${zone ?: "服务端默认时区"}"
 }
@@ -68,22 +69,34 @@ internal fun ScheduledDraftReview(
         }
     }
     val found = (lookup as? PausedDraftLookup.Matched)?.task
-    val status = when {
-        !canReview || denied -> "请先确认执行 Bot 的访问权限，原记录已保留"
-        slot.partialSave -> "已保存，未能定时执行"
-        !paused -> "尚未确认创建结果"
-        client == null -> "任务列表暂时不可用，原记录已保留"
-        found != null -> "已找回任务 · 上次核对为暂停"
-        lookup == PausedDraftLookup.TargetChanged -> "目标服务器或 Bot 已变化，请返回原服务核对"
-        lookup == PausedDraftLookup.Changed -> "原任务已变化，无法确认仍为暂停"
-        lookup == PausedDraftLookup.Unknown -> "未能核实原计划，请先核对，避免重复创建"
-        else -> "正在核对暂停任务…"
-    }
+    val status =
+        when {
+            !canReview || denied -> "请先确认执行 Bot 的访问权限，原记录已保留"
+            slot.partialSave -> "已保存，未能定时执行"
+            !paused -> "尚未确认创建结果"
+            client == null -> "任务列表暂时不可用，原记录已保留"
+            found != null -> "已找回任务 · 上次核对为暂停"
+            lookup == PausedDraftLookup.TargetChanged -> "目标服务器或 Bot 已变化，请返回原服务核对"
+            lookup == PausedDraftLookup.Changed -> "原任务已变化，无法确认仍为暂停"
+            lookup == PausedDraftLookup.Unknown -> "未能核实原计划，请先核对，避免重复创建"
+            else -> "正在核对暂停任务…"
+        }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(status, modifier = Modifier.weight(1f), color = if (found == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        Text(
+            status,
+            modifier = Modifier.weight(1f),
+            color =
+                if (found ==
+                    null
+                ) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+        )
         TextButton(onClick = { reviewing = true }, enabled = canReview && !denied) { Text("查看详情") }
     }
     if (reviewing && canReview && !denied) {
@@ -103,12 +116,19 @@ internal fun ScheduledDraftReview(
                     if (paused) Text("草稿编号 · $draftId")
                     val job = found?.id ?: slot.savedId
                     job?.let { Text("任务编号 · $it") }
-                    Text(request?.name ?: form.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+                    Text(
+                        request?.name ?: form.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
                     SelectionContainer { Text(form.prompt, modifier = Modifier.padding(top = 8.dp)) }
                     when (decision) {
                         null -> {
                             if (job != null && client != null && (found != null || slot.partialSave)) {
-                                TextButton(onClick = { reviewing = false; onOpen(job) }) { Text("查看任务") }
+                                TextButton(onClick = {
+                                    reviewing = false
+                                    onOpen(job)
+                                }) { Text("查看任务") }
                             }
                             if (paused && client != null) {
                                 TextButton(onClick = { retry++ }) { Text("重新核对原任务") }
@@ -121,7 +141,10 @@ internal fun ScheduledDraftReview(
                     }
                 }
             },
-            onDismissRequest = { reviewing = false; choice = null },
+            onDismissRequest = {
+                reviewing = false
+                choice = null
+            },
             dismissButton = {
                 TextButton(onClick = { if (decision == null) reviewing = false else choice = null }) { Text("返回") }
             },

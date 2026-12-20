@@ -22,12 +22,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
 /** The only information retained from GET /pair. It proves nothing about this phone. */
-internal enum class ServerPushConfiguration(val description: String) {
+internal enum class ServerPushConfiguration(
+    val description: String,
+) {
     Missing("未配置推送中继"),
     Incomplete("推送设置不完整"),
     Managed("已由服务器配置中继"),
     Environment("已由运行环境配置中继"),
-    Plugin("连接器已有服务器配对")
+    Plugin("连接器已有服务器配对"),
 }
 
 internal fun parseServerPushConfiguration(info: JSONObject): ServerPushConfiguration {
@@ -69,7 +71,7 @@ internal fun MobilePushCheck(
     account: DashboardAccount,
     profile: String,
     enabled: Boolean,
-    read: suspend () -> ServerPushConfiguration
+    read: suspend () -> ServerPushConfiguration,
 ) {
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -82,9 +84,10 @@ internal fun MobilePushCheck(
             server = null
         }
         val detach = account.attachView(::clear)
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) clear()
-        }
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) clear()
+            }
         lifecycle.addObserver(observer)
         onDispose {
             clear()
@@ -97,24 +100,26 @@ internal fun MobilePushCheck(
             return@MobilePushStatus
         }
         server = null
-        checking = scope.launch(start = CoroutineStart.LAZY) {
-            val result = try {
-                read().description
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                when (val reason = sharingAvailabilityFailure(error)) {
-                    SharingAvailability.Denied -> "当前账号无权查看推送设置"
-                    SharingAvailability.NotSupported -> "服务器不支持此检查"
-                    else -> reason.problem ?: "未能核对，请稍后重试"
+        checking =
+            scope.launch(start = CoroutineStart.LAZY) {
+                val result =
+                    try {
+                        read().description
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        when (val reason = sharingAvailabilityFailure(error)) {
+                            SharingAvailability.Denied -> "当前账号无权查看推送设置"
+                            SharingAvailability.NotSupported -> "服务器不支持此检查"
+                            else -> reason.problem ?: "未能核对，请稍后重试"
+                        }
+                    }
+                ensureActive()
+                if (account.api.reminderOwner(account.storage.key) == account.reminderOwner) {
+                    server = result
                 }
+                checking = null
             }
-            ensureActive()
-            if (account.api.reminderOwner(account.storage.key) == account.reminderOwner) {
-                server = result
-            }
-            checking = null
-        }
         checking?.start()
     }
 }
@@ -124,22 +129,23 @@ internal fun MobilePushStatus(
     enabled: Boolean,
     checking: Boolean,
     server: String?,
-    read: () -> Unit
+    read: () -> Unit,
 ) {
     SettingsSectionHeader("远程推送")
-    val info = when {
-        checking -> "正在核对"
-        !enabled -> "尚未核对"
-        else -> server ?: "尚未核对"
-    }
+    val info =
+        when {
+            checking -> "正在核对"
+            !enabled -> "尚未核对"
+            else -> server ?: "尚未核对"
+        }
     Text("服务器 · $info")
     OutlinedButton(enabled = enabled && !checking, onClick = read) { Text("只读核对服务器推送设置") }
     Text(
         "这台手机 · 本应用尚未接入独立推送服务。服务器配对不能证明本机能收到推送。",
-        style = MaterialTheme.typography.bodySmall
+        style = MaterialTheme.typography.bodySmall,
     )
     Text(
         "本地通知 · 应用仍在运行并收到消息时，可按通知设置提醒。连接中断或进程退出后可能收不到。",
-        style = MaterialTheme.typography.bodySmall
+        style = MaterialTheme.typography.bodySmall,
     )
 }

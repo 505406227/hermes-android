@@ -1,8 +1,8 @@
 package app.hermes.android
 
-import java.io.OutputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.io.OutputStream
 
 internal typealias DeliveryPermission = () -> Boolean
 
@@ -13,7 +13,10 @@ internal class DeliveryRevocations {
     private val sessionVersions = mutableMapOf<Pair<String, String>, Long>()
 
     @Synchronized
-    fun revoke(profile: String, session: String? = null) {
+    fun revoke(
+        profile: String,
+        session: String? = null,
+    ) {
         if (session == null) {
             profileVersions[profile] = (profileVersions[profile] ?: 0L) + 1
             sessionVersions.keys.removeAll { it.first == profile }
@@ -31,7 +34,10 @@ internal class DeliveryRevocations {
     }
 
     @Synchronized
-    fun capture(profile: String, aliases: Set<String>): DeliveryPermission {
+    fun capture(
+        profile: String,
+        aliases: Set<String>,
+    ): DeliveryPermission {
         val auth = generation
         val profileVersion = profileVersions[profile]
         val versions = aliases.associate { (profile to it) to sessionVersions[profile to it] }
@@ -90,8 +96,12 @@ internal class PendingDelivery private constructor(
         if (!allowed(currentOwner)) throw ApiException("文件来源已不可访问", 403)
     }
 
-    suspend fun write(currentOwner: () -> String, open: () -> OutputStream) {
+    suspend fun write(
+        currentOwner: () -> String,
+        open: () -> OutputStream,
+    ) {
         val task = currentCoroutineContext()
+
         fun checkAccess() {
             task.ensureActive()
             if (!allowed(currentOwner())) throw ApiException("文件来源已不可访问", 403)

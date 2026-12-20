@@ -283,7 +283,10 @@ class Api internal constructor(
     }
 
     /** The normal recent directory deliberately omits an interrupted first message with zero rows. */
-    internal suspend fun emptySessionForRecheck(profile: String, id: String): DirectorySession? {
+    internal suspend fun emptySessionForRecheck(
+        profile: String,
+        id: String,
+    ): DirectorySession? {
         val metadata = recentDirectory.metadata(profile, id)
         if (metadata.pageInt("message_count") != 0) return null
         return metadata.directorySession(profile, DirectoryArchivedMode.INCLUDE, allowEmpty = true)
@@ -596,14 +599,20 @@ internal fun readHistoryRows(
                 ?: if (role == "user" && kind == "steer") storedInterjection(o.nativeText("content")) else null
         val steer = role == "user" && kind == "steer"
         val exposed = display ?: o.opt("content")
-        val truncated = o.optBoolean("truncated") || o.optBoolean("content_truncated") ||
-            o.optBoolean("tool_truncated") || o.optJSONObject("display_metadata")?.optBoolean("truncated") == true
+        val truncated =
+            o.optBoolean("truncated") ||
+                o.optBoolean("content_truncated") ||
+                o.optBoolean("tool_truncated") ||
+                o.optJSONObject("display_metadata")?.optBoolean("truncated") == true
         val photoSteer = if (steer && exposed is String) steerImageHistory(exposed, truncated) else null
         val storedSteer = fromPreview && steer && o.opt("mo_hidden_original_attachments") == true
-        val maskedSteer = if (steer && display != null && photoSteer == null) {
-            val raw = o.nativeText("content")
-            steerImageHistory(storedInterjection(raw) ?: raw, truncated)
-        } else null
+        val maskedSteer =
+            if (steer && display != null && photoSteer == null) {
+                val raw = o.nativeText("content")
+                steerImageHistory(storedInterjection(raw) ?: raw, truncated)
+            } else {
+                null
+            }
         val projection = photoSteer?.text ?: display
         val visible = if (projection == null) o else JSONObject(o.toString()).put("content", projection)
         val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind) else null
@@ -616,7 +625,8 @@ internal fun readHistoryRows(
         val preview =
             if (album != null &&
                 rowId != null &&
-                display == null && photoSteer == null &&
+                display == null &&
+                photoSteer == null &&
                 !o.optBoolean("truncated") &&
                 !o.optBoolean("content_truncated") &&
                 o.optJSONObject("display_metadata")?.optBoolean("truncated") != true
@@ -689,17 +699,26 @@ internal fun readHistoryRows(
                         historyAttachments.names.map(::officeAttachmentLabel)
                     },
                 photoPreview = preview,
-                inputFilesDigest = if (truncated && steer) null else if (photoSteer != null) {
-                    photoSteer.steerFilesDigest
-                } else if (storedSteer) {
-                    o.nativeText("mo_steer_files_digest").verifiedSteerDigest()
-                } else if (role == "user" && display == null && (album != null || historyAttachments.names.isNotEmpty())) {
-                    val files = buildList { scanLeadingAtFileLines(content) { add(it) } }
-                    inputFilesDigest(files, album?.images.orEmpty())
-                } else null,
+                inputFilesDigest =
+                    if (truncated && steer) {
+                        null
+                    } else if (photoSteer != null) {
+                        photoSteer.steerFilesDigest
+                    } else if (storedSteer) {
+                        o.nativeText("mo_steer_files_digest").verifiedSteerDigest()
+                    } else if (role == "user" && display == null && (album != null || historyAttachments.names.isNotEmpty())) {
+                        val files = buildList { scanLeadingAtFileLines(content) { add(it) } }
+                        inputFilesDigest(files, album?.images.orEmpty())
+                    } else {
+                        null
+                    },
                 attachmentIds = historyAttachments.ids,
-                hasHiddenOriginalAttachments = album != null || omittedImages || maskedSteer != null || storedSteer ||
-                    historyAttachments.hasHiddenOriginalAttachments,
+                hasHiddenOriginalAttachments =
+                    album != null ||
+                        omittedImages ||
+                        maskedSteer != null ||
+                        storedSteer ||
+                        historyAttachments.hasHiddenOriginalAttachments,
                 reactions = parseMessageReactions(o.optJSONArray("reactions")).map { it.toMessageReaction() },
             ),
         )

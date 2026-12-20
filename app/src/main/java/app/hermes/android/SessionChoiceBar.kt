@@ -99,11 +99,15 @@ internal data class SessionChoiceControls(
 ) {
     val enabled: Boolean get() = !state.applying && !busy && !compacting && confirmation == null
 
-    fun canShow(target: SessionMenu): Boolean = when (target) {
-        SessionMenu.Models -> state.canSwitchModel && state.modelIssue == null
-        SessionMenu.Reasoning -> state.canSwitchReasoning && state.reasoningIssue == null && state.supportedReasoningEfforts.isNotEmpty()
-        SessionMenu.Usage -> summary != null
-    }
+    fun canShow(target: SessionMenu): Boolean =
+        when (target) {
+            SessionMenu.Models -> state.canSwitchModel && state.modelIssue == null
+            SessionMenu.Reasoning ->
+                state.canSwitchReasoning &&
+                    state.reasoningIssue == null &&
+                    state.supportedReasoningEfforts.isNotEmpty()
+            SessionMenu.Usage -> summary != null
+        }
 
     fun accepts(menu: SessionMenu): Boolean =
         enabled && canShow(menu) && (pending == null || pending.review != ChoiceReview.Waiting || pending.menu == menu)
@@ -275,14 +279,18 @@ internal fun SessionChoiceBar(
         } else {
             Box(Modifier.widthIn(max = 80.dp)) {
                 ChoiceButton(
-                    "session-reasoning", "思考", "思考等级", false,
+                    "session-reasoning",
+                    "思考",
+                    "思考等级",
+                    false,
                     issue = state.reasoningIssue ?: ControlIssue.Model,
                 ) {}
             }
         }
         if (!state.canSwitchModel && controls.resetFirstTurn != null) {
             TextButton(
-                enabled = controls.enabled, onClick = controls.resetFirstTurn,
+                enabled = controls.enabled,
+                onClick = controls.resetFirstTurn,
                 modifier = Modifier.testTag("first-model-reset").semantics { contentDescription = "恢复跟随 Bot" },
             ) { Text("跟随") }
         } else if (controls.recheck != null && (state.modelIssue?.canCheck == true || state.reasoningIssue?.canCheck == true)) {
@@ -333,8 +341,11 @@ private fun ChoiceButton(
             )
             if (issue != null) {
                 Text(
-                    issue.label, style = MaterialTheme.typography.labelSmall, color = ink,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    issue.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

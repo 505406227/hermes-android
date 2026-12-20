@@ -255,8 +255,13 @@ internal fun QueueCards(
                 itemsIndexed(shown, key = { _, entry -> entry.id }) { index, entry ->
                     ReorderableItem(reorder, entry.id) { dragging ->
                         var cardLayout by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val canSteerCard = canSteer && !isStack && !entry.uncertain && !entry.draftOnly &&
-                            entry.attachments.isEmpty() && !entry.hasSources
+                        val canSteerCard =
+                            canSteer &&
+                                !isStack &&
+                                !entry.uncertain &&
+                                !entry.draftOnly &&
+                                entry.attachments.isEmpty() &&
+                                !entry.hasSources
 
                         val detector =
                             rememberQueueDragDetector(
@@ -304,10 +309,12 @@ internal fun QueueCards(
                             buildList {
                                 if (entry.uncertain) {
                                     if (isStack && mode != QueueDeckMode.List) {
-                                        add(CustomAccessibilityAction("展开全部") {
-                                            mode = QueueDeckMode.List
-                                            true
-                                        })
+                                        add(
+                                            CustomAccessibilityAction("展开全部") {
+                                                mode = QueueDeckMode.List
+                                                true
+                                            },
+                                        )
                                     }
                                     return@buildList
                                 }
@@ -404,22 +411,27 @@ internal fun BoxScope.QueueCardPreview(
     if (index < 0) return
     val row = with(LocalDensity.current) { (14.sp.toDp() + 24.dp).coerceAtLeast(48.dp) }
     var origin by remember { mutableStateOf(Offset.Zero) }
-    val hint = when (drag.target) {
-        QueueDrop.Steer -> "松开插话"
-        QueueDrop.Composer -> "松开以放回输入框"
-        QueueDrop.Sort -> null
-    }
+    val hint =
+        when (drag.target) {
+            QueueDrop.Steer -> "松开插话"
+            QueueDrop.Composer -> "松开以放回输入框"
+            QueueDrop.Sort -> null
+        }
     Box(Modifier.matchParentSize().onGloballyPositioned { origin = it.positionInRoot() }) {
         QueueCardFace(
-            p, held.entry, index + 1, row,
-            modifier = Modifier.clearAndSetSemantics { }.graphicsLayer {
-                translationX = drag.point.x - held.grab.x - origin.x
-                translationY = drag.point.y - held.grab.y - origin.y
-                scaleX = if (reduced) 1f else 1.015f
-                scaleY = scaleX
-                shadowElevation = 4.dp.toPx()
-                shape = RoundedCornerShape(18.dp)
-            },
+            p,
+            held.entry,
+            index + 1,
+            row,
+            modifier =
+                Modifier.clearAndSetSemantics { }.graphicsLayer {
+                    translationX = drag.point.x - held.grab.x - origin.x
+                    translationY = drag.point.y - held.grab.y - origin.y
+                    scaleX = if (reduced) 1f else 1.015f
+                    scaleY = scaleX
+                    shadowElevation = 4.dp.toPx()
+                    shape = RoundedCornerShape(18.dp)
+                },
             dragHint = hint,
         )
     }

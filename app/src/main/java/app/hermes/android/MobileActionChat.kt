@@ -40,13 +40,13 @@ internal val LocalMobileActions = staticCompositionLocalOf<MobileActionChat?> { 
 internal class MobileActionChat(
     private val account: DashboardAccount,
     private val foreground: () -> Boolean,
-    private val destination: (String, Boolean) -> MobileChatPlan?
+    private val destination: (String, Boolean) -> MobileChatPlan?,
 ) {
     class Request(
         val plan: MobileChatPlan,
         val chat: MobileChatDestination,
         val scope: MobileActionScope,
-        val window: MobileActionWindow
+        val window: MobileActionWindow,
     ) {
         val consent = MobileActionConsent()
         var entered by mutableStateOf(false)
@@ -60,7 +60,7 @@ internal class MobileActionChat(
     fun prepare(
         owner: DashboardAccount,
         profile: String,
-        newChat: Boolean = false
+        newChat: Boolean = false,
     ): MobileChatPlan? {
         if (owner !== account || current != null || !foreground()) return null
         return destination(profile, newChat)?.takeIf {
@@ -74,11 +74,14 @@ internal class MobileActionChat(
         return mobileFirstSendHold(
             active.plan.newChat,
             active.registeredAt,
-            SystemClock.elapsedRealtime()
+            SystemClock.elapsedRealtime(),
         )
     }
 
-    fun start(plan: MobileChatPlan, scope: MobileActionScope): Boolean {
+    fun start(
+        plan: MobileChatPlan,
+        scope: MobileActionScope,
+    ): Boolean {
         val accepted = SystemClock.elapsedRealtime()
         if (current != null || !foreground()) return false
         val chat = plan.open(account) ?: return false
@@ -96,7 +99,10 @@ internal class MobileActionChat(
     }
 
     @Composable
-    fun Banner(session: SessionState, visible: Boolean) {
+    fun Banner(
+        session: SessionState,
+        visible: Boolean,
+    ) {
         val request = current ?: return
         if (!visible || request.chat.session !== session) return
         DisposableEffect(request) {
@@ -104,7 +110,10 @@ internal class MobileActionChat(
             onDispose { stop(request) }
         }
         val seconds = secondsRemaining(request.window.expires)
-        val host = account.api.origin.toString().removeSuffix("/")
+        val host =
+            account.api.origin
+                .toString()
+                .removeSuffix("/")
         var help by remember(request) { mutableStateOf(false) }
         Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
             Row(
@@ -112,25 +121,25 @@ internal class MobileActionChat(
                     start = 12.dp,
                     end = 4.dp,
                     top = 4.dp,
-                    bottom = 4.dp
+                    bottom = 4.dp,
                 ),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         "${request.plan.profile} · $host",
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(request.scope.label, style = MaterialTheme.typography.bodySmall)
                     Text(
                         mobileDiscoveryNotice(
                             request.plan.newChat,
                             request.registeredAt,
-                            SystemClock.elapsedRealtime()
+                            SystemClock.elapsedRealtime(),
                         ),
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
                     )
                     request.status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
@@ -148,12 +157,12 @@ internal class MobileActionChat(
                         "登记只允许这个 Bot 向手机申请。原私聊可能沿用旧工具列表，等待也不一定更新。" +
                             "请先确认 Bot 已启用 mobile_device 工具集。如支持工具搜索，可以在此私聊中请它查找手机工具。\n\n" +
                             "仍找不到时，先停止接收，再到设置重新授权并选「新私聊」。等待后请自行发送，不会自动重发或修改工具配置。" +
-                            "若之前的操作结果未知，请先核对手机。"
+                            "若之前的操作结果未知，请先核对手机。",
                     )
                 },
                 onDismissRequest = { help = false },
                 confirmButton = { TextButton(onClick = { help = false }) { Text("返回私聊") } },
-                dismissButton = { TextButton(onClick = { stop(request) }) { Text("停止接收") } }
+                dismissButton = { TextButton(onClick = { stop(request) }) { Text("停止接收") } },
             )
         }
         request.consent.Dialog(host, request.plan.profile)
@@ -164,7 +173,7 @@ internal class MobileActionChat(
 internal fun rememberMobileActionChat(
     account: DashboardAccount?,
     notice: (String) -> Unit,
-    plan: (String, Boolean) -> MobileChatPlan?
+    plan: (String, Boolean) -> MobileChatPlan?,
 ): MobileActionChat? {
     if (account == null) return null
     val context = LocalContext.current
@@ -173,31 +182,33 @@ internal fun rememberMobileActionChat(
     val currentPlan by rememberUpdatedState(plan)
     val announce by rememberUpdatedState(notice)
     val dashboard = remember(context) { DashboardSessions.get(context) }
-    val controller = remember(account, lifecycle, phone) {
-        MobileActionChat(
-            account,
-            foreground = {
-                lifecycle.currentState == Lifecycle.State.RESUMED &&
-                    phone.unlocked() &&
-                    dashboard.account === account &&
-                    account.api.reminderOwner(account.storage.key) == account.reminderOwner
-            },
-            destination = { profile, newChat -> currentPlan(profile, newChat) }
-        )
-    }
+    val controller =
+        remember(account, lifecycle, phone) {
+            MobileActionChat(
+                account,
+                foreground = {
+                    lifecycle.currentState == Lifecycle.State.RESUMED &&
+                        phone.unlocked() &&
+                        dashboard.account === account &&
+                        account.api.reminderOwner(account.storage.key) == account.reminderOwner
+                },
+                destination = { profile, newChat -> currentPlan(profile, newChat) },
+            )
+        }
     val request = controller.current ?: return controller
     val profile = request.plan.profile
     DisposableEffect(request, lifecycle) {
         fun stop() = controller.stop(request)
         val detach = account.attachView(::stop)
         val lock = phone.observe(::stop)
-        val observer = LifecycleEventObserver { _, event ->
-            if (event ==
-                Lifecycle.Event.ON_PAUSE
-            ) {
-                stop()
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event ==
+                    Lifecycle.Event.ON_PAUSE
+                ) {
+                    stop()
+                }
             }
-        }
         lifecycle.addObserver(observer)
         onDispose {
             stop()
@@ -224,14 +235,19 @@ internal fun rememberMobileActionChat(
                 withTimeoutOrNull(4_000L) { snapshotFlow { request.entered }.first { it } } == true
             check(visible && request.window.remaining(SystemClock.elapsedRealtime()) > 0L)
             check(!registration.withdrawalPending && effects.unconfirmed == null)
-            val session = MobileSharingSession(
-                context, account, profile, null, LocalCalendarSource(context),
-                actionScope = request.scope,
-                confirmAction = request.consent::confirm,
-                actionStatus = { request.status = it },
-                onRegistered = { request.registeredAt = it },
-                actionWindow = request.window
-            )
+            val session =
+                MobileSharingSession(
+                    context,
+                    account,
+                    profile,
+                    null,
+                    LocalCalendarSource(context),
+                    actionScope = request.scope,
+                    confirmAction = request.consent::confirm,
+                    actionStatus = { request.status = it },
+                    onRegistered = { request.registeredAt = it },
+                    actionWindow = request.window,
+                )
             session.run(status = {}) { false }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -241,13 +257,14 @@ internal fun rememberMobileActionChat(
         } finally {
             controller.stop(request)
             if (dashboard.account === account && controller.current == null) {
-                val message = when {
-                    effects.unconfirmed != null -> "操作或回执未确认，请先在手机核对，勿重复创建。"
-                    registration.withdrawalPending -> "已停止接收。撤销尚未确认，请回到日历、位置与提醒重试。"
-                    failure != null -> failure
-                    registration.withdrawn -> "已停止接收并撤销临时登记。"
-                    else -> "已停止接收。"
-                }
+                val message =
+                    when {
+                        effects.unconfirmed != null -> "操作或回执未确认，请先在手机核对，勿重复创建。"
+                        registration.withdrawalPending -> "已停止接收。撤销尚未确认，请回到日历、位置与提醒重试。"
+                        failure != null -> failure
+                        registration.withdrawn -> "已停止接收并撤销临时登记。"
+                        else -> "已停止接收。"
+                    }
                 announce(message)
             }
         }

@@ -129,8 +129,10 @@ internal class ProjectChange private constructor(
 
         fun archive(project: ProjectRecord) = ProjectChange(project.profile, project, "projects.archive", project.fields)
 
-        fun share(project: ProjectRecord, sharing: ProjectSharing) =
-            ProjectChange(project.profile, project, "projects.set_agents", project.fields, sharing = sharing)
+        fun share(
+            project: ProjectRecord,
+            sharing: ProjectSharing,
+        ) = ProjectChange(project.profile, project, "projects.set_agents", project.fields, sharing = sharing)
 
         fun add(
             project: ProjectRecord,

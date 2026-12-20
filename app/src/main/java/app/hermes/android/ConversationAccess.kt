@@ -4,7 +4,7 @@ package app.hermes.android
  * Inbox totals and notifications expose a list of conversations and therefore require both grants. */
 internal fun ResultSource.canListInInbox(
     directoryDenied: (String) -> Boolean,
-    sessionDenied: (String, String) -> Boolean
+    sessionDenied: (String, String) -> Boolean,
 ): Boolean {
     if (kind != ResultKind.Native) return true
     val bot = profile?.takeIf { it.isNotBlank() } ?: return false
@@ -20,7 +20,7 @@ internal fun privateEntrySnapshot(
     entry: DirectorySession?,
     results: List<TaskResult>,
     marked: (String) -> Boolean,
-    hasRead: (String) -> Boolean
+    hasRead: (String) -> Boolean,
 ): UnreadSnapshot {
     val profile =
         target?.botProfile ?: entry?.sessionId?.sessionProfile() ?: return UnreadSnapshot()
@@ -31,27 +31,37 @@ internal fun privateEntrySnapshot(
             entry.sessionId.sessionProfile() != profile ||
                 target != null &&
                 entry.findLocal(listOf(target)) !== target
-            )
+        )
     ) {
         return UnreadSnapshot()
     }
-    val ids = (entry?.allKnownKeys().orEmpty() + target?.knownSessionKeys().orEmpty()).filter {
-        it.sessionProfile() ==
-            profile
-    }
-    val items = results.filter { item ->
-        item.unread && item.source.profile == profile && ids.any(item.source::belongsToSession)
-    }.mapTo(linkedSetOf()) { it.key }
-    val notices = target?.messageRequests().orEmpty().map { it.key }.filterNot(hasRead).toSet()
-    val keys = buildSet {
-        target?.let { add("local:${it.key}") }
-        entry?.lineageRootId?.takeIf { it.sessionProfile() == profile }?.let { add("lineage:$it") }
-        if (entry ==
-            null
-        ) {
-            target?.sessionId?.let { add("lineage:${profileSessionKey(profile, it)}") }
+    val ids =
+        (entry?.allKnownKeys().orEmpty() + target?.knownSessionKeys().orEmpty()).filter {
+            it.sessionProfile() ==
+                profile
         }
-    }
+    val items =
+        results
+            .filter { item ->
+                item.unread && item.source.profile == profile && ids.any(item.source::belongsToSession)
+            }.mapTo(linkedSetOf()) { it.key }
+    val notices =
+        target
+            ?.messageRequests()
+            .orEmpty()
+            .map { it.key }
+            .filterNot(hasRead)
+            .toSet()
+    val keys =
+        buildSet {
+            target?.let { add("local:${it.key}") }
+            entry?.lineageRootId?.takeIf { it.sessionProfile() == profile }?.let { add("lineage:$it") }
+            if (entry ==
+                null
+            ) {
+                target?.sessionId?.let { add("lineage:${profileSessionKey(profile, it)}") }
+            }
+        }
     return UnreadSnapshot(items, notices, keys.filter(marked).toSet())
 }
 
@@ -60,16 +70,16 @@ internal fun groupEntrySnapshot(
     history: HostedGroupHistory,
     results: List<TaskResult>,
     marked: (String) -> Boolean,
-    hasRead: (String) -> Boolean
+    hasRead: (String) -> Boolean,
 ): UnreadSnapshot {
     val snapshot = groupMessageSummary(room, history, results, read = hasRead).unreadItems
     return if (marked(
-            room.key
+            room.key,
         )
     ) {
         snapshot.copy(
             marks = setOf(room.key),
-            count = snapshot.count.coerceAtLeast(1)
+            count = snapshot.count.coerceAtLeast(1),
         )
     } else {
         snapshot
@@ -84,7 +94,7 @@ internal fun MessageFeedRow.namesDestination(session: SessionState): Boolean {
         local === session
     } else {
         session.knownSessionKeys().any(
-            item.sessionIds::contains
+            item.sessionIds::contains,
         )
     }
 }

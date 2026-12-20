@@ -25,12 +25,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun rememberSideValue(owner: SessionActionOwner, key: String): String? {
+internal fun rememberSideValue(
+    owner: SessionActionOwner,
+    key: String,
+): String? {
     var current by remember(owner, key) { mutableStateOf(owner.prefs.getString(key, null)) }
     DisposableEffect(owner, key) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, change ->
-            if (change == null || change == key) current = prefs.getString(key, null)
-        }
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener { prefs, change ->
+                if (change == null || change == key) current = prefs.getString(key, null)
+            }
         owner.prefs.registerOnSharedPreferenceChangeListener(listener)
         current = owner.prefs.getString(key, null)
         onDispose { owner.prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -73,7 +77,7 @@ internal fun SideTaskHistoryPanel(actions: NativeComposerActions) {
                     remove = null
                 }) { Text("清除记录") }
             },
-            dismissButton = { TextButton(onClick = { remove = null }) { Text("返回") } }
+            dismissButton = { TextButton(onClick = { remove = null }) { Text("返回") } },
         )
         return
     }
@@ -83,7 +87,7 @@ internal fun SideTaskHistoryPanel(actions: NativeComposerActions) {
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("只核对原会话的同一任务。服务端回放过期后可能无法再取回结果。")
                 if (rows == null) {
@@ -98,7 +102,7 @@ internal fun SideTaskHistoryPanel(actions: NativeComposerActions) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } }
+        confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
     )
 }
 
@@ -106,7 +110,7 @@ internal fun SideTaskHistoryPanel(actions: NativeComposerActions) {
 private fun SideTaskHistoryItem(
     actions: NativeComposerActions,
     entry: SideTaskReceipt,
-    remove: () -> Unit
+    remove: () -> Unit,
 ) {
     val owner = actions.owner
     val scope = rememberCoroutineScope()
@@ -115,7 +119,7 @@ private fun SideTaskHistoryItem(
     var text by remember(owner) { mutableStateOf<String?>(null) }
     Text(
         "${entry.destination.label} · ${entry.taskId}",
-        style = MaterialTheme.typography.titleSmall
+        style = MaterialTheme.typography.titleSmall,
     )
     if (entry.count > 0) Text("附 ${entry.count} 项，受理回执不能证明附件已被读取。")
     Text(note ?: if (entry.completedAt == null) "已受理，结果待核对" else "已收到结束事件，可查回结果")
@@ -127,9 +131,10 @@ private fun SideTaskHistoryItem(
             text = null
             scope.launch {
                 try {
-                    val result = owner.attached { connection, attached ->
-                        entry.refresh(connection, attached, actions.uploadOwner, owner::verify)
-                    }
+                    val result =
+                        owner.attached { connection, attached ->
+                            entry.refresh(connection, attached, actions.uploadOwner, owner::verify)
+                        }
                     if (!owner.allowed() ||
                         actions.sideRecords()?.none { it.token == entry.token } != false
                     ) {
@@ -140,11 +145,12 @@ private fun SideTaskHistoryItem(
                     } else {
                         actions.recordSideResult(entry.token, entry.taskId, result)
                         text = result.text?.takeIf(String::isNotBlank)
-                        note = when {
-                            result.error != null -> "已收到结束事件，结果不可用"
-                            text == null -> "已结束，服务未返回可显示的内容"
-                            else -> "已收到结果"
-                        }
+                        note =
+                            when {
+                                result.error != null -> "已收到结束事件，结果不可用"
+                                text == null -> "已结束，服务未返回可显示的内容"
+                                else -> "已收到结果"
+                            }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled

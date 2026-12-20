@@ -319,12 +319,22 @@ internal fun SlashCommandCapabilities.issueFor(id: SlashCommandId): ControlIssue
     if (!sessionAuthority) return ControlIssue.Unsupported
     if (id == SlashCommandId.Model) return modelIssue ?: if (canSwitchModel) null else ControlIssue.Unsupported
     if (!hasSession) return ControlIssue.NewSession
-    if (isRunning && id in setOf(
-            SlashCommandId.Compact, SlashCommandId.Undo, SlashCommandId.Rewind, SlashCommandId.Fast, SlashCommandId.Handoff,
+    if (isRunning &&
+        id in
+        setOf(
+            SlashCommandId.Compact,
+            SlashCommandId.Undo,
+            SlashCommandId.Rewind,
+            SlashCommandId.Fast,
+            SlashCommandId.Handoff,
         )
-    ) return ControlIssue.Busy
-    fun workflow() = isSafeWorkflowDispatchName(id.command) &&
-        supportedWorkflowCommands.any { it.trim().removePrefix("/").equals(id.command.removePrefix("/"), ignoreCase = true) }
+    ) {
+        return ControlIssue.Busy
+    }
+
+    fun workflow() =
+        isSafeWorkflowDispatchName(id.command) &&
+            supportedWorkflowCommands.any { it.trim().removePrefix("/").equals(id.command.removePrefix("/"), ignoreCase = true) }
     return when (id) {
         SlashCommandId.Btw -> if (canBtw) null else ControlIssue.Unsupported
         SlashCommandId.Bg -> if (canBackground) null else ControlIssue.Unsupported
@@ -344,7 +354,10 @@ internal fun availableSlashCommands(capabilities: SlashCommandCapabilities): Lis
     SAFE_SLASH_WHITELIST.filter { capabilities.issueFor(it.id) == null }
 
 /** Only an exact public command is a shortcut. Arbitrary prose and paths stay ordinary text. */
-internal fun typedSlashCommand(input: String, capabilities: SlashCommandCapabilities): SlashCommandSpec? {
+internal fun typedSlashCommand(
+    input: String,
+    capabilities: SlashCommandCapabilities,
+): SlashCommandSpec? {
     val trimmed = input.trimStart()
     if (!trimmed.startsWith('/')) return null
     val token = trimmed.takeWhile { !it.isWhitespace() }
@@ -359,8 +372,10 @@ internal fun filterSlashCommands(
 ): List<SlashCommandSpec> {
     val query = extractSlashOverlayQuery(input)?.trim()?.lowercase() ?: return emptyList()
     if (query in BLOCKED_SLASH_COMMAND_NAMES) return emptyList()
-    val allowed = SAFE_SLASH_WHITELIST.map { spec -> spec.copy(issue = capabilities.issueFor(spec.id)) }
-        .sortedBy { it.issue != null }
+    val allowed =
+        SAFE_SLASH_WHITELIST
+            .map { spec -> spec.copy(issue = capabilities.issueFor(spec.id)) }
+            .sortedBy { it.issue != null }
     val matched =
         if (query.isEmpty()) {
             allowed

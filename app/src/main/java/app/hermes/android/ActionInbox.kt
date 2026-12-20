@@ -47,10 +47,15 @@ internal fun SessionState.pendingInboxTurn(
     isSessionDenied: (profile: String?, sessionId: String?) -> Boolean,
     allowed: (String?) -> Boolean,
 ): LiveTurn? {
-    if (hostedRoomKey != null || !allowed(botProfile) || previewUnavailable ||
-        isSessionDenied(botProfile, sessionId) || isSessionDenied(botProfile, storedSessionId) ||
+    if (hostedRoomKey != null ||
+        !allowed(botProfile) ||
+        previewUnavailable ||
+        isSessionDenied(botProfile, sessionId) ||
+        isSessionDenied(botProfile, storedSessionId) ||
         isSessionDenied(botProfile, confirmedRealSid)
-    ) return null
+    ) {
+        return null
+    }
     return live?.takeUnless { it.finished }
 }
 

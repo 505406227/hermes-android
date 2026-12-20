@@ -244,21 +244,23 @@ internal fun MessageList(
                             "核对停止结果"
                         } else if (turn != null && row.local.canRequestStop(turn) && row.summary.status == MessageStatus.Idle) {
                             "停止任务"
-                        } else when (row.summary.status) {
-                            MessageStatus.Waiting ->
-                                when (row.summary.preview) {
-                                    "等待审批" -> "查看审批"
-                                    "等待回答" -> "回答问题"
-                                    else -> "查看待办"
-                                }
-                            MessageStatus.Failed -> "查看错误"
-                            MessageStatus.Working ->
-                                if (turn != null && row.local.canRequestStop(turn)) {
-                                    "停止任务"
-                                } else {
-                                    null
-                                }
-                            MessageStatus.Idle -> null
+                        } else {
+                            when (row.summary.status) {
+                                MessageStatus.Waiting ->
+                                    when (row.summary.preview) {
+                                        "等待审批" -> "查看审批"
+                                        "等待回答" -> "回答问题"
+                                        else -> "查看待办"
+                                    }
+                                MessageStatus.Failed -> "查看错误"
+                                MessageStatus.Working ->
+                                    if (turn != null && row.local.canRequestStop(turn)) {
+                                        "停止任务"
+                                    } else {
+                                        null
+                                    }
+                                MessageStatus.Idle -> null
+                            }
                         }
                     if (task != null) {
                         val icon = when (row.summary.status) {
@@ -278,7 +280,9 @@ internal fun MessageList(
                     if (pin != null) action(if (row.pinned) "取消置顶" else "置顶", R.drawable.ic_pin, pin)
                     if (shelfIssue != null && !row.archived) {
                         ContextActionItem(
-                            (if (row.pinned) "取消置顶" else "置顶") + " · ${shelfIssue.label}", R.drawable.ic_pin, enabled = false,
+                            (if (row.pinned) "取消置顶" else "置顶") + " · ${shelfIssue.label}",
+                            R.drawable.ic_pin,
+                            enabled = false,
                         ) {}
                     }
                     if (marked || row.summary.unread > 0) {
@@ -300,7 +304,9 @@ internal fun MessageList(
                     if (archive != null) action(if (row.archived) "恢复" else "归档", R.drawable.ic_archive, archive)
                     if (shelfIssue != null) {
                         ContextActionItem(
-                            (if (row.archived) "恢复" else "归档") + " · ${shelfIssue.label}", R.drawable.ic_archive, enabled = false,
+                            (if (row.archived) "恢复" else "归档") + " · ${shelfIssue.label}",
+                            R.drawable.ic_archive,
+                            enabled = false,
                         ) {}
                     }
                     if (delete != null) {
@@ -380,7 +386,10 @@ private fun SwipeConversation(
                     }
                 } else if (shelfIssue != null) {
                     Column(
-                        Modifier.size(width, height).padding(3.dp).clip(MaterialTheme.shapes.medium)
+                        Modifier
+                            .size(width, height)
+                            .padding(3.dp)
+                            .clip(MaterialTheme.shapes.medium)
                             .background(colors.surfaceContainerHigh)
                             .semantics {
                                 disabled()

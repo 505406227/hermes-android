@@ -22,11 +22,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.util.Consumer
 import androidx.lifecycle.Lifecycle
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 private const val PROMPT_NOTICE_CHANNEL = "hermes_private_prompts"
 private const val PROMPT_NOTICE_ID = 710282
@@ -34,17 +34,25 @@ private const val PROMPT_NOTICE_ACTION = "app.hermes.android.OPEN_PRIVATE_PROMPT
 private const val ENABLED = "enabled"
 
 /** The notification contains only a random single-use handle, never a server or conversation id. */
-internal class PromptNotifications(context: Context) {
+internal class PromptNotifications(
+    context: Context,
+) {
     private val app = context.applicationContext
     private val manager = app.getSystemService(NotificationManager::class.java)
 
-    private fun uri(token: String) = Uri.Builder().scheme("hermes-prompt").authority("open")
-        .appendPath(token).build()
+    private fun uri(token: String) =
+        Uri
+            .Builder()
+            .scheme("hermes-prompt")
+            .authority("open")
+            .appendPath(token)
+            .build()
 
-    fun intent(token: String): Intent = Intent(app, MainActivity::class.java)
-        .setAction(PROMPT_NOTICE_ACTION)
-        .setData(uri(token))
-        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    fun intent(token: String): Intent =
+        Intent(app, MainActivity::class.java)
+            .setAction(PROMPT_NOTICE_ACTION)
+            .setData(uri(token))
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
     fun consume(intent: Intent): String? {
         if (intent.action != PROMPT_NOTICE_ACTION) return null
@@ -56,21 +64,27 @@ internal class PromptNotifications(context: Context) {
         return token.takeIf { data == uri(it) }
     }
 
-    private fun handle(token: String, flag: Int): PendingIntent? = PendingIntent.getActivity(
-        app,
-        0,
-        intent(token),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or flag
-    )
+    private fun handle(
+        token: String,
+        flag: Int,
+    ): PendingIntent? =
+        PendingIntent.getActivity(
+            app,
+            0,
+            intent(token),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or flag,
+        )
 
-    fun notification(token: String): Notification = Notification.Builder(app, PROMPT_NOTICE_CHANNEL)
-        .setSmallIcon(R.drawable.ic_comment)
-        .setContentTitle(app.getString(R.string.app_name))
-        .setContentText("有新的私聊请求待处理")
-        .setContentIntent(checkNotNull(handle(token, PendingIntent.FLAG_CANCEL_CURRENT)))
-        .setVisibility(Notification.VISIBILITY_SECRET)
-        .setAutoCancel(true)
-        .build()
+    fun notification(token: String): Notification =
+        Notification
+            .Builder(app, PROMPT_NOTICE_CHANNEL)
+            .setSmallIcon(R.drawable.ic_comment)
+            .setContentTitle(app.getString(R.string.app_name))
+            .setContentText("有新的私聊请求待处理")
+            .setContentIntent(checkNotNull(handle(token, PendingIntent.FLAG_CANCEL_CURRENT)))
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setAutoCancel(true)
+            .build()
 
     fun publish(token: String): Boolean {
         if (!notificationAvailable(app, PROMPT_NOTICE_CHANNEL)) return false
@@ -79,8 +93,8 @@ internal class PromptNotifications(context: Context) {
                 NotificationChannel(
                     PROMPT_NOTICE_CHANNEL,
                     "私聊审批与追问",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET }
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET },
             )
             manager.notify(token, PROMPT_NOTICE_ID, notification(token))
         }.isSuccess
@@ -110,9 +124,10 @@ private fun Context.promptNoticePrefs(account: DashboardAccount) =
 private fun rememberPromptNoticesEnabled(prefs: SharedPreferences): Boolean {
     var enabled by remember(prefs) { mutableStateOf(prefs.getBoolean(ENABLED, false)) }
     DisposableEffect(prefs) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { storage, key ->
-            if (key == ENABLED || key == null) enabled = storage.getBoolean(ENABLED, false)
-        }
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener { storage, key ->
+                if (key == ENABLED || key == null) enabled = storage.getBoolean(ENABLED, false)
+            }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
@@ -126,9 +141,11 @@ internal fun PromptReminderSettings(account: DashboardAccount) {
     val enabled = rememberPromptNoticesEnabled(prefs)
     val resume = rememberProfileResumeRevision()
     var failed by remember(account) { mutableStateOf(false) }
-    val blocked = remember(enabled, resume) {
-        enabled && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)
-    }
+    val blocked =
+        remember(enabled, resume) {
+            enabled && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)
+        }
+
     fun save(value: Boolean) {
         if (DashboardSessions.get(context).account !== account || !account.api.hasSession()) return
         if (value && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)) return
@@ -141,16 +158,18 @@ internal fun PromptReminderSettings(account: DashboardAccount) {
             "私聊审批与追问提醒",
             enabled,
             onCheckedChange = { if (it) request() else save(false) },
-            supporting = when {
-                failed -> "未能保存，请重试。"
-                blocked -> "系统已关闭通知"
-                else -> "应用在后台且仍在线时，收到新请求才提醒。通知不显示正文，不会自动批准。"
-            },
-            accessory = if (blocked) {
-                { TextButton(onClick = request) { Text("去开启") } }
-            } else {
-                null
-            }
+            supporting =
+                when {
+                    failed -> "未能保存，请重试。"
+                    blocked -> "系统已关闭通知"
+                    else -> "应用在后台且仍在线时，收到新请求才提醒。通知不显示正文，不会自动批准。"
+                },
+            accessory =
+                if (blocked) {
+                    { TextButton(onClick = request) { Text("去开启") } }
+                } else {
+                    null
+                },
         )
     }
 }
@@ -165,7 +184,7 @@ internal fun BindPromptNotifications(
     allowed: (String?) -> Boolean,
     denied: (String?, String?) -> Boolean,
     snapshot: (SessionState) -> UnreadSnapshot,
-    onOpen: (InboxTarget.Prompt, ConversationReads.Entry) -> Unit
+    onOpen: (InboxTarget.Prompt, ConversationReads.Entry) -> Unit,
 ) {
     if (account == null) return
     val prefs = remember(account) { activity.promptNoticePrefs(account) }
@@ -184,54 +203,62 @@ internal fun BindPromptNotifications(
         val auth = gateway.authenticationGeneration
         var stopped = false
         var opening: Job? = null
-        fun valid() = !stopped &&
-            state.logged &&
-            state.authGeneration == generation &&
-            prefs.getBoolean(ENABLED, false) &&
-            gateway.authenticationGeneration == auth &&
-            DashboardSessions.get(activity).account === account &&
-            account.api.reminderOwner(account.storage.key) == account.reminderOwner
+
+        fun valid() =
+            !stopped &&
+                state.logged &&
+                state.authGeneration == generation &&
+                prefs.getBoolean(ENABLED, false) &&
+                gateway.authenticationGeneration == auth &&
+                DashboardSessions.get(activity).account === account &&
+                account.api.reminderOwner(account.storage.key) == account.reminderOwner
+
         fun pending(): Set<PrivatePromptNotice> {
             if (!valid()) return emptySet()
             val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
             return privatePromptNotices(sessions, currentAllowed, currentDenied, markers::hasRead)
         }
         val queue = PromptNoticeQueue(system::publish, system::cancel)
-        val observe = scope.launch {
-            snapshotFlow { pending() }.collect { active ->
-                val background = !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                queue.refresh(active, background && valid())
-            }
-        }
-        val listener = Consumer<Intent> { intent ->
-            val token = system.consume(intent) ?: return@Consumer
-            val notice = queue.take(token, pending())
-            opening?.cancel()
-            if (notice == null || !valid()) {
-                if (valid()) state.hint = "这项请求已处理或提醒已失效"
-                return@Consumer
-            }
-            // Directory permission can take time. Do not consume newer arrivals during that wait.
-            val key = notice.target.sessionKey
-            val session = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return@Consumer
-            val entry = ConversationReads.Entry(session, capture(session))
-            opening = scope.launch {
-                val permitted = try {
-                    notice.profile in gateway.profileDirectory().profiles
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    false
+        val observe =
+            scope.launch {
+                snapshotFlow { pending() }.collect { active ->
+                    val background = !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                    queue.refresh(active, background && valid())
                 }
-                ensureActive()
-                if (!valid()) return@launch
-                if (!permitted || notice !in pending() || !AndroidPhoneLock(activity).unlocked()) {
-                    state.hint = "无法核实原请求，请回到消息列表查看"
-                    return@launch
-                }
-                open(notice.target, entry)
             }
-        }
+        val listener =
+            Consumer<Intent> { intent ->
+                val token = system.consume(intent) ?: return@Consumer
+                val notice = queue.take(token, pending())
+                opening?.cancel()
+                if (notice == null || !valid()) {
+                    if (valid()) state.hint = "这项请求已处理或提醒已失效"
+                    return@Consumer
+                }
+                // Directory permission can take time. Do not consume newer arrivals during that wait.
+                val key = notice.target.sessionKey
+                val session = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return@Consumer
+                val entry = ConversationReads.Entry(session, capture(session))
+                opening =
+                    scope.launch {
+                        val permitted =
+                            try {
+                                notice.profile in gateway.profileDirectory().profiles
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                false
+                            }
+                        ensureActive()
+                        if (!valid()) return@launch
+                        if (!permitted || notice !in pending() || !AndroidPhoneLock(activity).unlocked()) {
+                            state.hint = "无法核实原请求，请回到消息列表查看"
+                            return@launch
+                        }
+                        open(notice.target, entry)
+                    }
+            }
+
         fun stop() {
             stopped = true
             opening?.cancel()

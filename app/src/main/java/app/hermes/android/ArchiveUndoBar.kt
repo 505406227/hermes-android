@@ -39,7 +39,7 @@ internal fun BoxScope.ArchiveUndoBar(
     actions: ShelfActions,
     session: SessionState,
     visible: Boolean,
-    list: Boolean
+    list: Boolean,
 ) {
     if (history.items.isEmpty()) return
     val invalid = history.items.filterNot(actions::retained)
@@ -49,11 +49,12 @@ internal fun BoxScope.ArchiveUndoBar(
     val latest = notices.firstOrNull() ?: return
     val latestIssue = if (latest.serverApplied) null else actions.issue(latest.row)
     var expanded by remember(history) { mutableStateOf(false) }
-    val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
-        originalTimeoutMillis = 8000,
-        containsText = true,
-        containsControls = true
-    ) ?: 8000L
+    val timeout =
+        LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+            originalTimeoutMillis = 8000,
+            containsText = true,
+            containsControls = true,
+        ) ?: 8000L
     if (latest.undo && latestIssue == null && !expanded) {
         WhileReaderFocused(history, latest, timeout) {
             delay(timeout)
@@ -62,27 +63,34 @@ internal fun BoxScope.ArchiveUndoBar(
     }
     val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding()
-            .padding(start = 12.dp, end = 12.dp, bottom = if (list) 74.dp else 88.dp)
-            .widthIn(max = 520.dp).fillMaxWidth().testTag("recent-archive"),
+        modifier =
+            Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 12.dp, end = 12.dp, bottom = if (list) 74.dp else 88.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .testTag("recent-archive"),
         color = colors.inverseSurface,
         contentColor = colors.inverseOnSurface,
         shape = MaterialTheme.shapes.medium,
-        shadowElevation = 4.dp
+        shadowElevation = 4.dp,
     ) {
         Row(
             Modifier.padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             val prefix = if (notices.size == 1) "" else "${notices.size} 项 · "
             Text(
                 prefix + latest.summary,
-                modifier = Modifier.weight(1f).clickable(onClickLabel = "查看最近整理") {
-                    expanded = true
-                },
+                modifier =
+                    Modifier.weight(1f).clickable(onClickLabel = "查看最近整理") {
+                        expanded = true
+                    },
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
             )
             TextButton(onClick = {
                 if (latest.undo &&
@@ -101,7 +109,7 @@ internal fun BoxScope.ArchiveUndoBar(
                     } else {
                         "查看"
                     },
-                    color = colors.inversePrimary
+                    color = colors.inversePrimary,
                 )
             }
             if (notices.size > 1) {
@@ -122,29 +130,30 @@ internal fun BoxScope.ArchiveUndoBar(
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     for (change in notices) {
                         Column(Modifier.fillMaxWidth()) {
                             Text(change.summary, style = MaterialTheme.typography.titleSmall)
                             Text(
                                 change.target.profile,
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelMedium,
                             )
                             change.failure?.let { Text(it, color = colors.error) }
-                            val restriction = if (change.serverApplied) {
-                                null
-                            } else {
-                                actions.issue(
-                                    change.row
-                                )
-                            }
+                            val restriction =
+                                if (change.serverApplied) {
+                                    null
+                                } else {
+                                    actions.issue(
+                                        change.row,
+                                    )
+                                }
                             if (restriction !=
                                 null
                             ) {
                                 Text(
                                     restriction.reason,
-                                    style = MaterialTheme.typography.bodySmall
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                             Row {
@@ -159,7 +168,7 @@ internal fun BoxScope.ArchiveUndoBar(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { expanded = false }) { Text("完成") } }
+            confirmButton = { TextButton(onClick = { expanded = false }) { Text("完成") } },
         )
     }
 }

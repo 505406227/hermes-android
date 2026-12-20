@@ -46,8 +46,9 @@ internal fun rememberFirstTurnChoices(
     val start = session.projectStart
     val catalog = sprint.modelCatalogs[profile]?.takeIf { grant != null && issue != ControlIssue.Denied }
     val catalogIssue = sprint.modelCatalogIssues[profile] ?: if (catalog == null) ControlIssue.Checking else null
-    val parameters = firstTurnParameters(profile, caps, catalog, chosen)
-        .withRestrictions(issue, catalogIssue)
+    val parameters =
+        firstTurnParameters(profile, caps, catalog, chosen)
+            .withRestrictions(issue, catalogIssue)
     var menu by remember(session, slot, auth, grant) { mutableStateOf<SessionMenu?>(null) }
 
     fun eligible(checkChoice: Boolean = true) =

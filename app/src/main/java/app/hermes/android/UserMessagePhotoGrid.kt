@@ -545,14 +545,21 @@ private fun SentPhotoFullscreenViewer(
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(
                 state = pager,
-                modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(top = 56.dp).testTag("sent-photo-pager"),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(top = 56.dp)
+                        .testTag("sent-photo-pager"),
                 key = { images[it].id },
             ) { index ->
                 val item = images[index]
                 val uri = item.localUri?.takeIf(::isLocalOnlyAttachmentUri)
                 if (uri != null) {
                     LocalPhotoReader(
-                        uri, item.name, Modifier.fillMaxSize(),
+                        uri,
+                        item.name,
+                        Modifier.fillMaxSize(),
                         onLongPress = if (onKeep != null) ({ keepItem = item }) else null,
                     )
                 } else {

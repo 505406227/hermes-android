@@ -160,12 +160,13 @@ internal fun firstTurnParameters(
         reasoningEffort = (chosen?.effort ?: inherited)?.takeIf { it in levels },
         supportedReasoningEfforts = levels,
         canSwitchReasoning = levels.isNotEmpty(),
-        reasoningIssue = when {
-            !caps.reasoning -> ControlIssue.Unsupported
-            catalog == null -> null
-            levels.isEmpty() -> ControlIssue.Model
-            else -> null
-        },
+        reasoningIssue =
+            when {
+                !caps.reasoning -> ControlIssue.Unsupported
+                catalog == null -> null
+                levels.isEmpty() -> ControlIssue.Model
+                else -> null
+            },
         canSwitchModel = caps.model,
         modelIssue = if (caps.model) null else ControlIssue.Unsupported,
     )

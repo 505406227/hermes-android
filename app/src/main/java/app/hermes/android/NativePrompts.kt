@@ -164,9 +164,14 @@ internal suspend fun NativeGatewayConnection.interruptTurn(
     }
     val result = call("session.interrupt", params, beforeSend)
     if (contract == NativeChatContract.SessionAuthority &&
-        (result.hasReceiptError() || result.optJSONObject("ref")?.opt("session_id") != sessionId ||
-            result.nativeInteger("execution_generation") != generation)
-    ) throw NativeTurnUnconfirmed()
+        (
+            result.hasReceiptError() ||
+                result.optJSONObject("ref")?.opt("session_id") != sessionId ||
+                result.nativeInteger("execution_generation") != generation
+        )
+    ) {
+        throw NativeTurnUnconfirmed()
+    }
     return contract == NativeChatContract.SessionAuthority && holdQueue && result.temporaryQueueHold(sessionId, generation)
 }
 

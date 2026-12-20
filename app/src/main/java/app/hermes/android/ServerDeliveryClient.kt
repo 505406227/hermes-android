@@ -1,10 +1,5 @@
 package app.hermes.android
 
-import java.io.IOException
-import java.io.File
-import java.net.URLDecoder
-import java.util.Base64
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -16,6 +11,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.URLDecoder
+import java.util.Base64
+import java.util.concurrent.TimeUnit
 
 private const val RESPONSE_LIMIT = 2 * 1024 * 1024
 private const val MEDIA_LIMIT = ((MAX_COMPOSER_ATTACHMENT_BYTES + 2) / 3) * 4 + 256
@@ -28,19 +28,22 @@ private fun Response.matchesFile(path: String): Boolean {
     val header = header("Content-Disposition") ?: return false
     if (!header.substringBefore(';').trim().equals("attachment", true)) return false
     val parameter = header.substringAfter(';', "").trim()
-    val returned = when {
-        parameter.startsWith("filename*=utf-8''", true) ->
-            URLDecoder.decode(parameter.substringAfter("''").replace("+", "%2B"), "UTF-8")
-        parameter.startsWith(
-            "filename=",
-            true
-        ) -> parameter.substringAfter('=').removeSurrounding("\"")
-        else -> return false
-    }
+    val returned =
+        when {
+            parameter.startsWith("filename*=utf-8''", true) ->
+                URLDecoder.decode(parameter.substringAfter("''").replace("+", "%2B"), "UTF-8")
+            parameter.startsWith(
+                "filename=",
+                true,
+            ) -> parameter.substringAfter('=').removeSurrounding("\"")
+            else -> return false
+        }
     return returned == name && body.contentType()?.subtype !in setOf("json", "html", "xml")
 }
 
-internal class DeliveryLease(private val allowed: () -> Boolean) {
+internal class DeliveryLease(
+    private val allowed: () -> Boolean,
+) {
     fun verify() {
         if (!allowed()) throw ApiException(DENIED, 403)
     }
@@ -54,40 +57,49 @@ internal class ServerDeliveryClient(
     private val permission: (String, String) -> DeliveryPermission,
     private val versions: DeliveryVersions,
     private val currentReceipt: (SafeLibraryArtifact) -> Boolean = { true },
-    private val pdfReadable: (ByteArray) -> Boolean = { false }
+    private val pdfReadable: (ByteArray) -> Boolean = { false },
 ) {
-    private val http = transport.newBuilder()
-        .cache(null)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .build()
+    private val http =
+        transport
+            .newBuilder()
+            .cache(null)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
 
-    fun lease(item: SafeLibraryArtifact, allowed: () -> Boolean): DeliveryLease {
+    fun lease(
+        item: SafeLibraryArtifact,
+        allowed: () -> Boolean,
+    ): DeliveryLease {
         val current = permission(item.profile, item.sessionId)
         return DeliveryLease { current() && allowed() }.also { it.verify() }
     }
 
-    suspend fun source(item: SafeLibraryArtifact, lease: DeliveryLease): ServerDelivery {
+    suspend fun source(
+        item: SafeLibraryArtifact,
+        lease: DeliveryLease,
+    ): ServerDelivery {
         lease.verify()
         if (item.deliveryReference() == null) throw ApiException("无效的文件来源")
         if (!currentReceipt(item)) throw ApiException("同一路径已有较新的文件，请回原会话核对最新消息")
         val result =
             expand(item.profile, item.sessionId, requireNotNull(item.messageId), lease::verify)
         lease.verify()
-        val message = when (result) {
-            is ExpandedMessageResult.Loaded -> result.message
-            is ExpandedMessageResult.Denied, ExpandedMessageResult.Hidden -> throw ApiException(
-                DENIED,
-                403
-            )
-            ExpandedMessageResult.NotFound -> throw ApiException("找不到原消息或当前服务无法核实来源", 404)
-            ExpandedMessageResult.Unsupported -> throw ApiException("当前服务不支持核实文件来源", 405)
-            is ExpandedMessageResult.Failure -> throw ApiException(
-                "无法核实原消息，请稍后重试",
-                retryable = result.retryable
-            )
-        }
+        val message =
+            when (result) {
+                is ExpandedMessageResult.Loaded -> result.message
+                is ExpandedMessageResult.Denied, ExpandedMessageResult.Hidden -> throw ApiException(
+                    DENIED,
+                    403,
+                )
+                ExpandedMessageResult.NotFound -> throw ApiException("找不到原消息或当前服务无法核实来源", 404)
+                ExpandedMessageResult.Unsupported -> throw ApiException("当前服务不支持核实文件来源", 405)
+                is ExpandedMessageResult.Failure -> throw ApiException(
+                    "无法核实原消息，请稍后重试",
+                    retryable = result.retryable,
+                )
+            }
         val file =
             ServerDelivery.from(message)?.takeIf { it.matches(item) } ?: throw ApiException(CHANGED)
         if (!file.media) checkDirectory(item.profile, file.path, lease)
@@ -95,31 +107,39 @@ internal class ServerDeliveryClient(
         return file
     }
 
-    suspend fun download(item: SafeLibraryArtifact, allowed: () -> Boolean): ByteArray {
+    suspend fun download(
+        item: SafeLibraryArtifact,
+        allowed: () -> Boolean,
+    ): ByteArray {
         if (item.deliveryReference()?.large == true) throw ApiException("大文件请从原消息或工作台选择分块另存")
         val lease = lease(item, allowed)
         val file = source(item, lease)
         return if (file.media) {
-            val endpoint = endpoint("/api/media").addQueryParameter("profile", item.profile)
-                .addQueryParameter("path", file.path).build()
+            val endpoint =
+                endpoint("/api/media")
+                    .addQueryParameter("profile", item.profile)
+                    .addQueryParameter("path", file.path)
+                    .build()
             val result = json(endpoint, lease, limit = MEDIA_LIMIT)
             val mime = requireNotNull(generatedMime(file.name))
-            val bytes = withContext(Dispatchers.Default) {
-                val prefix = "data:$mime;base64,"
-                val url = result.nativeText("data_url")
-                if (!url.startsWith(prefix)) throw ApiException("图片格式不匹配")
-                val decoded = try {
-                    Base64.getDecoder().decode(url.substring(prefix.length))
-                } catch (_: IllegalArgumentException) {
-                    throw ApiException("图片内容不完整")
+            val bytes =
+                withContext(Dispatchers.Default) {
+                    val prefix = "data:$mime;base64,"
+                    val url = result.nativeText("data_url")
+                    if (!url.startsWith(prefix)) throw ApiException("图片格式不匹配")
+                    val decoded =
+                        try {
+                            Base64.getDecoder().decode(url.substring(prefix.length))
+                        } catch (_: IllegalArgumentException) {
+                            throw ApiException("图片内容不完整")
+                        }
+                    if (decoded.size !in 1..MAX_COMPOSER_ATTACHMENT_BYTES ||
+                        imageMime(decoded) != mime
+                    ) {
+                        throw ApiException("图片格式不匹配或过大，请在原会话让 Bot 缩小图片或另存到受管目录")
+                    }
+                    decoded
                 }
-                if (decoded.size !in 1..MAX_COMPOSER_ATTACHMENT_BYTES ||
-                    imageMime(decoded) != mime
-                ) {
-                    throw ApiException("图片格式不匹配或过大，请在原会话让 Bot 缩小图片或另存到受管目录")
-                }
-                decoded
-            }
             verifyVersion(item, "source", bytes, lease)
             bytes
         } else {
@@ -128,27 +148,36 @@ internal class ServerDeliveryClient(
     }
 
     /** Do not ask the server to browse an agent-provided path. Resolve only its authenticated default scope. */
-    private suspend fun checkDirectory(profile: String, path: String, lease: DeliveryLease) {
+    private suspend fun checkDirectory(
+        profile: String,
+        path: String,
+        lease: DeliveryLease,
+    ) {
         val url = endpoint("/api/files").addQueryParameter("profile", profile).build()
         val info = json(url, lease, skipKeys = setOf("entries"))
         val root = info.nativeText("path")
         val locked = info.nativeText("locked_root")
-        val valid = when (info.opt("can_change_path")) {
-            false -> locked.isNotEmpty() && locked == root && info.nativeText("root") == root
-            true -> info.opt("locked_root") == JSONObject.NULL &&
-                info.opt("root") == JSONObject.NULL
-            else -> false
-        }
+        val valid =
+            when (info.opt("can_change_path")) {
+                false -> locked.isNotEmpty() && locked == root && info.nativeText("root") == root
+                true ->
+                    info.opt("locked_root") == JSONObject.NULL &&
+                        info.opt("root") == JSONObject.NULL
+                else -> false
+            }
         val separator = if (root.startsWith('/')) "/" else "\\"
         if (!valid || deliverySegments(root) == null || !path.startsWith(root + separator)) {
             throw ApiException("文件不在已确认的受管目录内", 403)
         }
     }
 
-    fun endpoint(route: String): HttpUrl.Builder =
-        requireNotNull(origin.resolve(route)).newBuilder()
+    fun endpoint(route: String): HttpUrl.Builder = requireNotNull(origin.resolve(route)).newBuilder()
 
-    fun scopedEndpoint(route: String, item: SafeLibraryArtifact, path: String): HttpUrl =
+    fun scopedEndpoint(
+        route: String,
+        item: SafeLibraryArtifact,
+        path: String,
+    ): HttpUrl =
         endpoint(route)
             .addQueryParameter("profile", item.profile)
             .addQueryParameter("session_id", item.sessionId)
@@ -177,23 +206,29 @@ internal class ServerDeliveryClient(
         cache: File,
         allowed: DeliveryPermission,
     ): ManagedSave {
-        val reference = item.deliveryReference()?.takeIf { it.canStage }
-            ?: throw ApiException("此文件不能分块另存，请在原会话核对大小和格式")
+        val reference =
+            item.deliveryReference()?.takeIf { it.canStage }
+                ?: throw ApiException("此文件不能分块另存，请在原会话核对大小和格式")
         val initial = lease(item, allowed)
         withContext(Dispatchers.IO) { cache.checkManagedSpace(reference.size) }
         initial.verify()
         val original = source(item, initial)
         val expected = stat(item, original.path, initial, MAX_MANAGED_SAVE_BYTES)
         if (expected.first != reference.size) throw ApiException(CHANGED)
-        val bound = DeliveryLease {
-            initial.verify()
-            if (!currentReceipt(item)) throw ApiException(CHANGED)
-            true
-        }
+        val bound =
+            DeliveryLease {
+                initial.verify()
+                if (!currentReceipt(item)) throw ApiException(CHANGED)
+                true
+            }
         bound.verify()
         val endpoint = scopedEndpoint("/api/fs/download", item, original.path)
         return ManagedSave(
-            cache, reference.size, item.title, reference.mime, bound,
+            cache,
+            reference.size,
+            item.title,
+            reference.mime,
+            bound,
             recheck = {
                 val same = source(item, bound)
                 if (stat(item, same.path, bound, MAX_MANAGED_SAVE_BYTES) != expected) throw ApiException(CHANGED)
@@ -219,25 +254,26 @@ internal class ServerDeliveryClient(
         item: SafeLibraryArtifact,
         path: String,
         expectedSize: Long?,
-        lease: DeliveryLease
+        lease: DeliveryLease,
     ): ByteArray {
         val before = stat(item, path, lease)
         if (expectedSize != null && before.first != expectedSize) throw ApiException(CHANGED)
         val endpoint = scopedEndpoint("/api/fs/download", item, path)
-        val bytes = request(endpoint, lease, body = null) { response ->
-            if (!response.matchesFile(path)) throw ApiException("服务未返回对应附件")
-            val source = response.body.source()
-            if (source.request(before.first + 1L)) throw ApiException(CHANGED)
-            val bytes = source.readByteArray()
-            if (bytes.size.toLong() != before.first) throw ApiException(CHANGED)
-            val mime = generatedMime(path)
-            if (mime?.startsWith("image/") == true &&
-                imageMime(bytes) != mime
-            ) {
-                throw ApiException("图片格式不匹配")
+        val bytes =
+            request(endpoint, lease, body = null) { response ->
+                if (!response.matchesFile(path)) throw ApiException("服务未返回对应附件")
+                val source = response.body.source()
+                if (source.request(before.first + 1L)) throw ApiException(CHANGED)
+                val bytes = source.readByteArray()
+                if (bytes.size.toLong() != before.first) throw ApiException(CHANGED)
+                val mime = generatedMime(path)
+                if (mime?.startsWith("image/") == true &&
+                    imageMime(bytes) != mime
+                ) {
+                    throw ApiException("图片格式不匹配")
+                }
+                bytes
             }
-            bytes
-        }
         if (stat(item, path, lease) != before) throw ApiException(CHANGED)
         if (expectedSize != null) verifyVersion(item, "source", bytes, lease)
         lease.verify()
@@ -248,7 +284,7 @@ internal class ServerDeliveryClient(
         item: SafeLibraryArtifact,
         variant: String,
         bytes: ByteArray,
-        lease: DeliveryLease
+        lease: DeliveryLease,
     ) {
         lease.verify()
         if (!currentReceipt(item)) throw ApiException(CHANGED)
@@ -262,34 +298,37 @@ internal class ServerDeliveryClient(
         lease: DeliveryLease,
         body: JSONObject? = null,
         limit: Int = RESPONSE_LIMIT,
-        skipKeys: Set<String> = emptySet()
-    ): JSONObject = request(url, lease, body) { response ->
-        require(response.body.contentType()?.subtype == "json")
-        val source = response.body.source()
-        if (source.request(limit + 1L)) {
-            if (limit == MEDIA_LIMIT) throw ApiException("图片过大，请在原会话让 Bot 缩小图片或另存到受管目录")
-            throw ApiException("文件信息过长，无法核实来源")
+        skipKeys: Set<String> = emptySet(),
+    ): JSONObject =
+        request(url, lease, body) { response ->
+            require(response.body.contentType()?.subtype == "json")
+            val source = response.body.source()
+            if (source.request(limit + 1L)) {
+                if (limit == MEDIA_LIMIT) throw ApiException("图片过大，请在原会话让 Bot 缩小图片或另存到受管目录")
+                throw ApiException("文件信息过长，无法核实来源")
+            }
+            val data = source.readByteArray().decodeToString(throwOnInvalidSequence = true)
+            val result =
+                StrictJsonReader(
+                    data,
+                    maxDepth = 32,
+                    maxKeys = 256,
+                    maxItems = 4096,
+                    skipKeys = skipKeys,
+                ).read() as JSONObject
+            require(!result.has("error") && result.opt("success") != false && result.opt("ok") != false)
+            result
         }
-        val data = source.readByteArray().decodeToString(throwOnInvalidSequence = true)
-        val result = StrictJsonReader(
-            data,
-            maxDepth = 32,
-            maxKeys = 256,
-            maxItems = 4096,
-            skipKeys = skipKeys
-        ).read() as JSONObject
-        require(!result.has("error") && result.opt("success") != false && result.opt("ok") != false)
-        result
-    }
 
     private suspend fun <T> request(
         url: HttpUrl,
         lease: DeliveryLease,
         body: JSONObject?,
-        decode: (Response) -> T
+        decode: (Response) -> T,
     ): T {
         lease.verify()
         val writing = body != null
+
         fun verifyResponse() {
             try {
                 lease.verify()
@@ -300,72 +339,93 @@ internal class ServerDeliveryClient(
                 throw revoked
             }
         }
-        val request = Request.Builder()
-            .url(url)
-            .header("Cache-Control", "no-store")
-            .tag(NativeWriteGuard::class.java, NativeWriteGuard(lease::verify))
-            .apply {
-                if (body !=
-                    null
-                ) {
-                    post(
-                        OneShotRequestBody(
-                            body.toString().encodeToByteArray(),
-                            "application/json".toMediaType()
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .header("Cache-Control", "no-store")
+                .tag(NativeWriteGuard::class.java, NativeWriteGuard(lease::verify))
+                .apply {
+                    if (body !=
+                        null
+                    ) {
+                        post(
+                            OneShotRequestBody(
+                                body.toString().encodeToByteArray(),
+                                "application/json".toMediaType(),
+                            ),
                         )
-                    )
-                }
-            }.build()
-        val result = suspendCancellableCoroutine<T> { continuation ->
-            val client = if (writing) {
-                http.newBuilder().readTimeout(
-                    310L,
-                    TimeUnit.SECONDS
-                ).callTimeout(310L, TimeUnit.SECONDS).build()
-            } else {
-                http
-            }
-            val call = client.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    val error = if (e is NativeWriteGuardAbortedException) {
-                        ApiException(
-                            DENIED,
-                            403
-                        )
-                    } else {
-                        readFailure(writing)
                     }
-                    continuation.resumeWith(Result.failure(error))
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val decoded = runCatching {
-                        response.use {
-                            if (it.code != 200) throw responseError(it.code, writing)
-                            verifyResponse()
-                            decode(it)
+                }.build()
+        val result =
+            suspendCancellableCoroutine<T> { continuation ->
+                val client =
+                    if (writing) {
+                        http
+                            .newBuilder()
+                            .readTimeout(
+                                310L,
+                                TimeUnit.SECONDS,
+                            ).callTimeout(310L, TimeUnit.SECONDS)
+                            .build()
+                    } else {
+                        http
+                    }
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            val error =
+                                if (e is NativeWriteGuardAbortedException) {
+                                    ApiException(
+                                        DENIED,
+                                        403,
+                                    )
+                                } else {
+                                    readFailure(writing)
+                                }
+                            continuation.resumeWith(Result.failure(error))
                         }
-                    }.recoverCatching { throw (it as? ApiException ?: readFailure(writing)) }
-                    continuation.resumeWith(decoded)
-                }
-            })
-        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            val decoded =
+                                runCatching {
+                                    response.use {
+                                        if (it.code != 200) throw responseError(it.code, writing)
+                                        verifyResponse()
+                                        decode(it)
+                                    }
+                                }.recoverCatching { throw (it as? ApiException ?: readFailure(writing)) }
+                            continuation.resumeWith(decoded)
+                        }
+                    },
+                )
+            }
         verifyResponse()
         return result
     }
 
-    private fun readFailure(writing: Boolean) = if (writing) {
-        ApiException(
-            UNKNOWN,
-            maybeAccepted = true
-        )
-    } else {
-        ApiException("无法完整读取文件，请检查连接后重试", retryable = true)
-    }
+    private fun readFailure(writing: Boolean) =
+        if (writing) {
+            ApiException(
+                UNKNOWN,
+                maybeAccepted = true,
+            )
+        } else {
+            ApiException("无法完整读取文件，请检查连接后重试", retryable = true)
+        }
 
-    private fun responseError(code: Int, writing: Boolean) = when (code) {
+    private fun responseError(
+        code: Int,
+        writing: Boolean,
+    ) = when (code) {
         401, 403 -> ApiException(DENIED, code)
         404, 405, 501 -> ApiException("文件不存在或当前服务不支持此操作", code)
         409 -> ApiException("当前工作区不支持此操作", code)

@@ -13,28 +13,36 @@ class DraftReplacementTest {
     private val source =
         ReferenceSelection(
             ReferenceTarget("bot", "project", "chat"),
-            listOf(SessionReference("other", "引用"))
+            listOf(SessionReference("other", "引用")),
         )
 
     @Test fun preflightFailureAndPageChangeKeepAnIndependentRewriteBuffer() {
         val context = OfflineComposerFixture()
         val drafts = ComposerDraftStore(context.getSharedPreferences("drafts", 0))
-        val current = SessionState("chat").apply {
-            botProfile = "bot"
-            sessionId = "chat"
-            bindDraft(drafts, "chat")
-            saveComposer(ComposerQueue(draftReferences = source), "main", listOf(file))
-        }
+        val current =
+            SessionState("chat").apply {
+                botProfile = "bot"
+                sessionId = "chat"
+                bindDraft(drafts, "chat")
+                saveComposer(ComposerQueue(draftReferences = source), "main", listOf(file))
+            }
         val row = ChatMsg("user", listOf(Part.Text("original")), serverId = 9)
         val edit = InlineRewrite("edited", message = row, rewind = true)
         current.rewrite = edit
         assertTrue(current.saveRewrite(edit, sync = true))
         edit.submitting = true
         context.controller().editResend(
-            current, "bot", row, "edited", 1,
-            onReloadHistory = { fail() }, onSubmitRewound = { _, _, _, _ -> fail() },
+            current,
+            "bot",
+            row,
+            "edited",
+            1,
+            onReloadHistory = { fail() },
+            onSubmitRewound = { _, _, _, _ -> fail() },
             onHint = {
-            }, onUnauthorized = { fail() }, finishEdit = { current.finishRewrite(edit, it) }
+            },
+            onUnauthorized = { fail() },
+            finishEdit = { current.finishRewrite(edit, it) },
         )
         assertSame(edit, current.rewrite)
         assertTrue(edit.failed)
@@ -56,15 +64,27 @@ class DraftReplacementTest {
         for (phase in RewindResendPhase.entries) {
             val context = OfflineComposerFixture()
             val drafts = ComposerDraftStore(context.getSharedPreferences("drafts", 0))
-            val current = SessionState("chat").apply {
-                botProfile = "bot"
-                sessionId = "chat"
-                bindDraft(drafts, "chat")
-                saveComposer(ComposerQueue(draftReferences = source), "new", listOf(file))
-            }
-            val recovery = PendingRewindResend(
-                "test", "bot", "chat", 5, "rewind", "submit", 2, 4, "old", emptyList(), phase
-            )
+            val current =
+                SessionState("chat").apply {
+                    botProfile = "bot"
+                    sessionId = "chat"
+                    bindDraft(drafts, "chat")
+                    saveComposer(ComposerQueue(draftReferences = source), "new", listOf(file))
+                }
+            val recovery =
+                PendingRewindResend(
+                    "test",
+                    "bot",
+                    "chat",
+                    5,
+                    "rewind",
+                    "submit",
+                    2,
+                    4,
+                    "old",
+                    emptyList(),
+                    phase,
+                )
             assertTrue(SharedPreferencesRewindRecoveryStore(context).save(recovery))
             val controller = context.controller()
             val record = requireNotNull(controller.pendingRecoveryFor(current))
@@ -83,7 +103,7 @@ class DraftReplacementTest {
             assertEquals(if (accepted) "old" else "newer", drafts.read("chat"))
             assertEquals(
                 if (accepted) emptyList() else listOf(file),
-                drafts.readAttachments("chat")
+                drafts.readAttachments("chat"),
             )
             assertEquals(if (accepted) null else source, drafts.readQueue("chat").draftReferences)
             assertEquals(if (accepted) null else record, controller.pendingRecoveryFor(current))

@@ -121,9 +121,10 @@ class PhoneAssistService : AccessibilityService() {
             scheduleRefresh(250L)
         } else {
             requireNotNull(client)
-            current.revocation = client.source.access.onRevoked {
-                handler.post { closeTask(client) }
-            }
+            current.revocation =
+                client.source.access.onRevoked {
+                    handler.post { closeTask(client) }
+                }
             client.onArrived()
             if (task !== current) return false
             handler.postDelayed(checkGrant, 1000L)
@@ -177,15 +178,19 @@ class PhoneAssistService : AccessibilityService() {
         policy: PhoneAssistPolicy = PhoneAssist.policy(this),
     ): Boolean =
         active === this &&
-            task === current && unlocked() &&
+            task === current &&
+            unlocked() &&
             DashboardSessions.get(this).account === current.owner &&
             current.owner.api.nativeGateway.authenticationGeneration == current.authentication &&
             current.client?.source?.authorized() != false &&
             (current.grant != null || policy.permitsTask(current.reply)) &&
-            (current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }
-                ?: (current.grant != null && current.grant == current.client?.grant))
+            (
+                current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }
+                    ?: (current.grant != null && current.grant == current.client?.grant)
+            )
 
     private val phoneLock by lazy { AndroidPhoneLock(this) }
+
     private fun unlocked() = phoneLock.unlocked()
 
     internal fun permitsControl(client: ScreenGuideSession, step: PhoneStep, pkg: String, window: Int): Boolean {

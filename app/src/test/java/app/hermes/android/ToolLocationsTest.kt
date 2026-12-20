@@ -51,7 +51,10 @@ class ToolLocationsTest {
         assertNull(phone.resolve(server))
         assertEquals(ToolCoverage(ToolDevice.Phone, true), phone.summary(listOf(server, call.target())))
         assertEquals(ToolDevice.Phone, ToolLocations(true).resolve(server))
-        assertEquals(ToolCoverage(ToolDevice.Phone, true), phone.summary(listOf(call.target(), ToolTarget("c", "computer_use", ToolDevice.User))))
+        assertEquals(
+            ToolCoverage(ToolDevice.Phone, true),
+            phone.summary(listOf(call.target(), ToolTarget("c", "computer_use", ToolDevice.User))),
+        )
         assertEquals(ToolCoverage(ToolDevice.Phone, false), phone.summary(listOf(call.target())))
         assertNull(phone.summary(listOf(server)))
         assertNull(ToolLocations(true).resolve(ToolTarget("z", "phone_third_party", null)))

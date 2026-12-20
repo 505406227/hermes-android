@@ -19,28 +19,37 @@ class LegacySteerSearchDeviceTest {
             db.execSQL("CREATE TABLE sessions ($SEARCH_SESSION_COLUMNS)")
             db.execSQL("INSERT INTO sessions VALUES ('s','s','s','标题','[]',1,2,3,1,'cli',0,0,null)")
             db.execSQL(
-                "CREATE TABLE bodies (stored_id,body_key,server_id,role,sent_at,body,folded)"
+                "CREATE TABLE bodies (stored_id,body_key,server_id,role,sent_at,body,folded)",
             )
             db.execSQL("CREATE TABLE transcript_previews (stored_id,page,bytes)")
             db.execSQL(
                 "INSERT INTO bodies VALUES ('s','server:27',27,'user',4,?,?)",
-                arrayOf(old, foldSessionSearchText(old))
+                arrayOf(old, foldSessionSearchText(old)),
             )
             val store = AndroidSessionSearchDb(db)
+
             fun search(query: String) = store.findSessionHits("owner", sessionSearchTerms(query)) {}
+
             fun preview(kind: String) {
-                val raw = JSONObject().put(
-                    "id",
-                    27
-                ).put("role", "user").put("display_kind", kind).put("content", old)
-                val page = JSONObject().put(
-                    "has_more",
-                    false
-                ).put("public_bodies", true).put("messages", JSONArray().put(raw))
+                val raw =
+                    JSONObject()
+                        .put(
+                            "id",
+                            27,
+                        ).put("role", "user")
+                        .put("display_kind", kind)
+                        .put("content", old)
+                val page =
+                    JSONObject()
+                        .put(
+                            "has_more",
+                            false,
+                        ).put("public_bodies", true)
+                        .put("messages", JSONArray().put(raw))
                 db.execSQL("DELETE FROM transcript_previews")
                 db.execSQL(
                     "INSERT INTO transcript_previews VALUES('s',?,1)",
-                    arrayOf(page.toString())
+                    arrayOf(page.toString()),
                 )
             }
             repeat(2) {
@@ -49,7 +58,7 @@ class LegacySteerSearchDeviceTest {
                     "native-inputs",
                     "upload_private",
                     "vision_analyze",
-                    "开头 vision_analyze"
+                    "开头 vision_analyze",
                 )) {
                     assertTrue(search(hidden).isEmpty())
                 }

@@ -140,7 +140,10 @@ private fun SessionSearchDb.lookupPreviewUserMessage(
 internal fun SessionSearchDb.readSearchMessage(source: SessionSearchSourceRow): ChatMsg? = readSearchMessage(source.storedId, source.key)
 
 /** An exact server annotation may outlive its cached preview. A known ordinary row always wins. */
-internal fun visibleSteerSearchText(text: String, preview: SessionMessage?): String {
+internal fun visibleSteerSearchText(
+    text: String,
+    preview: SessionMessage?,
+): String {
     if (preview != null && (preview.role != "user" || preview.displayKind != "steer")) return text
     if (!text.contains(STEER_IMAGE_PREFIX)) return text
     val body = storedInterjection(text) ?: text

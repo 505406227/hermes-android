@@ -46,7 +46,10 @@ private fun MobileBinding.mac(vararg parts: String): String =
         .hex()
 
 /** Separate from result receipts, which withdrawal deliberately clears. No body, label or calendar id is kept. */
-internal fun MobileBinding.effectKey(profile: String, task: MobileTask): String = mac("effect", profile, id, task.id)
+internal fun MobileBinding.effectKey(
+    profile: String,
+    task: MobileTask,
+): String = mac("effect", profile, id, task.id)
 
 private fun MobileBinding.requestMac(
     taskId: String,

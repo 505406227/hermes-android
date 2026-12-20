@@ -7,31 +7,32 @@ internal data class RunningTarget(
     val profile: String,
     val sessionId: String,
     val epoch: String,
-    val admission: NativeAdmission
+    val admission: NativeAdmission,
 ) {
     fun matches(
         session: SessionState,
         turn: LiveTurn,
-        connection: NativeGatewayConnection
-    ): Boolean = session.botProfile == profile &&
-        session.sessionId == sessionId &&
-        session.live === turn &&
-        session.feedback.pendingStop() == null &&
-        !turn.finished &&
-        !session.directoryViewOnly &&
-        !session.previewUnavailable &&
-        session.hostedRoomKey == null &&
-        turn.parts.none { it.pendingQuestionOrApproval() } &&
-        turn.native?.let {
-            it.connection === connection &&
-                it.canControl &&
-                !it.stopping &&
-                !it.inputQueued &&
-                it.admissionId == admission.id &&
-                it.generation == admission.generation &&
-                it.epoch == epoch
-        } == true &&
-        connection.ownsExecution(this)
+        connection: NativeGatewayConnection,
+    ): Boolean =
+        session.botProfile == profile &&
+            session.sessionId == sessionId &&
+            session.live === turn &&
+            session.feedback.pendingStop() == null &&
+            !turn.finished &&
+            !session.directoryViewOnly &&
+            !session.previewUnavailable &&
+            session.hostedRoomKey == null &&
+            turn.parts.none { it.pendingQuestionOrApproval() } &&
+            turn.native?.let {
+                it.connection === connection &&
+                    it.canControl &&
+                    !it.stopping &&
+                    !it.inputQueued &&
+                    it.admissionId == admission.id &&
+                    it.generation == admission.generation &&
+                    it.epoch == epoch
+            } == true &&
+            connection.ownsExecution(this)
 
     companion object {
         fun capture(session: SessionState): RunningTarget? {
@@ -49,7 +50,7 @@ internal data class RunningTarget(
                 session.botProfile ?: return null,
                 session.sessionId ?: return null,
                 native.epoch,
-                NativeAdmission(native.admissionId, native.generation ?: return null)
+                NativeAdmission(native.admissionId, native.generation ?: return null),
             ).takeIf { it.matches(session, turn, connection) }
         }
     }
@@ -66,7 +67,7 @@ internal suspend fun NativeGatewayConnection.stageExplicitImages(
     sessionId: String,
     files: List<ComposerAttachment>,
     read: (ComposerAttachment) -> ByteArray,
-    allowed: () -> Boolean
+    allowed: () -> Boolean,
 ): NativeCheckpoint {
     fun verify() {
         verifyUploadOwner(owner)
@@ -84,7 +85,7 @@ internal suspend fun NativeGatewayConnection.stageExplicitImages(
 
 internal suspend fun NativeGatewayConnection.verifyExplicitStaging(
     requireSlash: Boolean,
-    verify: () -> Unit
+    verify: () -> Unit,
 ) {
     verify()
     val describe = call("runtime.describe", JSONObject(), verify)
@@ -107,13 +108,13 @@ internal suspend fun NativeGatewayConnection.stageVerifiedImages(
     sessionId: String,
     files: List<ComposerAttachment>,
     read: (ComposerAttachment) -> ByteArray,
-    verify: () -> Unit
+    verify: () -> Unit,
 ): NativeCheckpoint {
     if (!files.onlyImages()) throw NativeAttachmentInvalid("请重新选择图片")
     // Keep the original draft durable. These receipts are valid only inside this operation and never reused on restart.
     return NativeCheckpoint(
         attachments = files,
-        uploads = NativeUploadState(owner = owner)
+        uploads = NativeUploadState(owner = owner),
     ).stageAttachments(
         sessionId = sessionId,
         rpc = { method, params -> uploadAttachment(owner, method, params, verify) },
@@ -126,13 +127,13 @@ internal suspend fun NativeGatewayConnection.stageVerifiedImages(
         allowUpload = {
             verify()
             true
-        }
+        },
     ).also { verify() }
 }
 
 internal fun NativeCheckpoint.explicitImageReceipts(
     owner: NativeUploadOwner,
-    sessionId: String
+    sessionId: String,
 ): JSONArray {
     verifyUploadOwner(owner)
     verifyUploads(sessionId)
@@ -147,7 +148,7 @@ internal fun NativeCheckpoint.explicitImageReceipts(
     return JSONArray().apply {
         for (receipt in uploads.receipts) {
             put(
-                JSONObject().put("path", receipt.reference).put("mime", receipt.imageMime)
+                JSONObject().put("path", receipt.reference).put("mime", receipt.imageMime),
             )
         }
     }
@@ -156,7 +157,7 @@ internal fun NativeCheckpoint.explicitImageReceipts(
 internal fun NativeCheckpoint.imageSteerParams(
     owner: NativeUploadOwner,
     target: RunningTarget,
-    text: String
+    text: String,
 ): JSONObject {
     if (owner.profile != target.profile ||
         target.admission.id.isBlank() ||
@@ -167,9 +168,11 @@ internal fun NativeCheckpoint.imageSteerParams(
     ) {
         throw NativeAttachmentInvalid("任务或引用已变化，原稿已保留")
     }
-    return JSONObject().put(
-        "session_id",
-        target.sessionId
-    ).put("execution_generation", target.admission.generation)
-        .put("text", text).put("attachments", explicitImageReceipts(owner, target.sessionId))
+    return JSONObject()
+        .put(
+            "session_id",
+            target.sessionId,
+        ).put("execution_generation", target.admission.generation)
+        .put("text", text)
+        .put("attachments", explicitImageReceipts(owner, target.sessionId))
 }

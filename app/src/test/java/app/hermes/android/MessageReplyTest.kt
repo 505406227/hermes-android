@@ -16,12 +16,13 @@ class MessageReplyTest {
     @Test fun uidOnlyPaginationUsesTheExactLiveRowAndNeverAnIdenticalCachedExcerpt() {
         val uidOnly = reply.message.copy(rowId = null)
         val duplicateText = source.copy(serverId = 23, messageUid = "different")
-        val session = SessionState("a").apply {
-            botProfile = "default"
-            sessionId = "chat-a"
-            messages = listOf(duplicateText)
-            cachedPreview = listOf(source)
-        }
+        val session =
+            SessionState("a").apply {
+                botProfile = "default"
+                sessionId = "chat-a"
+                messages = listOf(duplicateText)
+                cachedPreview = listOf(source)
+            }
         val location = requireNotNull(uidOnly.location(session))
         assertNull(location.rowId)
         assertFalse(location.hasCandidate(session))
@@ -47,11 +48,12 @@ class MessageReplyTest {
     }
 
     @Test fun aPagedOutQuoteNeedsTheSameLoadedRowAndCannotUseACachedSearchHit() {
-        val session = SessionState("a").apply {
-            botProfile = "default"
-            sessionId = "chat-a"
-            messages = listOf(source.copy(serverId = 9L))
-        }
+        val session =
+            SessionState("a").apply {
+                botProfile = "default"
+                sessionId = "chat-a"
+                messages = listOf(source.copy(serverId = 9L))
+            }
         val location = requireNotNull(reply.message.location(session))
         assertTrue(location.belongsTo(session))
         assertFalse(location.canReveal(session))
@@ -72,12 +74,13 @@ class MessageReplyTest {
     }
 
     @Test fun aJumpCannotFollowAChangedSessionProfileOrRevokedHistory() {
-        val session = SessionState("a").apply {
-            botProfile = "default"
-            sessionId = "chat-a"
-            storedSessionId = "physical"
-            messages = listOf(source)
-        }
+        val session =
+            SessionState("a").apply {
+                botProfile = "default"
+                sessionId = "chat-a"
+                storedSessionId = "physical"
+                messages = listOf(source)
+            }
         val request = requireNotNull(reply.message.location(session))
         assertTrue(request.canReveal(session))
         session.storedSessionId = "different"
@@ -110,11 +113,12 @@ class MessageReplyTest {
     }
 
     @Test fun quoteAloneRequiresConfirmationAndAnOldServerNeverSilentlyDropsIt() {
-        val session = SessionState("a").apply {
-            botProfile = "default"
-            sessionId = "chat-a"
-            saveComposer(ComposerQueue(draftReply = reply))
-        }
+        val session =
+            SessionState("a").apply {
+                botProfile = "default"
+                sessionId = "chat-a"
+                saveComposer(ComposerQueue(draftReply = reply))
+            }
         val restore = DraftReplacement(session, "旧重写")
         assertTrue(restore.needsConfirmation)
         assertFalse(session.convertReplyToText(reply.copy(sessionId = "other")))
@@ -138,11 +142,15 @@ class MessageReplyTest {
                 "追问",
                 current,
                 "草稿",
-                emptyList()
+                emptyList(),
             )
         assertEquals(reply, held.queue.draftReply)
         assertEquals("草稿", held.draft)
-        assertFalse(held.queue.entries.single().hasSources)
+        assertFalse(
+            held.queue.entries
+                .single()
+                .hasSources,
+        )
         assertTrue(held.queue.paused)
     }
 
@@ -172,11 +180,18 @@ class MessageReplyTest {
                 "原文",
                 ComposerQueue(),
                 "新草稿",
-                emptyList()
+                emptyList(),
             )
         assertEquals("新草稿", recovered.draft)
         assertTrue(recovered.queue.paused)
-        assertEquals(reply, ComposerQueue.decode(recovered.queue.encode()).entries.single().reply)
+        assertEquals(
+            reply,
+            ComposerQueue
+                .decode(recovered.queue.encode())
+                .entries
+                .single()
+                .reply,
+        )
         assertNull(recovered.queue.draftReply)
         val empty =
             recoverUnsubmittedNativeTurn(checkpoint, "one", "原文", ComposerQueue(), "", emptyList())
@@ -190,20 +205,25 @@ class MessageReplyTest {
 
     @Test
     fun bodyContextAndQuoteTravelSeparatelyAndReturnThroughHistoryAndOfflinePreview() {
-        val sent = NativeCheckpoint(
-            reply = reply,
-            phonePrompt = "mobile"
-        ).submitParams("chat-a", "追问", "one", true)
+        val sent =
+            NativeCheckpoint(
+                reply = reply,
+                phonePrompt = "mobile",
+            ).submitParams("chat-a", "追问", "one", true)
         assertEquals("追问", sent.getString("text"))
         assertEquals("mobile\n\n追问", sent.getString("api_text"))
         assertEquals(reply.message, sent.getJSONObject("reply_to").replyQuote())
         assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit", sent))
         assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "prompt.submit", sent))
         val metadata = JSONObject().put("reply_to", reply.message.wire())
-        val stored = JSONObject().put(
-            "role",
-            "user"
-        ).put("content", "追问").put("id", 12).put("display_metadata", metadata)
+        val stored =
+            JSONObject()
+                .put(
+                    "role",
+                    "user",
+                ).put("content", "追问")
+                .put("id", 12)
+                .put("display_metadata", metadata)
         val history = readHistoryRows(JSONArray().put(stored)).single()
         val offline = readHistoryRows(JSONArray().put(history.previewRow()), fromPreview = true)
         val message = mapHistory(offline).single()
@@ -213,15 +233,15 @@ class MessageReplyTest {
             chatCallAllowed(
                 NativeChatContract.SessionAuthority,
                 "prompt.submit",
-                sent.put("reply_to", metadata)
-            )
+                sent.put("reply_to", metadata),
+            ),
         )
         assertFalse(
             chatCallAllowed(
                 NativeChatContract.SessionAuthority,
                 "prompt.submit",
-                sent.put("reply_to", reply.message.wire().put("row_id", -1))
-            )
+                sent.put("reply_to", reply.message.wire().put("row_id", -1)),
+            ),
         )
         assertNull(stored.put("display_metadata", "bad").historyReply())
     }

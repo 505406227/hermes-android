@@ -10,40 +10,47 @@ internal class PrivateFileSource(
     val account: DashboardAccount,
     val actions: LibraryActions,
     val profile: String,
-    val sessions: Set<String>
+    val sessions: Set<String>,
 )
 
-internal class PrivateReplyFiles(val source: PrivateFileSource, val documents: ReplyDocuments)
+internal class PrivateReplyFiles(
+    val source: PrivateFileSource,
+    val documents: ReplyDocuments,
+)
 
-internal class ReplyDocuments(val office: List<String>, val generated: List<SafeLibraryArtifact>)
+internal class ReplyDocuments(
+    val office: List<String>,
+    val generated: List<SafeLibraryArtifact>,
+)
 
 private val officeId = Regex("[a-f0-9]{32}")
 
 /** A fence supplies only an opaque lookup hint. The local catalog must prove
  * the owner, bot and physical session before a row can be shown or opened. */
-internal fun referencedOfficeFiles(parts: List<Part>): List<String> = buildSet {
-    for (part in parts) {
-        when {
-            part is Part.Tool &&
-                part.name == "phone_office" &&
-                !part.failed &&
-                !part.truncated &&
-                part.status == "completed" &&
-                part.result.length <= 8192 -> {
-                val result = runCatching { JSONObject(part.result) }.getOrNull() ?: continue
-                if (result.has("error") || result.opt("success") == false) continue
-                (result.opt("id") as? String)?.takeIf(officeId::matches)?.let(::add)
-            }
-            part is Part.Text && "hermes-file" in part.text -> {
-                for (fence in assistantCodeFences(part.text)) {
-                    if (!fence.closed || fence.language != "hermes-file") continue
-                    val id = fence.visibleCode(part.text, part.text.length).trim()
-                    if (officeId.matches(id)) add(id)
+internal fun referencedOfficeFiles(parts: List<Part>): List<String> =
+    buildSet {
+        for (part in parts) {
+            when {
+                part is Part.Tool &&
+                    part.name == "phone_office" &&
+                    !part.failed &&
+                    !part.truncated &&
+                    part.status == "completed" &&
+                    part.result.length <= 8192 -> {
+                    val result = runCatching { JSONObject(part.result) }.getOrNull() ?: continue
+                    if (result.has("error") || result.opt("success") == false) continue
+                    (result.opt("id") as? String)?.takeIf(officeId::matches)?.let(::add)
+                }
+                part is Part.Text && "hermes-file" in part.text -> {
+                    for (fence in assistantCodeFences(part.text)) {
+                        if (!fence.closed || fence.language != "hermes-file") continue
+                        val id = fence.visibleCode(part.text, part.text.length).trim()
+                        if (officeId.matches(id)) add(id)
+                    }
                 }
             }
         }
-    }
-}.toList()
+    }.toList()
 
 /** A flat history can split a result and the final reply into different rows.
  * Deduplicate across that response and put the cards outside folded details. */
@@ -53,62 +60,71 @@ internal fun privateReplyRows(
     profile: String,
     historyId: String?,
     local: Boolean,
-    confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null }
-): Map<Int, ReplyDocuments> = buildMap {
-    val pending = linkedSetOf<String>()
-    val generated = linkedMapOf<String, SafeLibraryArtifact>()
-    var first = -1
-    var answer = -1
-    fun finish() {
-        if (pending.isNotEmpty() || generated.isNotEmpty()) {
-            val row = if (answer >= 0) answer else first
-            put(row, ReplyDocuments(pending.toList(), generated.values.toList()))
+    confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
+): Map<Int, ReplyDocuments> =
+    buildMap {
+        val pending = linkedSetOf<String>()
+        val generated = linkedMapOf<String, SafeLibraryArtifact>()
+        var first = -1
+        var answer = -1
+
+        fun finish() {
+            if (pending.isNotEmpty() || generated.isNotEmpty()) {
+                val row = if (answer >= 0) answer else first
+                put(row, ReplyDocuments(pending.toList(), generated.values.toList()))
+            }
+            first = -1
+            answer = -1
+            pending.clear()
+            generated.clear()
         }
-        first = -1
-        answer = -1
-        pending.clear()
-        generated.clear()
-    }
-    fun collect(index: Int, parts: List<Part>, row: ChatMsg? = null) {
-        if (first < 0 && parts.any { it !is Part.Subagent }) first = index
-        if (local) pending += referencedOfficeFiles(parts)
-        if (row?.serverId != null && historyId != null) {
-            for (part in parts) {
-                if (part !is Part.Tool) continue
-                val file = if (part.serverMessageId ==
-                    row.serverId
-                ) {
-                    ServerDelivery.from(part)
-                } else {
-                    null
-                }
-                val artifact = file?.artifact(profile, historyId, "", row.sentAt)
-                    ?: part.deliveryLookup(profile, historyId, row)?.let(confirmed)
-                    ?: continue
-                if (artifact.profile != profile || artifact.sessionId != historyId) continue
-                val path = artifact.deliveryReference()?.pathKey ?: continue
-                if ((generated[path]?.messageId ?: 0L) <=
-                    (artifact.messageId ?: 0L)
-                ) {
-                    generated[path] = artifact
+
+        fun collect(
+            index: Int,
+            parts: List<Part>,
+            row: ChatMsg? = null,
+        ) {
+            if (first < 0 && parts.any { it !is Part.Subagent }) first = index
+            if (local) pending += referencedOfficeFiles(parts)
+            if (row?.serverId != null && historyId != null) {
+                for (part in parts) {
+                    if (part !is Part.Tool) continue
+                    val file =
+                        if (part.serverMessageId ==
+                            row.serverId
+                        ) {
+                            ServerDelivery.from(part)
+                        } else {
+                            null
+                        }
+                    val artifact =
+                        file?.artifact(profile, historyId, "", row.sentAt)
+                            ?: part.deliveryLookup(profile, historyId, row)?.let(confirmed)
+                            ?: continue
+                    if (artifact.profile != profile || artifact.sessionId != historyId) continue
+                    val path = artifact.deliveryReference()?.pathKey ?: continue
+                    if ((generated[path]?.messageId ?: 0L) <=
+                        (artifact.messageId ?: 0L)
+                    ) {
+                        generated[path] = artifact
+                    }
                 }
             }
+            if (parts.any { it is Part.Text && it.text.isNotBlank() }) answer = index
         }
-        if (parts.any { it is Part.Text && it.text.isNotBlank() }) answer = index
-    }
-    for ((index, message) in history.withIndex()) {
-        if (message.role == "user") {
-            if (message.interjectionLabel != INTERJECT_LABEL) finish()
-        } else if (message.role == "assistant" &&
-            message.completedReply &&
-            message.nativeFailure == null
-        ) {
-            collect(index, message.parts, message)
+        for ((index, message) in history.withIndex()) {
+            if (message.role == "user") {
+                if (message.interjectionLabel != INTERJECT_LABEL) finish()
+            } else if (message.role == "assistant" &&
+                message.completedReply &&
+                message.nativeFailure == null
+            ) {
+                collect(index, message.parts, message)
+            }
         }
+        if (live != null) collect(history.size, live)
+        finish()
     }
-    if (live != null) collect(history.size, live)
-    finish()
-}
 
 @Composable
 internal fun rememberPrivateReplyFiles(
@@ -116,7 +132,7 @@ internal fun rememberPrivateReplyFiles(
     actions: LibraryActions?,
     session: SessionState,
     history: List<SubagentTimelineMessage>,
-    finished: List<Part>?
+    finished: List<Part>?,
 ): Map<Int, PrivateReplyFiles> {
     if (account == null ||
         actions == null ||
@@ -128,12 +144,13 @@ internal fun rememberPrivateReplyFiles(
         return emptyMap()
     }
     val profile = session.botProfile ?: return emptyMap()
-    val sessions = setOfNotNull(
-        session.historySessionId,
-        session.sessionId
-    ).filterTo(linkedSetOf()) {
-        it.isNotBlank()
-    }
+    val sessions =
+        setOfNotNull(
+            session.historySessionId,
+            session.sessionId,
+        ).filterTo(linkedSetOf()) {
+            it.isNotBlank()
+        }
     if (sessions.isEmpty() ||
         sessions.any { !actions.privateAllowed(profile, it) }
     ) {
@@ -141,18 +158,19 @@ internal fun rememberPrivateReplyFiles(
     }
     val source = PrivateFileSource(account, actions, profile, sessions)
     val historyId = session.historySessionId
-    val rows = remember(account, profile, historyId, history, finished, actions.deliveries) {
-        derivedStateOf {
-            privateReplyRows(
-                history.map { it.message },
-                finished,
-                profile,
-                historyId,
-                account.api.phone != null,
-                actions.confirmed
-            )
-        }
-    }.value
+    val rows =
+        remember(account, profile, historyId, history, finished, actions.deliveries) {
+            derivedStateOf {
+                privateReplyRows(
+                    history.map { it.message },
+                    finished,
+                    profile,
+                    historyId,
+                    account.api.phone != null,
+                    actions.confirmed,
+                )
+            }
+        }.value
     return rows.mapValues { (_, documents) -> PrivateReplyFiles(source, documents) }
 }
 

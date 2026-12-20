@@ -18,8 +18,9 @@ internal class SuggestionTrack {
         val id: String,
         val admission: NativeAdmission,
         val completed: Boolean = false,
-        val text: String? = null
+        val text: String? = null,
     )
+
     var current: Turn? = null
         private set
 
@@ -48,7 +49,10 @@ internal class SuggestionTrack {
         }
     }
 
-    fun observe(frame: JSONObject, execution: NativeAdmission?) {
+    fun observe(
+        frame: JSONObject,
+        execution: NativeAdmission?,
+    ) {
         val type = frame.opt("type")
         val payload = frame.optJSONObject("payload")
         if (type == "session.info" && payload != null) observeQueue(payload)
@@ -79,10 +83,11 @@ internal class SuggestionTrack {
         if (previous == null) return
         when {
             type == "message.complete" -> {
-                val ok = payload != null &&
-                    (
-                        nativeOutcome(payload.nativeText("status"))
-                            ?: nativeOutcome(payload.nativeText("outcome"))
+                val ok =
+                    payload != null &&
+                        (
+                            nativeOutcome(payload.nativeText("status"))
+                                ?: nativeOutcome(payload.nativeText("outcome"))
                         ) == "completed"
                 current =
                     if (ok && execution == null && frame.nativeAdmission() == previous.admission) {
@@ -127,7 +132,7 @@ internal class SuggestionTrack {
 /** Retain only the existing subscription. The passive viewer cannot receive approval rights. */
 internal class SuggestionLease(
     private val viewer: NativeGatewayConnection,
-    private val inspect: () -> SuggestionTrack.Turn?
+    private val inspect: () -> SuggestionTrack.Turn?,
 ) {
     fun current(): String? = inspect()?.text
 
@@ -144,7 +149,7 @@ internal class SuggestionLease(
 
 internal class PromptSuggestion(
     private val lease: SuggestionLease,
-    private val permitted: () -> Boolean
+    private val permitted: () -> Boolean,
 ) {
     var text by mutableStateOf<String?>(null)
         private set
@@ -160,10 +165,11 @@ internal class PromptSuggestion(
         // A prediction is optional. Release the passive viewer even if this provider never emits one.
         withTimeoutOrNull(60_000L) {
             coroutineScope {
-                val changed = launch {
-                    snapshotFlow(permitted).first { !it }
-                    close()
-                }
+                val changed =
+                    launch {
+                        snapshotFlow(permitted).first { !it }
+                        close()
+                    }
                 try {
                     lease.listen { if (permitted()) text = it }
                 } finally {
@@ -174,27 +180,31 @@ internal class PromptSuggestion(
     }
 }
 
-internal fun SessionState.acceptsSuggestion(): Boolean = input.isEmpty() &&
-    draftAttachments.isEmpty() &&
-    !queue.hasSources &&
-    queue.entries.isEmpty() &&
-    !queue.paused &&
-    queue.steering == null &&
-    !holdingQueue &&
-    !desktopUnconfirmed &&
-    !preparingPhonePrompt &&
-    !directoryViewOnly &&
-    !previewUnavailable &&
-    !placeholderSid &&
-    hostedRoomKey == null &&
-    nativePending == null &&
-    approvalBusy == null &&
-    !replacement.writing &&
-    sideImageDispatch == null &&
-    (live == null || live?.finished == true) &&
-    live?.parts?.none { it.pendingQuestionOrApproval() } != false
+internal fun SessionState.acceptsSuggestion(): Boolean =
+    input.isEmpty() &&
+        draftAttachments.isEmpty() &&
+        !queue.hasSources &&
+        queue.entries.isEmpty() &&
+        !queue.paused &&
+        queue.steering == null &&
+        !holdingQueue &&
+        !desktopUnconfirmed &&
+        !preparingPhonePrompt &&
+        !directoryViewOnly &&
+        !previewUnavailable &&
+        !placeholderSid &&
+        hostedRoomKey == null &&
+        nativePending == null &&
+        approvalBusy == null &&
+        !replacement.writing &&
+        sideImageDispatch == null &&
+        (live == null || live?.finished == true) &&
+        live?.parts?.none { it.pendingQuestionOrApproval() } != false
 
-internal fun SessionState.fillSuggestion(candidate: PromptSuggestion, value: String): Boolean =
+internal fun SessionState.fillSuggestion(
+    candidate: PromptSuggestion,
+    value: String,
+): Boolean =
     suggestion === candidate &&
         acceptsSuggestion() &&
         candidate.valid(value) &&
@@ -203,7 +213,7 @@ internal fun SessionState.fillSuggestion(candidate: PromptSuggestion, value: Str
 internal fun SessionState.watchSuggestion(
     scope: CoroutineScope,
     turn: LiveTurn,
-    current: () -> Boolean
+    current: () -> Boolean,
 ) {
     val native = turn.native ?: return
     val profile = botProfile ?: return
@@ -219,23 +229,25 @@ internal fun SessionState.watchSuggestion(
     ) {
         return
     }
-    val target = RunningTarget(
-        profile,
-        id,
-        native.epoch,
-        NativeAdmission(
-            native.admissionId,
-            native.generation ?: return
+    val target =
+        RunningTarget(
+            profile,
+            id,
+            native.epoch,
+            NativeAdmission(
+                native.admissionId,
+                native.generation ?: return,
+            ),
         )
-    )
     val lease = native.connection?.suggestionLease(target) ?: return
-    val candidate = PromptSuggestion(lease) {
-        current() &&
-            botProfile == profile &&
-            sessionId == id &&
-            (live == null || live === turn) &&
-            acceptsSuggestion()
-    }
+    val candidate =
+        PromptSuggestion(lease) {
+            current() &&
+                botProfile == profile &&
+                sessionId == id &&
+                (live == null || live === turn) &&
+                acceptsSuggestion()
+        }
     suggestion?.close()
     suggestion = candidate
     scope.launch {

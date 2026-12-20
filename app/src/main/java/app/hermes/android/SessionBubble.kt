@@ -24,9 +24,15 @@ internal class BubbleTarget(val session: SessionState) {
     }
 }
 
-internal data class BubbleRecovery(val text: String, val uncertain: Boolean)
+internal data class BubbleRecovery(
+    val text: String,
+    val uncertain: Boolean,
+)
 
-internal fun appendBubbleDictation(original: String, phrase: String): String = original + phrase
+internal fun appendBubbleDictation(
+    original: String,
+    phrase: String,
+): String = original + phrase
 
 /** This is a review cue, never a truncation or submission limit. */
 internal fun String.isLongBubbleText(): Boolean = length > 4096
@@ -39,27 +45,45 @@ internal class BubbleDraftStore(
     constructor(prefs: SharedPreferences, key: String) : this(prefs, { key })
 
     private var expected = currentKey()?.let { prefs.getString(it, null) }
-    fun read(): BubbleRecovery? = expected?.let { raw ->
-        runCatching {
-            val json = JSONObject(raw)
-            BubbleRecovery(json.getString("text"), json.optBoolean("sending"))
-        }.getOrNull()
-    }
 
-    fun update(value: String, sending: Boolean = false, sync: Boolean = false): Boolean = synchronized(prefs) {
-        val key = currentKey() ?: return@synchronized false
-        if (expected != prefs.getString(key, null)) return@synchronized false
-        val editor = prefs.edit()
-        val next = if (value.isEmpty()) null else JSONObject()
-            .put("id", Api.newIdempotencyKey()).put("text", value).put("sending", sending).toString()
-        if (next == null) editor.remove(key) else editor.putString(key, next)
-        val saved = if (sync) editor.commit() else {
-            editor.apply()
-            true
+    fun read(): BubbleRecovery? =
+        expected?.let { raw ->
+            runCatching {
+                val json = JSONObject(raw)
+                BubbleRecovery(json.getString("text"), json.optBoolean("sending"))
+            }.getOrNull()
         }
-        if (saved || prefs.getString(key, null) == next) expected = next
-        saved
-    }
+
+    fun update(
+        value: String,
+        sending: Boolean = false,
+        sync: Boolean = false,
+    ): Boolean =
+        synchronized(prefs) {
+            val key = currentKey() ?: return@synchronized false
+            if (expected != prefs.getString(key, null)) return@synchronized false
+            val editor = prefs.edit()
+            val next =
+                if (value.isEmpty()) {
+                    null
+                } else {
+                    JSONObject()
+                        .put("id", Api.newIdempotencyKey())
+                        .put("text", value)
+                        .put("sending", sending)
+                        .toString()
+                }
+            if (next == null) editor.remove(key) else editor.putString(key, next)
+            val saved =
+                if (sync) {
+                    editor.commit()
+                } else {
+                    editor.apply()
+                    true
+                }
+            if (saved || prefs.getString(key, null) == next) expected = next
+            saved
+        }
 }
 
 internal class BubbleDraft {
@@ -91,6 +115,7 @@ internal class BubbleDraft {
         value = next
         failure = null
     }
+
     var sending by mutableStateOf(false)
         private set
     var failure by mutableStateOf<String?>(null)
@@ -109,12 +134,13 @@ internal class BubbleDraft {
             val accepted = deliver(raw.trim())
             if (accepted && value == raw) value = ""
             val stored = store?.update(value, sync = true) != false
-            failure = when {
-                accepted && !stored -> "追问已交给原会话，气泡草稿清理未确认。请先查看原会话，避免重复发送"
-                !stored -> SAVE_FAILED
-                !accepted -> "没能发送，草稿已保留"
-                else -> null
-            }
+            failure =
+                when {
+                    accepted && !stored -> "追问已交给原会话，气泡草稿清理未确认。请先查看原会话，避免重复发送"
+                    !stored -> SAVE_FAILED
+                    !accepted -> "没能发送，草稿已保留"
+                    else -> null
+                }
             return accepted
         } finally {
             sending = false
@@ -128,18 +154,38 @@ internal class BubbleDraft {
 
 /** Only the text about to be sent from the bubble participates in routing. */
 internal fun SessionState.bubbleAction(preference: RunningInput): ComposerAction? {
-    if (directoryViewOnly || previewUnavailable || stale || placeholderSid || hostedRoomKey != null ||
-        queue.paused || holdingQueue || preparingPhonePrompt || directoryOpening || directoryNeedsAttach ||
-        projectStart != null || pendingInquiry != null || desktopUnconfirmed
-    ) return null
+    if (directoryViewOnly ||
+        previewUnavailable ||
+        stale ||
+        placeholderSid ||
+        hostedRoomKey != null ||
+        queue.paused ||
+        holdingQueue ||
+        preparingPhonePrompt ||
+        directoryOpening ||
+        directoryNeedsAttach ||
+        projectStart != null ||
+        pendingInquiry != null ||
+        desktopUnconfirmed
+    ) {
+        return null
+    }
     val turn = live
     if (turn == null && queue.entries.isEmpty()) {
         return ComposerAction.Send.takeIf { nativePending == null && canSubmitInDirectory() }
     }
     val native = turn?.native
-    val canSteer = feedback.pendingStop() == null && turn != null && !turn.finished && native?.canControl == true && native.generation != null &&
-        !native.steering && !native.stopping && !sessionId.isNullOrBlank() && queue.steering == null &&
-        turn.parts.none { it.pendingQuestionOrApproval() }
+    val canSteer =
+        feedback.pendingStop() == null &&
+            turn != null &&
+            !turn.finished &&
+            native?.canControl == true &&
+            native.generation != null &&
+            !native.steering &&
+            !native.stopping &&
+            !sessionId.isNullOrBlank() &&
+            queue.steering == null &&
+            turn.parts.none { it.pendingQuestionOrApproval() }
     return if (canSteer && preference == RunningInput.Interject) ComposerAction.Interject else ComposerAction.Queue
 }
 
@@ -166,7 +212,10 @@ internal suspend fun deliverBubbleText(
     // Stage the bubble as its own queue card. Steer can then remove only that card.
     if (!session.enqueuePrompt(text, attachments = emptyList(), consumeDraft = false, fromBubble = true)) return false
     if (turn != null && action == ComposerAction.Interject) {
-        val id = session.queue.entries.last().id
+        val id =
+            session.queue.entries
+                .last()
+                .id
         steer(turn, id)
         if (session.queue.entries.any { it.id == id }) {
             session.saveComposer(session.queue.pauseWaiting())

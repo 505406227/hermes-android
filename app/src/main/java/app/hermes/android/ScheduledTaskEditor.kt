@@ -141,9 +141,10 @@ internal fun ScheduledTaskEditor(
     var pausedInstall by rememberEditorValue(draftSlot, original?.id) {
         mutableStateOf(restored?.pausedInstall?.takeIf { original == null })
     }
-    val pausedTarget = pausedOption?.target?.takeIf {
-        it.installId == pausedInstall && it.profile == selectedTargetBot && it.draftId == draftSlot?.draftId
-    }
+    val pausedTarget =
+        pausedOption?.target?.takeIf {
+            it.installId == pausedInstall && it.profile == selectedTargetBot && it.draftId == draftSlot?.draftId
+        }
     val restoredZone =
         restored?.phoneZone?.takeIf {
             restored.kind == CronScheduleKind.ONCE && it != deviceZone.id && isValidIanaTimezone(it)
@@ -770,31 +771,33 @@ internal fun ScheduledTaskEditor(
                     }
 
                     // Native grace_minutes only applies to a recurring wall-clock expression.
-                    if (kind.usesCronClock) Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ProfileSettingSwitch(
-                            title = "错过时自动补跑",
-                            supporting = "仅在服务重启后补跑",
-                            checked = catchUpEnabled,
-                            enabled = effectiveEditable,
-                            onCheckedChange = { catchUpEnabled = it },
-                        )
-                        if (catchUpEnabled) {
-                            Text("最晚补跑时间", fontSize = 12.sp, color = scheme.onSurfaceVariant)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                CRON_GRACE_MINUTE_PRESETS.forEach { mins ->
-                                    val label = if (mins >= 60 && mins % 60 == 0) "${mins / 60} 小时" else "$mins 分钟"
-                                    HermesFilterChip(
-                                        label = label,
-                                        selected = graceMinutes == mins,
-                                        enabled = effectiveEditable,
-                                        onClick = { graceMinutes = mins },
-                                    )
+                    if (kind.usesCronClock) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ProfileSettingSwitch(
+                                title = "错过时自动补跑",
+                                supporting = "仅在服务重启后补跑",
+                                checked = catchUpEnabled,
+                                enabled = effectiveEditable,
+                                onCheckedChange = { catchUpEnabled = it },
+                            )
+                            if (catchUpEnabled) {
+                                Text("最晚补跑时间", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    CRON_GRACE_MINUTE_PRESETS.forEach { mins ->
+                                        val label = if (mins >= 60 && mins % 60 == 0) "${mins / 60} 小时" else "$mins 分钟"
+                                        HermesFilterChip(
+                                            label = label,
+                                            selected = graceMinutes == mins,
+                                            enabled = effectiveEditable,
+                                            onClick = { graceMinutes = mins },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -811,11 +814,12 @@ internal fun ScheduledTaskEditor(
         }
         if (error.isNotBlank()) SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
         HermesButton(
-            text = when {
-                original != null -> "保存修改"
-                pausedInstall != null -> "保存为暂停"
-                else -> "创建任务"
-            },
+            text =
+                when {
+                    original != null -> "保存修改"
+                    pausedInstall != null -> "保存为暂停"
+                    else -> "创建任务"
+                },
             onClick = {
                 if (draftSlot != null && !draftSlot.edit(form)) {
                     stale = true
@@ -851,7 +855,14 @@ internal fun ScheduledTaskEditor(
                         provider = selectedProvider?.trim()?.takeIf(String::isNotEmpty),
                         reasoningEffort = if (showReasoningEffort) selectedReasoningEffort else null,
                         repeat = repeatVal,
-                        catchUp = if (kind.usesCronClock && (catchUpEnabled || resolvedInitialAdvanced?.catchUp == true)) catchUpEnabled else null,
+                        catchUp =
+                            if (kind.usesCronClock &&
+                                (catchUpEnabled || resolvedInitialAdvanced?.catchUp == true)
+                            ) {
+                                catchUpEnabled
+                            } else {
+                                null
+                            },
                         graceMinutes = if (kind.usesCronClock && catchUpEnabled) graceMinutes else null,
                         roomDeliveryTarget =
                             normalizedSelectedDeliver?.takeIf { it.startsWith("room:", ignoreCase = true) },

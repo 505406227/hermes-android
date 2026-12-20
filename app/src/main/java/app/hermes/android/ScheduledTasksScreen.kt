@@ -575,8 +575,12 @@ internal fun ScheduledTasksScreen(
                 if (id != null) {
                     scheduleNavigation.verified(activeClient.profile, id)
                     val accepted = writeCheck?.accepted
-                    if (accepted != null && accepted.id == id && accepted.profile == activeClient.profile &&
-                        slot.savedId == id && !slot.partialSave && slot.draft?.target == activeClient.profile &&
+                    if (accepted != null &&
+                        accepted.id == id &&
+                        accepted.profile == activeClient.profile &&
+                        slot.savedId == id &&
+                        !slot.partialSave &&
+                        slot.draft?.target == activeClient.profile &&
                         slot.closeReview(activeClient.profile)
                     ) {
                         draftRevision++
@@ -914,9 +918,10 @@ internal fun ScheduledTasksScreen(
             if (selected == null && review != null && !writing) {
                 val pendingOwner = review.draft?.target
                 val mayRead = pendingOwner != null && pendingOwner in owners && pendingOwner !in failedProfiles
-                val reviewClient = remember(client, pendingOwner, mayRead, authorizedBots) {
-                    if (!mayRead) null else resolveOwnerClientForCronTask(pendingOwner, client, clientForProfile)
-                }
+                val reviewClient =
+                    remember(client, pendingOwner, mayRead, authorizedBots) {
+                        if (!mayRead) null else resolveOwnerClientForCronTask(pendingOwner, client, clientForProfile)
+                    }
                 ScheduledDraftReview(
                     slot = review,
                     client = reviewClient.takeIf { enabled },
@@ -932,7 +937,8 @@ internal fun ScheduledTasksScreen(
                         }
                     },
                     onFinish = { keep ->
-                        if (mayRead && canLeave() &&
+                        if (mayRead &&
+                            canLeave() &&
                             (if (keep) review.keepAsDraft(pendingOwner) else review.closeReview(pendingOwner))
                         ) {
                             duplicate = null
@@ -989,7 +995,12 @@ internal fun ScheduledTasksScreen(
                         pausedOption = pausedOption,
                         onSavePaused = { payload, route ->
                             if (enabled && createClient != null && route === pausedOption.target && route.issuedBy === createClient) {
-                                change(expectedEnabled = false, targetOwnerProfile = createClient.profile, pausedTarget = route, creationPayload = payload) {
+                                change(
+                                    expectedEnabled = false,
+                                    targetOwnerProfile = createClient.profile,
+                                    pausedTarget = route,
+                                    creationPayload = payload,
+                                ) {
                                     createClient.createPaused(payload, route)
                                 }
                             }
@@ -1004,7 +1015,11 @@ internal fun ScheduledTasksScreen(
                         if (payload.length() == 0) {
                             editing = false
                         } else if (enabled && createClient != null) {
-                            change(targetOwnerProfile = createClient.profile, creationPayload = payload, install = pausedOption.target?.installId) {
+                            change(
+                                targetOwnerProfile = createClient.profile,
+                                creationPayload = payload,
+                                install = pausedOption.target?.installId,
+                            ) {
                                 createClient.create(payload)
                             }
                         }

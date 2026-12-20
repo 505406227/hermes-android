@@ -66,7 +66,13 @@ internal fun ComposerPhotoViewer(
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val page = pager.currentPage.coerceIn(0, photos.lastIndex)
         val current = photos[page]
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().testTag("attachment-viewer")) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .safeDrawingPadding()
+                .testTag("attachment-viewer"),
+        ) {
             Row(
                 Modifier
                     .fillMaxWidth()

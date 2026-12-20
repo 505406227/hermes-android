@@ -117,7 +117,10 @@ internal class ServerDiscoveryReads(
     }
 
     /** A fresh authenticated chat may be running a different service version at the same origin. */
-    fun reconnect(server: DashboardServer, auth: Int) {
+    fun reconnect(
+        server: DashboardServer,
+        auth: Int,
+    ) {
         if (!authorized(auth)) return
         val id = server.originKey
         val key = Key(id, Source.Health)

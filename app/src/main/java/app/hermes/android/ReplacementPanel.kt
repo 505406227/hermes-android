@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 internal fun ReplacementPanel(
     actions: NativeComposerActions,
     record: ReplacementRecord?,
-    enabled: Boolean
+    enabled: Boolean,
 ) {
     val session = actions.session
     val owner = actions.owner
@@ -50,7 +50,7 @@ internal fun ReplacementPanel(
             } else {
                 Text(
                     "新消息 · ${record.next.label}    原任务 · ${record.old.label}",
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
                 )
                 tracker.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
@@ -75,18 +75,20 @@ internal fun ReplacementPanel(
     ) {
         val target = RunningTarget.capture(session)
         val native = session.live?.native
-        val reason = actions.supported.replacementIssue(
-            permitted = owner.allowed(),
-            connected = native?.connection != null,
-            available = enabled &&
-                !working &&
-                target != null &&
-                session.queue.steering == null &&
-                native?.queueHeld == false &&
-                !native.replayIncomplete &&
-                session.sideImageDispatch == null &&
-                !session.preparingPhonePrompt
-        )
+        val reason =
+            actions.supported.replacementIssue(
+                permitted = owner.allowed(),
+                connected = native?.connection != null,
+                available =
+                    enabled &&
+                        !working &&
+                        target != null &&
+                        session.queue.steering == null &&
+                        native?.queueHeld == false &&
+                        !native.replayIncomplete &&
+                        session.sideImageDispatch == null &&
+                        !session.preparingPhonePrompt,
+            )
         TextButton(
             enabled = reason == null && target != null,
             onClick = {
@@ -96,7 +98,7 @@ internal fun ReplacementPanel(
                 } else {
                     session.queueNotice = "原任务已变化，未提交"
                 }
-            }
+            },
         ) { Text("停下这次，改做这条") }
         if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall)
     }
@@ -109,12 +111,15 @@ internal fun ReplacementPanel(
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("原任务", style = MaterialTheme.typography.titleSmall)
-                    review.turn.native?.userMessage?.plainText?.takeIf {
-                        it.isNotBlank()
-                    }?.let { Text(it.take(240)) }
+                    review.turn.native
+                        ?.userMessage
+                        ?.plainText
+                        ?.takeIf {
+                            it.isNotBlank()
+                        }?.let { Text(it.take(240)) }
                     Text("新消息", style = MaterialTheme.typography.titleSmall)
                     Text(review.request.input.trim())
                     Text("服务器先保存新消息，再尝试停止指定任务。已排队的其他消息仍按原顺序处理。")
@@ -127,7 +132,7 @@ internal fun ReplacementPanel(
                     actions.replaceCurrent(review)
                 }) { Text("确认替代") }
             },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
         )
     }
     if (closing) {
@@ -136,7 +141,7 @@ internal fun ReplacementPanel(
             title = { Text("已核对原会话？") },
             text = { Text("还有结果未确认。收起后只清除本机核对记录，服务器任务不受影响。请勿重复发送。") },
             confirmButton = { TextButton(onClick = ::close) { Text("已核对并收起") } },
-            dismissButton = { TextButton(onClick = { closing = false }) { Text("继续保留") } }
+            dismissButton = { TextButton(onClick = { closing = false }) { Text("继续保留") } },
         )
     }
 }

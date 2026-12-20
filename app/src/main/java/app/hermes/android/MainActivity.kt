@@ -526,7 +526,8 @@ internal fun draftAlreadySaved(
     saved.any {
         it.botProfile == draft.botProfile &&
             (!draft.native || !it.localArchive) &&
-            draft.createKey.isNotBlank() && it.createKey == draft.createKey
+            draft.createKey.isNotBlank() &&
+            it.createKey == draft.createKey
     }
 
 /**
@@ -540,7 +541,8 @@ internal fun draftAlreadyShown(
     sessions.any {
         it.botProfile == draft.botProfile &&
             (!draft.native || !it.placeholderSid) &&
-            draft.createKey.isNotBlank() && it.lastCreateKey == draft.createKey
+            draft.createKey.isNotBlank() &&
+            it.lastCreateKey == draft.createKey
     }
 
 /**
@@ -619,7 +621,10 @@ class SessionState(
     internal var rewriteReply by mutableStateOf<DraftReply?>(null)
         private set
 
-    internal fun saveRewrite(edit: InlineRewrite, sync: Boolean = false): Boolean {
+    internal fun saveRewrite(
+        edit: InlineRewrite,
+        sync: Boolean = false,
+    ): Boolean {
         if (rewrite !== edit || previewUnavailable) return false
         val text = edit.editor.text.toString()
         val reply = edit.originalReply?.takeIf { text.isNotEmpty() }
@@ -630,7 +635,10 @@ class SessionState(
         return true
     }
 
-    internal fun finishRewrite(edit: InlineRewrite?, handedOff: Boolean) {
+    internal fun finishRewrite(
+        edit: InlineRewrite?,
+        handedOff: Boolean,
+    ) {
         if (rewrite !== edit) return
         if (!handedOff) {
             edit?.submitting = false
@@ -642,17 +650,26 @@ class SessionState(
         rewriteReply = null
         inputDraftStore?.writeRewrite(composerSlot, null, sync = true)
     }
+
     internal val composerSlot: String get() = inputSlot ?: newComposerSlot(botProfile)
 
-    internal fun boundDraftSlot(store: ComposerDraftStore, profile: String): String? =
-        inputSlot.takeIf { inputDraftStore === store && botProfile == profile }
+    internal fun boundDraftSlot(
+        store: ComposerDraftStore,
+        profile: String,
+    ): String? = inputSlot.takeIf { inputDraftStore === store && botProfile == profile }
 
     internal fun legacyDraftOffer(): LegacyDraftOffer? {
         val store = inputDraftStore ?: return null
         val profile = botProfile?.takeIf(nativeProfileName::matches) ?: return null
-        if (sessionId != null || hostedRoomKey != null || lastCreateKey.isNotBlank() || directoryViewOnly ||
-            previewUnavailable || inputSlot != store.newSlot(profile)
-        ) return null
+        if (sessionId != null ||
+            hostedRoomKey != null ||
+            lastCreateKey.isNotBlank() ||
+            directoryViewOnly ||
+            previewUnavailable ||
+            inputSlot != store.newSlot(profile)
+        ) {
+            return null
+        }
         val draft = store.legacyDraft(profile) ?: return null
         return LegacyDraftOffer(this, composerSlot, profile, accessRevision, draft)
     }
@@ -708,9 +725,11 @@ class SessionState(
             unsavedQueueOrder = true
         }
     }
-    internal val feedback = SessionFeedback { notices ->
-        inputSlot?.let { inputDraftStore?.writeIssues(it, notices) }
-    }
+
+    internal val feedback =
+        SessionFeedback { notices ->
+            inputSlot?.let { inputDraftStore?.writeIssues(it, notices) }
+        }
     internal val queueFeedback get() = feedback.current
     internal var sideImageDispatch by mutableStateOf<String?>(null)
     internal var sideImageOutcome by mutableStateOf<String?>(null)
@@ -719,7 +738,9 @@ class SessionState(
     internal var suggestion by mutableStateOf<PromptSuggestion?>(null)
     internal var queueNotice: String?
         get() = queueFeedback?.text
-        set(value) { feedback.transient(value) }
+        set(value) {
+            feedback.transient(value)
+        }
 
     internal fun dismissQueueNotice(shown: SessionNotice) = feedback.acknowledge(shown)
 
@@ -790,8 +811,11 @@ class SessionState(
             if (transfer != null && transfer.prompt.id != activeSteerId) {
                 val recovered = queue.settleSteer(SteerDelivery.Unknown, inputText)
                 if (saveComposer(recovered.queue, recovered.draft)) {
-                    if (transfer.keptDraft) queueNotice = "图片未提交，原稿已保留"
-                    else feedback.report(SessionIssue.Interjection, "上次插话可能已送达，请核对原会话", transfer.prompt.id)
+                    if (transfer.keptDraft) {
+                        queueNotice = "图片未提交，原稿已保留"
+                    } else {
+                        feedback.report(SessionIssue.Interjection, "上次插话可能已送达，请核对原会话", transfer.prompt.id)
+                    }
                 }
             }
         }
@@ -893,10 +917,20 @@ class SessionState(
     /** A deferred resume can resolve an alias onto an already visible session. Its queue follows that owner. */
     internal fun transferQueuedComposerTo(target: SessionState): Boolean {
         if (this === target || !hasComposerDraft && rewriteText == null) return true
-        if (botProfile != target.botProfile || hostedRoomKey != target.hostedRoomKey || inputDraftStore !== target.inputDraftStore ||
-            previewUnavailable || target.previewUnavailable || rewrite != null || target.rewrite != null ||
-            queue.steering != null || target.queue.steering != null || holdingQueue || target.holdingQueue
-        ) return false
+        if (botProfile != target.botProfile ||
+            hostedRoomKey != target.hostedRoomKey ||
+            inputDraftStore !== target.inputDraftStore ||
+            previewUnavailable ||
+            target.previewUnavailable ||
+            rewrite != null ||
+            target.rewrite != null ||
+            queue.steering != null ||
+            target.queue.steering != null ||
+            holdingQueue ||
+            target.holdingQueue
+        ) {
+            return false
+        }
         val sourceSlot = inputSlot ?: return false
         val targetSlot = target.inputSlot ?: return false
         val store = inputDraftStore ?: return false
@@ -1060,8 +1094,7 @@ class ChatState internal constructor(
     internal fun privateDraftSlot(profile: String): String =
         if (composer.botProfile == profile) composer.composerSlot else drafts?.newSlot(profile) ?: newComposerSlot(profile)
 
-    internal fun bubbleDraftFor(session: SessionState): BubbleDraftStore? =
-        session.botProfile?.let { drafts?.bubbleFor(session, it) }
+    internal fun bubbleDraftFor(session: SessionState): BubbleDraftStore? = session.botProfile?.let { drafts?.bubbleFor(session, it) }
 
     /** Only called with an authoritative roster or an explicit account logout, never a refresh timeout. */
     internal fun holdUnauthorizedQueues(allowed: Set<String>) {
@@ -1220,17 +1253,30 @@ class ChatState internal constructor(
             val existingDraft = activeComposer?.input ?: store.read(editorSlot)
             val existingFiles = activeComposer?.draftAttachments ?: store.readAttachments(editorSlot)
 
-            val recovered = NewChatDraft(existingQueue, existingDraft, existingFiles).recover(
-                NewChatDraft(queue, draft, files), submissionId, unsentTurn, unsentFromQueue,
-            )
-            val (mergedQueue, committed) = store.returnToNewChat(
-                session.botProfile, editorSlot, submissionId, recovered, removeCheckpoint = prefs != null, now = now,
-            )
-            val effectiveNotice = if (mergedQueue.entries.any { it.draftOnly }) {
-                "已分别保留未发送的内容，请查看本机待发列表里的独立草稿"
-            } else if (unsentTurn != null && mergedQueue.entries.any { it.id == submissionId }) {
-                "这条消息已放回本机待发列表，请核对后再发"
-            } else notice
+            val recovered =
+                NewChatDraft(existingQueue, existingDraft, existingFiles).recover(
+                    NewChatDraft(queue, draft, files),
+                    submissionId,
+                    unsentTurn,
+                    unsentFromQueue,
+                )
+            val (mergedQueue, committed) =
+                store.returnToNewChat(
+                    session.botProfile,
+                    editorSlot,
+                    submissionId,
+                    recovered,
+                    removeCheckpoint = prefs != null,
+                    now = now,
+                )
+            val effectiveNotice =
+                if (mergedQueue.entries.any { it.draftOnly }) {
+                    "已分别保留未发送的内容，请查看本机待发列表里的独立草稿"
+                } else if (unsentTurn != null && mergedQueue.entries.any { it.id == submissionId }) {
+                    "这条消息已放回本机待发列表，请核对后再发"
+                } else {
+                    notice
+                }
 
             if (!committed && prefs == null) return false
             val editor =
@@ -1244,11 +1290,17 @@ class ChatState internal constructor(
             if (!committed) {
                 editor?.setSavedComposer(mergedQueue, recovered.text, recovered.files)
                 val warning = "未能确认本机原稿已保存，请先保留这份内容并检查手机存储"
-                if (editor != null) editor.feedback.report(SessionIssue.DraftStore, warning, submissionId)
-                else store.recordRecovery(editorSlot, submissionId, warning)
+                if (editor != null) {
+                    editor.feedback.report(SessionIssue.DraftStore, warning, submissionId)
+                } else {
+                    store.recordRecovery(editorSlot, submissionId, warning)
+                }
             } else if (effectiveNotice.isNotBlank()) {
-                if (editor != null) editor.feedback.report(SessionIssue.Sending, effectiveNotice, submissionId)
-                else store.recordRecovery(editorSlot, submissionId, effectiveNotice)
+                if (editor != null) {
+                    editor.feedback.report(SessionIssue.Sending, effectiveNotice, submissionId)
+                } else {
+                    store.recordRecovery(editorSlot, submissionId, effectiveNotice)
+                }
             }
             session.detachDraft()
             if (currentKey == session.key) {
@@ -2336,7 +2388,9 @@ internal fun Root(
     val attachmentStore = remember(ctx.applicationContext) { ComposerAttachmentStore(ctx.applicationContext) }
     val attachmentIntake =
         rememberComposerAttachmentIntake(
-            state, attachmentStore, ::canEditTarget,
+            state,
+            attachmentStore,
+            ::canEditTarget,
             roomScope = { target -> roomSlot(target)?.let(groups::attachmentScope) },
         ) { owner, files ->
             canEditTarget(owner) && owner.addDraftAttachments(files)
@@ -2615,13 +2669,18 @@ internal fun Root(
         if (!allowed()) return
 
         val connection = api.nativeGateway.activeChatConnections.value[profile]
-        val changed = !skillsChanged && capabilityReads.changedRoute(
-            profile, RuntimeRoute(grant, networkRevision, connection ?: 0L),
-        )
+        val changed =
+            !skillsChanged &&
+                capabilityReads.changedRoute(
+                    profile,
+                    RuntimeRoute(grant, networkRevision, connection ?: 0L),
+                )
         if (changed) sprint.invalidateModelSource(profile)
         if (changed || manual) archives.reconnected(profile)
         if (changed && api.phone == null) {
-            activity.dashboard.servers.firstOrNull { it.origin == api.origin }?.let { wave2.reconnectServer(it, auth) }
+            activity.dashboard.servers
+                .firstOrNull { it.origin == api.origin }
+                ?.let { wave2.reconnectServer(it, auth) }
         }
 
         fun failure(
@@ -2642,7 +2701,8 @@ internal fun Root(
             return when (part) {
                 CapabilityPart.Runtime -> previous.copy(
                     runtimeSummary = previous.runtimeSummary.takeIf { keep }, runtimeLoading = false,
-                    runtimeError = message, runtimeIssue = error.controlIssue(),
+                    runtimeError = message,
+                    runtimeIssue = error.controlIssue(),
                 )
                 CapabilityPart.Skills -> previous.copy(
                     skills = previous.skills.takeIf { keep }, skillsLoading = false,
@@ -2659,25 +2719,35 @@ internal fun Root(
             }
         }
 
-        if (!skillsChanged) capabilityReads.read(
-            profile, CapabilityPart.Runtime, manual || changed, replaced = changed,
-            allowed = { allowed() && api.nativeGateway.activeChatConnections.value[profile] == connection },
-            start = { it.copy(runtimeLoading = true, runtimeError = null, runtimeIssue = ControlIssue.Checking) },
-            request = { current ->
-                api.nativeGateway.forSession(profile).describeRuntime(gatewayAuth) { contract ->
-                    if (current()) {
-                        chatContracts[profile] = contract
-                        if (contract != NativeChatContract.SessionAuthority) {
-                            sprint.clearPrivateAuthorityCachesForProfile(profile)
+        if (!skillsChanged) {
+            capabilityReads.read(
+                profile,
+                CapabilityPart.Runtime,
+                manual || changed,
+                replaced = changed,
+                allowed = { allowed() && api.nativeGateway.activeChatConnections.value[profile] == connection },
+                start = { it.copy(runtimeLoading = true, runtimeError = null, runtimeIssue = ControlIssue.Checking) },
+                request = { current ->
+                    api.nativeGateway.forSession(profile).describeRuntime(gatewayAuth) { contract ->
+                        if (current()) {
+                            chatContracts[profile] = contract
+                            if (contract != NativeChatContract.SessionAuthority) {
+                                sprint.clearPrivateAuthorityCachesForProfile(profile)
+                            }
                         }
                     }
-                }
-            },
-            accept = { prev, summary -> prev.copy(
-                runtimeSummary = summary.takeIf { it.hasContent }, runtimeLoading = false, runtimeError = null, runtimeIssue = null,
-            ) },
-            fail = { prev, error -> failure(CapabilityPart.Runtime, prev, error) },
-        )
+                },
+                accept = { prev, summary ->
+                    prev.copy(
+                        runtimeSummary = summary.takeIf { it.hasContent },
+                        runtimeLoading = false,
+                        runtimeError = null,
+                        runtimeIssue = null,
+                    )
+                },
+                fail = { prev, error -> failure(CapabilityPart.Runtime, prev, error) },
+            )
+        }
         if (!includeDetails) return
         capabilityReads.read(
             profile, CapabilityPart.Skills, manual, replaced = skillsChanged, allowed = ::allowed,
@@ -2898,9 +2968,13 @@ internal fun Root(
                 if (request.forProfile(profile)?.full == true) checkingBulkDeletes.remove(profile)
                 val (archived, active) = page.page.getOrThrow().partition { it.archived }
                 request.forProfile(profile)?.let { read ->
-                    archives.reconcile(profile, archiveSnapshot, page.page.getOrThrow().filter {
-                        read.full || it.storedSessionId.rawSessionId() in read.changed
-                    })
+                    archives.reconcile(
+                        profile,
+                        archiveSnapshot,
+                        page.page.getOrThrow().filter {
+                            read.full || it.storedSessionId.rawSessionId() in read.changed
+                        },
+                    )
                 }
                 sprint.archivedEntries[profile] = archived
                 rows += active
@@ -3335,10 +3409,15 @@ internal fun Root(
                     hadAttachment -> "消息已放回输入框，请检查附件后再发"
                     else -> "消息未发出，已放回输入框"
                 }
-            unsentTurnForNewSession = QueuedPrompt(
-                submissionId, s.pendingText, returnedFiles, unsent.references,
-                reply = unsent.reply, separateDraft = unsent.separateDraft,
-            )
+            unsentTurnForNewSession =
+                QueuedPrompt(
+                    submissionId,
+                    s.pendingText,
+                    returnedFiles,
+                    unsent.references,
+                    reply = unsent.reply,
+                    separateDraft = unsent.separateDraft,
+                )
             unsentFromQueueForNewSession = unsent.fromQueue
             s.messages = s.messages.filterNot { it.isLocalCopyOf(native.userMessage) }
             native.userMessage = null
@@ -3364,15 +3443,22 @@ internal fun Root(
         s.observedNative = null
         applyRunEnded(s, turn, result.status, result.error, System.currentTimeMillis())
         if (canDisplayProfile(s.botProfile)) resultInbox.captureTurn(s, turn, result)
-        if (result.status == "completed" && result.storageIssue == null && !minimal &&
-            profile != null && wave2.hermesFeatures(api).promptSuggestions
+        if (result.status == "completed" &&
+            result.storageIssue == null &&
+            !minimal &&
+            profile != null &&
+            wave2.hermesFeatures(api).promptSuggestions
         ) {
             val auth = state.authGeneration
             val epoch = sprint.captureProfileEpoch(profile)
             val sessionEpoch = sprint.captureSessionEpoch(s.key)
             s.watchSuggestion(state.appScope, turn) {
-                state.logged && state.current === s && navigation.page == HomePage.Chat && workspace == null &&
-                    canChat(profile) && !isSessionDenied(s) &&
+                state.logged &&
+                    state.current === s &&
+                    navigation.page == HomePage.Chat &&
+                    workspace == null &&
+                    canChat(profile) &&
+                    !isSessionDenied(s) &&
                     sprint.isSessionAllowed(auth, profile, epoch, s.key, sessionEpoch)
             }
         }
@@ -3490,7 +3576,8 @@ internal fun Root(
                 auth == state.authGeneration &&
                 gateway.authenticationGeneration == gatewayAuth &&
                 state.sessions[s.key] === s &&
-                s.live === turn && !turn.finished &&
+                s.live === turn &&
+                !turn.finished &&
                 s.botProfile == target &&
                 profiles.canReceiveChat(target, grant) &&
                 !isSessionDenied(s) &&
@@ -3540,7 +3627,11 @@ internal fun Root(
                         if (originalId.isNullOrBlank() && s.sourceChannel.isNullOrBlank() && !s.directoryViewOnly) {
                             s.sourceChannel = "local"
                         }
-                        if ((checkpoint.references != null || checkpoint.reply != null) && originalId.isNullOrBlank()) throw ReferenceUnavailable()
+                        if ((checkpoint.references != null || checkpoint.reply != null) &&
+                            originalId.isNullOrBlank()
+                        ) {
+                            throw ReferenceUnavailable()
+                        }
                         if (checkpoint.placement != null && originalId.isNullOrBlank()) throw ProjectOpeningError("未找到已创建的项目会话")
                         if (checkpoint.maybeAccepted && originalId.isNullOrBlank()) throw NativeTurnUnconfirmed()
                         if (connection.contract == NativeChatContract.PlainDesktop &&
@@ -3589,10 +3680,16 @@ internal fun Root(
                         s.placeholderSid = false
                         s.stale = false
                         val recovery = checkpoint.epoch.isNotBlank()
-                        val phone = checkpoint.bindPhoneInput(
-                            accountKey, target, attached, submissionId, originalId.isNullOrBlank() || first != null,
-                            s.firstPhoneInput, native.ordinaryPhonePreview,
-                        )
+                        val phone =
+                            checkpoint.bindPhoneInput(
+                                accountKey,
+                                target,
+                                attached,
+                                submissionId,
+                                originalId.isNullOrBlank() || first != null,
+                                s.firstPhoneInput,
+                                native.ordinaryPhonePreview,
+                            )
                         s.firstPhoneInput = phone.pending
                         val anchored = phone.checkpoint.beforeSubmit(attached.snapshot)
                         s.nativePending = anchored
@@ -3648,7 +3745,9 @@ internal fun Root(
                                 allowSubmit = {
                                     if (saved.reply != null &&
                                         (!saved.reply.matches(target, s.sessionId) || !wave2.hermesFeatures(api).structuredReply)
-                                    ) throw ReferenceUnavailable()
+                                    ) {
+                                        throw ReferenceUnavailable()
+                                    }
                                     if (saved.references != null &&
                                         (
                                             !referenceAccess.allowed(saved.references) ||
@@ -3864,9 +3963,13 @@ internal fun Root(
                 turn,
                 onLive = onLive,
                 onReceipt = { receipt ->
-                    if (auth == state.authGeneration && state.sessions[s.key] === s && !isSessionDenied(s) &&
+                    if (auth == state.authGeneration &&
+                        state.sessions[s.key] === s &&
+                        !isSessionDenied(s) &&
                         (observeSessionEpoch == null || sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
-                    ) s.reviewStop(turn, connection, receipt)
+                    ) {
+                        s.reviewStop(turn, connection, receipt)
+                    }
                 },
                 onSubagentEvent = { event ->
                     if (state.sessions[s.key] === s &&
@@ -3975,10 +4078,11 @@ internal fun Root(
                     var connection: NativeGatewayConnection? = null
                     try {
                         val observed = s.observedNative
-                        connection = gateway.open(
-                            gatewayAuth,
-                            reconnect = s.reconnectCursor(dashboardAccount?.storage?.identity ?: accountKey, observed, s.live?.native),
-                        )
+                        connection =
+                            gateway.open(
+                                gatewayAuth,
+                                reconnect = s.reconnectCursor(dashboardAccount?.storage?.identity ?: accountKey, observed, s.live?.native),
+                            )
                         if (state.sessions[s.key] !== s ||
                             auth != state.authGeneration ||
                             s.runJob !== coroutineContext[Job] ||
@@ -4096,23 +4200,29 @@ internal fun Root(
         job.start()
     }
 
-    val mobileActions = rememberMobileActionChat(dashboardAccount, notice = { if (state.logged) state.hint = it }) { profile, newChat ->
-        val owner = dashboardAccount ?: return@rememberMobileActionChat null
-        val settings = workspace as? HermesWorkspace.Settings ?: return@rememberMobileActionChat null
-        planMobileChat(
-            owner, profile, newChat, state, profiles, sprint,
-            inSettings = { workspace === settings },
-            inChat = { workspace == null && navigation.page == HomePage.Chat && !showResults && openResult == null },
-            privateSession = { canEditTarget(it) && !isSessionDenied(it) && groups.roomForDraft(it.composerSlot) == null },
-            privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
-        ) {
-            botPreferences.select(profile)
-            nextProfile = profile
-            persist()
-            wave2.closeSplit()
-            revealDestinationChat()
+    val mobileActions =
+        rememberMobileActionChat(dashboardAccount, notice = { if (state.logged) state.hint = it }) { profile, newChat ->
+            val owner = dashboardAccount ?: return@rememberMobileActionChat null
+            val settings = workspace as? HermesWorkspace.Settings ?: return@rememberMobileActionChat null
+            planMobileChat(
+                owner,
+                profile,
+                newChat,
+                state,
+                profiles,
+                sprint,
+                inSettings = { workspace === settings },
+                inChat = { workspace == null && navigation.page == HomePage.Chat && !showResults && openResult == null },
+                privateSession = { canEditTarget(it) && !isSessionDenied(it) && groups.roomForDraft(it.composerSlot) == null },
+                privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
+            ) {
+                botPreferences.select(profile)
+                nextProfile = profile
+                persist()
+                wave2.closeSplit()
+                revealDestinationChat()
+            }
         }
-    }
 
     suspend fun startNative(
         s: SessionState,
@@ -4201,15 +4311,23 @@ internal fun Root(
                 consumeDraft -> s.queue.draftReferences
                 else -> null
             }
-        val reply = when {
-            restoring -> s.nativePending?.reply
-            fromQueue -> s.queue.entries.firstOrNull { it.id == key }?.reply
-            consumeDraft -> s.queue.draftReply
-            else -> rewrittenReply
-        }
-        if (!restoring && reply != null && (
-            !reply.matches(s.botProfile, startPhysicalSid) || !wave2.hermesFeatures(api).structuredReply ||
-                chatContracts[s.botProfile] != NativeChatContract.SessionAuthority || displayText != null
+        val reply =
+            when {
+                restoring -> s.nativePending?.reply
+                fromQueue ->
+                    s.queue.entries
+                        .firstOrNull { it.id == key }
+                        ?.reply
+                consumeDraft -> s.queue.draftReply
+                else -> rewrittenReply
+            }
+        if (!restoring &&
+            reply != null &&
+            (
+                !reply.matches(s.botProfile, startPhysicalSid) ||
+                    !wave2.hermesFeatures(api).structuredReply ||
+                    chatContracts[s.botProfile] != NativeChatContract.SessionAuthority ||
+                    displayText != null
             )
         ) {
             if (fromQueue) s.saveComposer(s.queue.copy(paused = true))
@@ -4258,7 +4376,8 @@ internal fun Root(
                             currentHead.id == key &&
                             currentHead.text == text &&
                             currentHead.attachments == attachments &&
-                            currentHead.references == sources && currentHead.reply == reply
+                            currentHead.references == sources &&
+                            currentHead.reply == reply
                     val queueInvalid = fromQueue && (!queueHeadValid || (!resumingPausedComposer && s.queue.paused))
                     if (!state.logged ||
                         state.authGeneration != auth ||
@@ -4576,9 +4695,12 @@ internal fun Root(
         val position = groups.reading(sourceRoom)
         val previous = groups.pending(sourceRoom)
         val newSend = previous == null
-        val attempt = GroupSendAttempt(previous?.takeIf {
-            it.consumeDraft == consumeDraft && it.sameDraft(text, files)
-        })
+        val attempt =
+            GroupSendAttempt(
+                previous?.takeIf {
+                    it.consumeDraft == consumeDraft && it.sameDraft(text, files)
+                },
+            )
         if (s.groupSending || (text.isBlank() && files.isEmpty())) return false
         val auth = state.authGeneration
         s.groupSending = true
@@ -4684,10 +4806,17 @@ internal fun Root(
         s: SessionState,
         turn: LiveTurn,
     ) {
-        if (!state.logged || state.sessions[s.key] !== s || isSessionDenied(s) ||
-            !canDisplayProfile(s.botProfile) || s.live !== turn || turn.finished || s.directoryViewOnly ||
+        if (!state.logged ||
+            state.sessions[s.key] !== s ||
+            isSessionDenied(s) ||
+            !canDisplayProfile(s.botProfile) ||
+            s.live !== turn ||
+            turn.finished ||
+            s.directoryViewOnly ||
             s.replacement.writing
-        ) return
+        ) {
+            return
+        }
         val native = turn.native ?: return
         if (native.stopping || native.held != null || !s.holdWaitingForStop(turn)) return
         // Before hand-off the local coroutine is the only possible writer. Once uncertain,
@@ -4697,7 +4826,9 @@ internal fun Root(
             s.runJob?.cancel()
             if (s.nativePending === saved && s.stillBeforeSubmission(turn)) {
                 finishNative(
-                    s, turn, NativeCompletion("cancelled"),
+                    s,
+                    turn,
+                    NativeCompletion("cancelled"),
                     refusal = ApiException("已停止发送，原稿已保留", maybeAccepted = false),
                 )
             }
@@ -4717,8 +4848,12 @@ internal fun Root(
         val confirmed = previous == null || s.stopAction(turn) == "重试停止"
         native.stopCheckedOn = null
         s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, key)
-        if (!confirmed || connection == null || !canChat(s.botProfile) ||
-            connection.subscription?.sessionId != record.sid || target == null && !desktop
+        if (!confirmed ||
+            connection == null ||
+            !canChat(s.botProfile) ||
+            connection.subscription?.sessionId != record.sid ||
+            target == null &&
+            !desktop
         ) {
             when {
                 connection != null && !desktop -> native.checkStopReceipt()
@@ -4739,24 +4874,40 @@ internal fun Root(
         native.notice = null
         scope.launch {
             fun retained() =
-                state.logged && state.authGeneration == auth && state.sessions[s.key] === s &&
-                    s.accessRevision == access && sprint.isSessionEpochCurrent(s.key, sessionEpoch) &&
-                    profiles.canReceiveChat(record.profile, grant) && !isSessionDenied(s) &&
-                    s.botProfile == record.profile && s.sessionId == record.sid
+                state.logged &&
+                    state.authGeneration == auth &&
+                    state.sessions[s.key] === s &&
+                    s.accessRevision == access &&
+                    sprint.isSessionEpochCurrent(s.key, sessionEpoch) &&
+                    profiles.canReceiveChat(record.profile, grant) &&
+                    !isSessionDenied(s) &&
+                    s.botProfile == record.profile &&
+                    s.sessionId == record.sid
+
             fun current() =
-                retained() && record.belongsTo(s, turn) && native.connection === connection &&
-                    connection.subscription?.sessionId == record.sid && !s.replacement.writing &&
+                retained() &&
+                    record.belongsTo(s, turn) &&
+                    native.connection === connection &&
+                    connection.subscription?.sessionId == record.sid &&
+                    !s.replacement.writing &&
                     s.feedback.pendingStop() === stopIssue
             try {
                 if (!current()) return@launch
                 val holdQueue = sprint.serverQueueSupportsHold[s.key] == true
-                val temporary = connection.interruptTurn(record.sid, record.generation, holdQueue = holdQueue) {
-                    if (!current() || !canChat(record.profile) ||
-                        !desktop && (target == null || record.verifiedExecution(s, turn, connection) != target)
-                    ) throw NativeTurnUnconfirmed()
-                }
+                val temporary =
+                    connection.interruptTurn(record.sid, record.generation, holdQueue = holdQueue) {
+                        if (!current() ||
+                            !canChat(record.profile) ||
+                            !desktop &&
+                            (target == null || record.verifiedExecution(s, turn, connection) != target)
+                        ) {
+                            throw NativeTurnUnconfirmed()
+                        }
+                    }
                 if (current()) s.feedback.report(SessionIssue.Stop, STOP_SENT, key)
-                if (temporary && retained() && (s.live === turn || turn.finished && s.live == null) &&
+                if (temporary &&
+                    retained() &&
+                    (s.live === turn || turn.finished && s.live == null) &&
                     sprint.serverQueueResuming[s.key] != true
                 ) {
                     sprint.serverQueueHeld[s.key] = true
@@ -5153,7 +5304,9 @@ internal fun Root(
             return
         }
         val pending = s.nativePending
-        if (pending != null && !pending.hasSubmissionRisk && s.live == null &&
+        if (pending != null &&
+            !pending.hasSubmissionRisk &&
+            s.live == null &&
             (s.pendingText.isNotBlank() || pending.attachments.isNotEmpty() || pending.uploads.damaged)
         ) {
             // The submit checkpoint is committed before the wire call. Anything earlier, including
@@ -5162,12 +5315,22 @@ internal fun Root(
             val key = s.lastCreateKey
             if (s.sessionId == null) {
                 state.returnUnsubmittedNewSession(
-                    s, key, s.queue.copy(firstTurn = pending.firstTurn), s.input, s.draftAttachments,
-                    "上次发送中断，原稿已保留，请核对后再发", prefs,
-                    unsentTurn = QueuedPrompt(
-                        key, original, pending.returnedAttachments(), pending.references,
-                        reply = pending.reply, separateDraft = pending.separateDraft,
-                    ),
+                    s,
+                    key,
+                    s.queue.copy(firstTurn = pending.firstTurn),
+                    s.input,
+                    s.draftAttachments,
+                    "上次发送中断，原稿已保留，请核对后再发",
+                    prefs,
+                    unsentTurn =
+                        QueuedPrompt(
+                            key,
+                            original,
+                            pending.returnedAttachments(),
+                            pending.references,
+                            reply = pending.reply,
+                            separateDraft = pending.separateDraft,
+                        ),
                     unsentFromQueue = pending.fromQueue,
                 )
             } else {
@@ -5209,10 +5372,15 @@ internal fun Root(
                     s.draftAttachments,
                     notice,
                     prefs,
-                    unsentTurn = QueuedPrompt(
-                        key, original, pending?.attachments.orEmpty(), pending?.references,
-                        reply = pending?.reply, separateDraft = pending?.separateDraft == true,
-                    ),
+                    unsentTurn =
+                        QueuedPrompt(
+                            key,
+                            original,
+                            pending?.attachments.orEmpty(),
+                            pending?.references,
+                            reply = pending?.reply,
+                            separateDraft = pending?.separateDraft == true,
+                        ),
                     unsentFromQueue = pending?.fromQueue == true,
                 )
                 return
@@ -5318,9 +5486,10 @@ internal fun Root(
                 s.lastCreateKey = item.createKey.orEmpty()
                 s.pendingText = item.pendingText.orEmpty()
                 s.nativePending = item.nativePending
-                s.firstPhoneInput = item.firstPhoneInput?.takeIf {
-                    it.belongsTo(accountKey, item.botProfile, item.sid) && item.nativePending?.admissionId.isNullOrBlank()
-                }
+                s.firstPhoneInput =
+                    item.firstPhoneInput?.takeIf {
+                        it.belongsTo(accountKey, item.botProfile, item.sid) && item.nativePending?.admissionId.isNullOrBlank()
+                    }
             }
             if (deniedOnColdStart) {
                 s.clearUnavailableHistory()
@@ -5975,8 +6144,14 @@ internal fun Root(
     val chatConnection = activeChatProfile?.let(chatConnections::get)
     val foreground by activity.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(
-        state.logged, state.authGeneration, activeChatProfile, showSessionHistory, profiles.directoryVerified,
-        networkRevision, chatConnection, foreground.isAtLeast(Lifecycle.State.STARTED),
+        state.logged,
+        state.authGeneration,
+        activeChatProfile,
+        showSessionHistory,
+        profiles.directoryVerified,
+        networkRevision,
+        chatConnection,
+        foreground.isAtLeast(Lifecycle.State.STARTED),
     ) {
         if (!state.logged || !showSessionHistory || activeChatProfile == null) return@LaunchedEffect
         if (foreground.isAtLeast(Lifecycle.State.STARTED)) {
@@ -5994,8 +6169,11 @@ internal fun Root(
     val pendingChoice = sprint.deferredHints[session.key]
     val applyingChoice = sprint.sessionParameters[session.key]?.applying == true
     LaunchedEffect(session, pendingChoice, session.live?.finished, canReadSessionControls, applyingChoice) {
-        if (!canReadSessionControls || applyingChoice || pendingChoice == null ||
-            pendingChoice.review == ChoiceReview.Different || session.live?.finished == false
+        if (!canReadSessionControls ||
+            applyingChoice ||
+            pendingChoice == null ||
+            pendingChoice.review == ChoiceReview.Different ||
+            session.live?.finished == false
         ) {
             return@LaunchedEffect
         }
@@ -6089,8 +6267,8 @@ internal fun Root(
         if (workspace == null) scheduleCacheRevision++
     }
     val resultProfiles = if (profiles.directoryDenied) emptyList() else botDirectory?.profiles
-    fun canPresentResult(source: ResultSource) =
-        source.canListInInbox(sprint::isDirectoryDenied, sprint::isPhysicalSessionDenied)
+
+    fun canPresentResult(source: ResultSource) = source.canListInInbox(sprint::isDirectoryDenied, sprint::isPhysicalSessionDenied)
     val visibleResults =
         if (state.logged) {
             visibleResultEntries(resultInbox, workspaces, groups, resultProfiles).filter { canPresentResult(it.source) }
@@ -6102,11 +6280,13 @@ internal fun Root(
         val generation = state.authGeneration
         ConversationReads(resultInbox, markers) { state.logged && state.authGeneration == generation }
     }
+
     fun localSnapshot(target: SessionState): UnreadSnapshot {
         if (!canListSessions(target.botProfile)) return UnreadSnapshot()
         val match = state.directory.sessions().singleOrNull { it.findLocal(listOf(target)) === target }
         return reads.snapshot(target, match, ::canPresentResult)
     }
+
     fun openLocalEntry(entry: ConversationReads.Entry): Boolean {
         val key = entry.target.key
         val target = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return false
@@ -6119,32 +6299,41 @@ internal fun Root(
         reads.entering(entry)
         return true
     }
+
     @Composable
     fun RecheckConversations(current: SessionState? = null) {
         val generation = state.authGeneration
+
         fun canReview(bot: String) = profiles.directoryVerified && !profiles.directoryDenied && canListSessions(bot)
-        val held = if (current == null) {
-            heldConversations(state, ::canReview, sprint::isPhysicalSessionDenied)
-        } else {
-            listOfNotNull(current.botProfile?.takeIf(::canReview)?.let { HeldConversation(current, it) })
-        }
+        val held =
+            if (current == null) {
+                heldConversations(state, ::canReview, sprint::isPhysicalSessionDenied)
+            } else {
+                listOfNotNull(current.botProfile?.takeIf(::canReview)?.let { HeldConversation(current, it) })
+            }
         key(accountKey, generation, current) {
             ConversationRecheckAction(
                 requests = held,
                 check = { requests ->
                     if (!state.logged || generation != state.authGeneration) return@ConversationRecheckAction emptyList()
-                    val found = recheckConversations(
-                        requests, state, api, profiles, sprint, historyLoader,
-                        available = { latestOnSessionAvailable(it) },
-                        unavailable = ::evictUnavailablePhysicalSession,
-                        deniedDirectory = { bot ->
-                            sprint.setDirectoryDenied(bot, true)
-                            resultInbox.invalidateDeniedNotifications()
-                            sprint.archivedEntries.remove(bot)
-                            archives.forget(bot)
-                        },
-                        unauthorized = ::handle401,
-                    )
+                    val found =
+                        recheckConversations(
+                            requests,
+                            state,
+                            api,
+                            profiles,
+                            sprint,
+                            historyLoader,
+                            available = { latestOnSessionAvailable(it) },
+                            unavailable = ::evictUnavailablePhysicalSession,
+                            deniedDirectory = { bot ->
+                                sprint.setDirectoryDenied(bot, true)
+                                resultInbox.invalidateDeniedNotifications()
+                                sprint.archivedEntries.remove(bot)
+                                archives.forget(bot)
+                            },
+                            unauthorized = ::handle401,
+                        )
                     if (found.isNotEmpty() && state.logged && generation == state.authGeneration) {
                         persist(sync = true)
                         directoryPolling.pull()
@@ -6152,8 +6341,11 @@ internal fun Root(
                     found
                 },
                 visible = { item ->
-                    state.logged && generation == state.authGeneration && item.current(state) &&
-                        canReview(item.profile) && !isSessionDenied(item.target)
+                    state.logged &&
+                        generation == state.authGeneration &&
+                        item.current(state) &&
+                        canReview(item.profile) &&
+                        !isSessionDenied(item.target)
                 },
                 open = { target -> openLocalEntry(ConversationReads.Entry(target, localSnapshot(target))) },
                 currentOnly = current != null,
@@ -6161,15 +6353,23 @@ internal fun Root(
         }
     }
     BindPromptNotifications(
-        activity, dashboardAccount, state, markers,
+        activity,
+        dashboardAccount,
+        state,
+        markers,
         allowed = { profiles.directoryVerified && !profiles.directoryDenied && canListSessions(it) },
         denied = sprint::isPhysicalSessionDenied,
         snapshot = ::localSnapshot,
     ) { target, captured ->
         if (scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()) {
-            if (openLocalEntry(captured)) requestedPrompt = target
-            else state.hint = "无法核实原请求，请回到消息列表查看"
-        } else state.hint = "请先完成当前页面的修改，再到消息列表查看请求"
+            if (openLocalEntry(captured)) {
+                requestedPrompt = target
+            } else {
+                state.hint = "无法核实原请求，请回到消息列表查看"
+            }
+        } else {
+            state.hint = "请先完成当前页面的修改，再到消息列表查看请求"
+        }
     }
     val archivedCount =
         organization.entries.count { row ->
@@ -6230,10 +6430,15 @@ internal fun Root(
     }
     resultEntries.firstOrNull { it.key == openResult }?.let { item ->
         val source = item.source
-        val storageSession = state.sessions.values.singleOrNull {
-            item.storageIssue != null && source.kind == ResultKind.Native && source.profile == it.botProfile &&
-                source.owner == it.sessionId && !it.previewUnavailable && !isSessionDenied(it)
-        }
+        val storageSession =
+            state.sessions.values.singleOrNull {
+                item.storageIssue != null &&
+                    source.kind == ResultKind.Native &&
+                    source.profile == it.botProfile &&
+                    source.owner == it.sessionId &&
+                    !it.previewUnavailable &&
+                    !isSessionDenied(it)
+            }
         val checkAuth = state.authGeneration
         ResultDialog(
             item,
@@ -6261,14 +6466,18 @@ internal fun Root(
                         }
                 },
             onDismiss = { openResult = null },
-            onCheckStorage = storageSession?.let { original ->
-                suspend {
-                    resultInbox.checkReplyStorage(item, original, sprint, checkAuth) {
-                        state.logged && state.authGeneration == checkAuth && openResult == item.key &&
-                            state.sessions[original.key] === original && canDisplayProfile(source.profile)
+            onCheckStorage =
+                storageSession?.let { original ->
+                    suspend {
+                        resultInbox.checkReplyStorage(item, original, sprint, checkAuth) {
+                            state.logged &&
+                                state.authGeneration == checkAuth &&
+                                openResult == item.key &&
+                                state.sessions[original.key] === original &&
+                                canDisplayProfile(source.profile)
+                        }
                     }
-                }
-            },
+                },
         )
     }
     LaunchedEffect(requestedPrompt, inboxItems) {
@@ -6614,7 +6823,8 @@ internal fun Root(
                             lastActiveAt = entry.lastActiveAt,
                             onSelect = {
                                 val bot = entry.sessionId.sessionProfile()
-                                if (state.authGeneration == uiAuth && canListSessions(bot) &&
+                                if (state.authGeneration == uiAuth &&
+                                    canListSessions(bot) &&
                                     entry.allKnownKeys().none { sprint.isPhysicalSessionDenied(bot, it) }
                                 ) {
                                     val snapshot = reads.snapshot(local, entry, ::canPresentResult)
@@ -6674,25 +6884,35 @@ internal fun Root(
                 persist()
             }
 
-            val shelves = ShelfActions(
-                archives, organization, sprint, uiAuth, profiles::avatarGrant,
-                directoryIssue = {
-                    when {
-                        profiles.directoryDenied || profiles.loginExpired -> ControlIssue.Denied
-                        profiles.directoryVerified -> null
-                        api.phone == null && !networkOnline -> ControlIssue.Offline
-                        else -> ControlIssue.Unknown
-                    }
-                },
-                allowed = { target ->
-                    state.logged && state.authGeneration == uiAuth && canDisplayProfile(target.profile) &&
-                        (!target.group || groups.rooms.any {
-                            it.key == target.id && it.profile == target.profile && groups.canReadRoom(it)
-                        })
-                },
-                changed = { profile -> directoryPolling.changed(profile) },
-                onUnauthorized = ::handle401,
-            )
+            val shelves =
+                ShelfActions(
+                    archives,
+                    organization,
+                    sprint,
+                    uiAuth,
+                    profiles::avatarGrant,
+                    directoryIssue = {
+                        when {
+                            profiles.directoryDenied || profiles.loginExpired -> ControlIssue.Denied
+                            profiles.directoryVerified -> null
+                            api.phone == null && !networkOnline -> ControlIssue.Offline
+                            else -> ControlIssue.Unknown
+                        }
+                    },
+                    allowed = { target ->
+                        state.logged &&
+                            state.authGeneration == uiAuth &&
+                            canDisplayProfile(target.profile) &&
+                            (
+                                !target.group ||
+                                    groups.rooms.any {
+                                        it.key == target.id && it.profile == target.profile && groups.canReadRoom(it)
+                                    }
+                            )
+                    },
+                    changed = { profile -> directoryPolling.changed(profile) },
+                    onUnauthorized = ::handle401,
+                )
             val sidebarMutations =
                 SidebarMutationCallbacks(
                     onRename = { item, newTitle ->
@@ -7419,21 +7639,32 @@ internal fun Root(
                                 !session.replaceHistoryOnNextFetch &&
                                 currentHistoryFingerprint != null &&
                                 session.appliedHistory == currentHistoryFingerprint
-                        val privateIssue = activeChatProfile?.let { profile ->
-                            privateControlIssue(
-                                profiles.directoryVerified, profiles.directoryDenied, canChat(profile),
-                                chatContracts[profile], capabilitySnapshots[profile], networkOnline,
-                            )
-                        }
+                        val privateIssue =
+                            activeChatProfile?.let { profile ->
+                                privateControlIssue(
+                                    profiles.directoryVerified,
+                                    profiles.directoryDenied,
+                                    canChat(profile),
+                                    chatContracts[profile],
+                                    capabilitySnapshots[profile],
+                                    networkOnline,
+                                )
+                            }
                         val activeParamState =
-                            if (currentRoom == null && showSessionHistory && activeChatProfile != null &&
-                                session.sessionId != null && !session.placeholderSid && !session.previewUnavailable &&
-                                !session.directoryViewOnly && !isSessionDenied(session)
+                            if (currentRoom == null &&
+                                showSessionHistory &&
+                                activeChatProfile != null &&
+                                session.sessionId != null &&
+                                !session.placeholderSid &&
+                                !session.previewUnavailable &&
+                                !session.directoryViewOnly &&
+                                !isSessionDenied(session)
                             ) {
                                 val known = sprint.sessionParameters[session.key]?.takeIf { isPrivateAuthority }
                                 val catalog = sprint.modelCatalogs[activeChatProfile]
-                                val catalogIssue = sprint.modelCatalogIssues[activeChatProfile]
-                                    ?: if (catalog == null) ControlIssue.Checking else null
+                                val catalogIssue =
+                                    sprint.modelCatalogIssues[activeChatProfile]
+                                        ?: if (catalog == null) ControlIssue.Checking else null
                                 (known?.forCatalog(catalog) ?: SessionParameterState()).withRestrictions(
                                     privateIssue ?: if (known == null) ControlIssue.Checking else null,
                                     catalogIssue,
@@ -7457,7 +7688,11 @@ internal fun Root(
                             }
                         }
                         val openModelParameters: (() -> Unit)? =
-                            if (!minimal && activeParamState?.canSwitchModel == true && activeChatProfile != null && session.sessionId != null) {
+                            if (!minimal &&
+                                activeParamState?.canSwitchModel == true &&
+                                activeChatProfile != null &&
+                                session.sessionId != null
+                            ) {
                                 {
                                     sprint.parameterErrors.remove(session.key)
                                     parameterMenu = SessionMenu.Models
@@ -7694,21 +7929,29 @@ internal fun Root(
                                             roster = splitSubagentRoster,
                                             worktrees = splitWorktrees,
                                             controller = sprint,
-                                            sessionActions = if (isPrivateAuthority && !minimal && !session.sessionId.isNullOrBlank()) {
-                                                {
-                                                    SessionActivityControls(
-                                                        sprint, session, profile, uiAuth, prefs, ::handle401,
-                                                        features = wave2.hermesFeatures(api),
-                                                        onGoalStarted = {
-                                                            if (stillCurrent()) {
-                                                                historyLoader.requestSessionHistory(session, force = true)
-                                                                observeDirectorySession(session)
-                                                            }
-                                                        },
-                                                        current = { stillCurrent() && canChat(profile) },
-                                                    )
-                                                }
-                                            } else null,
+                                            sessionActions =
+                                                if (isPrivateAuthority && !minimal && !session.sessionId.isNullOrBlank()) {
+                                                    {
+                                                        SessionActivityControls(
+                                                            sprint,
+                                                            session,
+                                                            profile,
+                                                            uiAuth,
+                                                            prefs,
+                                                            ::handle401,
+                                                            features = wave2.hermesFeatures(api),
+                                                            onGoalStarted = {
+                                                                if (stillCurrent()) {
+                                                                    historyLoader.requestSessionHistory(session, force = true)
+                                                                    observeDirectorySession(session)
+                                                                }
+                                                            },
+                                                            current = { stillCurrent() && canChat(profile) },
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                },
                                             load = { part ->
                                                 if (stillCurrent() && part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true) {
                                                     sprint.loadSubagentThread(profile, parent, part, uiAuth, ::handle401)
@@ -8014,8 +8257,10 @@ internal fun Root(
                                     }
                                     // key 保证切换会话时滚动位置、打字机、跟随状态整套重建
                                     SessionDeliveryHost(session, currentRoom) {
-                                        if (currentRoom == null && !session.placeholderSid &&
-                                            session.sessionId != null && isSessionDenied(session)
+                                        if (currentRoom == null &&
+                                            !session.placeholderSid &&
+                                            session.sessionId != null &&
+                                            isSessionDenied(session)
                                         ) {
                                             Column(weighted.fillMaxWidth(), verticalArrangement = Arrangement.Center) {
                                                 RecheckConversations(session)
@@ -8045,15 +8290,27 @@ internal fun Root(
                                         reads.AcknowledgeEntry(
                                             session,
                                             mayRead,
-                                            state.authGeneration == uiAuth && !isSessionDenied(session) &&
-                                                if (currentRoom == null) canListSessions(session.botProfile)
-                                                else canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom),
+                                            state.authGeneration == uiAuth &&
+                                                !isSessionDenied(session) &&
+                                                if (currentRoom == null) {
+                                                    canListSessions(session.botProfile)
+                                                } else {
+                                                    canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom)
+                                                },
                                         )
                                         ReadingPresence(
-                                            activity, api.nativeGateway, dashboardAccount?.storage?.identity ?: accountKey,
-                                            resultInbox, session, mayRead && currentRoom == null && state.logged &&
-                                                state.authGeneration == uiAuth && canChat(session.botProfile) &&
-                                                navigation.page == HomePage.Chat && state.current === session,
+                                            activity,
+                                            api.nativeGateway,
+                                            dashboardAccount?.storage?.identity ?: accountKey,
+                                            resultInbox,
+                                            session,
+                                            mayRead &&
+                                                currentRoom == null &&
+                                                state.logged &&
+                                                state.authGeneration == uiAuth &&
+                                                canChat(session.botProfile) &&
+                                                navigation.page == HomePage.Chat &&
+                                                state.current === session,
                                         )
                                         val librarySessionId = session.historySessionId
                                         val libraryProfile = session.botProfile
@@ -8185,8 +8442,15 @@ internal fun Root(
                                                             state.logged && uiAuth == state.authGeneration &&
                                                                 state.current === session && groups.canReadRoom(currentRoom) &&
                                                                 roomSlot(session)?.let(groups::roomForDraft)?.key == currentRoom.key &&
-                                                                groups.pending(currentRoom) == null && groups.followUp(currentRoom) == null &&
-                                                                sendGroup(session, text, emptyList(), consumeDraft = false, finishEdit = finishEdit)
+                                                                groups.pending(currentRoom) == null &&
+                                                                groups.followUp(currentRoom) == null &&
+                                                                sendGroup(
+                                                                    session,
+                                                                    text,
+                                                                    emptyList(),
+                                                                    consumeDraft = false,
+                                                                    finishEdit = finishEdit,
+                                                                )
                                                         }
                                                     currentRoom == null && chatContracts[activeChatProfile] == NativeChatContract.PlainDesktop ->
                                                         { text, finishEdit ->
@@ -8199,10 +8463,15 @@ internal fun Root(
                                                                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                                     var handedOff = false
                                                                     try {
-                                                                        handedOff = startNative(
-                                                                            session, text, Api.newIdempotencyKey(), attachments = emptyList(), consumeDraft = false,
-                                                                            rewrittenReply = session.rewriteReply,
-                                                                        )
+                                                                        handedOff =
+                                                                            startNative(
+                                                                                session,
+                                                                                text,
+                                                                                Api.newIdempotencyKey(),
+                                                                                attachments = emptyList(),
+                                                                                consumeDraft = false,
+                                                                                rewrittenReply = session.rewriteReply,
+                                                                            )
                                                                     } finally {
                                                                         finishEdit(handedOff)
                                                                     }
@@ -8235,31 +8504,50 @@ internal fun Root(
                                                 state.current === session && canEditTarget(session) && session.appendToDraft(quote)
                                             },
                                             features = if (isPrivateAuthority) wave2.hermesFeatures(api) else HermesFeatures(),
-                                            nativeActions = if (isPrivateAuthority && !minimal &&
-                                                !session.sessionId.isNullOrBlank()
-                                            ) {
-                                                rememberComposerActions(
-                                                    sprint, wave2, session, state, activeChatProfile, uiAuth, prefs,
-                                                    dashboardAccount?.storage?.identity ?: accountKey, attachmentStore, ::handle401,
-                                                    features = { wave2.hermesFeatures(api) },
-                                                    canReview = { SLASH_MEDIA_CAPABILITY in activeChatRuntimeSummary?.capabilities.orEmpty() },
-                                                    follow = {
-                                                        if (state.current === session && !isSessionDenied(session)) {
-                                                            historyLoader.requestSessionHistory(session, force = true)
-                                                            observeDirectorySession(session)
-                                                        }
-                                                    },
-                                                    current = {
-                                                        state.current === session && canChat(activeChatProfile) &&
-                                                            !isSessionDenied(session) && canEditTarget(session) &&
-                                                            navigation.page == HomePage.Chat && workspace == null &&
-                                                            !attachmentIntake.isImporting(session) &&
-                                                            session.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
-                                                    },
-                                                )
-                                            } else null,
+                                            nativeActions =
+                                                if (isPrivateAuthority &&
+                                                    !minimal &&
+                                                    !session.sessionId.isNullOrBlank()
+                                                ) {
+                                                    rememberComposerActions(
+                                                        sprint,
+                                                        wave2,
+                                                        session,
+                                                        state,
+                                                        activeChatProfile,
+                                                        uiAuth,
+                                                        prefs,
+                                                        dashboardAccount?.storage?.identity ?: accountKey,
+                                                        attachmentStore,
+                                                        ::handle401,
+                                                        features = { wave2.hermesFeatures(api) },
+                                                        canReview = {
+                                                            SLASH_MEDIA_CAPABILITY in activeChatRuntimeSummary?.capabilities.orEmpty()
+                                                        },
+                                                        follow = {
+                                                            if (state.current === session && !isSessionDenied(session)) {
+                                                                historyLoader.requestSessionHistory(session, force = true)
+                                                                observeDirectorySession(session)
+                                                            }
+                                                        },
+                                                        current = {
+                                                            state.current === session &&
+                                                                canChat(activeChatProfile) &&
+                                                                !isSessionDenied(session) &&
+                                                                canEditTarget(session) &&
+                                                                navigation.page == HomePage.Chat &&
+                                                                workspace == null &&
+                                                                !attachmentIntake.isImporting(session) &&
+                                                                session.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
+                                                        },
+                                                    )
+                                                } else {
+                                                    null
+                                                },
                                             onReplyJump = { location ->
-                                                if (state.current === session && showSessionHistory && !isSessionDenied(session) &&
+                                                if (state.current === session &&
+                                                    showSessionHistory &&
+                                                    !isSessionDenied(session) &&
                                                     location.belongsTo(session)
                                                 ) {
                                                     requestedLocation = location
@@ -8495,8 +8783,10 @@ internal fun Root(
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
                                                             supportsReply = {
-                                                                uiAuth == state.authGeneration && state.logged &&
-                                                                    chatContracts[activeChatProfile] == NativeChatContract.SessionAuthority &&
+                                                                uiAuth == state.authGeneration &&
+                                                                    state.logged &&
+                                                                    chatContracts[activeChatProfile] ==
+                                                                    NativeChatContract.SessionAuthority &&
                                                                     wave2.hermesFeatures(api).structuredReply
                                                             },
                                                             onSubmitRewound = { subId, draft, submitFiles, reply ->
@@ -8550,8 +8840,10 @@ internal fun Root(
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
                                                             supportsReply = {
-                                                                uiAuth == state.authGeneration && state.logged &&
-                                                                    chatContracts[activeChatProfile] == NativeChatContract.SessionAuthority &&
+                                                                uiAuth == state.authGeneration &&
+                                                                    state.logged &&
+                                                                    chatContracts[activeChatProfile] ==
+                                                                    NativeChatContract.SessionAuthority &&
                                                                     wave2.hermesFeatures(api).structuredReply
                                                             },
                                                             onSubmitRewound = { subId, draft, submitFiles, reply ->
@@ -8604,8 +8896,11 @@ internal fun Root(
                                                 when (spec.id) {
                                                     SlashCommandId.New -> newChat()
                                                     SlashCommandId.Stop -> session.live?.let { stop(session, it) }
-                                                    SlashCommandId.Model -> sessionChoices?.takeIf { it.canShow(SessionMenu.Models) }
-                                                        ?.open?.invoke(SessionMenu.Models)
+                                                    SlashCommandId.Model ->
+                                                        sessionChoices
+                                                            ?.takeIf { it.canShow(SessionMenu.Models) }
+                                                            ?.open
+                                                            ?.invoke(SessionMenu.Models)
                                                     SlashCommandId.Fast -> toggleFastMode?.invoke()
                                                     SlashCommandId.Context -> openContextUsage?.invoke()
                                                     SlashCommandId.Compact -> compactActiveSession?.invoke()
@@ -8626,8 +8921,10 @@ internal fun Root(
                                                             },
                                                             onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
                                                             supportsReply = {
-                                                                uiAuth == state.authGeneration && state.logged &&
-                                                                    chatContracts[activeChatProfile] == NativeChatContract.SessionAuthority &&
+                                                                uiAuth == state.authGeneration &&
+                                                                    state.logged &&
+                                                                    chatContracts[activeChatProfile] ==
+                                                                    NativeChatContract.SessionAuthority &&
                                                                     wave2.hermesFeatures(api).structuredReply
                                                             },
                                                             onSubmitRewound = { subId, draft, submitFiles, reply ->
@@ -8720,11 +9017,17 @@ internal fun Root(
                                             onConfirmWorkflowTurn =
                                                 if (isPrivateAuthority && session.sessionId != null) {
                                                     { review ->
-                                                        state.current === session && state.authGeneration == uiAuth &&
-                                                            session.botProfile == activeChatProfile && !isSessionDenied(session) &&
+                                                        state.current === session &&
+                                                            state.authGeneration == uiAuth &&
+                                                            session.botProfile == activeChatProfile &&
+                                                            !isSessionDenied(session) &&
                                                             startNative(
-                                                                session, review.prompt, review.id, attachments = emptyList(),
-                                                                consumeDraft = false, displayText = review.display,
+                                                                session,
+                                                                review.prompt,
+                                                                review.id,
+                                                                attachments = emptyList(),
+                                                                consumeDraft = false,
+                                                                displayText = review.display,
                                                             )
                                                     }
                                                 } else {
@@ -8786,7 +9089,9 @@ internal fun Root(
                 }
             }
             ArchiveUndoBar(
-                archives, shelves, session,
+                archives,
+                shelves,
+                session,
                 visible = !minimal && workspace == null && !showResults && openResult == null,
                 list = navigation.page != HomePage.Chat || drawer.currentValue == DrawerValue.Open,
             )
@@ -9133,7 +9438,8 @@ internal fun Root(
             }?.let { match ->
                 val source = match.qualifiedSessionKey.takeIf { it.sessionProfile() == match.botProfile }
                 DeliveryDocumentHost(match.botProfile, source?.rawSessionId(), allowed = {
-                    detachedSearchMatch === match && source != null &&
+                    detachedSearchMatch === match &&
+                        source != null &&
                         match.invalidationEpoch == currentSearchInvalidationEpoch(source)
                 }) {
                     CachedMatchDialog(match.message) { detachedSearchMatch = null }
@@ -9198,7 +9504,12 @@ internal fun Root(
                     is HermesWorkspace.Settings -> {
                         var settingsSelectedProfile by rememberSaveable(page.profile) { mutableStateOf(page.profile) }
                         val settingsProfile = settingsSelectedProfile ?: primaryBot
-                        LaunchedEffect(settingsProfile, profiles.directoryVerified, networkRevision, settingsProfile?.let(chatConnections::get)) {
+                        LaunchedEffect(
+                            settingsProfile,
+                            profiles.directoryVerified,
+                            networkRevision,
+                            settingsProfile?.let(chatConnections::get),
+                        ) {
                             if (settingsProfile != null) refreshCapabilities(settingsProfile, includeDetails = false)
                         }
                         val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
@@ -9292,9 +9603,10 @@ internal fun Root(
                             modelCatalog = settingsProfile?.let(sprint.modelCatalogs::get),
                             modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
                             modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),
-                            modelCatalogWatch = settingsProfile?.let {
-                                sprint.modelCatalogWatch(it, pageAuth, wave2.hermesFeatures(api), ::handle401)
-                            },
+                            modelCatalogWatch =
+                                settingsProfile?.let {
+                                    sprint.modelCatalogWatch(it, pageAuth, wave2.hermesFeatures(api), ::handle401)
+                                },
                             onReloadModelCatalog = { target ->
                                 sprint.loadModelCatalog(target, pageAuth, force = true, onUnauthorized = ::handle401)
                             },

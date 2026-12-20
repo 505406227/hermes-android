@@ -1,7 +1,5 @@
 package app.hermes.android
 
-import java.net.InetAddress
-import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -14,6 +12,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.util.Base64
 
 class ServerDeliveryTest {
     private val versionRecords = mutableMapOf<String, String>()
@@ -25,29 +25,42 @@ class ServerDeliveryTest {
         assertNull(ServerDelivery.from(receipt.copy(result = write("/dev/shm/demo.md"))))
         assertNull(ServerDelivery.from(receipt.copy(result = write("""C:\Windows\demo.md"""))))
     }
+
     private val image = "/home/user/.hermes/cache/generated/images/test.png"
-    private fun write(name: String = path, size: Int = 6): String = JSONObject()
-        .put("resolved_path", name)
-        .put("files_modified", JSONArray().put(name))
-        .put("bytes_written", size)
-        .put("verified", true)
-        .toString()
-    private val receipt = Part.Tool(
-        "op",
-        "write_file",
-        "completed",
-        "",
-        write(),
-        1,
-        false,
-        serverMessageId = 21L
-    )
-    private val picture = receipt.copy(
-        name = "image_generate",
-        result = """{"image":"$image","success":true}"""
-    )
-    private fun item(part: Part.Tool = receipt, profile: String = "rose", session: String = "s1") =
-        requireNotNull(ServerDelivery.from(part)?.artifact(profile, session, "周会", 10))
+
+    private fun write(
+        name: String = path,
+        size: Int = 6,
+    ): String =
+        JSONObject()
+            .put("resolved_path", name)
+            .put("files_modified", JSONArray().put(name))
+            .put("bytes_written", size)
+            .put("verified", true)
+            .toString()
+
+    private val receipt =
+        Part.Tool(
+            "op",
+            "write_file",
+            "completed",
+            "",
+            write(),
+            1,
+            false,
+            serverMessageId = 21L,
+        )
+    private val picture =
+        receipt.copy(
+            name = "image_generate",
+            result = """{"image":"$image","success":true}""",
+        )
+
+    private fun item(
+        part: Part.Tool = receipt,
+        profile: String = "rose",
+        session: String = "s1",
+    ) = requireNotNull(ServerDelivery.from(part)?.artifact(profile, session, "周会", 10))
 
     @Test fun identifiersAreScopedAndNoRawPathIsPersisted() {
         val row = item()
@@ -70,39 +83,51 @@ class ServerDeliveryTest {
     }
 
     @Test fun pathsInProseAndUntrustedToolRowsNeverBecomeDownloadTargets() {
-        val bad = listOf(
-            receipt.copy(
-                failed = true
-            ),
-            receipt.copy(status = "started"), receipt.copy(truncated = true),
-            receipt.copy(
-                device = ToolDevice.User
-            ),
-            receipt.copy(awaitsDevice = true), receipt.copy(serverMessageId = null),
-            receipt.copy(name = "terminal"), receipt.copy(result = """{"resolved_path":"$path"}"""),
-            receipt.copy(
-                result = write().replace("\"bytes_written\":6", "\"bytes_written\":\"6\"")
-            ),
-            receipt.copy(result = write().replace("\"verified\":true", "\"verified\":false")),
-            receipt.copy(result = write() + " trailing text"),
-            receipt.copy(
-                result =
-                write().dropLast(1) + ",\"error\":\"failed\"}"
-            ),
-            receipt.copy(result = write().dropLast(1) + ",\"resolved_path\":\"/tmp/forged.md\"}"),
-            receipt.copy(result = write(size = 0)),
-            receipt.copy(result = write(size = -1)),
-            receipt.copy(result = write().replace("\"bytes_written\":6", "\"bytes_written\":6.5")),
-            picture.copy(result = picture.result.replace("true", "false")),
-            picture.copy(result = picture.result.replace(image, "/home/user/downloads/photo.png"))
-        )
+        val bad =
+            listOf(
+                receipt.copy(
+                    failed = true,
+                ),
+                receipt.copy(status = "started"),
+                receipt.copy(truncated = true),
+                receipt.copy(
+                    device = ToolDevice.User,
+                ),
+                receipt.copy(awaitsDevice = true),
+                receipt.copy(serverMessageId = null),
+                receipt.copy(name = "terminal"),
+                receipt.copy(result = """{"resolved_path":"$path"}"""),
+                receipt.copy(
+                    result = write().replace("\"bytes_written\":6", "\"bytes_written\":\"6\""),
+                ),
+                receipt.copy(result = write().replace("\"verified\":true", "\"verified\":false")),
+                receipt.copy(result = write() + " trailing text"),
+                receipt.copy(
+                    result =
+                        write().dropLast(1) + ",\"error\":\"failed\"}",
+                ),
+                receipt.copy(result = write().dropLast(1) + ",\"resolved_path\":\"/tmp/forged.md\"}"),
+                receipt.copy(result = write(size = 0)),
+                receipt.copy(result = write(size = -1)),
+                receipt.copy(result = write().replace("\"bytes_written\":6", "\"bytes_written\":6.5")),
+                picture.copy(result = picture.result.replace("true", "false")),
+                picture.copy(result = picture.result.replace(image, "/home/user/downloads/photo.png")),
+            )
         for (part in bad) assertNull(ServerDelivery.from(part))
         for (name in listOf(
-            "/opt/data/../file.md", "/opt/data/%2e/file.md", "file:///opt/data/doc.md",
-            "https://example.com/images/a.png", "/opt/data/.ssh/private.md", "/etc/a.txt",
-            "/opt/data/.env", "/opt/data/a.exe", "/opt/data/left\u202ecsv.md",
-            "//host/doc.md", "relative/a.txt", "/opt/data/a.md?token=private",
-            "/opt/data/a:secret.md"
+            "/opt/data/../file.md",
+            "/opt/data/%2e/file.md",
+            "file:///opt/data/doc.md",
+            "https://example.com/images/a.png",
+            "/opt/data/.ssh/private.md",
+            "/etc/a.txt",
+            "/opt/data/.env",
+            "/opt/data/a.exe",
+            "/opt/data/left\u202ecsv.md",
+            "//host/doc.md",
+            "relative/a.txt",
+            "/opt/data/a.md?token=private",
+            "/opt/data/a:secret.md",
         )) {
             assertNull(name, ServerDelivery.from(receipt.copy(result = write(name))))
         }
@@ -110,7 +135,7 @@ class ServerDeliveryTest {
             ChatMsg(
                 "assistant",
                 listOf(Part.Text("MEDIA:$image\n$path\n${write()}")),
-                serverId = 21
+                serverId = 21,
             )
         assertTrue(privateReplyRows(listOf(prose), listOf(receipt), "rose", "s1", false).isEmpty())
         assertTrue(
@@ -119,8 +144,8 @@ class ServerDeliveryTest {
                 null,
                 "rose",
                 "s1",
-                false
-            ).isEmpty()
+                false,
+            ).isEmpty(),
         )
         assertTrue(
             privateReplyRows(
@@ -128,8 +153,8 @@ class ServerDeliveryTest {
                 null,
                 "rose",
                 "s1",
-                false
-            ).isEmpty()
+                false,
+            ).isEmpty(),
         )
     }
 
@@ -143,116 +168,130 @@ class ServerDeliveryTest {
         assertEquals(listOf(22L, 23L), rows.getValue(3).generated.map { it.messageId })
     }
 
-    @Test fun streamedCallsResolveOnlyTheUniqueStoredResultInTheSameTurn() = runBlocking {
-        val committed =
-            ChatMsg(
-                "assistant",
-                listOf(receipt.copy(serverMessageId = null), Part.Text("好了")),
-                serverId = 22L,
-                nativeAdmissionId = "confirmed"
-            )
-        val answer = committed.copy(parts = listOf(Part.Text("好了")))
-        val user = ChatMsg("user", listOf(Part.Text("写周报")), serverId = 19L)
-        val tool = ChatMsg("assistant", listOf(receipt), serverId = 21L)
-        val key =
-            requireNotNull(
-                (committed.parts.first() as Part.Tool).deliveryLookup("rose", "s1", committed)
-            )
-        assertNull(key.confirmedResult(listOf(user, tool, user, answer)))
-        assertNull(key.confirmedResult(listOf(user, tool, tool, answer)))
-        assertNull(key.confirmedResult(listOf(user, tool)))
-        val resolver = ConfirmedDeliveries()
-        val indexed = mutableListOf<SafeLibraryArtifact>()
-        var requests = 0
-        repeat(2) {
+    @Test fun streamedCallsResolveOnlyTheUniqueStoredResultInTheSameTurn() =
+        runBlocking {
+            val committed =
+                ChatMsg(
+                    "assistant",
+                    listOf(receipt.copy(serverMessageId = null), Part.Text("好了")),
+                    serverId = 22L,
+                    nativeAdmissionId = "confirmed",
+                )
+            val answer = committed.copy(parts = listOf(Part.Text("好了")))
+            val user = ChatMsg("user", listOf(Part.Text("写周报")), serverId = 19L)
+            val tool = ChatMsg("assistant", listOf(receipt), serverId = 21L)
+            val key =
+                requireNotNull(
+                    (committed.parts.first() as Part.Tool).deliveryLookup("rose", "s1", committed),
+                )
+            assertNull(key.confirmedResult(listOf(user, tool, user, answer)))
+            assertNull(key.confirmedResult(listOf(user, tool, tool, answer)))
+            assertNull(key.confirmedResult(listOf(user, tool)))
+            val resolver = ConfirmedDeliveries()
+            val indexed = mutableListOf<SafeLibraryArtifact>()
+            var requests = 0
+            repeat(2) {
+                resolver.resolve(
+                    listOf(committed),
+                    "rose",
+                    "s1",
+                    "title",
+                    {},
+                    latest = {
+                        requests++
+                        listOf(user, tool, answer)
+                    },
+                    expand = { error("not truncated") },
+                    add = { indexed.addAll(it) },
+                )
+            }
+            assertEquals(1, requests)
+            assertEquals(21L, indexed.single().messageId)
+            val displayed =
+                privateReplyRows(listOf(committed), null, "rose", "s1", false, resolver::get)
+            assertEquals(indexed.single(), displayed.getValue(0).generated.single())
+            resolver.clear()
+            assertNull(resolver.get(key))
+            val short = tool.copy(parts = listOf(receipt.copy(truncated = true, result = "…")))
             resolver.resolve(
-                listOf(committed),
+                listOf(short),
                 "rose",
                 "s1",
                 "title",
                 {},
                 latest = {
-                    requests++
-                    listOf(user, tool, answer)
+                    error("not a streamed call")
                 },
-                expand = { error("not truncated") },
-                add = { indexed.addAll(it) }
+                expand = { message(receipt.copy(callId = "other")) },
+                add = { indexed.addAll(it) },
+            )
+            assertEquals(1, indexed.size)
+            resolver.resolve(
+                listOf(short),
+                "rose",
+                "s1",
+                "title",
+                {},
+                latest = {
+                    error("not a streamed call")
+                },
+                expand = { message(receipt) },
+                add = { indexed.addAll(it) },
+            )
+            assertEquals(2, indexed.size)
+            assertEquals(
+                21L,
+                privateReplyRows(listOf(short), null, "rose", "s1", false, resolver::get)
+                    .getValue(0)
+                    .generated
+                    .single()
+                    .messageId,
             )
         }
-        assertEquals(1, requests)
-        assertEquals(21L, indexed.single().messageId)
-        val displayed =
-            privateReplyRows(listOf(committed), null, "rose", "s1", false, resolver::get)
-        assertEquals(indexed.single(), displayed.getValue(0).generated.single())
-        resolver.clear()
-        assertNull(resolver.get(key))
-        val short = tool.copy(parts = listOf(receipt.copy(truncated = true, result = "…")))
-        resolver.resolve(
-            listOf(short),
-            "rose",
-            "s1",
-            "title",
-            {},
-            latest = {
-                error("not a streamed call")
-            },
-            expand = { message(receipt.copy(callId = "other")) },
-            add = { indexed.addAll(it) }
-        )
-        assertEquals(1, indexed.size)
-        resolver.resolve(
-            listOf(short),
-            "rose",
-            "s1",
-            "title",
-            {},
-            latest = {
-                error("not a streamed call")
-            },
-            expand = { message(receipt) },
-            add = { indexed.addAll(it) }
-        )
-        assertEquals(2, indexed.size)
-        assertEquals(
-            21L,
-            privateReplyRows(listOf(short), null, "rose", "s1", false, resolver::get)
-                .getValue(0).generated.single().messageId
-        )
-    }
 
-    private fun json(body: String) =
-        MockResponse().setHeader("Content-Type", "application/json").setBody(body)
-    private fun root(path: String = "/opt/data") = json(
-        """{"path":"$path","locked_root":"$path","root":"$path","can_change_path":false,"entries":[]}"""
-    )
-    private fun stat(stamp: String = "v1", name: String = path) =
-        json("""{"path":"$name","size":6,"stamp":"$stamp"}""")
-    private fun content() = MockResponse()
-        .setHeader(
-            "Content-Disposition",
-            "attachment; filename*=utf-8''%E5%91%A8%E6%8A%A5.md"
-        ).setBody("report")
-    private fun message(part: Part.Tool) = ExpandedMessageResult.Loaded(
-        SessionMessage(
-            "tool",
-            part.result,
-            toolName = part.name,
-            toolCallId = part.callId,
-            serverId = part.serverMessageId
+    private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+
+    private fun root(path: String = "/opt/data") =
+        json(
+            """{"path":"$path","locked_root":"$path","root":"$path","can_change_path":false,"entries":[]}""",
         )
-    )
+
+    private fun stat(
+        stamp: String = "v1",
+        name: String = path,
+    ) = json("""{"path":"$name","size":6,"stamp":"$stamp"}""")
+
+    private fun content() =
+        MockResponse()
+            .setHeader(
+                "Content-Disposition",
+                "attachment; filename*=utf-8''%E5%91%A8%E6%8A%A5.md",
+            ).setBody("report")
+
+    private fun message(part: Part.Tool) =
+        ExpandedMessageResult.Loaded(
+            SessionMessage(
+                "tool",
+                part.result,
+                toolName = part.name,
+                toolCallId = part.callId,
+                serverId = part.serverMessageId,
+            ),
+        )
 
     private fun client(
         server: MockWebServer,
         response: ExpandedMessageResult = message(receipt),
         permitted: () -> Boolean = { true },
-        currentReceipt: (SafeLibraryArtifact) -> Boolean = { true }
+        currentReceipt: (SafeLibraryArtifact) -> Boolean = { true },
     ) = ServerDeliveryClient(
         server.url("/"),
-        OkHttpClient.Builder().addInterceptor { chain ->
-            verifyNativeWriteGuard(chain.request())
-            chain.proceed(chain.request())
-        }.build(),
+        OkHttpClient
+            .Builder()
+            .addInterceptor { chain ->
+                verifyNativeWriteGuard(chain.request())
+                chain.proceed(chain.request())
+            }.build(),
         expand = { profile, session, row, guard ->
             guard()
             assertEquals("rose", profile)
@@ -262,157 +301,173 @@ class ServerDeliveryTest {
         },
         permission = { _, _ -> permitted },
         currentReceipt = currentReceipt,
-        versions = DeliveryVersions(versionRecords::get) { key, value ->
-            versionRecords[key] = value
-            true
-        }
+        versions =
+            DeliveryVersions(versionRecords::get) { key, value ->
+                versionRecords[key] = value
+                true
+            },
     )
 
-    @Test fun aHiddenNewerFileStillBlocksOldFavoriteDownloadsOnRestart() = runBlocking {
-        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
-        val index = LibraryArtifactIndex(prefs, "account")
-        val older = item()
-        val replacement = item(receipt.copy(serverMessageId = 22))
-        assertTrue(index.recordDeliveries(listOf(older)))
-        assertTrue(index.setKept(older, true))
-        assertTrue(index.recordDeliveries(listOf(replacement)))
-        assertTrue(index.dismiss(replacement))
-        val reopened = LibraryArtifactIndex(prefs, "account")
-        assertFalse(reopened.recordDeliveries(listOf(older, replacement)))
-        assertTrue(reopened.all().single().kept)
-        assertFalse(reopened.currentReceipt(older))
-        assertTrue(reopened.currentReceipt(item(profile = "lily")))
-        assertTrue(reopened.currentReceipt(item(session = "s2")))
-        assertTrue(
-            reopened.currentReceipt(item(receipt.copy(result = write("/opt/data/archive/周报.md"))))
-        )
-        assertTrue(LibraryArtifactIndex(prefs, "other").currentReceipt(older))
-        assertFalse(prefs.all.toString().contains("/opt/data"))
-        MockWebServer().use { server ->
-            server.start(InetAddress.getLoopbackAddress(), 0)
-            val client = client(server, currentReceipt = reopened::currentReceipt)
-            val error = runCatching { client.download(older) { true } }.exceptionOrNull()
-            assertTrue(error is ApiException && error.message.orEmpty().contains("较新的文件"))
-            assertEquals(0, server.requestCount)
-            assertTrue(versionRecords.isEmpty())
-        }
-        assertTrue(reopened.restoreDismissed(replacement))
-        reopened.clear()
-        val afterClear = LibraryArtifactIndex(prefs, "account")
-        assertFalse(afterClear.currentReceipt(older))
-        val latest = item(receipt.copy(serverMessageId = 23))
-        assertTrue(afterClear.recordDeliveries(listOf(latest)))
-        assertTrue(afterClear.currentReceipt(latest))
-        assertFalse(index.currentReceipt(replacement))
-    }
-
-    @Test fun downloadsRecheckTheMessageDirectoryAndSnapshot() = runBlocking {
-        MockWebServer().use { server ->
-            server.start(InetAddress.getLoopbackAddress(), 0)
-            server.enqueue(root())
-            server.enqueue(stat())
-            server.enqueue(content())
-            server.enqueue(stat())
-            assertEquals("report", client(server).download(item()) { true }.decodeToString())
-            assertEquals("/api/files?profile=rose", server.takeRequest().path)
-            for (method in listOf("stat", "download", "stat")) {
-                val request = requireNotNull(server.takeRequest().requestUrl)
-                assertEquals("/api/fs/$method", request.encodedPath)
-                assertEquals(path, request.queryParameter("path"))
-                assertEquals("rose", request.queryParameter("profile"))
-                assertEquals("s1", request.queryParameter("session_id"))
-            }
-        }
-    }
-
-    @Test fun inaccessibleOrChangedSourcesCannotLoadBytes() = runBlocking {
-        MockWebServer().use { server ->
-            server.start(InetAddress.getLoopbackAddress(), 0)
-            for (response in listOf(
-                ExpandedMessageResult.Hidden,
-                ExpandedMessageResult.NotFound,
-                ExpandedMessageResult.Denied("no"),
-                message(receipt.copy(result = write("/opt/data/another/周报.md"))),
-                message(receipt.copy(serverMessageId = 22L)),
-                message(picture)
-            )) {
-                assertTrue(
-                    runCatching {
-                        client(server, response).download(item()) { true }
-                    }.isFailure
-                )
-            }
+    @Test fun aHiddenNewerFileStillBlocksOldFavoriteDownloadsOnRestart() =
+        runBlocking {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val index = LibraryArtifactIndex(prefs, "account")
+            val older = item()
+            val replacement = item(receipt.copy(serverMessageId = 22))
+            assertTrue(index.recordDeliveries(listOf(older)))
+            assertTrue(index.setKept(older, true))
+            assertTrue(index.recordDeliveries(listOf(replacement)))
+            assertTrue(index.dismiss(replacement))
+            val reopened = LibraryArtifactIndex(prefs, "account")
+            assertFalse(reopened.recordDeliveries(listOf(older, replacement)))
+            assertTrue(reopened.all().single().kept)
+            assertFalse(reopened.currentReceipt(older))
+            assertTrue(reopened.currentReceipt(item(profile = "lily")))
+            assertTrue(reopened.currentReceipt(item(session = "s2")))
             assertTrue(
-                runCatching {
-                    client(server, permitted = { false }).download(item()) { true }
-                }.isFailure
+                reopened.currentReceipt(item(receipt.copy(result = write("/opt/data/archive/周报.md")))),
             )
-            assertEquals(0, server.requestCount)
-            server.enqueue(root("/opt/dat"))
-            server.enqueue(root())
-            server.enqueue(stat(name = "/etc/file.md"))
-            repeat(2) {
-                assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
+            assertTrue(LibraryArtifactIndex(prefs, "other").currentReceipt(older))
+            assertFalse(prefs.all.toString().contains("/opt/data"))
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                val client = client(server, currentReceipt = reopened::currentReceipt)
+                val error = runCatching { client.download(older) { true } }.exceptionOrNull()
+                assertTrue(error is ApiException && error.message.orEmpty().contains("较新的文件"))
+                assertEquals(0, server.requestCount)
+                assertTrue(versionRecords.isEmpty())
             }
-            assertEquals(3, server.requestCount)
-            repeat(3) { assertFalse(server.takeRequest().path.orEmpty().contains("download")) }
-            server.enqueue(root())
-            server.enqueue(stat())
-            server.enqueue(content())
-            server.enqueue(stat("v2"))
-            assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
-            server.enqueue(root())
-            server.enqueue(stat())
-            server.enqueue(
-                content().setHeader("Content-Disposition", "attachment; filename=wrong.md")
-            )
-            assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
+            assertTrue(reopened.restoreDismissed(replacement))
+            reopened.clear()
+            val afterClear = LibraryArtifactIndex(prefs, "account")
+            assertFalse(afterClear.currentReceipt(older))
+            val latest = item(receipt.copy(serverMessageId = 23))
+            assertTrue(afterClear.recordDeliveries(listOf(latest)))
+            assertTrue(afterClear.currentReceipt(latest))
+            assertFalse(index.currentReceipt(replacement))
         }
-    }
 
-    @Test fun sameSizeReplacementDoesNotBecomeAnEarlierVerifiedDownload() = runBlocking {
-        MockWebServer().use { server ->
-            server.start(InetAddress.getLoopbackAddress(), 0)
-            fun files(body: String) {
+    @Test fun downloadsRecheckTheMessageDirectoryAndSnapshot() =
+        runBlocking {
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
                 server.enqueue(root())
                 server.enqueue(stat())
-                server.enqueue(content().setBody(body))
+                server.enqueue(content())
                 server.enqueue(stat())
+                assertEquals("report", client(server).download(item()) { true }.decodeToString())
+                assertEquals("/api/files?profile=rose", server.takeRequest().path)
+                for (method in listOf("stat", "download", "stat")) {
+                    val request = requireNotNull(server.takeRequest().requestUrl)
+                    assertEquals("/api/fs/$method", request.encodedPath)
+                    assertEquals(path, request.queryParameter("path"))
+                    assertEquals("rose", request.queryParameter("profile"))
+                    assertEquals("s1", request.queryParameter("session_id"))
+                }
             }
-            files("report")
-            assertEquals("report", client(server).download(item()) { true }.decodeToString())
-            files("second")
-            val changed = runCatching { client(server).download(item()) { true } }.exceptionOrNull()
-            assertTrue(changed is ApiException && changed.message!!.contains("上次取回"))
-            assertFalse(versionRecords.toString().contains("report"))
-            assertFalse(versionRecords.toString().contains(path))
         }
-    }
 
-    @Test fun mediaRequiresTheExactReceiptAndDecodesOnlyAnImageOfTheDeclaredType() = runBlocking {
-        MockWebServer().use { server ->
-            server.start(InetAddress.getLoopbackAddress(), 0)
-            val client = client(server, message(picture))
-            val bytes = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
-            val data = Base64.getEncoder().encodeToString(bytes)
-            server.enqueue(json("""{"data_url":"data:image/png;base64,$data"}"""))
-            assertTrue(bytes.contentEquals(client.download(item(picture)) { true }))
-            val request = requireNotNull(server.takeRequest().requestUrl)
-            assertEquals("/api/media", request.encodedPath)
-            assertEquals("rose", request.queryParameter("profile"))
-            assertEquals(image, request.queryParameter("path"))
-            for (response in listOf(
-                json("""{"data_url":"data:image/gif;base64,$data"}"""),
-                json("""{"data_url":"data:image/png;base64,YWJj"}"""),
-                MockResponse().setResponseCode(
-                    302
-                ).setHeader("Location", server.url("/redirected")),
-                MockResponse().setResponseCode(403)
-            )) {
-                server.enqueue(response)
-                assertTrue(runCatching { client.download(item(picture)) { true } }.isFailure)
+    @Test fun inaccessibleOrChangedSourcesCannotLoadBytes() =
+        runBlocking {
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                for (response in listOf(
+                    ExpandedMessageResult.Hidden,
+                    ExpandedMessageResult.NotFound,
+                    ExpandedMessageResult.Denied("no"),
+                    message(receipt.copy(result = write("/opt/data/another/周报.md"))),
+                    message(receipt.copy(serverMessageId = 22L)),
+                    message(picture),
+                )) {
+                    assertTrue(
+                        runCatching {
+                            client(server, response).download(item()) { true }
+                        }.isFailure,
+                    )
+                }
+                assertTrue(
+                    runCatching {
+                        client(server, permitted = { false }).download(item()) { true }
+                    }.isFailure,
+                )
+                assertEquals(0, server.requestCount)
+                server.enqueue(root("/opt/dat"))
+                server.enqueue(root())
+                server.enqueue(stat(name = "/etc/file.md"))
+                repeat(2) {
+                    assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
+                }
+                assertEquals(3, server.requestCount)
+                repeat(3) {
+                    assertFalse(
+                        server
+                            .takeRequest()
+                            .path
+                            .orEmpty()
+                            .contains("download"),
+                    )
+                }
+                server.enqueue(root())
+                server.enqueue(stat())
+                server.enqueue(content())
+                server.enqueue(stat("v2"))
+                assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
+                server.enqueue(root())
+                server.enqueue(stat())
+                server.enqueue(
+                    content().setHeader("Content-Disposition", "attachment; filename=wrong.md"),
+                )
+                assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
             }
-            assertEquals(5, server.requestCount)
         }
-    }
+
+    @Test fun sameSizeReplacementDoesNotBecomeAnEarlierVerifiedDownload() =
+        runBlocking {
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+
+                fun files(body: String) {
+                    server.enqueue(root())
+                    server.enqueue(stat())
+                    server.enqueue(content().setBody(body))
+                    server.enqueue(stat())
+                }
+                files("report")
+                assertEquals("report", client(server).download(item()) { true }.decodeToString())
+                files("second")
+                val changed = runCatching { client(server).download(item()) { true } }.exceptionOrNull()
+                assertTrue(changed is ApiException && changed.message!!.contains("上次取回"))
+                assertFalse(versionRecords.toString().contains("report"))
+                assertFalse(versionRecords.toString().contains(path))
+            }
+        }
+
+    @Test fun mediaRequiresTheExactReceiptAndDecodesOnlyAnImageOfTheDeclaredType() =
+        runBlocking {
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                val client = client(server, message(picture))
+                val bytes = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+                val data = Base64.getEncoder().encodeToString(bytes)
+                server.enqueue(json("""{"data_url":"data:image/png;base64,$data"}"""))
+                assertTrue(bytes.contentEquals(client.download(item(picture)) { true }))
+                val request = requireNotNull(server.takeRequest().requestUrl)
+                assertEquals("/api/media", request.encodedPath)
+                assertEquals("rose", request.queryParameter("profile"))
+                assertEquals(image, request.queryParameter("path"))
+                for (response in listOf(
+                    json("""{"data_url":"data:image/gif;base64,$data"}"""),
+                    json("""{"data_url":"data:image/png;base64,YWJj"}"""),
+                    MockResponse()
+                        .setResponseCode(
+                            302,
+                        ).setHeader("Location", server.url("/redirected")),
+                    MockResponse().setResponseCode(403),
+                )) {
+                    server.enqueue(response)
+                    assertTrue(runCatching { client.download(item(picture)) { true } }.isFailure)
+                }
+                assertEquals(5, server.requestCount)
+            }
+        }
 }

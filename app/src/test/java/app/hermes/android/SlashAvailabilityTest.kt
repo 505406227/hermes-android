@@ -7,16 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SlashAvailabilityTest {
-    private val available = buildSlashCommandCapabilities(
-        true,
-        false,
-        true,
-        true,
-        false,
-        SessionParameterState(visible = true, canSwitchModel = true, canToggleFast = true),
-        supportedWorkflowCommands = setOf("goal", "refine", "shell"),
-        canBackground = true
-    )
+    private val available =
+        buildSlashCommandCapabilities(
+            true,
+            false,
+            true,
+            true,
+            false,
+            SessionParameterState(visible = true, canSwitchModel = true, canToggleFast = true),
+            supportedWorkflowCommands = setOf("goal", "refine", "shell"),
+            canBackground = true,
+        )
 
     @Test
     fun oldServicesShowTheSamePublicControlsButCannotActOnThem() {
@@ -48,14 +49,15 @@ class SlashAvailabilityTest {
 
     @Test
     fun aNewChatCanSelectAModelWhileSessionOnlyControlsWait() {
-        val fresh = buildSlashCommandCapabilities(
-            true,
-            false,
-            true,
-            false,
-            false,
-            SessionParameterState(visible = true, canSwitchModel = true)
-        )
+        val fresh =
+            buildSlashCommandCapabilities(
+                true,
+                false,
+                true,
+                false,
+                false,
+                SessionParameterState(visible = true, canSwitchModel = true),
+            )
         assertNull(typedSlashCommand("/model", fresh)?.issue)
         assertEquals(ControlIssue.NewSession, typedSlashCommand("/compact", fresh)?.issue)
         assertEquals(ControlIssue.NewSession, typedSlashCommand("/fast", fresh)?.issue)

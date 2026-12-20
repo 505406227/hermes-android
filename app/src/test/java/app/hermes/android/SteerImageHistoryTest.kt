@@ -13,28 +13,42 @@ class SteerImageHistoryTest {
     private val hash = "a".repeat(64)
     private val path = "/synthetic/native-inputs/$hash/upload_firstpic.png"
     private val other = "C:\\Synthetic Folder\\native-inputs\\${"b".repeat(
-        64
+        64,
     )}\\upload_secondpic.jpg"
-    private fun note(file: String, repeat: String = file) =
-        "[The user attached an image with this message. It is saved at: $file. " +
-            "Its content is not inlined here: look at it yourself with vision_analyze " +
-            "using image_url: $repeat instead of asking the user to describe it.]"
+
+    private fun note(
+        file: String,
+        repeat: String = file,
+    ) = "[The user attached an image with this message. It is saved at: $file. " +
+        "Its content is not inlined here: look at it yourself with vision_analyze " +
+        "using image_url: $repeat instead of asking the user to describe it.]"
 
     private fun wrappedMessage(body: String) =
         "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once " +
             "at this position; not tool output and not a new delivery when replayed " +
             "from conversation history]\n$body\n[/OUT-OF-BAND USER MESSAGE]"
 
-    private fun row(body: String, id: Long = 22L) = JSONObject().put(
-        "role",
-        "user"
-    ).put("display_kind", "steer").put("content", body).put("id", id)
+    private fun row(
+        body: String,
+        id: Long = 22L,
+    ) = JSONObject()
+        .put(
+            "role",
+            "user",
+        ).put("display_kind", "steer")
+        .put("content", body)
+        .put("id", id)
 
-    private fun read(item: JSONObject, cached: Boolean = false) =
-        readHistoryRows(JSONArray().put(item), fromPreview = cached).single()
+    private fun read(
+        item: JSONObject,
+        cached: Boolean = false,
+    ) = readHistoryRows(JSONArray().put(item), fromPreview = cached).single()
 
-    private fun single(file: String, text: String = "看这里", id: Long = 22L) =
-        mapHistory(listOf(read(row(note(file) + "\n\n" + text, id)))).single()
+    private fun single(
+        file: String,
+        text: String = "看这里",
+        id: Long = 22L,
+    ) = mapHistory(listOf(read(row(note(file) + "\n\n" + text, id)))).single()
 
     @Test fun explicitSteerOnlyAndFullCaptionSurviveProjectionAndOfflinePreview() {
         val body = note(path) + "\n\n" + note(other) + "\n\n看这里\n\n再核对"
@@ -61,8 +75,8 @@ class SteerImageHistoryTest {
                     rewindCandidatesById(
                         listOf(user),
                         listOf(SubagentTimelineMessage(user, 0)),
-                        null
-                    ).isEmpty()
+                        null,
+                    ).isEmpty(),
                 )
             }
             assertEquals(record.inputFilesDigest, restored.inputFilesDigest)
@@ -80,7 +94,7 @@ class SteerImageHistoryTest {
         for (bad in listOf(
             note(path, other),
             note(path.replace(hash, "broken")),
-            note(path.replace("upload_", "invented_"))
+            note(path.replace("upload_", "invented_")),
         )) {
             val parsed = read(row("$bad\n\n我的说明"))
             assertTrue(parsed.hasHiddenOriginalAttachments)
@@ -100,19 +114,19 @@ class SteerImageHistoryTest {
         val q = ChatMsg("user", listOf(Part.Text("原问题")), serverId = 21L, nativeAdmissionId = "a")
         val a =
             ChatMsg("assistant", listOf(Part.Text("答复")), serverId = 24L, nativeAdmissionId = "a")
-        fun echo(msg: ChatMsg) =
-            msg.copy(serverId = null, localInterjectionOf = "a", interjectionAfterRow = 21L)
+
+        fun echo(msg: ChatMsg) = msg.copy(serverId = null, localInterjectionOf = "a", interjectionAfterRow = 21L)
         val first = single(path)
         val repeated = single(other, id = 23L)
         val uploads =
             NativeUploadState(
                 "s",
-                listOf(NativeUploadReceipt("i", "/cache/upload_firstpic.png", "image/png", hash))
+                listOf(NativeUploadReceipt("i", "/cache/upload_firstpic.png", "image/png", hash)),
             )
         val staged =
             NativeCheckpoint(
                 attachments = listOf(ComposerAttachment("i", "file.png", "image/png", 4)),
-                uploads = uploads
+                uploads = uploads,
             )
         assertEquals(first.inputFilesDigest, staged.uploadDigest())
         val local = listOf(q, echo(first), echo(repeated), a)
@@ -121,20 +135,20 @@ class SteerImageHistoryTest {
             0,
             local.matchNativeTurns(server).local.count {
                 it.localInterjectionOf != null
-            }
+            },
         )
         assertEquals(
             2,
             mergeHistoryPages(server, local).messages.count {
                 it.interjectionLabel ==
                     INTERJECT_LABEL
-            }
+            },
         )
         assertEquals(server, (server + local.subList(1, 3)).withoutConsumedSteers("a", q))
         for (mismatch in listOf(
             single(path, "另一条说明"),
             single(other),
-            single(path).copy(inputFilesDigest = null)
+            single(path).copy(inputFilesDigest = null),
         )) {
             val different = listOf(q, mismatch, repeated, a)
             assertEquals(local, local.matchNativeTurns(different).local)
@@ -147,15 +161,15 @@ class SteerImageHistoryTest {
         ChatMsg("user", listOf(Part.Text("原问题")), serverId = 21L, nativeAdmissionId = "a")
     private val answer =
         ChatMsg("assistant", listOf(Part.Text("已收到")), serverId = 39L, nativeAdmissionId = "a")
-    private fun echo(msg: ChatMsg) =
-        msg.copy(serverId = null, localInterjectionOf = "a", interjectionAfterRow = 21L)
-    private fun plain(text: String) =
-        echo(ChatMsg("user", listOf(Part.Text(text), Part.Note(INTERJECT_LABEL))))
+
+    private fun echo(msg: ChatMsg) = msg.copy(serverId = null, localInterjectionOf = "a", interjectionAfterRow = 21L)
+
+    private fun plain(text: String) = echo(ChatMsg("user", listOf(Part.Text(text), Part.Note(INTERJECT_LABEL))))
 
     private fun assertBatch(
         records: List<SessionMessage>,
         echoes: List<ChatMsg>,
-        matches: Boolean = true
+        matches: Boolean = true,
     ) {
         val physical = mapHistory(records)
         val local = listOf(question) + echoes + answer
@@ -166,11 +180,11 @@ class SteerImageHistoryTest {
             local.matchNativeTurns(server).local.filter {
                 it.localInterjectionOf !=
                     null
-            }
+            },
         )
         assertEquals(
             if (matches) server else combined,
-            combined.withoutConsumedSteers("a", question)
+            combined.withoutConsumedSteers("a", question),
         )
         if (matches) {
             val history = mergeHistoryPages(server, local).messages
@@ -209,7 +223,7 @@ class SteerImageHistoryTest {
                 assertBatch(
                     listOf(item),
                     listOf(before, a, b.copy(interjectionAfterRow = 22L), after),
-                    false
+                    false,
                 )
                 assertBatch(listOf(item), combined.dropLast(1), false)
                 assertBatch(listOf(item), combined + after, false)
@@ -244,7 +258,7 @@ class SteerImageHistoryTest {
             "原话 ${note(path)}",
             "> ${note(path)}",
             "保留\n${note("用户地址")}",
-            "前缀\n[The user attached an image]"
+            "前缀\n[The user attached an image]",
         )) {
             assertEquals(literal, read(row(literal)).content)
             assertFalse(read(row(literal)).hasHiddenOriginalAttachments)
@@ -258,7 +272,7 @@ class SteerImageHistoryTest {
         for (item in listOf(
             partial,
             read(row(body)),
-            read(row(body).put("display_content", "正文"))
+            read(row(body).put("display_content", "正文")),
         )) {
             assertTrue(item.hasHiddenOriginalAttachments)
             assertNull(item.inputFilesDigest)

@@ -21,7 +21,7 @@ internal data class LegacyDraftOffer(
     val slot: String,
     val profile: String,
     val access: Long,
-    val draft: PendingDraft
+    val draft: PendingDraft,
 ) {
     override fun toString() = "LegacyDraftOffer"
 }
@@ -32,7 +32,7 @@ internal fun LegacyDraftRecovery(session: SessionState) {
         session,
         session.composerSlot,
         session.botProfile,
-        session.accessRevision
+        session.accessRevision,
     ) {
         mutableStateOf(session.legacyDraftOffer())
     }
@@ -47,14 +47,14 @@ internal fun LegacyDraftRecovery(session: SessionState) {
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (draft.botProfile == null) Text("旧版没有记录这份草稿的 Bot，请核对接收方。")
                 Text("仅保留为本机独立草稿。不会发送、替换当前输入或复用旧授权。")
                 if (draft.text.isNotBlank()) {
                     Text(
                         draft.text,
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
                 draft.attachments.forEach { file ->
@@ -62,7 +62,7 @@ internal fun LegacyDraftRecovery(session: SessionState) {
                     if (file.processedCopy) {
                         Text(
                             PROCESSED_PHOTO_NOTICE,
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
@@ -75,7 +75,7 @@ internal fun LegacyDraftRecovery(session: SessionState) {
                     session.feedback.report(
                         SessionIssue.DraftStore,
                         "原稿或目标已变化，或本机保存失败。请重新核对",
-                        "legacy"
+                        "legacy",
                     )
                 } else {
                     session.feedback.resolve(SessionIssue.DraftStore, "legacy")
@@ -83,6 +83,6 @@ internal fun LegacyDraftRecovery(session: SessionState) {
                 show = false
                 current = session.legacyDraftOffer()
             }) { Text("取回草稿") }
-        }
+        },
     )
 }

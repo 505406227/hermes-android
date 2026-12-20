@@ -269,29 +269,40 @@ internal class ScheduledTaskClient(
         return normalized
     }
 
-    suspend fun create(fields: JSONObject): ScheduledTask {
-        return submitCreation(fields, null)
-    }
+    suspend fun create(fields: JSONObject): ScheduledTask = submitCreation(fields, null)
 
     private fun pausedRoute(id: java.util.UUID) =
-        jobs.newBuilder().addPathSegment("paused").addPathSegment(id.toString()).build()
+        jobs
+            .newBuilder()
+            .addPathSegment("paused")
+            .addPathSegment(id.toString())
+            .build()
 
     suspend fun pausedTarget(draftId: java.util.UUID): PausedCronTarget {
         checkProfile()
         checkRequestOwner()
-        val target = request(pausedRoute(draftId), guardRead = true) { raw ->
-            val result = StrictJsonReader(raw, maxDepth = 3, maxKeys = 8).read() as JSONObject
-            val install = result.nativeText("install_id")
-            if (result.nativeText("profile") != profile || !validCronInstall.matches(install) ||
-                result.has("error") || result.opt("ok") == false || result.opt("success") == false
-            ) throw ApiException("无法核实目标服务器与 Bot", 403)
-            PausedCronTarget(this, draftId, profile, install)
-        }
+        val target =
+            request(pausedRoute(draftId), guardRead = true) { raw ->
+                val result = StrictJsonReader(raw, maxDepth = 3, maxKeys = 8).read() as JSONObject
+                val install = result.nativeText("install_id")
+                if (result.nativeText("profile") != profile ||
+                    !validCronInstall.matches(install) ||
+                    result.has("error") ||
+                    result.opt("ok") == false ||
+                    result.opt("success") == false
+                ) {
+                    throw ApiException("无法核实目标服务器与 Bot", 403)
+                }
+                PausedCronTarget(this, draftId, profile, install)
+            }
         checkRequestOwner()
         return target
     }
 
-    suspend fun createPaused(fields: JSONObject, target: PausedCronTarget): ScheduledTask {
+    suspend fun createPaused(
+        fields: JSONObject,
+        target: PausedCronTarget,
+    ): ScheduledTask {
         checkRequestOwner()
         if (target.issuedBy !== this || target.profile != profile || !validCronInstall.matches(target.installId)) {
             throw taskOwnerChanged()
@@ -315,7 +326,10 @@ internal class ScheduledTaskClient(
         return PausedDraftLookup.Matched(row)
     }
 
-    private suspend fun submitCreation(fields: JSONObject, paused: PausedCronTarget?): ScheduledTask {
+    private suspend fun submitCreation(
+        fields: JSONObject,
+        paused: PausedCronTarget?,
+    ): ScheduledTask {
         checkProfile()
         val validated = validateWriteFields(fields, creating = true)
         val requestedDeliver =
@@ -327,27 +341,31 @@ internal class ScheduledTaskClient(
         if (requestedDeliver != null && !requestedDeliver.equals(CRON_DELIVER_LOCAL, ignoreCase = true)) {
             ensureDeliverTargetAllowed(requestedDeliver)
         }
-        val created = if (paused == null) {
-            request(jobs, "POST", validated) { checkedJob(JSONObject(it)) }
-        } else {
-            // The legacy create route can silently discard unknown fields and schedule immediately.
-            val url = pausedRoute(paused.draftId).newBuilder()
-                .addQueryParameter("expected_profile", paused.profile)
-                .addQueryParameter("expected_install", paused.installId)
-                .build()
-            val result = request(url, "POST", validated.put("paused", true), creating = true) { raw ->
-                val row = StrictJsonReader(raw, maxDepth = 16, maxKeys = 256).read() as JSONObject
-                val task = checkedJob(row)
-                paused.verifyReceipt(task, validated)
-                task
+        val created =
+            if (paused == null) {
+                request(jobs, "POST", validated) { checkedJob(JSONObject(it)) }
+            } else {
+                // The legacy create route can silently discard unknown fields and schedule immediately.
+                val url =
+                    pausedRoute(paused.draftId)
+                        .newBuilder()
+                        .addQueryParameter("expected_profile", paused.profile)
+                        .addQueryParameter("expected_install", paused.installId)
+                        .build()
+                val result =
+                    request(url, "POST", validated.put("paused", true), creating = true) { raw ->
+                        val row = StrictJsonReader(raw, maxDepth = 16, maxKeys = 256).read() as JSONObject
+                        val task = checkedJob(row)
+                        paused.verifyReceipt(task, validated)
+                        task
+                    }
+                try {
+                    checkRequestOwner()
+                } catch (_: ApiException) {
+                    throw ApiException("保存后账号或 Bot 已变化，请先核对任务", 403, maybeAccepted = true)
+                }
+                result
             }
-            try {
-                checkRequestOwner()
-            } catch (_: ApiException) {
-                throw ApiException("保存后账号或 Bot 已变化，请先核对任务", 403, maybeAccepted = true)
-            }
-            result
-        }
         verifyReturnedDeliver(requestedDeliver, created)
         return created
     }
@@ -848,7 +866,10 @@ internal class ScheduledTaskClient(
                     StrictJsonReader(response.peekBody(16_384).string(), maxDepth = 8, maxKeys = 64).read() as? JSONObject
                 }.getOrNull()
             val detail = body?.optJSONObject("detail") ?: body
-            if (code == 409 && response.request.url.encodedPath.startsWith("/api/cron/jobs/paused/")) {
+            if (code == 409 &&
+                response.request.url.encodedPath
+                    .startsWith("/api/cron/jobs/paused/")
+            ) {
                 // Only this specific native rejection is issued before the store is touched.
                 return if (body?.opt("detail") == "The target machine or profile has changed.") {
                     ScheduledTargetChanged()

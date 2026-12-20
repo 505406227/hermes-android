@@ -13,7 +13,6 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.UUID
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -22,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.UUID
 
 /** No installed account, device registration, calendar, alarm or runtime permission is required. */
 class MobileActionDeviceTest {
@@ -55,8 +55,8 @@ class MobileActionDeviceTest {
                                 MobileActionReview(
                                     "确认申请 $i",
                                     "测试日历 · UTC",
-                                    SystemClock.elapsedRealtime() + 24_000
-                                )
+                                    SystemClock.elapsedRealtime() + 24_000,
+                                ),
                             )
                     }
                 }
@@ -76,11 +76,13 @@ class MobileActionDeviceTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val origin = "https://actions.invalid/".toHttpUrl()
         val api = Api(app, origin)
-        fun account(id: String) = DashboardAccount(
-            api,
-            AccountStorageScope.forAccount(origin, NativeAccountIdentity(id, "test")),
-            id
-        )
+
+        fun account(id: String) =
+            DashboardAccount(
+                api,
+                AccountStorageScope.forAccount(origin, NativeAccountIdentity(id, "test")),
+                id,
+            )
         val owner = account("a")
         val other = account("b")
         val chat = SessionState("editor-a").also { it.botProfile = "rose" }
@@ -89,6 +91,7 @@ class MobileActionDeviceTest {
         val scope = MobileActionScope()
         val grant = PhoneProfileAccess()
         var opens = 0
+
         fun plan(target: SessionState = chat) =
             MobileChatPlan(owner, "rose", grant, "私聊", { true }) {
                 opens++
@@ -130,7 +133,9 @@ class MobileActionDeviceTest {
         val identity = "account-" + UUID.randomUUID().toString().padEnd(43, 't')
         val scope = AccountStorageScope.registered(identity)
         val binding = MobileBinding("fixture", "test".repeat(10))
+
         fun enrollment() = MobileRegistration(app, scope, "demo", false)
+
         fun ledger() = MobileEffectLedger(app, scope, "demo")
         val task =
             MobileTask("one", "lease1", "timers.start", JSONObject().put("duration_seconds", 30))
@@ -141,7 +146,7 @@ class MobileActionDeviceTest {
             assertTrue(
                 runCatching {
                     enrollment().prepare(binding.id, withdrawing = false)
-                }.isFailure
+                }.isFailure,
             )
             assertTrue(ledger().reserve(binding, task))
             val pending = requireNotNull(ledger().unconfirmed)
@@ -150,7 +155,7 @@ class MobileActionDeviceTest {
             assertTrue(
                 app.accountPreferences("mobile_effects", identity).all.none {
                     it.toString().contains("duration_seconds")
-                }
+                },
             )
             enrollment().prepare(binding.id, withdrawing = true)
             enrollment().acknowledge(binding.id, withdrawn = true)
@@ -165,7 +170,7 @@ class MobileActionDeviceTest {
             val key = UUID.nameUUIDFromBytes(identity.encodeToByteArray())
             for (feature in listOf(
                 "calendar_registration",
-                "mobile_effects"
+                "mobile_effects",
             )) {
                 app.deleteSharedPreferences(accountPreferenceName(feature, key))
             }
@@ -179,25 +184,28 @@ class MobileActionDeviceTest {
             DashboardAccount(
                 Api(app, origin),
                 AccountStorageScope.forAccount(origin, NativeAccountIdentity("a", "test")),
-                "a"
+                "a",
             )
-        val original = SessionState("session").also {
-            it.botProfile = "rose"
-            it.sessionId = "old"
-            it.input = "原稿"
-        }
-        val draft = SessionState("editor").also {
-            it.botProfile = "rose"
-            it.input = "新私聊的草稿"
-        }
+        val original =
+            SessionState("session").also {
+                it.botProfile = "rose"
+                it.sessionId = "old"
+                it.input = "原稿"
+            }
+        val draft =
+            SessionState("editor").also {
+                it.botProfile = "rose"
+                it.input = "新私聊的草稿"
+            }
         assertFalse(original.mobileDraftEligible())
         assertTrue(draft.mobileDraftEligible())
         val grant = PhoneProfileAccess()
-        val controller = MobileActionChat(owner, { true }) { profile, fresh ->
-            MobileChatPlan(owner, profile, grant, if (fresh) "新私聊" else "当前私聊", { true }, fresh) {
-                MobileChatDestination(if (fresh) draft else original) { true }
+        val controller =
+            MobileActionChat(owner, { true }) { profile, fresh ->
+                MobileChatPlan(owner, profile, grant, if (fresh) "新私聊" else "当前私聊", { true }, fresh) {
+                    MobileChatDestination(if (fresh) draft else original) { true }
+                }
             }
-        }
         assertEquals("当前私聊", controller.prepare(owner, "rose")?.label)
         val next = requireNotNull(controller.prepare(owner, "rose", true))
         assertEquals("新私聊", next.label)
@@ -228,11 +236,15 @@ class MobileActionDeviceTest {
     @Test fun localReminderReviewUsesOnlyAnOpaqueHandleAndRepeatedBroadcastsDoNotPostTwice() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val id = UUID.randomUUID().toString()
-        val isolated = object : ContextWrapper(app) {
-            override fun getApplicationContext(): Context = this
-            override fun getSharedPreferences(name: String, mode: Int) =
-                app.getSharedPreferences(if (name == "mobile-reminders-v1") id else name, mode)
-        }
+        val isolated =
+            object : ContextWrapper(app) {
+                override fun getApplicationContext(): Context = this
+
+                override fun getSharedPreferences(
+                    name: String,
+                    mode: Int,
+                ) = app.getSharedPreferences(if (name == "mobile-reminders-v1") id else name, mode)
+            }
         val prefs = app.getSharedPreferences(id, Context.MODE_PRIVATE)
         val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
         val entry = MobileReminder("a".repeat(64), id, "保密名称", true, 10L, boot, "rose")

@@ -22,10 +22,16 @@ class SessionAccessRecheckTest {
     private val live = profileSessionKey("alpha", "live")
     private val stored = profileSessionKey("alpha", "stored")
     private val root = profileSessionKey("alpha", "root")
-    private val entry = DirectorySession(
-        live, setOf(live, stored, root), "已核实", 1, false,
-        storedSessionId = stored, lineageRootId = root
-    )
+    private val entry =
+        DirectorySession(
+            live,
+            setOf(live, stored, root),
+            "已核实",
+            1,
+            false,
+            storedSessionId = stored,
+            lineageRootId = root,
+        )
     private val ok = SessionMessagesOutcome.Success(listOf(SessionMessage("user", "from server")), false)
 
     @Before fun setup() {
@@ -63,81 +69,94 @@ class SessionAccessRecheckTest {
         return restored
     }
 
-    @Test fun inactiveColdSessionGetsOneDirectReadPerDeniedIdentityAndNeverReplays() = runBlocking {
-        val local = coldStart()
-        val denied = mutableSetOf(live, stored, root, profileSessionKey("alpha", "old"))
-        val request = heldConversations(state, { true }) { _, key -> key in denied }.single()
-        assertTrue(request.target === local)
-        val calls = mutableListOf<Pair<String, Int>>()
-        val proof = checkConversationRows(request, entry, denied::contains, { request.current(state) }) { id, limit ->
-            calls += id to limit
-            ok
-        }
-        assertTrue(local.previewUnavailable)
-        assertEquals(listOf("live" to 1, "root" to 1, "stored" to PAGE_SIZE), calls)
-        requireNotNull(proof).restore(state, denied::remove) { target, _, page ->
-            target.applyLatestPage(page, replaceExisting = true)
-        }
-        assertEquals(setOf(profileSessionKey("alpha", "old")), denied)
-        assertFalse(local.previewUnavailable)
-        assertEquals("beta", state.current.botProfile)
-        assertEquals("personal", local.input)
-        assertEquals("original", local.lastCreateKey)
-        assertEquals("in flight", local.pendingText)
-        assertTrue(local.nativePending?.hasSubmissionRisk == true)
-        assertTrue(local.queue.paused)
-        assertEquals("later", local.queue.entries.single().text)
-        assertNull(local.live)
-    }
-
-    @Test fun aDeniedAliasOfflineOrStaleReadCannotPublishPartialGrants() = runBlocking {
-        val local = coldStart()
-        val request = HeldConversation(local, "alpha")
-        for (code in listOf(403, 404, 503)) {
-            val result = checkConversationRows(request, entry, { true }, { true }) { id, _ ->
-                if (id == "root") SessionMessagesOutcome.Failure("private", false, code) else ok
+    @Test fun inactiveColdSessionGetsOneDirectReadPerDeniedIdentityAndNeverReplays() =
+        runBlocking {
+            val local = coldStart()
+            val denied = mutableSetOf(live, stored, root, profileSessionKey("alpha", "old"))
+            val request = heldConversations(state, { true }) { _, key -> key in denied }.single()
+            assertTrue(request.target === local)
+            val calls = mutableListOf<Pair<String, Int>>()
+            val proof =
+                checkConversationRows(request, entry, denied::contains, { request.current(state) }) { id, limit ->
+                    calls += id to limit
+                    ok
+                }
+            assertTrue(local.previewUnavailable)
+            assertEquals(listOf("live" to 1, "root" to 1, "stored" to PAGE_SIZE), calls)
+            requireNotNull(proof).restore(state, denied::remove) { target, _, page ->
+                target.applyLatestPage(page, replaceExisting = true)
             }
-            assertNull(result)
+            assertEquals(setOf(profileSessionKey("alpha", "old")), denied)
+            assertFalse(local.previewUnavailable)
+            assertEquals("beta", state.current.botProfile)
+            assertEquals("personal", local.input)
+            assertEquals("original", local.lastCreateKey)
+            assertEquals("in flight", local.pendingText)
+            assertTrue(local.nativePending?.hasSubmissionRisk == true)
+            assertTrue(local.queue.paused)
+            assertEquals(
+                "later",
+                local.queue.entries
+                    .single()
+                    .text,
+            )
+            assertNull(local.live)
+        }
+
+    @Test fun aDeniedAliasOfflineOrStaleReadCannotPublishPartialGrants() =
+        runBlocking {
+            val local = coldStart()
+            val request = HeldConversation(local, "alpha")
+            for (code in listOf(403, 404, 503)) {
+                val result =
+                    checkConversationRows(request, entry, { true }, { true }) { id, _ ->
+                        if (id == "root") SessionMessagesOutcome.Failure("private", false, code) else ok
+                    }
+                assertNull(result)
+                assertTrue(local.previewUnavailable)
+            }
+            val late =
+                checkConversationRows(request, entry, { true }, { request.current(state) }) { _, _ ->
+                    local.clearUnavailableHistory()
+                    ok
+                }
+            assertNull(late)
+            assertEquals("personal", local.input)
             assertTrue(local.previewUnavailable)
         }
-        val late = checkConversationRows(request, entry, { true }, { request.current(state) }) { _, _ ->
+
+    @Test fun anUnlistedUnambiguousSidCanBeCheckedOutsideThePrefetchWindow() =
+        runBlocking {
+            val local = state.trackSession("live", "alpha")
+            local.input = "mine"
             local.clearUnavailableHistory()
-            ok
+            state.currentKey = state.trackSession("live", "beta").key
+            assertTrue(heldConversations(state, { false }) { _, _ -> true }.isEmpty())
+            val request = heldConversations(state, { true }) { _, _ -> false }.single()
+            assertEquals("live", request.emptyCandidate)
+            val row = DirectorySession(live, setOf(live), "A", 1, false)
+            val calls = mutableListOf<String>()
+            val result =
+                checkConversationRows(request, row, { true }, { true }) { id, _ ->
+                    calls += id
+                    ok
+                }
+            assertEquals(listOf("live"), calls)
+            assertEquals(setOf(live), result?.verified)
+            assertTrue(heldConversations(state, { true }) { _, _ -> false }.isNotEmpty())
         }
-        assertNull(late)
-        assertEquals("personal", local.input)
-        assertTrue(local.previewUnavailable)
-    }
 
-    @Test fun anUnlistedUnambiguousSidCanBeCheckedOutsideThePrefetchWindow() = runBlocking {
-        val local = state.trackSession("live", "alpha")
-        local.input = "mine"
-        local.clearUnavailableHistory()
-        state.currentKey = state.trackSession("live", "beta").key
-        assertTrue(heldConversations(state, { false }) { _, _ -> true }.isEmpty())
-        val request = heldConversations(state, { true }) { _, _ -> false }.single()
-        assertEquals("live", request.emptyCandidate)
-        val row = DirectorySession(live, setOf(live), "A", 1, false)
-        val calls = mutableListOf<String>()
-        val result = checkConversationRows(request, row, { true }, { true }) { id, _ ->
-            calls += id
-            ok
+    @Test fun anAmbiguousRowCrossBotSourceOrReplacedSessionCannotUnlock() =
+        runBlocking {
+            val local = coldStart()
+            val request = HeldConversation(local, "alpha")
+            assertNull(request.matching(listOf(entry, entry.copy(storedSessionId = root))))
+            assertNull(request.matching(listOf(entry.copy(source = "telegram"))))
+            assertNull(request.matching(listOf(entry.copy(lineageRootId = profileSessionKey("beta", "root")))))
+            val proof = requireNotNull(checkConversationRows(request, entry, { true }, { true }) { _, _ -> ok })
+            state.sessions.remove(local.key)
+            assertNull(proof.restore(state, { error("must not restore") }) { _, _, _ -> error("must not publish") })
         }
-        assertEquals(listOf("live"), calls)
-        assertEquals(setOf(live), result?.verified)
-        assertTrue(heldConversations(state, { true }) { _, _ -> false }.isNotEmpty())
-    }
-
-    @Test fun anAmbiguousRowCrossBotSourceOrReplacedSessionCannotUnlock() = runBlocking {
-        val local = coldStart()
-        val request = HeldConversation(local, "alpha")
-        assertNull(request.matching(listOf(entry, entry.copy(storedSessionId = root))))
-        assertNull(request.matching(listOf(entry.copy(source = "telegram"))))
-        assertNull(request.matching(listOf(entry.copy(lineageRootId = profileSessionKey("beta", "root")))))
-        val proof = requireNotNull(checkConversationRows(request, entry, { true }, { true }) { _, _ -> ok })
-        state.sessions.remove(local.key)
-        assertNull(proof.restore(state, { error("must not restore") }) { _, _, _ -> error("must not publish") })
-    }
 
     @Test fun emptyRecoveryMetadataMustHaveAnExplicitCountAndAnAllowedVisibleSource() {
         val row = JSONObject().put("id", "blank").put("source", "cli").put("started_at", 1L)

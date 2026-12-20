@@ -18,7 +18,7 @@ class SessionChoiceReviewsTest {
             provider = "ONE",
             model = "alpha",
             reasoningEffort = "medium",
-            canSwitchModel = true
+            canSwitchModel = true,
         )
 
     @Test fun restartAfterChoosingHighThenMediumOnlyComparesTheMostRecentAcceptedTarget() {
@@ -32,13 +32,14 @@ class SessionChoiceReviewsTest {
         assertEquals(ChoiceReview.Waiting, selected.review)
         assertEquals("medium", selected.effort)
         assertEquals(selected, ledger.compare("work", "chat", selected, reported, running = true))
-        val stillLow = ledger.compare(
-            "work",
-            "chat",
-            selected,
-            reported.copy(reasoningEffort = "low"),
-            running = false
-        )
+        val stillLow =
+            ledger.compare(
+                "work",
+                "chat",
+                selected,
+                reported.copy(reasoningEffort = "low"),
+                running = false,
+            )
         assertEquals(ChoiceReview.Different, stillLow?.review)
         assertNull(ledger.compare("work", "chat", requireNotNull(stillLow), reported, false))
         assertNull(ledger.current("work", "chat"))
@@ -82,17 +83,17 @@ class SessionChoiceReviewsTest {
                     "one",
                     "确认",
                     emptyList(),
-                    "local"
-                )
-            )
+                    "local",
+                ),
+            ),
         )
         assertNull(ledger.current("work", "chat"))
         val confirmed = ledger.start("work", "chat", model)
         assertTrue(confirmed.record())
         assertTrue(
             confirmed.finish(
-                SessionMutationOutcome.Applied(SessionModelApplied("alpha", "one", 3L))
-            )
+                SessionMutationOutcome.Applied(SessionModelApplied("alpha", "one", 3L)),
+            ),
         )
         val unknown = reported.awaitingModelReadback()
         assertTrue(unknown.canSwitchModel)
@@ -100,7 +101,7 @@ class SessionChoiceReviewsTest {
         assertNull(unknown.reasoningEffort)
         assertEquals(
             confirmed.target,
-            ledger.compare("work", "chat", confirmed.target, unknown, false)
+            ledger.compare("work", "chat", confirmed.target, unknown, false),
         )
         assertNull(ledger.compare("work", "chat", confirmed.target, reported, false))
     }

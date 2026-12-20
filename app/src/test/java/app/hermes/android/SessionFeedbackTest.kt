@@ -8,10 +8,12 @@ import org.junit.Test
 class SessionFeedbackTest {
     private val context = OfflineComposerFixture()
     private val prefs = context.getSharedPreferences("account-one", 0)
-    private fun session(profile: String = "alpha") = SessionState(profile).apply {
-        botProfile = profile
-        bindDraft(ComposerDraftStore(prefs), localSessionSlot(profile, "same", false))
-    }
+
+    private fun session(profile: String = "alpha") =
+        SessionState(profile).apply {
+            botProfile = profile
+            bindDraft(ComposerDraftStore(prefs), localSessionSlot(profile, "same", false))
+        }
 
     @Test fun onlyTheMatchedReceiptOrExplicitAcknowledgementClearsAnIssue() {
         val a = session()

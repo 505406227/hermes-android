@@ -1,8 +1,5 @@
 package app.hermes.android
 
-import java.time.Instant
-import java.time.ZoneId
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -11,19 +8,24 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+import java.util.UUID
 
 class MobileActionFlowTest {
     private val now = Instant.parse("2026-03-08T06:00:00Z")
     private val zone = ZoneId.of("America/New_York")
     private val calendar = MobileActionScope(WritableCalendar(7, "本地测试", "private"))
     private val reminders = MobileActionScope()
-    private val event = """{"calendar_id":"opaque","title":"演练","notes":"第一行\n第二行",""" +
-        """"start":"2026-03-08T07:00:00Z","end":"2026-03-08T08:00:00Z"}"""
+    private val event =
+        """{"calendar_id":"opaque","title":"演练","notes":"第一行\n第二行",""" +
+            """"start":"2026-03-08T07:00:00Z","end":"2026-03-08T08:00:00Z"}"""
+
     private fun task(
         operation: String,
         args: String,
         expires: Double = now.epochSecond + 300.0,
-        lease: String = "test"
+        lease: String = "test",
     ) = MobileTask("request", lease, operation, JSONObject(args), expires)
 
     @Test fun onlyOneCalendarAndAllDisplayedFieldsAreBound() {
@@ -36,7 +38,7 @@ class MobileActionFlowTest {
             "第一行\n第二行",
             "America/New_York",
             "03:00:00 -04:00",
-            "04:00:00 -04:00"
+            "04:00:00 -04:00",
         )) {
             assertTrue(text, text in review.details)
         }
@@ -50,15 +52,17 @@ class MobileActionFlowTest {
             event.replace("演练", "\u202e隐藏"),
             event.replace("演练", "x".repeat(201)),
             JSONObject(event).put("attendees", "elsewhere").toString(),
-            event.replace("2026-03-08", "2025-03-08")
+            event.replace("2026-03-08", "2025-03-08"),
         )) {
             assertNull(task("calendar.create", args).action(calendar.grant, "opaque", now, zone))
         }
     }
 
     @Test fun noUnexpectedRepetitionAndNoGuessingAcrossClockChanges() {
-        fun alarm(args: String, clock: Instant = now) =
-            task("alarms.create", args).action(reminders.grant, null, clock, zone)
+        fun alarm(
+            args: String,
+            clock: Instant = now,
+        ) = task("alarms.create", args).action(reminders.grant, null, clock, zone)
         assertNull(alarm("""{"time":"02:30"}"""))
         assertNull(alarm("""{"time":"01:30"}""", Instant.parse("2026-11-01T04:00:00Z")))
         assertNull(alarm("""{"time":"10:30","weekdays":["monday"]}"""))
@@ -66,26 +70,26 @@ class MobileActionFlowTest {
         assertNull(alarm("""{"at":"2026-03-08T05:00:00Z"}"""))
         assertEquals(
             Instant.parse("2026-03-08T14:30:00Z"),
-            (alarm("""{"time":"10:30"}""") as MobileAction.Alarm).whenDue
+            (alarm("""{"time":"10:30"}""") as MobileAction.Alarm).whenDue,
         )
         assertEquals(
             Instant.parse("2026-03-09T04:10:00Z"),
-            (alarm("""{"time":"00:10"}""") as MobileAction.Alarm).whenDue
+            (alarm("""{"time":"00:10"}""") as MobileAction.Alarm).whenDue,
         )
         for (value in listOf("0", "-2", "2.5", "86401", "true", "\"10\"")) {
             assertNull(
                 task(
                     "timers.start",
-                    """{"duration_seconds":$value}"""
-                ).action(reminders.grant, null, now, zone)
+                    """{"duration_seconds":$value}""",
+                ).action(reminders.grant, null, now, zone),
             )
         }
         assertNull(task("alarms.list", """{"all":true}""").action(reminders.grant, null, now, zone))
         assertNull(
             task(
                 "alarms.cancel",
-                """{"id":"system-clock"}"""
-            ).action(reminders.grant, null, now, zone)
+                """{"id":"system-clock"}""",
+            ).action(reminders.grant, null, now, zone),
         )
         assertNull(task("contacts.search", "{}").action(reminders.grant, null, now, zone))
     }
@@ -96,14 +100,21 @@ class MobileActionFlowTest {
         var executing: () -> Unit = {}
         var existing: String? = null
         val reserved = mutableSetOf<String>()
+
         override fun permitted() = allowed
-        override suspend fun describe(action: MobileAction, zone: ZoneId) = existing
+
+        override suspend fun describe(
+            action: MobileAction,
+            zone: ZoneId,
+        ) = existing
+
         override suspend fun reserve(task: MobileTask) = reserved.add(task.id)
+
         override suspend fun execute(
             action: MobileAction,
             zone: ZoneId,
             shown: String?,
-            verify: () -> Unit
+            verify: () -> Unit,
         ): JSONObject {
             executing()
             verify()
@@ -116,6 +127,7 @@ class MobileActionFlowTest {
     private var elapsed = 0L
     private var currentZone = zone
     private val timer = task("timers.start", """{"duration_seconds":60,"label":"检查"}""")
+
     private fun flow(confirm: suspend (MobileActionReview) -> Boolean) =
         MobileActionFlow(reminders, device, confirm, { elapsed }, { now }, { currentZone })
 
@@ -150,17 +162,17 @@ class MobileActionFlowTest {
         assertTrue(requireNotNull(mobileFirstSendHold(true, null, 28_000L)).contains("草稿已保留"))
         assertNull(mobileFirstSendHold(false, null, 28_000L))
         assertTrue(
-            requireNotNull(mobileFirstSendHold(true, registered, registered)).contains("30 秒")
+            requireNotNull(mobileFirstSendHold(true, registered, registered)).contains("30 秒"),
         )
         assertTrue(
             requireNotNull(
-                mobileFirstSendHold(true, registered, registered + 29_999)
-            ).contains("1 秒")
+                mobileFirstSendHold(true, registered, registered + 29_999),
+            ).contains("1 秒"),
         )
         assertNull(mobileFirstSendHold(true, registered, registered + 30_000))
         assertEquals(251_600L, grant.remaining(registered + 30_000))
         assertTrue(
-            mobileDiscoveryNotice(false, registered, registered + 60_000).contains("可能仍看不到工具")
+            mobileDiscoveryNotice(false, registered, registered + 60_000).contains("可能仍看不到工具"),
         )
         assertTrue(mobileDiscoveryNotice(true, registered, registered + 30_000).contains("手动发送"))
         for (fresh in listOf(false, true)) {
@@ -170,137 +182,145 @@ class MobileActionFlowTest {
         }
     }
 
-    @Test fun aLateApprovalCannotOutliveTheRemainingForegroundSeconds() = runBlocking {
-        elapsed = 297_000L
-        val processor = MobileActionFlow(
-            reminders,
-            device,
-            confirm = {
-                assertEquals(300_000L, it.deadline)
-                elapsed = it.deadline
-                true
-            },
-            millis = { elapsed },
-            now = { now },
-            zone = { zone },
-            expires = 300_000L
-        )
-        val result = processor.process(timer, null, elapsed, {}) { error("expired") }
-        assertEquals("unavailable", result.getString("status"))
-        assertEquals(0, device.attempts)
-        assertTrue(device.reserved.isEmpty())
-    }
-
-    @Test fun reviewThenRecheckAndNeverStartTheSameTimerTwice() = runBlocking {
-        var consented = false
-        val processor = flow {
-            assertTrue("检查" in it.details && "60 秒" in it.details && zone.id in it.details)
-            assertEquals(25_000, it.deadline)
-            consented = true
-            true
+    @Test fun aLateApprovalCannotOutliveTheRemainingForegroundSeconds() =
+        runBlocking {
+            elapsed = 297_000L
+            val processor =
+                MobileActionFlow(
+                    reminders,
+                    device,
+                    confirm = {
+                        assertEquals(300_000L, it.deadline)
+                        elapsed = it.deadline
+                        true
+                    },
+                    millis = { elapsed },
+                    now = { now },
+                    zone = { zone },
+                    expires = 300_000L,
+                )
+            val result = processor.process(timer, null, elapsed, {}) { error("expired") }
+            assertEquals("unavailable", result.getString("status"))
+            assertEquals(0, device.attempts)
+            assertTrue(device.reserved.isEmpty())
         }
-        val result = processor.process(timer, null, 0, {}) {
-            check(
-                consented && device.reserved.isEmpty()
+
+    @Test fun reviewThenRecheckAndNeverStartTheSameTimerTwice() =
+        runBlocking {
+            var consented = false
+            val processor =
+                flow {
+                    assertTrue("检查" in it.details && "60 秒" in it.details && zone.id in it.details)
+                    assertEquals(25_000, it.deadline)
+                    consented = true
+                    true
+                }
+            val result =
+                processor.process(timer, null, 0, {}) {
+                    check(
+                        consented && device.reserved.isEmpty(),
+                    )
+                }
+            assertEquals("succeeded", result.get("status"))
+            val retry = task(timer.operation, timer.arguments.toString(), lease = "rotated")
+            val binding = MobileBinding("device", "s".repeat(40))
+            assertEquals(binding.effectKey("bot", timer), binding.effectKey("bot", retry))
+            assertTrue(binding.effectKey("other", timer) != binding.effectKey("bot", timer))
+            assertEquals("unavailable", processor.process(retry, null, 0, {}) {}.get("status"))
+            assertEquals(1, device.attempts)
+        }
+
+    @Test fun expiredDeniedUnauthorizedOrChangedRequestsNeverReachMutation() =
+        runBlocking {
+            val expired =
+                task(timer.operation, timer.arguments.toString(), expires = now.epochSecond.toDouble())
+            assertEquals(
+                "unavailable",
+                flow {
+                    error("expired")
+                }.process(expired, null, 0, {}) {}.get("status"),
+            )
+            assertEquals(
+                "unavailable",
+                flow {
+                    false
+                }.process(timer, null, 0, {}) { error("denied") }.get("status"),
+            )
+            assertEquals(
+                "unavailable",
+                flow {
+                    elapsed = 25_000
+                    true
+                }.process(timer, null, 0, {}) {}.get("status"),
+            )
+            elapsed = 0
+            assertEquals(
+                "unavailable",
+                flow {
+                    device.allowed = false
+                    true
+                }.process(timer, null, 0, {}) {}.get("status"),
+            )
+            device.allowed = true
+            assertEquals(
+                "unavailable",
+                flow {
+                    currentZone = ZoneId.of("UTC")
+                    true
+                }.process(timer, null, 0, {}) {}.get("status"),
+            )
+            currentZone = zone
+            assertTrue(
+                runCatching {
+                    flow { true }.process(timer, null, 0, {}) { error("wrong bot") }
+                }.isFailure,
+            )
+            assertTrue(
+                runCatching {
+                    flow { true }.process(timer, null, 0, {}) { throw CancellationException("locked") }
+                }.exceptionOrNull() is CancellationException,
+            )
+            assertTrue(device.reserved.isEmpty())
+            assertEquals(0, device.attempts)
+        }
+
+    @Test fun lostPermissionOrUnconfirmedDeviceResultNeverClaimsSuccess() =
+        runBlocking {
+            device.executing = { device.allowed = false }
+            val result = flow { true }.process(timer, null, 0, {}) {}
+            assertEquals("failed", result.get("status"))
+            assertFalse(result.has("data"))
+            assertEquals(0, device.attempts)
+            assertEquals(setOf("request"), device.reserved)
+        }
+
+    @Test fun cancellationNeedsAnOwnedEntryAndListRequiresAnExplicitReview() =
+        runBlocking {
+            val id = UUID.randomUUID().toString()
+            val cancel = task("alarms.cancel", """{"id":"$id"}""")
+            assertEquals(
+                "unavailable",
+                flow {
+                    error("foreign")
+                }.process(cancel, null, 0, {}) {}.get("status"),
+            )
+            device.existing = "检查 · $id"
+            val list = task("alarms.list", "{}")
+            assertEquals(
+                "unavailable",
+                flow {
+                    check(id in it.details)
+                    false
+                }.process(list, null, 0, {}) {}.get("status"),
+            )
+            assertTrue(device.reserved.isEmpty())
+            assertEquals(
+                "succeeded",
+                flow {
+                    id in it.details
+                }.process(cancel, null, 0, {}) {}.get("status"),
             )
         }
-        assertEquals("succeeded", result.get("status"))
-        val retry = task(timer.operation, timer.arguments.toString(), lease = "rotated")
-        val binding = MobileBinding("device", "s".repeat(40))
-        assertEquals(binding.effectKey("bot", timer), binding.effectKey("bot", retry))
-        assertTrue(binding.effectKey("other", timer) != binding.effectKey("bot", timer))
-        assertEquals("unavailable", processor.process(retry, null, 0, {}) {}.get("status"))
-        assertEquals(1, device.attempts)
-    }
-
-    @Test fun expiredDeniedUnauthorizedOrChangedRequestsNeverReachMutation() = runBlocking {
-        val expired =
-            task(timer.operation, timer.arguments.toString(), expires = now.epochSecond.toDouble())
-        assertEquals(
-            "unavailable",
-            flow {
-                error("expired")
-            }.process(expired, null, 0, {}) {}.get("status")
-        )
-        assertEquals(
-            "unavailable",
-            flow {
-                false
-            }.process(timer, null, 0, {}) { error("denied") }.get("status")
-        )
-        assertEquals(
-            "unavailable",
-            flow {
-                elapsed = 25_000
-                true
-            }.process(timer, null, 0, {}) {}.get("status")
-        )
-        elapsed = 0
-        assertEquals(
-            "unavailable",
-            flow {
-                device.allowed = false
-                true
-            }.process(timer, null, 0, {}) {}.get("status")
-        )
-        device.allowed = true
-        assertEquals(
-            "unavailable",
-            flow {
-                currentZone = ZoneId.of("UTC")
-                true
-            }.process(timer, null, 0, {}) {}.get("status")
-        )
-        currentZone = zone
-        assertTrue(
-            runCatching {
-                flow { true }.process(timer, null, 0, {}) { error("wrong bot") }
-            }.isFailure
-        )
-        assertTrue(
-            runCatching {
-                flow { true }.process(timer, null, 0, {}) { throw CancellationException("locked") }
-            }.exceptionOrNull() is CancellationException
-        )
-        assertTrue(device.reserved.isEmpty())
-        assertEquals(0, device.attempts)
-    }
-
-    @Test fun lostPermissionOrUnconfirmedDeviceResultNeverClaimsSuccess() = runBlocking {
-        device.executing = { device.allowed = false }
-        val result = flow { true }.process(timer, null, 0, {}) {}
-        assertEquals("failed", result.get("status"))
-        assertFalse(result.has("data"))
-        assertEquals(0, device.attempts)
-        assertEquals(setOf("request"), device.reserved)
-    }
-
-    @Test fun cancellationNeedsAnOwnedEntryAndListRequiresAnExplicitReview() = runBlocking {
-        val id = UUID.randomUUID().toString()
-        val cancel = task("alarms.cancel", """{"id":"$id"}""")
-        assertEquals(
-            "unavailable",
-            flow {
-                error("foreign")
-            }.process(cancel, null, 0, {}) {}.get("status")
-        )
-        device.existing = "检查 · $id"
-        val list = task("alarms.list", "{}")
-        assertEquals(
-            "unavailable",
-            flow {
-                check(id in it.details)
-                false
-            }.process(list, null, 0, {}) {}.get("status")
-        )
-        assertTrue(device.reserved.isEmpty())
-        assertEquals(
-            "succeeded",
-            flow {
-                id in it.details
-            }.process(cancel, null, 0, {}) {}.get("status")
-        )
-    }
 
     @Test fun appReminderStorageSurvivesProcessDeathButDoesNotReviveAfterBoot() {
         val id = UUID.randomUUID().toString()

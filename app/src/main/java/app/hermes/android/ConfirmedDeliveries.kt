@@ -10,13 +10,13 @@ internal data class DeliveryLookup(
     val answer: Long,
     val tool: String,
     val call: String,
-    val expand: Boolean
+    val expand: Boolean,
 )
 
 internal fun Part.Tool.deliveryLookup(
     profile: String,
     session: String,
-    message: ChatMsg
+    message: ChatMsg,
 ): DeliveryLookup? {
     val answer = message.serverId ?: return null
     if (answer <= 0L ||
@@ -53,9 +53,10 @@ internal fun DeliveryLookup.confirmedResult(rows: List<ChatMsg>): ServerDelivery
                 rows[it].interjectionLabel == null
         }
             ?: return null
-    val candidate = rows.subList(start + 1, end).singleOrNull {
-        (it.parts.singleOrNull() as? Part.Tool)?.callId == call
-    } ?: return null
+    val candidate =
+        rows.subList(start + 1, end).singleOrNull {
+            (it.parts.singleOrNull() as? Part.Tool)?.callId == call
+        } ?: return null
     val part = candidate.parts.single() as Part.Tool
     if (part.name != tool ||
         candidate.serverId != part.serverMessageId ||
@@ -86,7 +87,7 @@ internal class ConfirmedDeliveries {
         verify: () -> Unit,
         latest: suspend () -> List<ChatMsg>,
         expand: suspend (Long) -> ExpandedMessageResult,
-        add: (List<SafeLibraryArtifact>) -> Unit
+        add: (List<SafeLibraryArtifact>) -> Unit,
     ) {
         val pending = linkedMapOf<DeliveryLookup, Long>()
         for (message in messages.asReversed()) {
@@ -105,19 +106,20 @@ internal class ConfirmedDeliveries {
             val found = linkedMapOf<DeliveryLookup, SafeLibraryArtifact>()
             for ((key, time) in pending) {
                 verify()
-                val file = if (key.expand) {
-                    val actual =
-                        (expand(key.answer) as? ExpandedMessageResult.Loaded)?.message ?: continue
-                    if (actual.serverId != key.answer ||
-                        actual.toolName != key.tool ||
-                        (actual.toolCallId ?: "msg:${actual.serverId}") != key.call
-                    ) {
-                        continue
+                val file =
+                    if (key.expand) {
+                        val actual =
+                            (expand(key.answer) as? ExpandedMessageResult.Loaded)?.message ?: continue
+                        if (actual.serverId != key.answer ||
+                            actual.toolName != key.tool ||
+                            (actual.toolCallId ?: "msg:${actual.serverId}") != key.call
+                        ) {
+                            continue
+                        }
+                        ServerDelivery.from(actual)
+                    } else {
+                        key.confirmedResult(rows)
                     }
-                    ServerDelivery.from(actual)
-                } else {
-                    key.confirmedResult(rows)
-                }
                 val timestamp = time.takeIf { it > 0L } ?: System.currentTimeMillis()
                 file?.artifact(profile, session, title, timestamp)?.let { found[key] = it }
             }
@@ -125,9 +127,11 @@ internal class ConfirmedDeliveries {
             if (found.isEmpty()) return
             resolved.putAll(found)
             if (resolved.size > 256) {
-                resolved.entries.sortedBy {
-                    it.value.timestampMs
-                }.take(resolved.size - 256).forEach { resolved.remove(it.key) }
+                resolved.entries
+                    .sortedBy {
+                        it.value.timestampMs
+                    }.take(resolved.size - 256)
+                    .forEach { resolved.remove(it.key) }
             }
             add(found.values.toList())
         } catch (stop: CancellationException) {

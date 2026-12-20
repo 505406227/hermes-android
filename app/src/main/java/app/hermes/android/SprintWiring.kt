@@ -223,16 +223,24 @@ internal fun isRealUserTurnRow(msg: ChatMsg): Boolean {
     return sid > 0L
 }
 
-internal fun isRewindableUserRow(msg: ChatMsg): Boolean = isRealUserTurnRow(msg) &&
-    !msg.partialUserInput && !msg.hasHiddenOriginalAttachments && msg.replyTo?.valid != false &&
-    (msg.attachmentNames.isEmpty() || msg.attachmentNames.size == msg.attachmentIds.size) &&
-    msg.attachmentIds.none(String::isBlank) && msg.attachmentIds.distinct().size == msg.attachmentIds.size
+internal fun isRewindableUserRow(msg: ChatMsg): Boolean =
+    isRealUserTurnRow(msg) &&
+        !msg.partialUserInput &&
+        !msg.hasHiddenOriginalAttachments &&
+        msg.replyTo?.valid != false &&
+        (msg.attachmentNames.isEmpty() || msg.attachmentNames.size == msg.attachmentIds.size) &&
+        msg.attachmentIds.none(String::isBlank) &&
+        msg.attachmentIds.distinct().size == msg.attachmentIds.size
 
 internal fun ChatMsg.sameRewriteSource(other: ChatMsg): Boolean =
-    serverId == other.serverId && messageUid == other.messageUid &&
-        isRewindableUserRow(this) && isRewindableUserRow(other) &&
-        replyTo == other.replyTo && plainText == other.plainText &&
-        attachmentIds == other.attachmentIds && attachmentNames == other.attachmentNames
+    serverId == other.serverId &&
+        messageUid == other.messageUid &&
+        isRewindableUserRow(this) &&
+        isRewindableUserRow(other) &&
+        replyTo == other.replyTo &&
+        plainText == other.plainText &&
+        attachmentIds == other.attachmentIds &&
+        attachmentNames == other.attachmentNames
 
 /** Count unavailable turns in the confirmation, but never offer an incomplete row as a replacement. */
 internal fun rewindCandidatesById(
@@ -253,13 +261,14 @@ internal fun rewindCandidatesById(
         if (msg === cached || row.historyIndex == null) continue
         val (ordinal, original) = byId[id] ?: continue
         if (!original.sameRewriteSource(msg)) continue
-        candidates[id] = RewindCandidateItem(
-            message = msg,
-            serverId = id,
-            turnNumber = ordinal + 1,
-            subsequentTurns = turns.lastIndex - ordinal,
-            previewText = msg.plainText.trim().ifBlank { msg.attachmentNames.joinToString("、").ifBlank { "附件消息" } },
-        )
+        candidates[id] =
+            RewindCandidateItem(
+                message = msg,
+                serverId = id,
+                turnNumber = ordinal + 1,
+                subsequentTurns = turns.lastIndex - ordinal,
+                previewText = msg.plainText.trim().ifBlank { msg.attachmentNames.joinToString("、").ifBlank { "附件消息" } },
+            )
     }
     return candidates
 }

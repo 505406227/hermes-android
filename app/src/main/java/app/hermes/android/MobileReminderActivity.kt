@@ -19,11 +19,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.ZoneId
 
 /** The notification passes only a random id. Never reveal the label before verifying the original Bot. */
 class MobileReminderActivity : ComponentActivity() {
@@ -62,11 +62,11 @@ class MobileReminderActivity : ComponentActivity() {
                                 record.recent(now) &&
                                     grant.current &&
                                     dashboard.account === owner &&
-                                    phone.unlocked()
+                                    phone.unlocked(),
                             )
                             details =
                                 "${owner.api.origin} · $profile\n\n${record.summary(
-                                    ZoneId.systemDefault()
+                                    ZoneId.systemDefault(),
                                 )}"
                             withTimeoutOrNull(record.closedAt + MOBILE_REMINDER_RETENTION - now) {
                                 grant.awaitRevocation()
@@ -87,7 +87,7 @@ class MobileReminderActivity : ComponentActivity() {
                     text = {
                         Text(
                             details ?: message,
-                            modifier = Modifier.verticalScroll(rememberScrollState())
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
                         )
                     },
                     confirmButton = { TextButton(onClick = ::finish) { Text("关闭") } },
@@ -95,7 +95,7 @@ class MobileReminderActivity : ComponentActivity() {
                         if (details == null && owner != null) {
                             TextButton(onClick = { retry++ }) { Text("重新核对") }
                         }
-                    }
+                    },
                 )
             }
         }
