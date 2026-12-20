@@ -23,7 +23,7 @@ internal fun generatedMime(name: String): String? = generatedTypes[name.substrin
 
 private val drivePath = Regex("[A-Za-z]:\\\\.*")
 private val hiddenDirection = Regex("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-private val forbiddenSegments = setOf("etc", "proc", "sys", "dev", "private", "windows", "credentials", "secrets")
+private val forbiddenSegments = setOf("etc", "proc", "sys", "private", "windows", "credentials", "secrets")
 
 /** Only native tool receipts may supply a path. Do not resolve, expand or URL-decode model text. */
 internal fun deliverySegments(path: String): List<String>? {
@@ -33,6 +33,8 @@ internal fun deliverySegments(path: String): List<String>? {
         drivePath.matches(path) && '/' !in path -> path.split('\\').drop(1)
         else -> return null
     }
+    // A Windows development workspace such as C:\Dev is unrelated to the Unix device tree.
+    if (path.startsWith('/') && parts.firstOrNull().equals("dev", ignoreCase = true)) return null
     if (parts.any { part ->
             part.isBlank() || part != part.trim() || part.endsWith('.') || part.length > 255 ||
                 (part.startsWith('.') && part != ".hermes") || part.lowercase() in forbiddenSegments ||

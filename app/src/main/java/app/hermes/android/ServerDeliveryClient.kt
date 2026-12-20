@@ -74,7 +74,7 @@ internal class ServerDeliveryClient(
             is ExpandedMessageResult.Failure -> throw ApiException("无法核实原消息，请稍后重试", retryable = result.retryable)
         }
         val file = ServerDelivery.from(message)?.takeIf { it.matches(item) } ?: throw ApiException(CHANGED)
-        if (!file.media) checkDirectory(file.path, lease)
+        if (!file.media) checkDirectory(item.profile, file.path, lease)
         lease.verify()
         return file
     }
@@ -83,7 +83,8 @@ internal class ServerDeliveryClient(
         val lease = lease(item, allowed)
         val file = source(item, lease)
         return if (file.media) {
-            val endpoint = endpoint("/api/media").addQueryParameter("path", file.path).build()
+            val endpoint = endpoint("/api/media").addQueryParameter("profile", item.profile)
+                .addQueryParameter("path", file.path).build()
             val result = json(endpoint, lease, limit = MEDIA_LIMIT)
             val mime = requireNotNull(generatedMime(file.name))
             val bytes = withContext(Dispatchers.Default) {
@@ -108,8 +109,9 @@ internal class ServerDeliveryClient(
     }
 
     /** Do not ask the server to browse an agent-provided path. Resolve only its authenticated default scope. */
-    private suspend fun checkDirectory(path: String, lease: DeliveryLease) {
-        val info = json(endpoint("/api/files").build(), lease, skipKeys = setOf("entries"))
+    private suspend fun checkDirectory(profile: String, path: String, lease: DeliveryLease) {
+        val url = endpoint("/api/files").addQueryParameter("profile", profile).build()
+        val info = json(url, lease, skipKeys = setOf("entries"))
         val root = info.nativeText("path")
         val locked = info.nativeText("locked_root")
         val valid = when (info.opt("can_change_path")) {
