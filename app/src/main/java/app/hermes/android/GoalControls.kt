@@ -59,23 +59,14 @@ internal data class SessionGoalSnapshot(
         revision.isNotBlank()
 }
 
-private fun JSONObject.goalTime(key: String): String? = optDouble(key).takeIf {
-    it.isFinite() &&
-        it > 0
+private fun JSONObject.goalTime(key: String): String? {
+    val seconds = optDouble(key).takeIf { it.isFinite() && it > 0 } ?: return null
+    val formatter = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+    return formatter.format(Date((seconds * 1000).toLong()))
 }
-    ?.let {
-        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(
-            Date(
-                (
-                    it *
-                        1000
-                    ).toLong()
-            )
-        )
-    }
 
 private fun JSONObject.goalWait(): String {
-    val hint = when (opt("type")) {
+    val hint = when (opt("type") as? String) {
         "until" -> goalTime("until_at")?.let { "等到 $it" } ?: "等待指定时间"
         "session" -> "等待会话 ${nativeText("target")}"
         "pid" -> "等待进程 ${opt("target")}"
@@ -286,7 +277,7 @@ internal fun JSONObject.validGoalContinuation(): Boolean {
 }
 
 internal fun JSONObject.validGoalChange(): Boolean = nativeText("session_id").isNotBlank() &&
-    when (opt("action")) {
+    when (opt("action") as? String) {
         "goal.pause", "goal.resume" -> length() == 2
         "goal.edit" -> length() == 3 &&
             optJSONObject("args")?.run {

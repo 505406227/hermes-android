@@ -16,7 +16,8 @@ class MobileReminderHistoryTest {
     private val timer = item("开会")
     private val grant = PhoneProfileAccess()
     private val account = Any()
-    private var current: MobileReminderRecipient? = MobileReminderRecipient(account, owner, grant, true)
+    private var current: MobileReminderRecipient? =
+        MobileReminderRecipient(account, owner, grant, true)
     private var allowed = true
     private var sent = 0
     private var removed = 0
@@ -28,8 +29,11 @@ class MobileReminderHistoryTest {
         timer,
         current = { current },
         notificationsAllowed = { allowed },
-        post = { sent++; onPost() },
-        retract = { removed++ },
+        post = {
+            sent++
+            onPost()
+        },
+        retract = { removed++ }
     )
 
     @Test fun notificationRequiresTheExactLoginOwnerGrantAndNotificationPermission() {
@@ -49,12 +53,21 @@ class MobileReminderHistoryTest {
     }
 
     @Test fun accountSwitchOrRapidRegrantDuringSubmissionRetractsTheNotice() {
-        assertEquals(MobileReminderOutcome.Inactive, send { current = MobileReminderRecipient(Any(), owner, grant, true) })
+        assertEquals(
+            MobileReminderOutcome.Inactive,
+            send {
+                current =
+                    MobileReminderRecipient(Any(), owner, grant, true)
+            }
+        )
         current = MobileReminderRecipient(account, owner, grant, true)
-        assertEquals(MobileReminderOutcome.Revoked, send {
-            grant.revoke()
-            current = MobileReminderRecipient(account, owner, PhoneProfileAccess(), true)
-        })
+        assertEquals(
+            MobileReminderOutcome.Revoked,
+            send {
+                grant.revoke()
+                current = MobileReminderRecipient(account, owner, PhoneProfileAccess(), true)
+            }
+        )
         assertEquals(MobileReminderOutcome.Blocked, send { allowed = false })
         allowed = true
         assertEquals(MobileReminderOutcome.Unknown, send { error("unknown delivery") })
@@ -73,10 +86,20 @@ class MobileReminderHistoryTest {
             val freshGrants = PhoneProfileGrants()
             return deliverMobileReminder(
                 reminder,
-                current = { MobileReminderRecipient(account, rose, freshGrants.capture("rose"), reopened.permits(rose)) },
+                current = {
+                    MobileReminderRecipient(
+                        account,
+                        rose,
+                        freshGrants.capture("rose"),
+                        reopened.permits(rose)
+                    )
+                },
                 notificationsAllowed = { true },
-                post = { sent++; onPost() },
-                retract = { removed++ },
+                post = {
+                    sent++
+                    onPost()
+                },
+                retract = { removed++ }
             )
         }
 
@@ -93,7 +116,12 @@ class MobileReminderHistoryTest {
         assertEquals(MobileReminderOutcome.Revoked, coldStart())
         roster.record(listOf("rose", "lily"), complete = true)
         assertEquals(MobileReminderOutcome.Submitted, coldStart())
-        assertEquals(MobileReminderOutcome.Revoked, coldStart { roster.record(emptyList(), complete = true) })
+        assertEquals(
+            MobileReminderOutcome.Revoked,
+            coldStart {
+                roster.record(emptyList(), complete = true)
+            }
+        )
         assertEquals(false, MobileReminderRoster(prefs, identity).permits(lily))
         assertEquals(MobileReminderOutcome.Revoked, coldStart())
         assertEquals(3, sent)
@@ -109,9 +137,12 @@ class MobileReminderHistoryTest {
         writable = false
         roster.record(emptyList(), complete = false)
         assertNull(MobileReminderRoster(prefs, "test").permits(owner))
-        assertEquals(MobileReminderOutcome.Unverified, send {
-            current = MobileReminderRecipient(account, timer.owner, grant, null)
-        })
+        assertEquals(
+            MobileReminderOutcome.Unverified,
+            send {
+                current = MobileReminderRecipient(account, timer.owner, grant, null)
+            }
+        )
         assertEquals(1, removed)
     }
 
@@ -119,7 +150,12 @@ class MobileReminderHistoryTest {
         val first = timer.finish(MobileReminderOutcome.Submitted, clock, 30_000, 2)
         val second = item("读书").finish(MobileReminderOutcome.Blocked, clock + 1000, 30_000, 2)
         val failed = item("检查").finish(MobileReminderOutcome.Inactive, clock + 2000, 30_000, 2)
-        val old = item("已过期").finish(MobileReminderOutcome.Unknown, clock - MOBILE_REMINDER_RETENTION, 30_000, 2)
+        val old = item("已过期").finish(
+            MobileReminderOutcome.Unknown,
+            clock - MOBILE_REMINDER_RETENTION,
+            30_000,
+            2
+        )
         val foreign = item("另一个账号", other).finish(MobileReminderOutcome.Submitted, clock, 30_000, 2)
         val raw = listOf(first, second, failed, old, foreign).associate { it.key to it.encode() }
         val history = MobileReminderHistory(raw, clock + 2_000)
@@ -144,7 +180,8 @@ class MobileReminderHistoryTest {
             item("提醒 $index").finish(MobileReminderOutcome.Rebooted, clock + index, 50_000_000, 4)
         }
         val otherRow = item("其他", other).finish(MobileReminderOutcome.Interrupted, clock, 0, 3)
-        val archive = MobileReminderHistory(emptyMap<String, String>(), clock + 50L, rows + otherRow)
+        val archive =
+            MobileReminderHistory(emptyMap<String, String>(), clock + 50L, rows + otherRow)
         assertEquals(32, archive.forOwner(owner).size)
         assertEquals(1, archive.forOwner(other).size)
         assertTrue(archive.forOwner(owner).all { it.dueAt == clock })

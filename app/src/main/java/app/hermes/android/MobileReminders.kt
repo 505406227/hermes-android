@@ -28,7 +28,8 @@ private const val MAX_REMINDERS = 32
 internal fun mobileReminderOwner(account: DashboardAccount, profile: String) =
     mobileReminderOwner(account.storage.identity, profile)
 
-internal fun mobileReminderOwner(identity: String, profile: String) = phoneTextDigest("$identity\u0000$profile")
+internal fun mobileReminderOwner(identity: String, profile: String) =
+    phoneTextDigest("$identity\u0000$profile")
 
 internal class MobileReminder(
     val owner: String,
@@ -38,7 +39,7 @@ internal class MobileReminder(
     val due: Long,
     val boot: Int,
     val profile: String? = null,
-    val planned: Long? = null,
+    val planned: Long? = null
 ) {
     fun atMillis(now: Long, elapsed: Long): Long = if (alarm) due else now + (due - elapsed)
     fun pending(now: Long, elapsed: Long, generation: Int) =
@@ -48,7 +49,12 @@ internal class MobileReminder(
         .put("alarm", alarm).put("due", due).put("boot", boot)
         .put("profile", profile).put("planned", planned).toString()
 
-    fun finish(outcome: MobileReminderOutcome, now: Long, elapsed: Long, generation: Int): MobileReminderRecord {
+    fun finish(
+        outcome: MobileReminderOutcome,
+        now: Long,
+        elapsed: Long,
+        generation: Int
+    ): MobileReminderRecord {
         val at = if (alarm || generation == boot) atMillis(now, elapsed) else planned
         return MobileReminderRecord(this, outcome, at, now)
     }
@@ -81,7 +87,11 @@ internal class MobileReminder(
             )
             require(label.length in 1..100 && label.none(Char::isISOControl))
             val profile = if (json.has("profile")) json.get("profile") as String else null
-            require(profile == null || nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
+            require(
+                profile == null ||
+                    nativeProfileName.matches(profile) &&
+                    profile !in setOf("all", "current")
+            )
             MobileReminder(
                 owner,
                 id,
@@ -90,7 +100,7 @@ internal class MobileReminder(
                 requireNotNull(json.nativeInteger("due")),
                 json.get("boot") as Int,
                 profile,
-                json.nativeInteger("planned"),
+                json.nativeInteger("planned")
             )
         }.getOrNull()
     }
@@ -98,7 +108,7 @@ internal class MobileReminder(
 
 internal class MobileReminderSnapshot(
     val active: List<MobileReminder> = emptyList(),
-    val recent: List<MobileReminderRecord> = emptyList(),
+    val recent: List<MobileReminderRecord> = emptyList()
 )
 
 /** The device's system Clock is never enumerated, changed or cancelled. */
@@ -169,7 +179,10 @@ internal class MobileReminders(context: Context) {
                 }
                 // A broadcast may be queued. Leave ownership with the receiver until its lateness
                 // exceeds the entire review period.
-                reminder.atMillis(clock, elapsed) <= clock - MOBILE_REMINDER_RETENTION -> MobileReminderOutcome.Unknown
+                reminder.atMillis(
+                    clock,
+                    elapsed
+                ) <= clock - MOBILE_REMINDER_RETENTION -> MobileReminderOutcome.Unknown
                 else -> continue
             }
             stale[key] = null
@@ -178,7 +191,12 @@ internal class MobileReminders(context: Context) {
         val history = MobileReminderHistory(all, clock, ended)
         stale.putAll(history.changes)
         if (stale.isNotEmpty()) prefs.commitOrRestore(stale)
-        MobileReminderSnapshot(active.sortedBy { it.atMillis(clock, elapsed) }, history.forOwner(owner))
+        MobileReminderSnapshot(
+            active.sortedBy {
+                it.atMillis(clock, elapsed)
+            },
+            history.forOwner(owner)
+        )
     }
 
     fun review(id: String): MobileReminderRecord? = synchronized(prefs) {
@@ -187,61 +205,65 @@ internal class MobileReminders(context: Context) {
         MobileReminderRecord.decode(key, raw)?.takeIf { it.recent(System.currentTimeMillis()) }
     }
 
-    fun schedule(owner: String, profile: String, action: MobileAction, verify: () -> Unit): JSONObject =
-        synchronized(prefs) {
-            require(nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
-            check(permitted() && current(owner).size < MAX_REMINDERS)
-            prepareChannel()
-            val now = System.currentTimeMillis()
-            val elapsed = SystemClock.elapsedRealtime()
-            val id = UUID.randomUUID().toString()
-            val entry = when (action) {
-                is MobileAction.Timer -> MobileReminder(
-                    owner,
-                    id,
-                    action.label,
-                    false,
-                    elapsed + action.seconds * 1000L,
-                    boot,
-                    profile,
-                    now + action.seconds * 1000L,
-                )
-                is MobileAction.Alarm -> MobileReminder(
-                    owner,
-                    id,
-                    action.label,
-                    true,
-                    action.whenDue.toEpochMilli(),
-                    boot,
-                    profile,
-                )
-                else -> error("unsupported")
-            }
-            val pending = requireNotNull(intent(id, true))
-            try {
-                verify()
-                check(
-                    entry.pending(now, elapsed, boot) &&
-                        prefs.commitOrRestore(mapOf(id to entry.encode()))
-                )
-                verify()
-                val type = if (entry.alarm) {
-                    AlarmManager.RTC_WAKEUP
-                } else {
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP
-                }
-                check(alarms.canScheduleExactAlarms())
-                verify()
-                alarms.setExactAndAllowWhileIdle(type, entry.due, pending)
-                check(permitted())
-                entry.result(now, elapsed)
-            } catch (error: Exception) {
-                alarms.cancel(pending)
-                pending.cancel()
-                prefs.commitOrRestore(mapOf(id to null))
-                throw error
-            }
+    fun schedule(
+        owner: String,
+        profile: String,
+        action: MobileAction,
+        verify: () -> Unit
+    ): JSONObject = synchronized(prefs) {
+        require(nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
+        check(permitted() && current(owner).size < MAX_REMINDERS)
+        prepareChannel()
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val id = UUID.randomUUID().toString()
+        val entry = when (action) {
+            is MobileAction.Timer -> MobileReminder(
+                owner,
+                id,
+                action.label,
+                false,
+                elapsed + action.seconds * 1000L,
+                boot,
+                profile,
+                now + action.seconds * 1000L
+            )
+            is MobileAction.Alarm -> MobileReminder(
+                owner,
+                id,
+                action.label,
+                true,
+                action.whenDue.toEpochMilli(),
+                boot,
+                profile
+            )
+            else -> error("unsupported")
         }
+        val pending = requireNotNull(intent(id, true))
+        try {
+            verify()
+            check(
+                entry.pending(now, elapsed, boot) &&
+                    prefs.commitOrRestore(mapOf(id to entry.encode()))
+            )
+            verify()
+            val type = if (entry.alarm) {
+                AlarmManager.RTC_WAKEUP
+            } else {
+                AlarmManager.ELAPSED_REALTIME_WAKEUP
+            }
+            check(alarms.canScheduleExactAlarms())
+            verify()
+            alarms.setExactAndAllowWhileIdle(type, entry.due, pending)
+            check(permitted())
+            entry.result(now, elapsed)
+        } catch (error: Exception) {
+            alarms.cancel(pending)
+            pending.cancel()
+            prefs.commitOrRestore(mapOf(id to null))
+            throw error
+        }
+    }
 
     fun cancel(owner: String, id: String, verify: () -> Unit) = synchronized(prefs) {
         val entry = current(owner).singleOrNull { it.id == id } ?: return@synchronized false
@@ -260,16 +282,30 @@ internal class MobileReminders(context: Context) {
         val now = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         if (entry.pending(now, elapsed, generation)) return@synchronized
-        val initial = if (entry.boot == generation) MobileReminderOutcome.Unknown else MobileReminderOutcome.Rebooted
+        val initial = if (entry.boot ==
+            generation
+        ) {
+            MobileReminderOutcome.Unknown
+        } else {
+            MobileReminderOutcome.Rebooted
+        }
         val record = entry.finish(initial, now, elapsed, generation)
         val updates = MobileReminderHistory(prefs.all, now, listOf(record)).changes
         updates[id] = null
         // A duplicate broadcast or process death cannot repost an already consumed alarm.
         if (!prefs.commitOrRestore(updates)) return@synchronized
         intent(id, false)?.cancel()
-        if (initial == MobileReminderOutcome.Rebooted || !prefs.contains(record.key)) return@synchronized
+        if (initial == MobileReminderOutcome.Rebooted ||
+            !prefs.contains(record.key)
+        ) {
+            return@synchronized
+        }
         val result = submit(entry)
-        prefs.commitOrRestore(mapOf(record.key to entry.finish(result, now, elapsed, generation).encode()))
+        prefs.commitOrRestore(
+            mapOf(
+                record.key to entry.finish(result, now, elapsed, generation).encode()
+            )
+        )
         Unit
     }
 }
@@ -282,7 +318,9 @@ class MobileReminderReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val dashboard = DashboardSessions.get(context)
-                MobileReminders(context).fire(id) { MobileReminderNotifications.submit(context, dashboard, it) }
+                MobileReminders(context).fire(id) {
+                    MobileReminderNotifications.submit(context, dashboard, it)
+                }
             } catch (_: Exception) {
                 // The app can lose permission between scheduling and delivery.
             } finally {

@@ -268,16 +268,10 @@ internal fun GoalControlDialog(
                         goal.status in setOf("active", "paused")
                     ) {
                         FlowRow {
-                            val action = if (goal.status ==
-                                "active"
-                            ) {
-                                GoalAction.Pause
-                            } else {
-                                GoalAction.Resume
-                            }
+                            val action =
+                                if (goal.status == "active") GoalAction.Pause else GoalAction.Resume
                             TextButton(enabled = !busy, onClick = {
-                                confirm =
-                                    GoalChange(current, action)
+                                confirm = GoalChange(current, action)
                             }) { Text(action.label) }
                             TextButton(
                                 enabled = available.goalEdit && !busy && draft == null,

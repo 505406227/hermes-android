@@ -100,10 +100,7 @@ internal fun MobileTask.action(
                 require(
                     args.allowed("at", "time", "label") && args.has("at") != args.has("time")
                 )
-                val target = if (args.has(
-                        "at"
-                    )
-                ) {
+                val target = if (args.has("at")) {
                     args.instant("at")
                 } else {
                     localAlarm(args.input("time", 5), now, zone)

@@ -17,7 +17,7 @@ internal enum class MobileReminderOutcome(val label: String) {
     Blocked("未允许提醒通知"),
     Rebooted("手机已重启，原定时已失效"),
     Interrupted("系统定时不可用，提醒已失效"),
-    Unknown("未能确认通知是否送达"),
+    Unknown("未能确认通知是否送达")
 }
 
 /** Kept outside the active alarm list. Never exposed by alarms.list or forwarded to the Bot. */
@@ -25,16 +25,18 @@ internal class MobileReminderRecord(
     val item: MobileReminder,
     val outcome: MobileReminderOutcome,
     val dueAt: Long?,
-    val closedAt: Long,
+    val closedAt: Long
 ) {
     val key get() = key(item.id)
-    fun recent(now: Long) = closedAt > 0 && now >= closedAt && now - closedAt < MOBILE_REMINDER_RETENTION
+    fun recent(now: Long) =
+        closedAt > 0 && now >= closedAt && now - closedAt < MOBILE_REMINDER_RETENTION
 
     fun summary(zone: ZoneId): String {
         val format = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(zone)
         val whenText = dueAt?.let { format.format(Instant.ofEpochMilli(it)) } ?: "原定时间不可核实"
         val kind = if (item.alarm) "提醒" else "倒计时"
-        return "$kind · ${item.label}\n$whenText · ${zone.id}\n${outcome.label} · 尾号 ${item.id.takeLast(6)}"
+        val suffix = item.id.takeLast(6)
+        return "$kind · ${item.label}\n$whenText · ${zone.id}\n${outcome.label} · 尾号 $suffix"
     }
 
     fun encode(): String = JSONObject()
@@ -51,10 +53,12 @@ internal class MobileReminderRecord(
             require(key.startsWith(RECENT_PREFIX))
             val data = StrictJsonReader(raw, maxDepth = 2, maxKeys = 4).read() as JSONObject
             MobileReminderRecord(
-                requireNotNull(MobileReminder.decode(key.removePrefix(RECENT_PREFIX), data.nativeText("item"))),
+                requireNotNull(
+                    MobileReminder.decode(key.removePrefix(RECENT_PREFIX), data.nativeText("item"))
+                ),
                 MobileReminderOutcome.valueOf(data.nativeText("outcome")),
                 data.nativeInteger("due_at"),
-                requireNotNull(data.nativeInteger("closed_at")),
+                requireNotNull(data.nativeInteger("closed_at"))
             )
         }.getOrNull()
     }
@@ -63,7 +67,7 @@ internal class MobileReminderRecord(
 internal class MobileReminderHistory(
     raw: Map<String, *>,
     now: Long,
-    newRecords: List<MobileReminderRecord> = emptyList(),
+    newRecords: List<MobileReminderRecord> = emptyList()
 ) {
     val changes = mutableMapOf<String, Any?>()
     private val kept: List<MobileReminderRecord>
@@ -94,7 +98,7 @@ internal class MobileReminderRecipient(
     val account: Any,
     val owner: String,
     val grant: PhoneProfileAccess,
-    val confirmed: Boolean?,
+    val confirmed: Boolean?
 )
 
 /** A successful notify() only indicates submission to Android, never that someone saw it. */
@@ -103,15 +107,19 @@ internal fun deliverMobileReminder(
     current: () -> MobileReminderRecipient?,
     notificationsAllowed: () -> Boolean,
     post: () -> Unit,
-    retract: () -> Unit,
+    retract: () -> Unit
 ): MobileReminderOutcome {
-    val owner = current()?.takeIf { it.owner == entry.owner } ?: return MobileReminderOutcome.Inactive
+    val owner =
+        current()?.takeIf { it.owner == entry.owner } ?: return MobileReminderOutcome.Inactive
     fun unavailable(): MobileReminderOutcome? {
-        val actor = current()
+        val actor = current() ?: return MobileReminderOutcome.Inactive
         return when {
-            actor == null || actor.account !== owner.account || actor.owner != entry.owner -> MobileReminderOutcome.Inactive
-            !owner.grant.current || actor.grant !== owner.grant ||
-                owner.confirmed == false || actor.confirmed == false -> MobileReminderOutcome.Revoked
+            actor.account !== owner.account || actor.owner != entry.owner ->
+                MobileReminderOutcome.Inactive
+            !owner.grant.current ||
+                actor.grant !== owner.grant ||
+                owner.confirmed == false ||
+                actor.confirmed == false -> MobileReminderOutcome.Revoked
             owner.confirmed == null || actor.confirmed == null -> MobileReminderOutcome.Unverified
             !notificationsAllowed() -> MobileReminderOutcome.Blocked
             else -> null
@@ -127,6 +135,13 @@ internal fun deliverMobileReminder(
         MobileReminderOutcome.Submitted
     } catch (_: Exception) {
         runCatching(retract)
-        if (runCatching(notificationsAllowed).getOrDefault(true)) MobileReminderOutcome.Unknown else MobileReminderOutcome.Blocked
+        if (runCatching(
+                notificationsAllowed
+            ).getOrDefault(true)
+        ) {
+            MobileReminderOutcome.Unknown
+        } else {
+            MobileReminderOutcome.Blocked
+        }
     }
 }

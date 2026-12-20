@@ -52,14 +52,25 @@ class MobileReminderActivity : ComponentActivity() {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                         try {
                             check(owner != null && dashboard.account === owner && phone.unlocked())
-                            val record = requireNotNull(withContext(Dispatchers.IO) { reminders.review(id) })
+                            val record =
+                                requireNotNull(withContext(Dispatchers.IO) { reminders.review(id) })
                             val profile = requireNotNull(record.item.profile)
                             check(record.item.owner == mobileReminderOwner(owner, profile))
                             val grant = owner.verifyReminderBot(profile)
                             val now = System.currentTimeMillis()
-                            check(record.recent(now) && grant.current && dashboard.account === owner && phone.unlocked())
-                            details = "${owner.api.origin} · $profile\n\n${record.summary(ZoneId.systemDefault())}"
-                            withTimeoutOrNull(record.closedAt + MOBILE_REMINDER_RETENTION - now) { grant.awaitRevocation() }
+                            check(
+                                record.recent(now) &&
+                                    grant.current &&
+                                    dashboard.account === owner &&
+                                    phone.unlocked()
+                            )
+                            details =
+                                "${owner.api.origin} · $profile\n\n${record.summary(
+                                    ZoneId.systemDefault()
+                                )}"
+                            withTimeoutOrNull(record.closedAt + MOBILE_REMINDER_RETENTION - now) {
+                                grant.awaitRevocation()
+                            }
                             message = "提醒已过期或权限已变化。"
                         } catch (cancel: CancellationException) {
                             throw cancel
@@ -73,13 +84,18 @@ class MobileReminderActivity : ComponentActivity() {
                 AlertDialog(
                     onDismissRequest = ::finish,
                     title = { Text("应用提醒") },
-                    text = { Text(details ?: message, modifier = Modifier.verticalScroll(rememberScrollState())) },
+                    text = {
+                        Text(
+                            details ?: message,
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        )
+                    },
                     confirmButton = { TextButton(onClick = ::finish) { Text("关闭") } },
                     dismissButton = {
                         if (details == null && owner != null) {
                             TextButton(onClick = { retry++ }) { Text("重新核对") }
                         }
-                    },
+                    }
                 )
             }
         }

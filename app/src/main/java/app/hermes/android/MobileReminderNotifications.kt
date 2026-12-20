@@ -17,11 +17,10 @@ internal object MobileReminderNotifications {
     private const val ID = 1
     private val posted = linkedSetOf<String>()
 
-    fun intent(context: Context, id: String) =
-        Intent(context, MobileReminderActivity::class.java)
-            .setAction(ACTION)
-            .setData(Uri.fromParts(SCHEME, id, null))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+    fun intent(context: Context, id: String) = Intent(context, MobileReminderActivity::class.java)
+        .setAction(ACTION)
+        .setData(Uri.fromParts(SCHEME, id, null))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
 
     fun reviewId(intent: Intent): String? {
         if (intent.action != ACTION) return null
@@ -35,8 +34,10 @@ internal object MobileReminderNotifications {
 
     fun notification(context: Context, id: String): Notification {
         val review = PendingIntent.getActivity(
-            context, 0, intent(context, id),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
+            context,
+            0,
+            intent(context, id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
         )
         return Notification.Builder(context, MOBILE_REMINDER_CHANNEL)
             .setSmallIcon(R.drawable.ic_comment)
@@ -51,7 +52,11 @@ internal object MobileReminderNotifications {
     }
 
     @Synchronized
-    fun submit(context: Context, dashboard: DashboardSessions, entry: MobileReminder): MobileReminderOutcome {
+    fun submit(
+        context: Context,
+        dashboard: DashboardSessions,
+        entry: MobileReminder
+    ): MobileReminderOutcome {
         val profile = entry.profile ?: return MobileReminderOutcome.Unknown
         val manager = context.getSystemService(NotificationManager::class.java)
         val tag = PREFIX + entry.id
@@ -60,16 +65,21 @@ internal object MobileReminderNotifications {
             current = {
                 dashboard.account?.takeIf { it.signedInForReminders() }?.let { account ->
                     val owner = mobileReminderOwner(account, profile)
-                    if (owner != entry.owner) null else MobileReminderRecipient(
-                        account,
-                        owner,
-                        account.api.nativeGateway.phoneProfileAccess(profile),
-                        MobileReminderRoster(context, account.storage.identity).permits(owner),
-                    )
+                    if (owner != entry.owner) {
+                        null
+                    } else {
+                        MobileReminderRecipient(
+                            account,
+                            owner,
+                            account.api.nativeGateway.phoneProfileAccess(profile),
+                            MobileReminderRoster(context, account.storage.identity).permits(owner)
+                        )
+                    }
                 }
             },
             notificationsAllowed = {
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED &&
                     notificationAvailable(context, MOBILE_REMINDER_CHANNEL)
             },
             post = {
@@ -80,18 +90,23 @@ internal object MobileReminderNotifications {
             retract = {
                 manager.cancel(tag, ID)
                 posted.remove(tag)
-            },
+            }
         )
     }
 
     /** Serialize removal with the final account check. Leave pending alarms and local history intact. */
     @Synchronized
     fun hide(context: Context) {
-        val manager = runCatching { context.getSystemService(NotificationManager::class.java) }.getOrNull() ?: return
+        val manager =
+            runCatching { context.getSystemService(NotificationManager::class.java) }.getOrNull()
+                ?: return
         runCatching {
             for (notice in manager.activeNotifications) {
                 val tag = notice.tag ?: continue
-                if (notice.id == ID && tag.startsWith(PREFIX) && notice.notification.channelId == MOBILE_REMINDER_CHANNEL) {
+                if (notice.id == ID &&
+                    tag.startsWith(PREFIX) &&
+                    notice.notification.channelId == MOBILE_REMINDER_CHANNEL
+                ) {
                     posted.add(tag)
                 }
             }
@@ -101,7 +116,8 @@ internal object MobileReminderNotifications {
     }
 }
 
-internal fun DashboardAccount.signedInForReminders() = api.hasSession() && api.reminderOwner(storage.key) == reminderOwner
+internal fun DashboardAccount.signedInForReminders() =
+    api.hasSession() && api.reminderOwner(storage.key) == reminderOwner
 
 internal suspend fun DashboardAccount.verifyReminderBot(profile: String): PhoneProfileAccess {
     check(signedInForReminders())
