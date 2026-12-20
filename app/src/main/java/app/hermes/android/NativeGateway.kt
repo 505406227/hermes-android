@@ -202,12 +202,12 @@ internal class NativeGateway private constructor(
         }
     }
 
-    internal suspend fun updatePhoneAccess(profile: String): Boolean {
+    internal suspend fun updatePhoneAccess(profile: String): GuideRouteStatus {
         val target = withProfile(profile)
         val handle = target.open(receivePrompts = false)
         return try {
             val current = synchronized(poolLock) { target.pooled?.connection }
-            current?.syncPhoneAccess(probe = true) == true
+            current?.syncPhoneAccess(probe = true) ?: GuideRouteStatus.Offline
         } finally {
             handle.close()
         }

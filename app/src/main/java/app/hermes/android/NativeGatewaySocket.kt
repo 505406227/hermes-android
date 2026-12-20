@@ -173,37 +173,40 @@ internal class NativeGatewaySocket(
     }
 
     /** Only this internal channel may advertise device support. Regular RPC callers cannot change it. */
-    suspend fun syncPhoneAccess(probe: Boolean = false): Boolean {
-        val endpoint = deviceEndpoint ?: return false
+    suspend fun syncPhoneAccess(probe: Boolean = false): GuideRouteStatus {
+        val endpoint = deviceEndpoint ?: return GuideRouteStatus.Reselect
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
             deviceMutex.withLock {
-                if (isClosed || synchronized(lock) { readyEvent?.authorityReady() != true }) return@withLock false
+                val authority = synchronized(lock) { readyEvent?.authorityReady() }
+                if (isClosed || authority == null) return@withLock GuideRouteStatus.Offline
+                if (!authority) return@withLock GuideRouteStatus.Unsupported
                 try {
                     val access = endpoint.access()
                     if (access != null && activePhoneAccess == access && bridge != null &&
                         (protocol?.profiles == true || endpoint.onlyProfile())
-                    ) return@withLock true
-                    if (access == null && lastDeclaration == null && !probe) return@withLock false
+                    ) return@withLock GuideRouteStatus.Ready
+                    if (access == null && lastDeclaration == null && !probe) return@withLock GuideRouteStatus.Checking
                     revokePhoneAccess()
                     withTimeoutOrNull(4500L) {
                         val contract = protocol ?: PhoneProtocol.read(
                             request(null, "client.capabilities", JSONObject().put("server_requests", true)),
                         ).also { protocol = it; deviceRequests = true }
-                        if (!contract.supported) return@withTimeoutOrNull false
-                        if (access == null || (!contract.profiles && !endpoint.onlyProfile())) {
+                        val status = contract.route(endpoint.onlyProfile())
+                        if (status == GuideRouteStatus.Unsupported) return@withTimeoutOrNull status
+                        if (access == null || status != GuideRouteStatus.Ready) {
                             lastDeclaration?.let { id ->
                                 val off = JSONObject().put("device_id", id).put("mode", "off")
                                 request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", off))
                                 lastDeclaration = null
                             }
-                            return@withTimeoutOrNull access == null && (contract.profiles || endpoint.onlyProfile())
+                            return@withTimeoutOrNull if (endpoint.selected()) status else GuideRouteStatus.Reselect
                         }
                         val descriptor = contract.describe(access)
                         lastDeclaration = access.deviceId
                         val result = request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", descriptor))
-                        if (PhoneProtocol.read(result) != contract || endpoint.access() != access || isClosed ||
-                            (!contract.profiles && !endpoint.onlyProfile())
-                        ) return@withTimeoutOrNull false
+                        if (isClosed || PhoneProtocol.read(result) != contract) return@withTimeoutOrNull GuideRouteStatus.Offline
+                        if (endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
+                        if (!contract.profiles && !endpoint.onlyProfile()) return@withTimeoutOrNull GuideRouteStatus.Ambiguous
                         val instance = endpoint.connect(access, contract, lifetime, ::executionScope) { response ->
                             synchronized(lock) {
                                 if (!isClosed && activePhoneAccess == access) socket?.send(response.toString())
@@ -217,13 +220,11 @@ internal class NativeGatewaySocket(
                                 bridge = instance
                             }
                         }
-                        !isClosed
-                    } ?: false
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-            } catch (_: Exception) {
+                        if (isClosed) GuideRouteStatus.Offline else GuideRouteStatus.Ready
+                    } ?: GuideRouteStatus.Offline
+                } catch (error: Exception) {
                     // A missing/older device bridge is independent of the chat connection.
-                    false
+                    phoneRouteFailure(error)
                 }
             }
         }

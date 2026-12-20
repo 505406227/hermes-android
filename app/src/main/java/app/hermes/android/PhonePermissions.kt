@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -160,22 +161,15 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
     var missingPermission by remember(account, profile) { mutableStateOf(false) }
     var pending by rememberSaveable(owner, profile) { mutableStateOf<String?>(null) }
     var syncRevision by remember(account, profile) { mutableIntStateOf(0) }
-    var syncFailed by remember(account, profile) { mutableStateOf(false) }
     val resume = rememberProfileResumeRevision()
     val remote = account.api.phone == null
+    val network = if (remote) rememberNetworkRevision(context, LocalLifecycleOwner.current.lifecycle) else 0
+    val source = remember(account, profile) { GuideSource(account, profile) }
+    var route by remember(source, resume, network, syncRevision) {
+        mutableStateOf(if (remote) GuideRouteStatus.Checking else GuideRouteStatus.Ready)
+    }
     fun current() = account === sessions.account && account.api.photoAccount == owner
     fun unchanged(expected: PhoneFolder?) = current() && store.folder(owner, profile) == expected
-
-    suspend fun supported(): Boolean? {
-        if (!remote) return true
-        return try {
-            gateway.updatePhoneAccess(profile)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
-    }
 
     fun update(granting: Boolean = false, next: (PhoneFolder?) -> Unit) {
         val old = folder
@@ -184,14 +178,12 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
         issue = null
         scope.launch {
             try {
-                // Defer negotiation until the system picker returns a choice. Revocation always works offline.
+                // A picker may remain open across a reconnect. Revocation never awaits the service.
                 if (granting && remote) {
-                    val ready = supported()
+                    val ready = source.checkGuideRoute()
                     if (!unchanged(old)) return@launch
-                    if (ready != true) {
-                        issue = if (ready == false) "暂不支持共享，请切换服务器或稍后重试" else "未连接，请检查网络后重试"
-                        return@launch
-                    }
+                    route = ready
+                    if (ready != GuideRouteStatus.Ready) return@launch
                 }
                 if (old != null) {
                     PhonePermissions.dismiss(old)
@@ -204,7 +196,6 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
                 }
                 if (!current()) return@launch
                 folder = store.folder(owner, profile)
-                syncFailed = false
                 if (remote) syncRevision++
             } catch (e: CancellationException) {
                 throw e
@@ -231,7 +222,7 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
         }
     }
     fun choose(editable: Boolean) {
-        if (busy || !unchanged(folder)) return
+        if (busy || route != GuideRouteStatus.Ready || !unchanged(folder)) return
         pending = folderSelectionKey(owner, profile, folder?.revision, editable)
         runCatching { picker.launch(folder?.uri) }.onFailure {
             pending = null
@@ -247,35 +238,41 @@ internal fun PhoneFolderPanel(account: DashboardAccount, profile: String) {
         }
         if (!busy && folder == old && unchanged(old)) missingPermission = missing
     }
-    LaunchedEffect(account, profile, syncRevision) {
-        if (syncRevision == 0 || !remote || !current()) return@LaunchedEffect
+    LaunchedEffect(source, resume, network, syncRevision, busy) {
+        if (busy || !remote || !current()) return@LaunchedEffect
         val expected = folder
-        val ready = supported()
-        if (unchanged(expected)) syncFailed = expected != null && ready != true
+        val status = source.checkGuideRoute()
+        if (unchanged(expected)) route = status
     }
 
     SettingsControlSection("这台手机的文件 · $profile") {
         val shared = folder
+        val canGrant = !busy && route == GuideRouteStatus.Ready
         ProfileSettingSwitch(
             "共享文件夹", shared != null,
             { enabled -> if (enabled) choose(false) else update { it?.let(store::remove) } },
-            enabled = !busy,
+            enabled = !busy && (shared != null || canGrant),
             supporting = issue ?: when {
+                route == GuideRouteStatus.Denied -> "当前账号没有共享权限"
+                route == GuideRouteStatus.Reselect -> "请重新选择 Bot"
+                route == GuideRouteStatus.Ambiguous -> "当前服务无法核实由哪个 Bot 访问文件"
+                route == GuideRouteStatus.Unsupported -> "当前服务器不支持文件夹共享"
+                route == GuideRouteStatus.Offline -> "暂时连不上 Bot，已有共享可随时关闭"
+                route == GuideRouteStatus.Checking -> "正在确认共享能力"
                 missingPermission -> "请重新选择文件夹"
-                syncFailed -> "共享尚未连接"
                 shared == null -> "由你选择文件夹，每次访问先征得你同意。"
                 else -> ""
             },
         )
+        if (route == GuideRouteStatus.Offline) {
+            ProfileSettingsRow("重新连接", enabled = !busy, showChevron = false) { syncRevision++ }
+        }
         if (shared != null) {
-            if (syncFailed && !missingPermission) {
-                ProfileSettingsRow("重新连接", enabled = !busy, showChevron = false) { syncRevision++ }
-            }
-            ProfileSettingsRow("文件夹", shared.label, enabled = !busy, iconRes = R.drawable.ic_attach_file) { choose(false) }
+            ProfileSettingsRow("文件夹", shared.label, enabled = canGrant, iconRes = R.drawable.ic_attach_file) { choose(false) }
             ProfileSettingSwitch(
                 "允许修改文件", shared.edit,
                 { enabled -> if (enabled) choose(true) else update { it?.let(store::revokeWrites) } },
-                enabled = !busy,
+                enabled = !busy && (shared.edit || canGrant),
                 supporting = if (shared.edit) "保存前由你确认" else "",
             )
         }

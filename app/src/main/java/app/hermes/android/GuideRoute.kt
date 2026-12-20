@@ -2,7 +2,28 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 
-internal enum class GuideRouteStatus { Checking, Ready, Reselect, Offline, Unsupported }
+internal enum class GuideRouteStatus { Checking, Ready, Reselect, Offline, Unsupported, Denied, Ambiguous }
+
+internal fun PhoneProtocol.route(onlyProfile: Boolean) = when {
+    !supported -> GuideRouteStatus.Unsupported
+    !profiles && !onlyProfile -> GuideRouteStatus.Ambiguous
+    else -> GuideRouteStatus.Ready
+}
+
+internal fun phoneRouteFailure(error: Exception): GuideRouteStatus = when (error) {
+    is CancellationException -> throw error
+    is NativeGatewayRpcException -> when {
+        error.reason in setOf("profile_mismatch", "profile_not_found") -> GuideRouteStatus.Reselect
+        error.code in setOf(4001, 4003, 4401, 4403) ||
+            error.reason in setOf("unauthorized", "forbidden", "permission_denied") -> GuideRouteStatus.Denied
+        GatewayCapabilityCache.classifyWsError("client.capabilities", error) == CapabilityErrorDisposition.Unsupported ->
+            GuideRouteStatus.Unsupported
+        else -> GuideRouteStatus.Offline
+    }
+    is ApiException -> if (error.httpCode in setOf(401, 403)) GuideRouteStatus.Denied else GuideRouteStatus.Offline
+    is SecurityException -> GuideRouteStatus.Denied
+    else -> GuideRouteStatus.Offline
+}
 
 /** A grant follows the signed-in account and the chosen Bot, never an independently configured model. */
 internal class GuideSource(val account: DashboardAccount, val profile: String, val displayName: String = profile) {
@@ -19,12 +40,9 @@ internal class GuideSource(val account: DashboardAccount, val profile: String, v
         return try {
             val gateway = account.api.nativeGateway
             if (profile !in gateway.profileDirectory().profiles || !authorized()) GuideRouteStatus.Reselect
-            else if (!gateway.updatePhoneAccess(profile)) GuideRouteStatus.Unsupported
-            else if (authorized()) GuideRouteStatus.Ready else GuideRouteStatus.Reselect
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            GuideRouteStatus.Offline
+            else gateway.updatePhoneAccess(profile).takeIf { authorized() } ?: GuideRouteStatus.Reselect
+        } catch (error: Exception) {
+            phoneRouteFailure(error)
         }
     }
 }

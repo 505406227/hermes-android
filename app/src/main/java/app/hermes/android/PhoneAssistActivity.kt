@@ -44,7 +44,8 @@ class PhoneAssistActivity : ComponentActivity() {
                             var route by remember(source) { mutableStateOf(GuideRouteStatus.Checking) }
                             var retry by remember(source) { mutableIntStateOf(0) }
                             val running = PhoneAssistService.active?.guiding == true
-                            LaunchedEffect(source, retry, running) {
+                            val network = rememberNetworkRevision(this, lifecycle)
+                            LaunchedEffect(source, retry, running, network, resumeVersion) {
                                 route = GuideRouteStatus.Checking
                                 if (!running) route = source.checkGuideRoute()
                             }
