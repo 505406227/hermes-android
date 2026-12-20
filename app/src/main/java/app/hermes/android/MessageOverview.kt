@@ -23,13 +23,21 @@ private fun noticeKey(vararg fields: String): String {
     return UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
 }
 
-/** Only stable server requests can produce a number. A waiting state alone is still visible. */
+/** Only an identified request can produce a number. Plain desktop has no admission receipt. */
 internal fun SessionState.messageRequests(): List<MessageRequest> {
     val turn = live?.takeUnless { it.finished } ?: return emptyList()
-    val source = resultWatch(turn) ?: return emptyList()
+    if (hostedRoomKey != null || placeholderSid) return emptyList()
+    val profile = botProfile ?: return emptyList()
+    val owner = sessionId?.takeIf(String::isNotBlank) ?: return emptyList()
+    val source = resultWatch(turn)
     return turn.parts.filter { it.pendingQuestionOrApproval() }.mapNotNull { part ->
         val section = part.promptSection()?.takeIf { it.substringAfter(':').isNotBlank() } ?: return@mapNotNull null
-        MessageRequest(noticeKey("private", source.profile.orEmpty(), source.owner, source.task, section), section, turn.startedAt)
+        val key = if (source != null) {
+            noticeKey("private", profile, owner, source.task, section)
+        } else {
+            noticeKey("live", profile, owner, turn.createKey.ifBlank { turn.startedAt.toString() }, section)
+        }
+        MessageRequest(key, section, turn.startedAt)
     }
 }
 

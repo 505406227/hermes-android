@@ -6068,19 +6068,6 @@ internal fun Root(
         mutableStateOf<TranscriptRequest?>(null)
     }
     val inboxItems = rememberInboxItems(state, groups, ::canDisplayProfile, sprint::isPhysicalSessionDenied)
-    BindPromptNotifications(
-        activity, dashboardAccount, state,
-        allowed = { profiles.directoryVerified && !profiles.directoryDenied && canListSessions(it) },
-        denied = sprint::isPhysicalSessionDenied,
-    ) { target ->
-        if (scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()) {
-            switchTo(target.sessionKey)
-            if (state.currentKey == target.sessionKey) {
-                revealDestinationChat()
-                requestedPrompt = target
-            }
-        } else state.hint = "请先完成当前页面的修改，再到消息列表查看请求"
-    }
     val pendingGroups =
         if (minimal) {
             inboxItems.mapNotNull { it.target as? InboxTarget.Group }.distinctBy { it.room.key }
@@ -6111,6 +6098,34 @@ internal fun Root(
     val reads = remember(resultInbox, markers, state.authGeneration) {
         val generation = state.authGeneration
         ConversationReads(resultInbox, markers) { state.logged && state.authGeneration == generation }
+    }
+    fun localSnapshot(target: SessionState): UnreadSnapshot {
+        if (!canListSessions(target.botProfile)) return UnreadSnapshot()
+        val match = state.directory.sessions().singleOrNull { it.findLocal(listOf(target)) === target }
+        return reads.snapshot(target, match, ::canPresentResult)
+    }
+    fun openLocalEntry(entry: ConversationReads.Entry): Boolean {
+        val key = entry.target.key
+        val target = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return false
+        if (!entry.matches(target) || isSessionDenied(target) || !canListSessions(target.botProfile)) return false
+        switchTo(key)
+        if (state.current !== target) return false
+        if (target.hostedRoomKey == null) historyLoader.requestSessionHistory(target)
+        if (target.directoryNeedsAttach || target.observedNative != null) observeDirectorySession(target)
+        revealDestinationChat()
+        reads.entering(entry)
+        return true
+    }
+    BindPromptNotifications(
+        activity, dashboardAccount, state, markers,
+        allowed = { profiles.directoryVerified && !profiles.directoryDenied && canListSessions(it) },
+        denied = sprint::isPhysicalSessionDenied,
+        snapshot = ::localSnapshot,
+    ) { target, captured ->
+        if (scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()) {
+            if (openLocalEntry(captured)) requestedPrompt = target
+            else state.hint = "无法核实原请求，请回到消息列表查看"
+        } else state.hint = "请先完成当前页面的修改，再到消息列表查看请求"
     }
     val archivedCount =
         organization.entries.count { row ->
@@ -6712,21 +6727,9 @@ internal fun Root(
                         val sid = s.sessionId ?: s.storedSessionId ?: return@mapNotNull null
                         profileSessionKey(s.botProfile, sid)
                     }.toSet()
-            fun localSnapshot(target: SessionState): UnreadSnapshot {
-                if (!canListSessions(target.botProfile)) return UnreadSnapshot()
-                val match = state.directory.sessions().singleOrNull { it.findLocal(listOf(target)) === target }
-                return reads.snapshot(target, match, ::canPresentResult)
-            }
             val openLocal: (String) -> Unit = { key ->
                 val target = state.sessions[key] ?: state.composer.takeIf { it.key == key }
-                if (target != null && !isSessionDenied(target) && canListSessions(target.botProfile)) {
-                    val snapshot = localSnapshot(target)
-                    switchTo(key)
-                    if (target.hostedRoomKey == null) historyLoader.requestSessionHistory(target)
-                    if (target.directoryNeedsAttach || target.observedNative != null) observeDirectorySession(target)
-                    revealDestinationChat()
-                    if (state.current === target) reads.entering(target, snapshot)
-                }
+                if (target != null) openLocalEntry(ConversationReads.Entry(target, localSnapshot(target)))
             }
             val openDirect: (DirectorySession) -> Unit = { entry ->
                 val owner = entry.sessionId.sessionProfile()

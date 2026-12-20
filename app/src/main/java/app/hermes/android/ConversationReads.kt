@@ -50,7 +50,7 @@ internal class ConversationReads(
     private val active: () -> Boolean,
 ) {
     var total by mutableStateOf(UnreadSnapshot())
-    private class Entry(val target: SessionState, val snapshot: UnreadSnapshot) {
+    class Entry(val target: SessionState, val snapshot: UnreadSnapshot) {
         val profile = target.botProfile
         val access = target.accessRevision
         val room = target.hostedRoomKey
@@ -81,8 +81,10 @@ internal class ConversationReads(
         groupEntrySnapshot(room, history, store.state.value.entries, markers::marked, markers::hasRead)
 
     /** Capture before the navigation can fetch newer results. Consume only when the destination is visible. */
-    fun entering(session: SessionState, snapshot: UnreadSnapshot) {
-        if (active()) entry = Entry(session, snapshot)
+    fun entering(session: SessionState, snapshot: UnreadSnapshot) = entering(Entry(session, snapshot))
+
+    fun entering(captured: Entry) {
+        if (active() && captured.matches(captured.target)) entry = captured
     }
 
     @Composable

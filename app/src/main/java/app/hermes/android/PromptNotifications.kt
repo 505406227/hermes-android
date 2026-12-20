@@ -161,9 +161,11 @@ internal fun BindPromptNotifications(
     activity: MainActivity,
     account: DashboardAccount?,
     state: ChatState,
+    markers: MessageReadState,
     allowed: (String?) -> Boolean,
     denied: (String?, String?) -> Boolean,
-    onOpen: (InboxTarget.Prompt) -> Unit
+    snapshot: (SessionState) -> UnreadSnapshot,
+    onOpen: (InboxTarget.Prompt, ConversationReads.Entry) -> Unit
 ) {
     if (account == null) return
     val prefs = remember(account) { activity.promptNoticePrefs(account) }
@@ -171,9 +173,10 @@ internal fun BindPromptNotifications(
     val scope = rememberCoroutineScope()
     val currentAllowed by rememberUpdatedState(allowed)
     val currentDenied by rememberUpdatedState(denied)
+    val capture by rememberUpdatedState(snapshot)
     val open by rememberUpdatedState(onOpen)
     val generation = state.authGeneration
-    DisposableEffect(activity, account, state, generation, enabled) {
+    DisposableEffect(activity, account, state, generation, enabled, markers) {
         val system = PromptNotifications(activity)
         system.clearOrphans()
         if (!enabled) return@DisposableEffect onDispose {}
@@ -191,7 +194,7 @@ internal fun BindPromptNotifications(
         fun pending(): Set<PrivatePromptNotice> {
             if (!valid()) return emptySet()
             val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
-            return privatePromptNotices(sessions, currentAllowed, currentDenied)
+            return privatePromptNotices(sessions, currentAllowed, currentDenied, markers::hasRead)
         }
         val queue = PromptNoticeQueue(system::publish, system::cancel)
         val observe = scope.launch {
@@ -208,6 +211,10 @@ internal fun BindPromptNotifications(
                 if (valid()) state.hint = "这项请求已处理或提醒已失效"
                 return@Consumer
             }
+            // Directory permission can take time. Do not consume newer arrivals during that wait.
+            val key = notice.target.sessionKey
+            val session = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return@Consumer
+            val entry = ConversationReads.Entry(session, capture(session))
             opening = scope.launch {
                 val permitted = try {
                     notice.profile in gateway.profileDirectory().profiles
@@ -222,7 +229,7 @@ internal fun BindPromptNotifications(
                     state.hint = "无法核实原请求，请回到消息列表查看"
                     return@launch
                 }
-                open(notice.target)
+                open(notice.target, entry)
             }
         }
         fun stop() {
