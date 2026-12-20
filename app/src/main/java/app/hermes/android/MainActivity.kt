@@ -642,6 +642,9 @@ class SessionState(
     }
     internal val composerSlot: String get() = inputSlot ?: newComposerSlot(botProfile)
 
+    internal fun boundDraftSlot(store: ComposerDraftStore, profile: String): String? =
+        inputSlot.takeIf { inputDraftStore === store && botProfile == profile }
+
     internal fun legacyDraftOffer(): LegacyDraftOffer? {
         val store = inputDraftStore ?: return null
         val profile = botProfile?.takeIf(nativeProfileName::matches) ?: return null
@@ -768,7 +771,7 @@ class SessionState(
         var moved = true
         if (previous != null) {
             flushEditorDraft()
-            if (store != null && store === inputDraftStore) moved = store.move(previous, slot)
+            if (store != null && store === inputDraftStore) moved = store.move(previous, slot, botProfile)
         }
         inputDraftStore = store
         inputSlot = slot
@@ -897,7 +900,7 @@ class SessionState(
         val store = inputDraftStore ?: return false
         flushEditorDraft()
         target.flushEditorDraft()
-        if (sourceSlot != targetSlot && !store.move(sourceSlot, targetSlot)) {
+        if (sourceSlot != targetSlot && !store.move(sourceSlot, targetSlot, botProfile)) {
             queueNotice = "草稿未能转入原会话，已保留原文"
             return false
         }
@@ -1056,7 +1059,7 @@ class ChatState internal constructor(
         if (composer.botProfile == profile) composer.composerSlot else drafts?.newSlot(profile) ?: newComposerSlot(profile)
 
     internal fun bubbleDraftFor(session: SessionState): BubbleDraftStore? =
-        session.botProfile?.let { drafts?.bubble(it, session.historySessionId) }
+        session.botProfile?.let { drafts?.bubbleFor(session, it) }
 
     /** Only called with an authoritative roster or an explicit account logout, never a refresh timeout. */
     internal fun holdUnauthorizedQueues(allowed: Set<String>) {
@@ -1218,35 +1221,15 @@ class ChatState internal constructor(
             val recovered = NewChatDraft(existingQueue, existingDraft, existingFiles).recover(
                 NewChatDraft(queue, draft, files), submissionId, unsentTurn, unsentFromQueue,
             )
-            val (mergedQueue, mergedDraft, mergedFiles) = recovered
+            val (mergedQueue, committed) = store.returnToNewChat(
+                session.botProfile, editorSlot, submissionId, recovered, removeCheckpoint = prefs != null, now = now,
+            )
             val effectiveNotice = if (mergedQueue.entries.any { it.draftOnly }) {
                 "已分别保留未发送的内容，请查看本机待发列表里的独立草稿"
             } else if (unsentTurn != null && mergedQueue.entries.any { it.id == submissionId }) {
                 "这条消息已放回本机待发列表，请核对后再发"
             } else notice
 
-            val committed =
-                if (prefs != null) {
-                    // 只移除本次 submissionId，与写回常驻槽、清空 pending 槽合并单次 commit。
-                    val editor = prefs.edit()
-                    store.writeTo(editor, editorSlot, mergedQueue, mergedDraft, mergedFiles)
-                    if (submissionId.isNotBlank()) {
-                        store.writeTo(editor, "pending:$submissionId", ComposerQueue(), "", emptyList())
-                        val nextDrafts = readDraftTableWithout(prefs, submissionId, now)
-                        if (nextDrafts.isEmpty()) {
-                            editor.remove(KEY_DRAFT)
-                        } else {
-                            editor.putString(KEY_DRAFT, encodeDraftTable(nextDrafts).toString())
-                        }
-                    }
-                    editor.commit()
-                } else {
-                    store.save(editorSlot, mergedQueue, mergedDraft, mergedFiles).also { saved ->
-                        if (saved && submissionId.isNotBlank()) {
-                            store.save("pending:$submissionId", ComposerQueue(), "", emptyList())
-                        }
-                    }
-                }
             if (!committed && prefs == null) return false
             val editor =
                 if (activeComposer != null) {
@@ -1257,7 +1240,7 @@ class ChatState internal constructor(
                     null
                 }
             if (!committed) {
-                editor?.setSavedComposer(mergedQueue, mergedDraft, mergedFiles)
+                editor?.setSavedComposer(mergedQueue, recovered.text, recovered.files)
                 val warning = "未能确认本机原稿已保存，请先保留这份内容并检查手机存储"
                 if (editor != null) editor.feedback.report(SessionIssue.DraftStore, warning, submissionId)
                 else store.recordRecovery(editorSlot, submissionId, warning)

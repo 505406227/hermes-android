@@ -127,7 +127,14 @@ internal class SessionBubbleHost(
                     false
                 }
             }
-            if (accepted) dismiss(id)
+            if (accepted) {
+                if (available()) {
+                    val problem = draft.failure
+                    if (problem == null) session.feedback.resolve(SessionIssue.DraftStore, "bubble")
+                    else session.feedback.report(SessionIssue.DraftStore, problem, "bubble")
+                }
+                dismiss(id)
+            }
         }
     }
 

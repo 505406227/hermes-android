@@ -259,4 +259,57 @@ class RecoveryBoundaryTest {
         assertFalse(chat.clearPausedQueue(chat.queue))
         assertEquals(chat.queue, ChatState(ComposerDraftStore(prefs)).composer.queue)
     }
+
+    @Test fun theOpenBubbleFollowsItsOwnNewChatThroughPendingAndConfirmedIds() {
+        val state = ChatState(store)
+        val original = state.newChatFor("iris")
+        val bubble = BubbleDraft().apply { bind(requireNotNull(state.bubbleDraftFor(original))) }
+        bubble.text = "第一份"
+        original.lastCreateKey = "first"
+        state.followSubmission(original)
+        val next = state.newChatFor("iris")
+        val fresh = requireNotNull(state.bubbleDraftFor(next))
+        assertNull(fresh.read())
+        assertTrue(fresh.update("另一份", sync = true))
+        bubble.text = "等待会话"
+        assertNull(bubble.failure)
+        assertEquals("等待会话", state.bubbleDraftFor(original)?.read()?.text)
+        original.sessionId = "confirmed"
+        state.useSessionDraft(original)
+        bubble.text = "只回原会话"
+        assertNull(bubble.failure)
+        val cold = ComposerDraftStore(prefs)
+        assertEquals("只回原会话", cold.bubble("iris", "confirmed").read()?.text)
+        assertEquals("另一份", cold.bubble("iris", null).read()?.text)
+        assertNull(cold.bubble("lily", "confirmed").read())
+        original.detachDraft()
+        bubble.text = "过期窗口"
+        assertNotNull(bubble.failure)
+        assertEquals("另一份", cold.bubble("iris", null).read()?.text)
+    }
+
+    @Test fun aRejectedNewConversationPreservesBothBubbleEditsAndKeepsUnknownDeliveryDistinct() {
+        val state = ChatState(store)
+        val first = state.newChatFor("iris")
+        first.lastCreateKey = "first"
+        state.followSubmission(first)
+        val pending = requireNotNull(state.bubbleDraftFor(first))
+        assertTrue(pending.update("核对后处理", sending = true, sync = true))
+        val next = state.newChatFor("iris")
+        next.input = "普通输入"
+        assertTrue(requireNotNull(state.bubbleDraftFor(next)).update("新气泡", sync = true))
+        assertTrue(state.returnUnsubmittedNewSession(first, "first", first.queue, "", emptyList(), "", prefs))
+        val cold = ChatState(ComposerDraftStore(prefs))
+        val chat = cold.newChatFor("iris")
+        assertEquals("新气泡", cold.bubbleDraftFor(chat)?.read()?.text)
+        assertEquals("普通输入", chat.input)
+        val held = chat.queue.entries.single()
+        assertTrue(held.uncertain && held.draftOnly && held.separateDraft)
+        assertFalse(held.fromBubble)
+        assertEquals("核对后处理", held.text)
+        assertFalse(pending.update("", sync = true))
+        chat.returnPrompt(held.id)
+        assertEquals("普通输入", chat.input)
+        assertTrue(chat.queue.awaitingReview)
+    }
 }

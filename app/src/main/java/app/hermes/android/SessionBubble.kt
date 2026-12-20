@@ -34,9 +34,11 @@ internal fun String.isLongBubbleText(): Boolean = length > 4096
 /** The preferences are account-local. Compare the exact revision so a closing host cannot erase a newer edit. */
 internal class BubbleDraftStore(
     private val prefs: SharedPreferences,
-    private val key: String,
+    private val currentKey: () -> String?,
 ) {
-    private var expected = prefs.getString(key, null)
+    constructor(prefs: SharedPreferences, key: String) : this(prefs, { key })
+
+    private var expected = currentKey()?.let { prefs.getString(it, null) }
     fun read(): BubbleRecovery? = expected?.let { raw ->
         runCatching {
             val json = JSONObject(raw)
@@ -45,14 +47,18 @@ internal class BubbleDraftStore(
     }
 
     fun update(value: String, sending: Boolean = false, sync: Boolean = false): Boolean = synchronized(prefs) {
+        val key = currentKey() ?: return@synchronized false
         if (expected != prefs.getString(key, null)) return@synchronized false
         val editor = prefs.edit()
-        expected = if (value.isEmpty()) null else JSONObject()
+        val next = if (value.isEmpty()) null else JSONObject()
             .put("id", Api.newIdempotencyKey()).put("text", value).put("sending", sending).toString()
-        if (expected == null) editor.remove(key) else editor.putString(key, expected)
-        if (sync) return@synchronized editor.commit()
-        editor.apply()
-        true
+        if (next == null) editor.remove(key) else editor.putString(key, next)
+        val saved = if (sync) editor.commit() else {
+            editor.apply()
+            true
+        }
+        if (saved || prefs.getString(key, null) == next) expected = next
+        saved
     }
 }
 
@@ -66,7 +72,7 @@ internal class BubbleDraft {
         set(next) {
             if (recovery != null || sending) return
             value = next
-            failed = store?.update(next) == false
+            failure = SAVE_FAILED.takeIf { store?.update(next) == false }
         }
 
     fun bind(authorized: BubbleDraftStore) {
@@ -78,36 +84,45 @@ internal class BubbleDraft {
         val saved = recovery ?: return
         val next = if (restore) saved.text else ""
         if (store?.update(next, sync = true) != true) {
-            failed = true
+            failure = SAVE_FAILED
             return
         }
         recovery = null
         value = next
-        failed = false
+        failure = null
     }
     var sending by mutableStateOf(false)
         private set
-    var failed by mutableStateOf(false)
+    var failure by mutableStateOf<String?>(null)
         private set
 
     suspend fun send(deliver: suspend (String) -> Boolean): Boolean {
         val raw = text
         if (sending || recovery != null || raw.isBlank()) return false
         if (store?.update(raw, sending = true, sync = true) == false) {
-            failed = true
+            failure = SAVE_FAILED
             return false
         }
         sending = true
-        failed = false
+        failure = null
         try {
             val accepted = deliver(raw.trim())
             if (accepted && value == raw) value = ""
-            store?.update(value, sync = true)
-            failed = !accepted
+            val stored = store?.update(value, sync = true) != false
+            failure = when {
+                accepted && !stored -> "追问已交给原会话，气泡草稿清理未确认。请先查看原会话，避免重复发送"
+                !stored -> SAVE_FAILED
+                !accepted -> "没能发送，草稿已保留"
+                else -> null
+            }
             return accepted
         } finally {
             sending = false
         }
+    }
+
+    private companion object {
+        const val SAVE_FAILED = "气泡草稿未能保存，请先复制内容，再回原会话核对"
     }
 }
 
