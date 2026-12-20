@@ -94,11 +94,19 @@ internal data class SessionChoiceControls(
     val confirmation: SessionMutationOutcome.ConfirmationRequired? = null,
     val resetFirstTurn: (() -> Unit)? = null,
     val catalogWatch: ModelCatalogWatch? = null,
+    val firstTurn: Boolean = false,
+    val recheck: (() -> Unit)? = null,
 ) {
     val enabled: Boolean get() = !state.applying && !busy && !compacting && confirmation == null
 
+    fun canShow(target: SessionMenu): Boolean = when (target) {
+        SessionMenu.Models -> state.canSwitchModel && state.modelIssue == null
+        SessionMenu.Reasoning -> state.canSwitchReasoning && state.reasoningIssue == null && state.supportedReasoningEfforts.isNotEmpty()
+        SessionMenu.Usage -> summary != null
+    }
+
     fun accepts(menu: SessionMenu): Boolean =
-        enabled && (pending == null || pending.review != ChoiceReview.Waiting || pending.menu == menu)
+        enabled && canShow(menu) && (pending == null || pending.review != ChoiceReview.Waiting || pending.menu == menu)
 }
 
 internal class AboveControlPosition(
@@ -136,7 +144,7 @@ private fun ChoiceAnchor(
         contentAlignment = Alignment.CenterStart,
     ) {
         button()
-        if (target != controls.menu || controls.confirmation != null || top <= 0f) return@Box
+        if (target != controls.menu || !controls.canShow(target) || controls.confirmation != null || top <= 0f) return@Box
         // A focusable search popup can open the IME while the anchor itself stays put.
         val window = LocalWindowInfo.current.containerSize
         val keyboardTop = window.height - WindowInsets.ime.getBottom(density)
@@ -174,6 +182,7 @@ internal fun SessionChoiceBar(
     var unavailableLevels by remember(controls.menu) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(controls.menu, state, controls.error, controls.confirmation, target, requestedLevel) {
         when {
+            controls.menu != null && !controls.canShow(controls.menu) -> controls.dismiss()
             controls.menu == null || !controls.error.isNullOrBlank() -> {
                 if (controls.menu != null) {
                     target?.let { unavailableModels = unavailableModels + it }
@@ -205,7 +214,8 @@ internal fun SessionChoiceBar(
                     tag = "session-model",
                     label = if (state.serviceTier == "fast") "$title · 极速" else title,
                     description = "选择模型，当前 ${state.model.ifBlank { "未知" }}",
-                    enabled = !state.applying,
+                    enabled = !state.applying && controls.canShow(SessionMenu.Models),
+                    issue = state.modelIssue,
                     onClick = { controls.open(SessionMenu.Models) },
                 )
             },
@@ -220,7 +230,7 @@ internal fun SessionChoiceBar(
                 }
             }
         }
-        if (state.canSwitchReasoning && state.supportedReasoningEfforts.isNotEmpty()) {
+        if (controls.canShow(SessionMenu.Reasoning)) {
             val level = reasoningEffortLabel(state.reasoningEffort)
             ChoiceAnchor(
                 controls,
@@ -262,6 +272,21 @@ internal fun SessionChoiceBar(
                     }
                 }
             }
+        } else {
+            Box(Modifier.widthIn(max = 80.dp)) {
+                ChoiceButton(
+                    "session-reasoning", "思考", "思考等级", false,
+                    issue = state.reasoningIssue ?: ControlIssue.Model,
+                ) {}
+            }
+        }
+        if (!state.canSwitchModel && controls.resetFirstTurn != null) {
+            TextButton(
+                enabled = controls.enabled, onClick = controls.resetFirstTurn,
+                modifier = Modifier.testTag("first-model-reset").semantics { contentDescription = "恢复跟随 Bot" },
+            ) { Text("跟随") }
+        } else if (controls.recheck != null && (state.modelIssue?.canCheck == true || state.reasoningIssue?.canCheck == true)) {
+            HermesIconButton(AppIconName.Refresh, "重新核对可用功能", controls.recheck, compact = true)
         }
         controls.summary?.let { summary ->
             ChoiceAnchor(
@@ -282,6 +307,7 @@ private fun ChoiceButton(
     label: String,
     description: String,
     enabled: Boolean,
+    issue: ControlIssue? = null,
     onClick: () -> Unit,
 ) {
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
@@ -289,7 +315,7 @@ private fun ChoiceButton(
         Modifier
             .testTag(tag)
             .then(if (tag == "session-model") Modifier.fillMaxWidth() else Modifier.widthIn(min = HandTarget))
-            .semantics { contentDescription = description }
+            .semantics { contentDescription = if (issue == null) description else "$description，${issue.reason}" }
             .heightIn(min = HandTarget)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -297,15 +323,22 @@ private fun ChoiceButton(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            label,
-            modifier = Modifier.weight(1f, fill = false),
-            style = MaterialTheme.typography.labelLarge,
-            color = ink,
-            maxLines = 1,
-            overflow = if (tag == "session-model") TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
-        )
-        AppIcon(name = AppIconName.ChevronDown, size = 13.dp, tint = ink)
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = ink,
+                maxLines = 1,
+                overflow = if (tag == "session-model") TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+            )
+            if (issue != null) {
+                Text(
+                    issue.label, style = MaterialTheme.typography.labelSmall, color = ink,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (issue == null) AppIcon(name = AppIconName.ChevronDown, size = 13.dp, tint = ink)
     }
 }
 
@@ -426,7 +459,7 @@ private fun ModelList(
         }
         controls.error?.let { Text(it, Modifier.padding(6.dp), style = MaterialTheme.typography.labelMedium, color = scheme.error) }
         androidx.compose.foundation.layout.Spacer(Modifier.height(5.dp))
-        if (term.isEmpty() && (controls.resetFirstTurn != null || controls.toggleFast != null && state.canToggleFast)) {
+        if (term.isEmpty() && (controls.resetFirstTurn != null || !controls.firstTurn)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 controls.resetFirstTurn?.let { reset ->
                     TextButton(enabled = controls.enabled, onClick = reset, modifier = Modifier.testTag("first-model-reset")) {
@@ -436,6 +469,9 @@ private fun ModelList(
                 if (controls.toggleFast != null && state.canToggleFast) {
                     HermesFilterChip(label = "极速", selected = state.serviceTier == "fast",
                         enabled = controls.enabled, onClick = controls.toggleFast)
+                } else if (!controls.firstTurn) {
+                    val why = state.fastIssue ?: if (state.canToggleFast) ControlIssue.Busy else ControlIssue.Model
+                    Text("极速 · ${why.reason}", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                 }
             }
         }

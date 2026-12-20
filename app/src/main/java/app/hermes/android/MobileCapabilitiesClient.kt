@@ -30,6 +30,7 @@ internal data class ProfileCapabilitySnapshot(
     val memorySummary: MemoryCapabilitySummary? = null,
     val memoryLoading: Boolean = false,
     val memoryError: String? = null,
+    val runtimeIssue: ControlIssue? = null,
 )
 
 internal class MobileCapabilitiesClient(

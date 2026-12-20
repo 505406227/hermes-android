@@ -2670,6 +2670,7 @@ internal fun Root(
         val changed = !skillsChanged && capabilityReads.changedRoute(
             profile, RuntimeRoute(grant, networkRevision, connection ?: 0L),
         )
+        if (changed) sprint.invalidateModelSource(profile)
         if (changed && api.phone == null) {
             activity.dashboard.servers.firstOrNull { it.origin == api.origin }?.let { wave2.reconnectServer(it, auth) }
         }
@@ -2692,7 +2693,7 @@ internal fun Root(
             return when (part) {
                 CapabilityPart.Runtime -> previous.copy(
                     runtimeSummary = previous.runtimeSummary.takeIf { keep }, runtimeLoading = false,
-                    runtimeError = message,
+                    runtimeError = message, runtimeIssue = error.controlIssue(),
                 )
                 CapabilityPart.Skills -> previous.copy(
                     skills = previous.skills.takeIf { keep }, skillsLoading = false,
@@ -2712,7 +2713,7 @@ internal fun Root(
         if (!skillsChanged) capabilityReads.read(
             profile, CapabilityPart.Runtime, manual || changed, replaced = changed,
             allowed = { allowed() && api.nativeGateway.activeChatConnections.value[profile] == connection },
-            start = { it.copy(runtimeLoading = true, runtimeError = null) },
+            start = { it.copy(runtimeLoading = true, runtimeError = null, runtimeIssue = ControlIssue.Checking) },
             request = { current ->
                 api.nativeGateway.forSession(profile).describeRuntime(gatewayAuth) { contract ->
                     if (current()) {
@@ -2724,7 +2725,7 @@ internal fun Root(
                 }
             },
             accept = { prev, summary -> prev.copy(
-                runtimeSummary = summary.takeIf { it.hasContent }, runtimeLoading = false, runtimeError = null,
+                runtimeSummary = summary.takeIf { it.hasContent }, runtimeLoading = false, runtimeError = null, runtimeIssue = null,
             ) },
             fail = { prev, error -> failure(CapabilityPart.Runtime, prev, error) },
         )
@@ -7376,9 +7377,25 @@ internal fun Root(
                                 !session.replaceHistoryOnNextFetch &&
                                 currentHistoryFingerprint != null &&
                                 session.appliedHistory == currentHistoryFingerprint
+                        val privateIssue = activeChatProfile?.let { profile ->
+                            privateControlIssue(
+                                profiles.directoryVerified, profiles.directoryDenied, canChat(profile),
+                                chatContracts[profile], capabilitySnapshots[profile], networkOnline,
+                            )
+                        }
                         val activeParamState =
-                            if (isPrivateAuthority) {
-                                sprint.sessionParameters[session.key]?.forCatalog(sprint.modelCatalogs[activeChatProfile])
+                            if (currentRoom == null && showSessionHistory && activeChatProfile != null &&
+                                session.sessionId != null && !session.placeholderSid && !session.previewUnavailable &&
+                                !session.directoryViewOnly && !isSessionDenied(session)
+                            ) {
+                                val known = sprint.sessionParameters[session.key]?.takeIf { isPrivateAuthority }
+                                val catalog = sprint.modelCatalogs[activeChatProfile]
+                                val catalogIssue = sprint.modelCatalogIssues[activeChatProfile]
+                                    ?: if (catalog == null) ControlIssue.Checking else null
+                                (known?.forCatalog(catalog) ?: SessionParameterState()).withRestrictions(
+                                    privateIssue ?: if (known == null) ControlIssue.Checking else null,
+                                    catalogIssue,
+                                )
                             } else {
                                 null
                             }
@@ -7398,7 +7415,7 @@ internal fun Root(
                             }
                         }
                         val openModelParameters: (() -> Unit)? =
-                            if (!minimal && activeParamState?.visible == true && activeChatProfile != null && session.sessionId != null) {
+                            if (!minimal && activeParamState?.canSwitchModel == true && activeChatProfile != null && session.sessionId != null) {
                                 {
                                     sprint.parameterErrors.remove(session.key)
                                     parameterMenu = SessionMenu.Models
@@ -7477,18 +7494,19 @@ internal fun Root(
                                     uiAuth,
                                     networkRevision,
                                     ::handle401,
+                                    issue = privateIssue ?: capabilitySnapshots[activeChatProfile]?.runtimeIssue,
+                                    recheck = { refreshCapabilities(activeChatProfile, includeDetails = false, manual = true) },
                                 )
                             } else if (!minimal &&
                                 activeChatProfile != null &&
-                                activeParamState?.visible == true &&
-                                openModelParameters != null
+                                activeParamState?.visible == true
                             ) {
                                 SessionChoiceControls(
                                     state = activeParamState,
                                     menu = parameterMenu,
-                                    catalog = sprint.modelCatalogs[activeChatProfile],
+                                    catalog = sprint.modelCatalogs[activeChatProfile]?.takeIf { isPrivateAuthority },
                                     catalogWatch =
-                                        if (parameterMenu == SessionMenu.Models) {
+                                        if (parameterMenu == SessionMenu.Models && activeParamState.canSwitchModel) {
                                             sprint.modelCatalogWatch(activeChatProfile, uiAuth, wave2.hermesFeatures(api), ::handle401)
                                         } else {
                                             null
@@ -7498,14 +7516,18 @@ internal fun Root(
                                     compacting = sprint.compactingSessionKey == session.key,
                                     loading = sprint.modelCatalogLoading[activeChatProfile] == true,
                                     error = sprint.parameterErrors[session.key] ?: sprint.modelCatalogErrors[activeChatProfile],
-                                    pending = pendingChoice,
+                                    pending = pendingChoice?.takeIf { isPrivateAuthority },
+                                    recheck = {
+                                        refreshCapabilities(activeChatProfile, includeDetails = false, manual = true)
+                                        choiceRecheck++
+                                    },
                                     notice = sprint.parameterErrors[session.key],
                                     checkChoice = { choiceRecheck++ },
                                     confirmation = sprint.pendingModelConfirmFor(session),
                                     open = { target ->
                                         sprint.parameterErrors.remove(session.key)
                                         when (target) {
-                                            SessionMenu.Models -> openModelParameters()
+                                            SessionMenu.Models -> openModelParameters?.invoke()
                                             SessionMenu.Reasoning -> parameterMenu = target
                                             SessionMenu.Usage -> {
                                                 parameterMenu = target

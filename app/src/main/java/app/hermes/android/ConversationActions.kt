@@ -97,7 +97,8 @@ internal data class RuntimeSummary(
                 profileName != null ||
                 !model.isNullOrBlank() ||
                 !provider.isNullOrBlank() ||
-                capabilities.isNotEmpty()
+                capabilities.isNotEmpty() ||
+                firstTurn.model
 }
 
 /** Read-only signed-in Nous account identity from `GET /api/auth/me`. */

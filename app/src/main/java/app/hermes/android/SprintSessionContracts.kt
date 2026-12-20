@@ -77,6 +77,9 @@ internal data class SessionParameterState(
     val promptCacheHitPercent: Int? = null,
     val promptCacheWarmUntilEpochSec: Long? = null,
     val applying: Boolean = false,
+    val modelIssue: ControlIssue? = null,
+    val reasoningIssue: ControlIssue? = null,
+    val fastIssue: ControlIssue? = null,
 )
 
 @Immutable
