@@ -84,6 +84,7 @@ internal data class SlashCommandSpec(
     val description: String,
     val category: SlashCommandCategory,
     val keywords: List<String>,
+    val issue: ControlIssue? = null,
 )
 
 /** Locked mobile whitelist for `command.dispatch` workflow commands (Wave 2 red line). */
@@ -109,6 +110,11 @@ internal data class SlashCommandCapabilities(
     val canMoa: Boolean = false,
     val supportedWorkflowCommands: Set<String> = emptySet(),
     val handoffPlatforms: List<String> = emptyList(),
+    val hasSession: Boolean = true,
+    val routeIssue: ControlIssue? = null,
+    val modelIssue: ControlIssue? = null,
+    val fastIssue: ControlIssue? = null,
+    val contextIssue: ControlIssue? = null,
 )
 
 private val SAFE_SLASH_WHITELIST: List<SlashCommandSpec> =
@@ -158,7 +164,7 @@ private val SAFE_SLASH_WHITELIST: List<SlashCommandSpec> =
         SlashCommandSpec(
             id = SlashCommandId.Refine,
             command = "/refine",
-            description = "润色上文",
+            description = "复盘本次会话",
             category = SlashCommandCategory.Session,
             keywords = listOf("refine", "润色", "打磨", "迭代"),
         ),
@@ -306,34 +312,44 @@ internal fun extractSlashOverlayQuery(input: String): String? {
     return afterSlash
 }
 
-internal fun availableSlashCommands(capabilities: SlashCommandCapabilities): List<SlashCommandSpec> {
-    val normalizedWorkflow =
-        capabilities.supportedWorkflowCommands
-            .map { it.trim().removePrefix("/").lowercase() }
-            .filterTo(mutableSetOf()) { it in WAVE2_SAFE_WORKFLOW_DISPATCH_NAMES }
-    return SAFE_SLASH_WHITELIST.filter { spec ->
-        when (spec.id) {
-            SlashCommandId.Btw -> capabilities.sessionAuthority && capabilities.canBtw
-            SlashCommandId.Bg -> capabilities.sessionAuthority && capabilities.canBackground
-            SlashCommandId.Moa -> capabilities.sessionAuthority && (capabilities.canMoa || "moa" in normalizedWorkflow)
-            SlashCommandId.Goal -> capabilities.sessionAuthority && "goal" in normalizedWorkflow
-            SlashCommandId.Loop -> capabilities.sessionAuthority && "loop" in normalizedWorkflow
-            SlashCommandId.Plan -> capabilities.sessionAuthority && "plan" in normalizedWorkflow
-            SlashCommandId.Refine -> capabilities.sessionAuthority && "refine" in normalizedWorkflow
-            SlashCommandId.Handoff ->
-                capabilities.sessionAuthority &&
-                    !capabilities.isRunning &&
-                    capabilities.handoffPlatforms.any { it.isNotBlank() }
-            SlashCommandId.Compact -> capabilities.sessionAuthority && capabilities.canCompact
-            SlashCommandId.Undo -> capabilities.sessionAuthority && capabilities.canRewind
-            SlashCommandId.Rewind -> capabilities.sessionAuthority && capabilities.canRewind
-            SlashCommandId.Context -> capabilities.sessionAuthority && capabilities.canViewContext
-            SlashCommandId.Model -> capabilities.sessionAuthority && capabilities.canSwitchModel
-            SlashCommandId.Fast -> capabilities.sessionAuthority && capabilities.canToggleFast
-            SlashCommandId.New -> capabilities.canNewChat
-            SlashCommandId.Stop -> capabilities.isRunning
-        }
+internal fun SlashCommandCapabilities.issueFor(id: SlashCommandId): ControlIssue? {
+    if (id == SlashCommandId.New) return if (canNewChat) null else ControlIssue.Denied
+    if (id == SlashCommandId.Stop) return if (isRunning) null else ControlIssue.Missing
+    routeIssue?.let { return it }
+    if (!sessionAuthority) return ControlIssue.Unsupported
+    if (id == SlashCommandId.Model) return modelIssue ?: if (canSwitchModel) null else ControlIssue.Unsupported
+    if (!hasSession) return ControlIssue.NewSession
+    if (isRunning && id in setOf(
+            SlashCommandId.Compact, SlashCommandId.Undo, SlashCommandId.Rewind, SlashCommandId.Fast, SlashCommandId.Handoff,
+        )
+    ) return ControlIssue.Busy
+    fun workflow() = isSafeWorkflowDispatchName(id.command) &&
+        supportedWorkflowCommands.any { it.trim().removePrefix("/").equals(id.command.removePrefix("/"), ignoreCase = true) }
+    return when (id) {
+        SlashCommandId.Btw -> if (canBtw) null else ControlIssue.Unsupported
+        SlashCommandId.Bg -> if (canBackground) null else ControlIssue.Unsupported
+        SlashCommandId.Moa -> if (canMoa || workflow()) null else ControlIssue.Unsupported
+        SlashCommandId.Goal, SlashCommandId.Loop, SlashCommandId.Plan, SlashCommandId.Refine ->
+            if (workflow()) null else ControlIssue.Unsupported
+        SlashCommandId.Handoff -> if (handoffPlatforms.any { it.isNotBlank() }) null else ControlIssue.Missing
+        SlashCommandId.Compact -> if (canCompact) null else contextIssue ?: ControlIssue.Missing
+        SlashCommandId.Context -> if (canViewContext) null else contextIssue ?: ControlIssue.Missing
+        SlashCommandId.Undo, SlashCommandId.Rewind -> if (canRewind) null else ControlIssue.Missing
+        SlashCommandId.Fast -> fastIssue ?: if (canToggleFast) null else ControlIssue.Model
+        SlashCommandId.Model, SlashCommandId.New, SlashCommandId.Stop -> null
     }
+}
+
+internal fun availableSlashCommands(capabilities: SlashCommandCapabilities): List<SlashCommandSpec> =
+    SAFE_SLASH_WHITELIST.filter { capabilities.issueFor(it.id) == null }
+
+/** Only an exact public command is a shortcut. Arbitrary prose and paths stay ordinary text. */
+internal fun typedSlashCommand(input: String, capabilities: SlashCommandCapabilities): SlashCommandSpec? {
+    val trimmed = input.trimStart()
+    if (!trimmed.startsWith('/')) return null
+    val token = trimmed.takeWhile { !it.isWhitespace() }
+    val spec = SAFE_SLASH_WHITELIST.firstOrNull { token.equals(it.command, ignoreCase = true) } ?: return null
+    return spec.copy(issue = capabilities.issueFor(spec.id))
 }
 
 internal fun filterSlashCommands(
@@ -343,7 +359,8 @@ internal fun filterSlashCommands(
 ): List<SlashCommandSpec> {
     val query = extractSlashOverlayQuery(input)?.trim()?.lowercase() ?: return emptyList()
     if (query in BLOCKED_SLASH_COMMAND_NAMES) return emptyList()
-    val allowed = availableSlashCommands(capabilities)
+    val allowed = SAFE_SLASH_WHITELIST.map { spec -> spec.copy(issue = capabilities.issueFor(spec.id)) }
+        .sortedBy { it.issue != null }
     val matched =
         if (query.isEmpty()) {
             allowed
@@ -454,10 +471,10 @@ internal fun SlashCommandOverlay(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clickable(role = Role.Button, onClick = { onSelect(spec) })
+                                .clickable(enabled = spec.issue == null, role = Role.Button, onClick = { onSelect(spec) })
                                 .semantics {
                                     role = Role.Button
-                                    contentDescription = "${spec.command}，${spec.description}"
+                                    contentDescription = listOfNotNull(spec.command, spec.description, spec.issue?.reason).joinToString("，")
                                 }.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -465,14 +482,14 @@ internal fun SlashCommandOverlay(
                         Text(
                             text = highlightedCmd,
                             style = HermesCodeTextStyle.copy(fontWeight = FontWeight.SemiBold),
-                            color = scheme.primary,
+                            color = if (spec.issue == null) scheme.primary else scheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                         Text(
-                            text = spec.description,
+                            text = spec.issue?.let { "${spec.description} · ${it.reason}" } ?: spec.description,
                             style = typography.bodySmall,
                             color = scheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = if (spec.issue == null) 1 else 3,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )

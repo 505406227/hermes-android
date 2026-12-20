@@ -191,8 +191,9 @@ internal fun ChatComposer(
     val sideCommand = if (hasAttachments && locationSharingRoom == null) SideDestination.parse(input, btwModeActive) else null
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
-    var blockedNotice by remember(session.key) { mutableStateOf<String?>(null) }
-    if (blockedNotice != null && blockedCommandNotice(input) == null) blockedNotice = null
+    var blockedNotice by remember(session.key, input, slashCapabilities, btwModeActive, queue.hasSources, hasAttachments) {
+        mutableStateOf<String?>(null)
+    }
 
     val slashOverlayVisible =
         writable &&
@@ -656,8 +657,48 @@ internal fun ChatComposer(
                                             return@ComposerRightActionButton
                                         }
                                         val trimmed = input.trim()
+                                        if (action !in setOf(ComposerAction.Stop, ComposerAction.Clear, ComposerAction.Mic) &&
+                                            locationSharingRoom == null
+                                        ) {
+                                            if (input != session.input || queue !== session.queue) return@ComposerRightActionButton
+                                            val typed = slashCapabilities?.let { typedSlashCommand(trimmed, it) }
+                                            val unavailable = if (btwModeActive) {
+                                                slashCapabilities?.issueFor(SlashCommandId.Btw)
+                                            } else typed?.issue
+                                            val issue = blockedCommandNotice(trimmed) ?: unavailable?.reason
+                                            if (issue != null) {
+                                                blockedNotice = issue
+                                                return@ComposerRightActionButton
+                                            }
+                                            if (typed != null && !btwModeActive && sideCommand == null) {
+                                                if (queue.hasSources || hasAttachments) {
+                                                    blockedNotice = "此快捷操作无法携带引用或附件，原稿已保留"
+                                                    return@ComposerRightActionButton
+                                                }
+                                                if (trimmed.equals(typed.command, true) && !isSafeWorkflowDispatchName(typed.command) &&
+                                                    onSlashCommand != null
+                                                ) {
+                                                    onSlashCommand(typed)
+                                                    return@ComposerRightActionButton
+                                                }
+                                                if (typed.id !in setOf(SlashCommandId.Btw, SlashCommandId.Bg) &&
+                                                    !isSafeWorkflowDispatchName(typed.command)
+                                                ) {
+                                                    blockedNotice = "请点选 ${typed.command}，此操作不接收额外文字"
+                                                    return@ComposerRightActionButton
+                                                }
+                                                if (action != ComposerAction.Send) {
+                                                    blockedNotice = "请等当前任务完成后使用快捷操作，原稿已保留"
+                                                    return@ComposerRightActionButton
+                                                }
+                                            }
+                                        }
                                         if (sideCommand != null && action == ComposerAction.Send) {
-                                            if (nativeActions == null || !allowDraft || queue.hasSources || needsAnswer) {
+                                            if (nativeActions != null && !nativeActions.supported.mediaInput) {
+                                                blockedNotice = nativeActions.supported.unavailable
+                                            } else if (nativeActions != null && sideCommand.slash && !nativeActions.reviewAvailable()) {
+                                                blockedNotice = "当前连接不支持命令附件，原稿已保留"
+                                            } else if (nativeActions == null || !allowDraft || queue.hasSources || needsAnswer) {
                                                 session.queueNotice = "当前会话、待答问题或引用暂不允许发送所选附件，原稿已保留"
                                             } else {
                                                 sideDraft = SideAttachmentDraft.capture(session, sideCommand)
@@ -670,11 +711,6 @@ internal fun ChatComposer(
                                             return@ComposerRightActionButton
                                         }
                                         if (locationSharingRoom == null && action == ComposerAction.Send) {
-                                            val blocked = blockedCommandNotice(trimmed)
-                                            if (blocked != null) {
-                                                blockedNotice = blocked
-                                                return@ComposerRightActionButton
-                                            }
                                             if (queue.hasSources &&
                                                 (
                                                     btwModeActive ||

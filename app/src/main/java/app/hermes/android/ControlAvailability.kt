@@ -75,6 +75,7 @@ internal fun SessionParameterState.withRestrictions(
         modelIssue = models,
         reasoningIssue = levels,
         fastIssue = fast,
+        contextIssue = route ?: contextIssue,
         canSwitchModel = canSwitchModel && models == null,
         canSwitchReasoning = canSwitchReasoning && levels == null,
         canToggleFast = canToggleFast && fast == null,

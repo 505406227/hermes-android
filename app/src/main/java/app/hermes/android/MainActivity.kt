@@ -8548,7 +8548,10 @@ internal fun Root(
                                                         isSessionAuthority = isPrivateAuthority,
                                                         hasSessionId = session.sessionId != null,
                                                         isStreaming = session.live?.finished == false,
-                                                        params = activeParamState,
+                                                        params = sessionChoices?.state ?: activeParamState,
+                                                        routeIssue = privateIssue,
+                                                        contextAvailable = openContextUsage != null,
+                                                        contextIssue = activeParamState?.contextIssue,
                                                         hasRewindableUserMessage =
                                                             authoritativeHistoryCurrent &&
                                                                 findLastRewindableUserMessage(session.messages) != null,
@@ -8564,7 +8567,8 @@ internal fun Root(
                                                 when (spec.id) {
                                                     SlashCommandId.New -> newChat()
                                                     SlashCommandId.Stop -> session.live?.let { stop(session, it) }
-                                                    SlashCommandId.Model -> openModelParameters?.invoke()
+                                                    SlashCommandId.Model -> sessionChoices?.takeIf { it.canShow(SessionMenu.Models) }
+                                                        ?.open?.invoke(SessionMenu.Models)
                                                     SlashCommandId.Fast -> toggleFastMode?.invoke()
                                                     SlashCommandId.Context -> openContextUsage?.invoke()
                                                     SlashCommandId.Compact -> compactActiveSession?.invoke()

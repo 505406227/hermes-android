@@ -80,6 +80,7 @@ internal data class SessionParameterState(
     val modelIssue: ControlIssue? = null,
     val reasoningIssue: ControlIssue? = null,
     val fastIssue: ControlIssue? = null,
+    val contextIssue: ControlIssue? = null,
 )
 
 @Immutable
