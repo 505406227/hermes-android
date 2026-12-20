@@ -117,6 +117,7 @@ internal fun ChatComposer(
     attachmentDock: AttachmentDock? = null,
     references: ConversationReferences? = null,
     features: HermesFeatures = HermesFeatures(),
+    nativeActions: NativeComposerActions? = null,
     onReplyJump: (Long) -> Unit = {},
     onInsertInquiry: ((ScheduledInquiry) -> Unit)? = null,
     photoDrag: ComposerPhotoDrag? = null,
@@ -184,6 +185,7 @@ internal fun ChatComposer(
     var pages by remember(session) { mutableStateOf<ComposerPhotoPages?>(null) }
     var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
     var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
+    var reviewImages by remember(session, nativeActions) { mutableStateOf<ImageSteerRequest?>(null) }
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key) { mutableStateOf<String?>(null) }
@@ -235,7 +237,10 @@ internal fun ChatComposer(
     val action =
         when {
             btwModeActive && hasText -> ComposerAction.Send
-            running && native != null -> runningAction(queue, hasText, hasAttachments || importing, canSteer, runningInput)
+            running && native != null -> runningAction(
+                queue, hasText, hasAttachments || importing, canSteer, runningInput,
+                imageChoice = !queue.hasSources && session.draftAttachments.onlyImages() && !isGroupChat,
+            )
             running -> ComposerAction.Stop
             (hasAttachments || importing) && queue.entries.isNotEmpty() -> ComposerAction.AttachmentsQueue
             hasText && queue.entries.isNotEmpty() -> ComposerAction.Queue
@@ -275,13 +280,14 @@ internal fun ChatComposer(
     val draftReply = queue.draftReply
     val canUseReply = draftReply == null ||
         (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
-    val enabled = (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
+    val enabled = (queue.steering?.keptDraft != true || action == ComposerAction.Stop) &&
+        (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
         when (action) {
             ComposerAction.Clear -> queue.steering == null
             ComposerAction.Stop -> canStop
             ComposerAction.Interject -> canSteer && !importing
             ComposerAction.Queue -> writable && !importing
-            ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
+            ComposerAction.ImageChoice, ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
             ComposerAction.Mic -> true
             ComposerAction.Send ->
                 if (btwModeActive) {
@@ -340,6 +346,14 @@ internal fun ChatComposer(
         }
     }
 
+    reviewImages?.takeIf { allowDraft && writable }?.let { request ->
+        ImageSteerDialog(
+            session, request, features, runningInput, nativeActions,
+            onQueue = { actions.enqueue(request.input); dock.close() },
+            dismiss = { reviewImages = null },
+        )
+    }
+    if (queue.steering?.keptDraft == true) Text("正在核对图片插话…", style = MaterialTheme.typography.labelMedium)
     if (pendingRewindRecovery != null && onRestorePendingRewind != null && onDismissPendingRewind != null) {
         PendingRewindRecoveryBanner(
             recovery = pendingRewindRecovery,
@@ -687,6 +701,7 @@ internal fun ChatComposer(
                                         when (action) {
                                             ComposerAction.Queue -> actions.enqueue(input)
                                             ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
+                                            ComposerAction.ImageChoice -> live?.let { reviewImages = ImageSteerRequest.capture(session, it) }
                                             ComposerAction.AttachmentsQueue -> {
                                                 actions.enqueue(input)
                                                 dock.close()
@@ -773,7 +788,7 @@ private fun ComposerRightActionButton(
                 onClick = onClick,
                 modifier = actionSemantics,
             )
-        ComposerAction.Send, ComposerAction.Queue, ComposerAction.AttachmentsQueue, ComposerAction.Interject ->
+        ComposerAction.Send, ComposerAction.Queue, ComposerAction.AttachmentsQueue, ComposerAction.ImageChoice, ComposerAction.Interject ->
             HermesSendFab(
                 onClick = onClick,
                 enabled = enabled,

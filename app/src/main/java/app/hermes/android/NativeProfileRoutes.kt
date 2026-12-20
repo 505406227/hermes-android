@@ -442,7 +442,10 @@ internal fun chatCallAllowed(
                 session("admission_id", "include_result") &&
                 text("admission_id") &&
                 (!params.has("include_result") || params.strictBool("include_result"))
-        "session.steer" -> authority && session("execution_generation", "text") && number("execution_generation") && text("text")
+        "session.steer" -> authority && session("execution_generation", "text", "attachments") && number("execution_generation") &&
+            if (params.has("attachments")) {
+                params.opt("text") is String && params.validPromptSubmitAttachments("attachments")
+            } else text("text")
         "subagent.list" -> authority && session()
         "clarify.respond" ->
             authority &&

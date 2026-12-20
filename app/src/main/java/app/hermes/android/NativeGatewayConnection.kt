@@ -47,7 +47,8 @@ internal class NativeGatewayConnection internal constructor(
         beforeSend: () -> Unit = {},
     ): JSONObject {
         if (method == "file.attach" || method == "image.attach_bytes" ||
-            method == "prompt.submit" && (params.has("attachments") || params.has("reply_to"))
+            method == "prompt.submit" && params.has("reply_to") ||
+            method in setOf("prompt.submit", "session.steer", "prompt.background", "command.dispatch") && params.has("attachments")
         ) {
             throw NativeGatewayRpcException(4003, "permission_denied")
         }
@@ -58,6 +59,24 @@ internal class NativeGatewayConnection internal constructor(
         val identity = socket.accountIdentity
         if (owner == null || identity == null || owner.profile != socket.profile || owner.accountKey != identity) {
             throw NativeAttachmentInvalid("附件归属与当前登录账号或 Bot 不符，请重新选择附件")
+        }
+    }
+
+    fun ownsExecution(target: RunningTarget): Boolean = socket.ownsExecution(this, target)
+
+    suspend fun steerImages(
+        owner: NativeUploadOwner,
+        target: RunningTarget,
+        text: String,
+        checkpoint: NativeCheckpoint,
+        beforeSend: () -> Unit,
+    ): JSONObject {
+        verifyUploadOwner(owner)
+        val params = checkpoint.imageSteerParams(owner, target, text)
+        return socket.call(this, "session.steer", params) {
+            if (!ownsExecution(target)) throw NativeAttachmentInvalid("原任务已结束，图片仍在输入框")
+            verifyUploadOwner(owner)
+            beforeSend()
         }
     }
 

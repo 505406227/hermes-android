@@ -164,6 +164,14 @@ internal class NativeGatewaySocket(
             PhoneCallScope(sid, route.epoch, route.execution ?: return null)
         }
 
+    /** Consult the physical socket as well as the screen. A completion may already be waiting in the UI inbox. */
+    internal fun ownsExecution(handle: NativeGatewayConnection, target: RunningTarget): Boolean = synchronized(lock) {
+        val route = sessions[target.sessionId] ?: return false
+        failure == null && handle in handles && handle.receivePrompts && !route.replayGap &&
+            profile == target.profile && route.epoch == target.epoch && route.execution == target.admission &&
+            handle.subscription == NativeGatewaySubscription(target.sessionId, target.epoch)
+    }
+
     /** Only this internal channel may advertise device support. Regular RPC callers cannot change it. */
     suspend fun syncPhoneAccess(probe: Boolean = false): Boolean {
         val endpoint = deviceEndpoint ?: return false

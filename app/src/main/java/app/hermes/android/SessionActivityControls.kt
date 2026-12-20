@@ -28,8 +28,10 @@ internal class SessionActionOwner(
 
     fun key(feature: String) = "chat_action:$feature:${profileSessionKey(profile, id)}"
 
-    fun allowed(): Boolean =
-        current() && session.sessionId == id && session.botProfile == profile && session.hostedRoomKey == null &&
+    fun allowed(): Boolean = current() && retainsAccess()
+
+    fun retainsAccess(): Boolean =
+        session.sessionId == id && session.botProfile == profile && session.hostedRoomKey == null &&
             !session.directoryViewOnly && !session.previewUnavailable && !session.placeholderSid &&
             controller.isSessionAllowed(auth, profile, profileEpoch, session.key, sessionEpoch) &&
             !controller.isPhysicalSessionDenied(profile, id) && !controller.isPhysicalSessionDenied(profile, session.storedSessionId)

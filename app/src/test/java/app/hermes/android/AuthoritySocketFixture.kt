@@ -1,0 +1,65 @@
+package app.hermes.android
+
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okio.ByteString
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Frames pass through the production socket and RPC allowlists. No TCP connection or credentials. */
+internal class AuthoritySocketFixture(
+    private val reply: (String, JSONObject) -> JSONObject = { _, _ -> JSONObject() },
+) : WebSocket {
+    val frames = mutableListOf<JSONObject>()
+    val methods get() = frames.map { it.getString("method") }
+    val owner = NativeUploadOwner("synthetic", "default")
+    val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
+    val socket = NativeGatewaySocket(5_000, onUnused = NativeGatewaySocket::close, profile = owner.profile, accountIdentity = owner.accountKey)
+    private val request = Request.Builder().url("http://localhost/").build()
+    override fun request() = request
+    override fun queueSize() = 0L
+    override fun send(bytes: ByteString) = false
+    override fun close(code: Int, reason: String?) = true
+    override fun cancel() = Unit
+
+    fun event(type: String, payload: JSONObject, seq: Int = 1) {
+        val event = JSONObject().put("type", type).put("payload", payload)
+        if (type != "gateway.ready") {
+            event.put("session_id", target.sessionId).put("seq", seq).put("replay_epoch", target.epoch)
+                .put("admission_id", target.admission.id).put("execution_generation", target.admission.generation)
+        }
+        socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("method", "event").put("params", event).toString())
+    }
+
+    suspend fun attach(receivePrompts: Boolean = true, control: Boolean = false): NativeGatewayConnection {
+        socket.onOpen(this, Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .code(101).message("Switching Protocols").header("Sec-WebSocket-Protocol", "hermes-gateway-v1").build())
+        event("gateway.ready", JSONObject().put("session_authority", true))
+        return socket.acquire(receivePrompts = receivePrompts, allowSessionControl = control).also {
+            it.call("session.resume", JSONObject().put("session_id", target.sessionId))
+        }
+    }
+
+    override fun send(text: String): Boolean {
+        val frame = JSONObject(text)
+        frames += frame
+        val method = frame.getString("method")
+        val params = frame.getJSONObject("params")
+        val answer = when (method) {
+            "session.resume" -> JSONObject().put("session_id", target.sessionId).put("replay_epoch", target.epoch)
+                .put("last_sequence", 0L).put("subscription_id", "sub").put("running", true)
+                .put("execution_generation", target.admission.generation)
+                .put("pending", JSONArray().put(JSONObject().put("ref", JSONObject().put("session_id", target.sessionId))
+                    .put("admission_id", target.admission.id).put("execution_generation", target.admission.generation)
+                    .put("status", "started")))
+            "session.detach" -> JSONObject().put("detached", true)
+            "runtime.describe" -> JSONObject().put("capabilities", JSONArray().put("durable-admission-v1"))
+            "image.attach_bytes" -> JSONObject().put("attached", true).put("path", "/cache/staged.png").put("mime", "image/png")
+            else -> reply(method, params)
+        }
+        socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("id", frame.get("id")).put("result", answer).toString())
+        return true
+    }
+}

@@ -23,6 +23,7 @@ internal enum class ComposerAction(
     Queue("排队"),
     Interject("立即插话"),
     AttachmentsQueue("排队"),
+    ImageChoice("本轮补图或排队"),
     Mic("语音输入"),
 }
 
@@ -35,8 +36,10 @@ internal fun runningAction(
     hasFiles: Boolean,
     canSteer: Boolean,
     preference: RunningInput,
+    imageChoice: Boolean = false,
 ): ComposerAction =
     when {
+        hasFiles && imageChoice -> ComposerAction.ImageChoice
         hasFiles -> ComposerAction.AttachmentsQueue
         !hasText -> ComposerAction.Stop
         preference.delivery(canSteer, hasFiles, queue) == RunningInput.Interject -> ComposerAction.Interject
