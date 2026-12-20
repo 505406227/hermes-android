@@ -27,7 +27,7 @@ internal val uploadImageName = Regex("""upload_[a-zA-Z0-9_-]{6,96}\.(?:png|jpe?g
 private val retainedDigest = Regex("[a-f0-9]{64}")
 private val driveRoot = Regex("""^[a-zA-Z]:/""")
 
-private const val STEER_IMAGE_PREFIX = "[The user attached an image with this message. It is saved at: "
+internal const val STEER_IMAGE_PREFIX = "[The user attached an image with this message. It is saved at: "
 private const val STEER_IMAGE_HINT =
     ". Its content is not inlined here: look at it yourself with vision_analyze using image_url: "
 private const val STEER_IMAGE_END = " instead of asking the user to describe it.]"
