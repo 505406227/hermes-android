@@ -18,6 +18,9 @@ internal class AuthoritySocketFixture(
     var extraCapabilities = emptyList<String>()
     var durable = true
     var beforeDescribe: () -> Unit = {}
+    var errorFor: (String) -> JSONObject? = { null }
+    var failBeforeWrite: String? = null
+    var dropReply: String? = null
     val owner = NativeUploadOwner("synthetic", "default")
     val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
     val socket = NativeGatewaySocket(5_000, onUnused = { if (!it.hasConsumers()) it.close() },
@@ -55,8 +58,18 @@ internal class AuthoritySocketFixture(
 
     override fun send(text: String): Boolean {
         val frame = JSONObject(text)
-        frames += frame
         val method = frame.getString("method")
+        if (method == failBeforeWrite) return false
+        frames += frame
+        if (method == dropReply) {
+            socket.onFailure(this, java.io.IOException("connection closed after write"), null)
+            return true
+        }
+        errorFor(method)?.let { problem ->
+            socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("id", frame.get("id"))
+                .put("error", problem).toString())
+            return true
+        }
         val params = frame.getJSONObject("params")
         val answer = when (method) {
             "session.resume" -> JSONObject().put("session_id", target.sessionId).put("replay_epoch", target.epoch)

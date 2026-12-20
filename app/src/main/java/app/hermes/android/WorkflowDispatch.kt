@@ -106,9 +106,9 @@ internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (!accepted && (error is ApiException && !error.maybeAccepted ||
-                    error is NativeGatewayRpcException && error.code == 4003)
-            ) writing?.let { owner.saveWorkflow(it.encode(), null) }
+            if (!accepted && error.definitelyDeclined(NativeWrite.Workflow)) {
+                writing?.let { owner.saveWorkflow(it.encode(), null) }
+            }
             if (owner.retainsAccess()) session.queueNotice = owner.errorMessage(error, writing != null)
         } finally {
             if (owner.retainsAccess()) ui.writing = false

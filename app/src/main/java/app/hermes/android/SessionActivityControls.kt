@@ -69,8 +69,12 @@ internal class SessionActionOwner(
         if (error is NativeGatewayRpcException) {
             return when {
                 error.code == 4003 || error.reason == "permission_denied" -> "当前无权执行这项操作"
-                error.code == -32601 || error.reason == "unknown_method" -> "当前服务不支持这项操作"
-                error.reason == "steer_unavailable" -> "当前任务不能接收插话，请刷新队列"
+                error.code == -32601 || error.reason in setOf("unknown_method", "method_not_found", "command_unavailable") ->
+                    "当前服务不支持这项操作"
+                error.reason in setOf("steer_unavailable", "execution_not_ready") -> "当前任务不能接收插话，请刷新队列"
+                error.reason == "unsupported_control" -> "当前任务不允许这项操作，原稿已保留"
+                error.reason in setOf("session_idle", "admission_started") -> "任务状态已变化，请刷新队列"
+                error.code == -32602 || error.reason == "invalid_params" -> "服务未接受输入内容，请核对原稿"
                 else -> "服务未确认操作，请刷新核对"
             }
         }

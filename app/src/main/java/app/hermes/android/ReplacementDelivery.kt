@@ -79,11 +79,16 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
                 session.queueNotice = "无法保存核对记录，尚未提交"
                 return@launch
             }
-            val reply = review.connection.submitReplacement(request) {
-                if (submitted || !review.current(this@replaceCurrent) || tracker.read(owner) != record) {
-                    throw ApiException("原任务或草稿已变化", 403)
+            val reply = try {
+                review.connection.submitReplacement(request) {
+                    if (submitted || !review.current(this@replaceCurrent) || tracker.read(owner) != record) {
+                        throw ApiException("原任务或草稿已变化", 403)
+                    }
+                    submitted = true
                 }
-                submitted = true
+            } catch (error: Exception) {
+                if (error.definitelyDeclined(NativeWrite.Replacement)) submitted = false
+                throw error
             }
             if (!owner.retainsAccess() || tracker.read(owner) != record) return@launch
             val after = record.withReceipt(reply)
@@ -101,7 +106,9 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
         } catch (error: Exception) {
             val message = owner.errorMessage(error, submitted)
             if (owner.retainsAccess()) {
-                if (submitted) tracker.hint = message else session.queueNotice = "没有提交替代消息。$message"
+                if (submitted) {
+                    tracker.hint = "尚未核实新消息及原任务状态，请分别核对。$message"
+                } else session.queueNotice = "没有提交替代消息。$message"
             }
         } finally {
             if (!submitted && prepared) tracker.save(owner, null)

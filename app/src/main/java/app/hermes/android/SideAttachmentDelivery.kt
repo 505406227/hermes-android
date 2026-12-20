@@ -95,11 +95,8 @@ internal class SideAttachmentDelivery(
         } catch (error: NativeAttachmentInvalid) {
             if (!submitted && owner.retainsAccess() && session.sideImageDispatch == token) session.sideImageOutcome = error.message
             throw error
-        } catch (error: NativeGatewayRpcException) {
-            if (error.code in setOf(4003, -32601, -32602) || error.reason in setOf(
-                    "invalid_params", "permission_denied", "command_unavailable", "unknown_method", "unsupported_control",
-                )
-            ) {
+        } catch (error: Exception) {
+            if (error.definitelyDeclined(NativeWrite.Side)) {
                 clearReceipt()
                 if (owner.retainsAccess() && session.sideImageDispatch == token) {
                     session.sideImageOutcome = "服务未接受这项操作，原稿已保留"

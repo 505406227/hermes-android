@@ -4,8 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private val refusedSteerReasons = setOf("not_found", "invalid_params", "permission_denied", "stale_generation", "unknown_method")
-
 /** A rejected correction can still have been delivered. Only an explicit refusal can release the waiting card. */
 internal fun JSONObject.steerDelivery(
     sessionId: String,
@@ -249,13 +247,7 @@ internal fun steerPrompt(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    val refused =
-                        when (error) {
-                            is NativeGatewayRpcException -> error.code in setOf(-32601, -32602) || error.reason in refusedSteerReasons
-                            is ApiException -> !error.maybeAccepted
-                            else -> false
-                        }
-                    if (refused) SteerDelivery.Rejected else SteerDelivery.Unknown
+                    error.steerResult()
                 }
             if (state.sessions[session.key] !== session || session.accessRevision != access ||
                 session.queue.steering

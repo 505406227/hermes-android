@@ -84,10 +84,7 @@ internal class NativeComposerActions(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (!submitted || error is NativeGatewayRpcException && error.reason in setOf(
-                        "permission_denied", "invalid_params", "unsupported_control", "stale_generation", "not_found", "unknown_method",
-                    )
-                ) status = SteerDelivery.Rejected
+                status = if (submitted) error.steerResult() else SteerDelivery.Rejected
                 hint = when {
                     error is NativeAttachmentInvalid -> error.message
                     error is ApiException && error.httpCode == 401 -> owner.errorMessage(error, submitted)
