@@ -7425,6 +7425,13 @@ internal fun Root(
                                                 {
                                                     SessionActivityControls(
                                                         sprint, session, profile, uiAuth, prefs, ::handle401,
+                                                        features = wave2.hermesFeatures(api),
+                                                        onGoalStarted = {
+                                                            if (stillCurrent()) {
+                                                                historyLoader.requestSessionHistory(session, force = true)
+                                                                observeDirectorySession(session)
+                                                            }
+                                                        },
                                                         current = { stillCurrent() && canChat(profile) },
                                                     )
                                                 }
