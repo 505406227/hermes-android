@@ -15,7 +15,11 @@ internal data class QueuedPrompt(
     // A separate unsent edit may only return to an editor. Resume and steering are never consent.
     val draftOnly: Boolean = false,
     val firstTurn: FirstTurnModel? = null,
+    // Keep separation across process death without restoring background dispatch authority.
+    val separateDraft: Boolean = fromBubble,
 ) {
+    val canClearWithQueue: Boolean get() = !uncertain && !draftOnly
+
     fun encode(): JSONObject =
         JSONObject().put("id", id).put("text", text).apply {
             if (attachments.isNotEmpty()) put("attachments", attachments.toAttachmentJson())
@@ -23,6 +27,7 @@ internal data class QueuedPrompt(
             writeReply(reply)
             if (uncertain) put("uncertain", true)
             if (draftOnly) put("draftOnly", true)
+            if (separateDraft) put("separateDraft", true)
             writeFirstTurn(firstTurn)
         }
 }
@@ -71,8 +76,12 @@ internal data class ComposerQueue(
         return copy(paused = paused || needsReview, resumedTurn = null)
     }
 
-    fun discardWaiting(): ComposerQueue =
-        copy(entries = emptyList(), paused = false, resumedTurn = null, steering = steering?.copy(originalIndex = null))
+    val clearableCount: Int get() = entries.count { it.canClearWithQueue }
+
+    fun discardWaiting(): ComposerQueue {
+        val protected = entries.filterNot { it.canClearWithQueue }
+        return copy(entries = protected, paused = protected.isNotEmpty(), resumedTurn = null)
+    }
 
     fun pauseWaiting(): ComposerQueue =
         if (entries.isEmpty()) this else copy(paused = true, resumedTurn = null)
@@ -107,6 +116,7 @@ internal data class ComposerQueue(
     fun settleSteer(
         delivery: SteerDelivery,
         draft: String,
+        hasDraftFiles: Boolean = false,
     ): QueueEdit {
         val staged = steering ?: return QueueEdit(this, draft)
         val cleared = copy(steering = null)
@@ -119,8 +129,8 @@ internal data class ComposerQueue(
             restored.add(staged.originalIndex.coerceIn(0, restored.size), staged.prompt)
             return QueueEdit(cleared.copy(entries = restored, paused = true, resumedTurn = null), draft)
         }
-        if (cleared.hasSources || staged.originalIndex != null || draft.isNotEmpty()) {
-            return QueueEdit(cleared.holdForReview(staged.prompt), draft)
+        if (cleared.hasSources || staged.originalIndex != null || draft.isNotEmpty() || hasDraftFiles || staged.prompt.separateDraft) {
+            return QueueEdit(cleared.holdForReview(staged.prompt.copy(separateDraft = true)), draft)
         }
         return QueueEdit(cleared, appendQueuedText(draft, staged.prompt.text))
     }
@@ -206,6 +216,7 @@ internal data class ComposerQueue(
                     uncertain = json.optBoolean("uncertain"),
                     draftOnly = json.optBoolean("draftOnly") || firstTurn != null,
                     firstTurn = firstTurn,
+                    separateDraft = json.optBoolean("separateDraft"),
                 )
             }
         }

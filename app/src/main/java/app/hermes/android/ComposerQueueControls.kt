@@ -122,7 +122,7 @@ private fun SessionState.resumeQueue(id: String): Boolean {
 internal fun SessionState.returnPrompt(id: String) {
     val item = queue.entries.firstOrNull { it.id == id } ?: return
     if (item.uncertain || previewUnavailable) return
-    if (item.draftOnly) {
+    if (item.draftOnly || item.separateDraft) {
         if (input.isNotEmpty() || draftAttachments.isNotEmpty() || queue.hasSources) {
             queueNotice = "请先处理当前草稿，再取回这份原稿"
             return
@@ -276,7 +276,7 @@ internal fun steerPrompt(
             ) {
                 return@launch
             }
-            val result = session.queue.settleSteer(delivery, session.input)
+            val result = session.queue.settleSteer(delivery, session.input, session.draftAttachments.isNotEmpty())
             val interrupted =
                 session.queue.steering?.originalIndex != null &&
                     delivery == SteerDelivery.Rejected &&

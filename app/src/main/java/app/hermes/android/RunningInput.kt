@@ -55,5 +55,6 @@ internal fun SessionState.holdWaitingForStop(turn: LiveTurn): Boolean {
 
 internal fun SessionState.clearPausedQueue(expected: ComposerQueue): Boolean {
     if (live?.finished == false || !expected.paused || queue !== expected || expected.steering != null) return false
+    if (expected.clearableCount == 0) return false
     return saveComposer(expected.discardWaiting())
 }

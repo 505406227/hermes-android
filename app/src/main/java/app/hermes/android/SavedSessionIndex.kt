@@ -180,7 +180,10 @@ internal fun recoverUnsubmittedNativeTurn(
     val separate = unsent.separateDraft || currentDraft.isNotEmpty() || currentFiles.isNotEmpty() ||
         currentQueue.separateSources(unsent.references, currentDraft, currentFiles, unsent.reply)
     return if (unsent.fromQueue || separate || merged.count { it.isImage } > MAX_COMPOSER_IMAGES) {
-        val item = QueuedPrompt(submissionId, pendingText, returned, unsent.references, reply = unsent.reply)
+        val item = QueuedPrompt(
+            submissionId, pendingText, returned, unsent.references, reply = unsent.reply,
+            separateDraft = unsent.separateDraft,
+        )
         UnsubmittedNativeRecovery(
             queue = currentQueue.holdForReview(item),
             draft = currentDraft,
