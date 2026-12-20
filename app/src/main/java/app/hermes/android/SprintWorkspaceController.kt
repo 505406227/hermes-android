@@ -2112,7 +2112,7 @@ internal class SprintWorkspaceController(
         text: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
-        transfer: SideImageDelivery? = null,
+        transfer: SideAttachmentDelivery? = null,
     ) {
         if (session.sessionId.isNullOrBlank() ||
             session.previewUnavailable ||
@@ -2204,7 +2204,7 @@ internal class SprintWorkspaceController(
                     btwExchanges[sessionKey] =
                         btwExchanges[sessionKey].orEmpty().map { item ->
                             if (item.cardId == localId) {
-                                item.copy(pending = false, error = "暂时无法回答，请稍后再试")
+                                item.copy(pending = false, error = transfer?.preflightError ?: "暂时无法回答，请稍后再试")
                             } else {
                                 item
                             }

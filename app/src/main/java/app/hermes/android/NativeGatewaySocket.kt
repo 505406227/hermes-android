@@ -1517,6 +1517,8 @@ private fun isAllowedSessionControlCall(
         "session.control" -> params.validGoalChange()
         "prompt.submit" -> params.validGoalContinuation()
         "config.set" -> params.string("key") == "service_tier"
+        "file.attach",
+        "media.attach_bytes",
         "image.attach_bytes",
         "slash.exec",
         "prompt.btw",
@@ -1631,7 +1633,8 @@ private val knownRpcReasons =
         "compacted",
     )
 
-private fun String.isAttachmentUpload() = this == "image.attach_bytes" || this == "file.attach" || this == "groups.attachment.upload"
+private fun String.isAttachmentUpload() =
+    this == "image.attach_bytes" || this == "media.attach_bytes" || this == "file.attach" || this == "groups.attachment.upload"
 
 private fun JSONObject.string(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotBlank)
 

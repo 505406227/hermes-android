@@ -187,8 +187,8 @@ internal fun ChatComposer(
     var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
     var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
     var reviewImages by remember(session, nativeActions) { mutableStateOf<ImageSteerRequest?>(null) }
-    var sideDraft by remember(session, nativeActions) { mutableStateOf<SideImageDraft?>(null) }
-    val sideCommand = if (hasAttachments && locationSharingRoom == null) ImageDestination.parse(input, btwModeActive) else null
+    var sideDraft by remember(session, nativeActions) { mutableStateOf<SideAttachmentDraft?>(null) }
+    val sideCommand = if (hasAttachments && locationSharingRoom == null) SideDestination.parse(input, btwModeActive) else null
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key) { mutableStateOf<String?>(null) }
@@ -372,11 +372,11 @@ internal fun ChatComposer(
             PromptSuggestionChip(nativeActions, editorFocus)
         }
         ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
-        SideImagePanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
-            sideDraft = SideImageDraft.capture(session, sideCommand)
+        SideAttachmentPanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
+            sideDraft = SideAttachmentDraft.capture(session, sideCommand)
         }
         sideDraft?.let { draft ->
-            SideImageDialog(nativeActions, draft, { sideDraft = null }, { onCancelBtwMode?.invoke() })
+            SideAttachmentDialog(nativeActions, draft, { sideDraft = null }, { onCancelBtwMode?.invoke() })
         }
     }
     reviewImages?.takeIf { allowDraft && writable }?.let { request ->
@@ -660,7 +660,7 @@ internal fun ChatComposer(
                                             if (nativeActions == null || !allowDraft || queue.hasSources || needsAnswer) {
                                                 session.queueNotice = "当前会话、待答问题或引用暂不允许发送所选附件，原稿已保留"
                                             } else {
-                                                sideDraft = SideImageDraft.capture(session, sideCommand)
+                                                sideDraft = SideAttachmentDraft.capture(session, sideCommand)
                                             }
                                             return@ComposerRightActionButton
                                         }

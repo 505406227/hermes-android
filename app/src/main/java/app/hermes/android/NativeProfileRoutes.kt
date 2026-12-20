@@ -485,13 +485,14 @@ internal fun chatCallAllowed(
                 }
         "prompt.btw", "prompt.background" ->
             authority && session("text", "attachments") && params.strictNonBlankString("text", 4000) &&
-                (!params.has("attachments") || params.validPromptSubmitAttachments("attachments"))
+                (!params.has("attachments") || params.validPromptSubmitAttachments("attachments", sideClips = true))
         "slash.exec" -> {
             val command = params.nativeText("command")
-            val target = ImageDestination.parse(command)
+            val target = SideDestination.parse(command)
             authority && session("command", "attachments") && target?.slash == true &&
                 command.startsWith(target.prefix + " ") && command.removePrefix(target.prefix + " ").validSideText() &&
-                params.validPromptSubmitAttachments("attachments")
+                (params.validPromptSubmitAttachments("attachments", sideClips = target == SideDestination.Refine) ||
+                    params.optJSONArray("attachments")?.length() == 0 && command.hasUploadedSideRef())
         }
         "command.dispatch" ->
             authority &&
@@ -558,10 +559,11 @@ internal fun chatCallAllowed(
                     val comma = url.indexOf(',')
                     comma in 6..200 && uploadDataHeader.matches(url.substring(0, comma)) && uploadBytes(url, comma + 1)
                 } == true
-        "image.attach_bytes" ->
+        "image.attach_bytes", "media.attach_bytes" ->
             authority &&
                 session("filename", "content_base64") &&
                 uploadName(params.opt("filename")) &&
+                (method == "image.attach_bytes" || sideClipMime(params.nativeText("filename").substringAfterLast('.', "")) != null) &&
                 (params.opt("content_base64") as? String)?.let { uploadBytes(it, 0) } == true
         else -> false
     }
@@ -599,20 +601,20 @@ private fun sessionMutateAllowed(params: JSONObject): Boolean {
 
 private const val MAX_PROMPT_ATTACHMENT_PATH_CHARS = 1024
 
-private fun JSONObject.validPromptSubmitAttachments(key: String): Boolean {
+private fun JSONObject.validPromptSubmitAttachments(key: String, sideClips: Boolean = false): Boolean {
     val array = optJSONArray(key) ?: return false
     if (array.length() !in 1..MAX_COMPOSER_IMAGES) return false
     for (index in 0 until array.length()) {
         val item = array.optJSONObject(index) ?: return false
         if (!item.keysAre("path", "mime")) return false
-        if (item.opt("mime") !in composerImageMimes) return false
         val path = item.opt("path") as? String ?: return false
+        if (item.opt("mime") !in composerImageMimes && (!sideClips || !matchesSideClip(path, item.opt("mime")))) return false
         if (!validPromptAttachmentPath(path)) return false
     }
     return true
 }
 
-private fun validPromptAttachmentPath(path: String): Boolean {
+internal fun validPromptAttachmentPath(path: String): Boolean {
     if (path.isBlank() || path != path.trim()) return false
     if (path.codePointCount(0, path.length) > MAX_PROMPT_ATTACHMENT_PATH_CHARS) return false
     if (path.any { it.isISOControl() || it == '?' || it == '#' }) return false

@@ -402,7 +402,7 @@ internal fun sanitizeBtwResponse(
     if (isHardError) {
         return null to BTW_GENERIC_FAILURE
     }
-    return sanitizeFreeTextHostPaths(text) to null
+    return sanitizeFreeTextHostPaths(text.withoutSideUploadTokens()) to null
 }
 
 internal fun sanitizeBtwPayload(rawPayload: JSONObject): JSONObject {
@@ -1130,7 +1130,7 @@ internal class BtwCorrelator {
                 pending
             }
         waiter?.complete(sanitized)
-        val question = (signal.payload.opt("question") as? String)?.trim().orEmpty()
+        val question = (signal.payload.opt("question") as? String)?.trim().orEmpty().withoutSideUploadTokens()
         return BtwExchange(
             taskId = taskId,
             question = question,
@@ -2350,7 +2350,7 @@ internal class SessionControlClient(
         text: String,
         correlator: BtwCorrelator,
         timeoutMillis: Long = 30_000L,
-        transfer: SideImageDelivery? = null,
+        transfer: SideAttachmentDelivery? = null,
         beforeSend: () -> Unit = {},
     ): BtwExchange {
         if (connection.contract != NativeChatContract.SessionAuthority) {
@@ -2360,7 +2360,7 @@ internal class SessionControlClient(
         require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "临时提问限 1 至 4000 字" }
         val authGen = gateway.authenticationGeneration
         val ack =
-            transfer?.submit(connection, ImageDestination.Question, sessionId, trimmed, beforeSend) ?: connection.call(
+            transfer?.submit(connection, SideDestination.Question, sessionId, trimmed, beforeSend) ?: connection.call(
                 "prompt.btw",
                 JSONObject().put("session_id", sessionId).put("text", trimmed),
                 beforeSend = beforeSend,
@@ -2380,7 +2380,7 @@ internal class SessionControlClient(
         text: String,
         correlator: BackgroundTaskCorrelator,
         timeoutMillis: Long = 60_000L,
-        transfer: SideImageDelivery? = null,
+        transfer: SideAttachmentDelivery? = null,
         beforeSend: () -> Unit = {},
     ): BackgroundTaskItem {
         if (connection.contract != NativeChatContract.SessionAuthority) {
@@ -2390,7 +2390,7 @@ internal class SessionControlClient(
         require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "后台任务须为 1 至 4000 字" }
         val authGen = gateway.authenticationGeneration
         val ack =
-            transfer?.submit(connection, ImageDestination.Background, sessionId, trimmed, beforeSend) ?: connection.call(
+            transfer?.submit(connection, SideDestination.Background, sessionId, trimmed, beforeSend) ?: connection.call(
                 "prompt.background",
                 JSONObject().put("session_id", sessionId).put("text", trimmed),
                 beforeSend = beforeSend,
