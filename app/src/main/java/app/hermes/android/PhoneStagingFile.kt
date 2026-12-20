@@ -5,6 +5,10 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import java.io.FileDescriptor
+import java.util.Arrays
+
+private const val STAGE_BLOCK_SIZE = 32 * 1024
+private const val STAGE_VERIFY_SIZE = 512 * 1024
 
 /** Keep the empty document open until installation or cleanup. A path-backed provider can
  * reuse its URI for another file even between two calls in the same save operation. */
@@ -15,6 +19,8 @@ internal class PhoneStagingFile(
     private var retained: ParcelFileDescriptor? = null
     private var expected: StageVersion? = null
     private var written = 0
+    private var splitMountContents: ByteArray? = null
+    private var block = ByteArray(STAGE_BLOCK_SIZE)
 
     fun write(
         contents: ByteArray,
@@ -29,6 +35,7 @@ internal class PhoneStagingFile(
         if (empty.size != 0L || Os.pread(original, ByteArray(1), 0, 1, 0L) != 0 || version(original) != empty) changed()
         expected = empty
         verify(guard)
+        if (contents.isEmpty()) return
         // A truncating open could destroy a replacement before we ever compare its identity.
         // Providers without a seekable, non-truncating descriptor cannot safely save this way.
         guard()
@@ -38,7 +45,10 @@ internal class PhoneStagingFile(
             val systemStorage = created.scheme == "content" && created.authority == "com.android.externalstorage.documents"
             val binding = StageWriteBinding.bind(empty, version(writer), systemStorage) ?: changed()
             if (Os.pread(writer, ByteArray(1), 0, 1, 0L) != 0) changed()
-            val block = ByteArray(minOf(32 * 1024, contents.size))
+            if (binding.splitMount) {
+                splitMountContents = contents
+                if (contents.size > block.size) block = ByteArray(minOf(contents.size, STAGE_VERIFY_SIZE))
+            }
 
             fun checkWriter(readerVersion: StageVersion) {
                 if (!binding.matches(readerVersion, version(writer))) changed()
@@ -48,7 +58,7 @@ internal class PhoneStagingFile(
                 val before = checkedReader(guard)
                 checkWriter(before)
                 val start = written
-                val size = minOf(block.size, contents.size - start)
+                val size = minOf(STAGE_BLOCK_SIZE, contents.size - start)
                 val count = Os.pwrite(writer, contents, start, size, start.toLong())
                 if (count !in 1..size) changed()
                 written += count
@@ -59,8 +69,9 @@ internal class PhoneStagingFile(
                 checkWriter(after)
                 expected = after
                 guard()
-                if (version(original) != after || Os.pread(original, block, 0, count, start.toLong()) != count) changed()
-                if ((0 until count).any { block[it] != contents[start + it] } || version(original) != after) changed()
+                expected = confirmed(original, guard) ?: changed()
+                if (!readMatches(original, contents, start, count, guard)) changed()
+                expected = confirmed(original, guard) ?: changed()
             }
             checkWriter(checkedReader(guard))
         }
@@ -85,20 +96,51 @@ internal class PhoneStagingFile(
 
     private fun checkedReader(guard: () -> Unit): StageVersion {
         guard()
-        val previous = expected ?: changed()
         val original = retained?.fileDescriptor ?: changed()
-        open("r").use { current ->
-            guard()
-            if (version(current.fileDescriptor) != previous || version(original) != previous) changed()
-        }
+        val current =
+            open("r").use { document ->
+                guard()
+                confirmed(document.fileDescriptor, guard) ?: changed()
+            }
+        // The reopened view has just attested the entire prefix on a metadata change.
+        // A matching version on the pinned descriptor needs no second scan.
+        if (version(original) == current) expected = current
         guard()
-        if (version(original) != previous || previous.size != written.toLong()) changed()
-        return previous
+        return confirmed(original, guard) ?: changed()
     }
+
+    private fun readMatches(
+        fd: FileDescriptor,
+        data: ByteArray,
+        start: Int,
+        count: Int,
+        guard: () -> Unit,
+    ): Boolean {
+        var offset = 0
+        while (offset < count) {
+            if (offset > 0) guard()
+            val read = Os.pread(fd, block, offset, count - offset, (start + offset).toLong())
+            if (read <= 0) return false
+            offset += read
+        }
+        return Arrays.equals(block, 0, count, data, start, start + count)
+    }
+
+    /** Reopening a document after a FUSE write can update ctime on the backing inode.
+     * Attest the entire prefix again, including when a lock interrupted the last block. */
+    private fun confirmed(
+        fd: FileDescriptor,
+        guard: () -> Unit,
+    ): StageVersion? =
+        expected?.verifyReader(written, splitMountContents, { version(fd) }) { contents, offset, count ->
+            guard()
+            readMatches(fd, contents, offset, count, guard)
+        }
 
     fun close() {
         runCatching { retained?.close() }
         retained = null
+        splitMountContents = null
     }
 
     /** Called only for this operation's random temporary name while its original grant is held.
@@ -109,19 +151,19 @@ internal class PhoneStagingFile(
         bytes: ByteArray,
     ): Boolean {
         val original = retained?.fileDescriptor ?: return false
-        val before = expected ?: return false
-        if (uri != created || size != written.toLong() || before.size != size || version(original) != before) return false
+        if (uri != created || size != written.toLong() || confirmed(original) {} == null) return false
         val current = openDescriptor(uri, "r") ?: return false
         return ParcelFileDescriptor.AutoCloseInputStream(current).use { input ->
-            if (version(current.fileDescriptor) != before) return@use false
+            if (confirmed(current.fileDescriptor) {} == null) return@use false
             val content = input.readNBytes(written + 1)
-            before.ownsPrefix(version(current.fileDescriptor), written, bytes, content) && version(original) == before
+            val after = confirmed(current.fileDescriptor) {} ?: return@use false
+            after.ownsPrefix(version(current.fileDescriptor), written, bytes, content) && confirmed(original) {} != null
         }
     }
 
     fun unchanged(): Boolean {
         val descriptor = retained?.fileDescriptor ?: return false
-        return expected != null && version(descriptor) == expected
+        return confirmed(descriptor) {} != null
     }
 
     private fun version(fd: FileDescriptor): StageVersion? =
@@ -141,17 +183,19 @@ internal class PhoneStagingFile(
 }
 
 /** ExternalStorageProvider may return a lower filesystem reader and a FUSE writer for
- * the same document. Pin each to its own mount. Never relax reader-to-reader comparisons. */
+ * the same document. Pin each descriptor to its own mount. */
 internal class StageWriteBinding private constructor(
     private val reader: StageVersion,
     private val writer: StageVersion,
 ) {
+    val splitMount: Boolean get() = reader.device != writer.device
+
     fun matches(
         read: StageVersion,
         write: StageVersion?,
     ): Boolean {
         if (write == null || !reader.sameFile(read) || !writer.sameFile(write)) return false
-        return if (reader.device == writer.device) read == write else read.size == write.size
+        return if (splitMount) read.size == write.size else read == write
     }
 
     companion object {
@@ -181,6 +225,43 @@ internal data class StageVersion(
     val modifiedNanos: Long,
 ) {
     fun sameFile(other: StageVersion): Boolean = device == other.device && inode == other.inode
+
+    /** Only a pinned system split mount supplies a payload. A ctime change alone is not
+     * proof of ownership. Require a complete, stable byte comparison for that exact prefix. */
+    fun verifyReader(
+        written: Int,
+        splitMountContents: ByteArray?,
+        stat: () -> StageVersion?,
+        matches: (ByteArray, Int, Int) -> Boolean,
+    ): StageVersion? {
+        if (size != written.toLong()) return null
+        var observed = stat() ?: return null
+        if (this == observed) return observed
+        val contents = splitMountContents ?: return null
+        if (written !in 1..contents.size || !canRecheck(observed)) return null
+        // If the provider updates metadata during the read, start the comparison over once.
+        repeat(2) {
+            var offset = 0
+            while (offset < written) {
+                val count = minOf(STAGE_VERIFY_SIZE, written - offset)
+                if (!matches(contents, offset, count)) return null
+                offset += count
+            }
+            val after = stat() ?: return null
+            if (after == observed) return after
+            if (!observed.canRecheck(after)) return null
+            observed = after
+        }
+        return null
+    }
+
+    private fun canRecheck(observed: StageVersion): Boolean =
+        size > 0 &&
+            sameFile(observed) &&
+            size == observed.size &&
+            modified == observed.modified &&
+            modifiedNanos == observed.modifiedNanos &&
+            (observed.changed > changed || observed.changed == changed && observed.nanos > nanos)
 
     fun ownsPrefix(
         current: StageVersion?,
