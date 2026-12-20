@@ -50,7 +50,7 @@ class SteerImageHistoryTest {
             assertNull(read(saved).inputFilesDigest)
         }
         assertEquals(body, read(row(body).put("display_kind", "text")).content)
-        assertEquals("用户写的\n$body", read(row("用户写的\n$body")).content)
+        assertEquals("用户写的\n看这里\n\n再核对", read(row("用户写的\n$body")).content)
         val literal = note("口头地址")
         assertEquals(literal, read(row(literal)).content)
     }
@@ -92,6 +92,100 @@ class SteerImageHistoryTest {
             assertEquals(local, local.matchNativeTurns(different).local)
             val both = different + local.subList(1, 3)
             assertEquals(both, both.withoutConsumedSteers("a", q))
+        }
+    }
+
+    private val question = ChatMsg("user", listOf(Part.Text("原问题")), serverId = 21L, nativeAdmissionId = "a")
+    private val answer = ChatMsg("assistant", listOf(Part.Text("已收到")), serverId = 39L, nativeAdmissionId = "a")
+    private fun echo(msg: ChatMsg) = msg.copy(serverId = null, localInterjectionOf = "a", interjectionAfterRow = 21L)
+    private fun plain(text: String) = echo(ChatMsg("user", listOf(Part.Text(text), Part.Note(INTERJECT_LABEL))))
+
+    private fun assertBatch(records: List<SessionMessage>, echoes: List<ChatMsg>, matches: Boolean = true) {
+        val physical = mapHistory(records)
+        val local = listOf(question) + echoes + answer
+        val server = listOf(question) + physical + answer
+        val combined = server + echoes
+        assertEquals(if (matches) emptyList() else echoes, local.matchNativeTurns(server).local.filter { it.localInterjectionOf != null })
+        assertEquals(if (matches) server else combined, combined.withoutConsumedSteers("a", question))
+        if (matches) {
+            val history = mergeHistoryPages(server, local).messages
+            assertEquals(records.size, history.count { it.interjectionLabel == INTERJECT_LABEL })
+            assertTrue(history.none { it.localInterjectionOf != null })
+        }
+    }
+
+    @Test fun mixedBatchesPreserveCaptionsAndUploadOrderAcrossRefreshPreviewAndRewindChecks() {
+        val body = "先说一段\n保留分行\n${note(path)}\n\n说明\n${note(other)}\n\n说明\n最后的文字"
+        val before = plain("先说一段\n保留分行")
+        val after = plain("最后的文字")
+        val a = echo(single(path, "说明"))
+        val b = echo(single(other, "说明"))
+        val combined = listOf(before, a, b, after)
+        val expected = "先说一段\n保留分行\n说明\n说明\n最后的文字"
+        val wrapped = "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; " +
+            "not tool output and not a new delivery when replayed from conversation history]\n$body\n[/OUT-OF-BAND USER MESSAGE]"
+        for (source in listOf(row(body), row(wrapped), row(wrapped).put("display_content", body))) {
+            val original = read(source)
+            assertEquals(listOf("图片 1.png", "图片 2.jpg"), original.attachmentNames)
+            val cache = original.previewRow()
+            for (secret in listOf("upload_", "native-inputs", "vision_analyze")) {
+                assertFalse(cache.toString().contains(secret))
+                assertFalse(original.structuredSearchText.orEmpty().contains(secret))
+            }
+            for (item in listOf(original, read(cache, true))) {
+                assertEquals(expected, item.content)
+                assertTrue(item.hasHiddenOriginalAttachments)
+                assertNotNull(item.inputFilesDigest)
+                val displayed = mapHistory(listOf(item)).single()
+                assertFalse(isRewindableUserRow(displayed))
+                assertNull(findPrecedingUserForRegenerate(listOf(displayed, answer), answer))
+                assertBatch(listOf(item), combined)
+                assertBatch(listOf(item), listOf(before, b, a, after), false)
+                assertBatch(listOf(item), listOf(before, a, a, after), false)
+                assertBatch(listOf(item), listOf(before, a, b.copy(interjectionAfterRow = 22L), after), false)
+                assertBatch(listOf(item), combined.dropLast(1), false)
+                assertBatch(listOf(item), combined + after, false)
+            }
+        }
+    }
+
+    @Test fun imageOnlyAndMultiImageGroupsAreDistinctFromMultipleSteersAndPlainText() {
+        val one = echo(single(path, ""))
+        val two = echo(single(other, ""))
+        val images = read(row("${note(path)}\n${note(other)}"))
+        assertEquals("", images.content)
+        assertBatch(listOf(images), listOf(one, two))
+        val together = read(row("${note(path)}\n\n${note(other)}"))
+        val album = echo(mapHistory(listOf(together)).single())
+        assertBatch(listOf(images), listOf(album), false)
+        assertBatch(listOf(together), listOf(one, two), false)
+        val current = read(row("开头\n${note(path)}\n结尾"))
+        assertEquals("开头\n结尾", current.content)
+        assertBatch(listOf(current), listOf(plain("开头"), one, plain("结尾")))
+        assertBatch(listOf(current), listOf(plain("开头"), echo(single(path, "结尾"))), false)
+        assertBatch(listOf(current), listOf(plain("开头\n结尾")), false)
+        val next = read(row("${note(path)}\n\n${note(other)}\n\n后续\n下一条", 24L))
+        val annotated = echo(mapHistory(listOf(read(row("${note(path)}\n\n${note(other)}\n\n后续")))).single())
+        assertBatch(listOf(images, next), listOf(one, two, annotated, plain("下一条")))
+        assertBatch(listOf(read(row("相同\n相同"))), listOf(plain("相同"), plain("相同")))
+    }
+
+    @Test fun ordinaryLookalikesSurviveButPartialOrDamagedMergedRowsNeverClaimAnUpload() {
+        for (literal in listOf("原话 ${note(path)}", "> ${note(path)}", "保留\n${note("用户地址")}", "前缀\n[The user attached an image]")) {
+            assertEquals(literal, read(row(literal)).content)
+            assertFalse(read(row(literal)).hasHiddenOriginalAttachments)
+        }
+        val body = "正文\n${note(path)}\n\n说明\n${note(other, path)}\n\n尾句"
+        assertEquals(body, read(row(body).put("display_kind", "text")).content)
+        assertEquals("正文\n说明\n尾句", read(row(body)).content)
+        val cut = "正文\n${note(path)}\n\n说明\n${note(other).substringBefore(". Its content")}"
+        val partial = read(row(cut).put("truncated", true))
+        assertEquals("正文\n说明", partial.content)
+        for (item in listOf(partial, read(row(body)), read(row(body).put("display_content", "正文")))) {
+            assertTrue(item.hasHiddenOriginalAttachments)
+            assertNull(item.inputFilesDigest)
+            assertFalse(item.previewRow().toString().contains("native-inputs"))
+            assertFalse(isRewindableUserRow(mapHistory(listOf(item)).single()))
         }
     }
 }

@@ -14,6 +14,7 @@ internal class NativeImageHistory(
     val text: String,
     val images: List<RetainedImage>,
     val native: Boolean,
+    val steerFilesDigest: String? = null,
 ) {
     val caption: String
         get() = if (native) imageCaption(text) else text
@@ -31,38 +32,93 @@ private const val STEER_IMAGE_HINT =
     ". Its content is not inlined here: look at it yourself with vision_analyze using image_url: "
 private const val STEER_IMAGE_END = " instead of asking the user to describe it.]"
 
+/** Match the exact placement of each upload group, even when several have the same caption. */
+internal class SteerBatch {
+    private data class Upload(val at: Int, val digest: String, val captioned: Boolean)
+
+    private val uploads = mutableListOf<Upload>()
+    val text = StringBuilder()
+
+    fun addImages(digest: String, captioned: Boolean) {
+        uploads.add(Upload(text.length, digest, captioned))
+    }
+
+    fun addText(value: String) {
+        if (value.isEmpty()) return
+        if (text.isNotEmpty()) text.append('\n')
+        text.append(value)
+    }
+
+    fun digest(): String? {
+        if (uploads.isEmpty()) return null
+        // Keep the original single-send identity for existing previews and local upload receipts.
+        val single = uploads.singleOrNull()
+        if (single != null && single.at == 0 && (single.captioned || text.isEmpty())) return single.digest
+        return phoneTextDigest(buildString {
+            append("steer-batch\n")
+            for (upload in uploads) {
+                append(upload.at).append(if (upload.captioned) '+' else '-').append(upload.digest).append('\n')
+            }
+        })
+    }
+}
+
+private data class ImageNote(val image: RetainedImage?)
+
+private fun String.steerNote(truncated: Boolean): ImageNote? {
+    if (!startsWith(STEER_IMAGE_PREFIX)) return null
+    val note = removePrefix(STEER_IMAGE_PREFIX).removeSuffix("\r")
+    val hint = note.indexOf(STEER_IMAGE_HINT)
+    val path = if (hint < 0) note else note.substring(0, hint)
+    // Quoted, inline and ordinary hand-written lookalikes are not native attachment records.
+    if ("/native-inputs/" !in path.replace('\\', '/') && !truncated) return null
+    if (hint < 0 && !truncated) return null
+    val image = retainedImage(path)?.takeIf { note == path + STEER_IMAGE_HINT + path + STEER_IMAGE_END }
+    return ImageNote(image)
+}
+
 /**
- * Only for explicitly typed user steers. The gateway repeats the retained path verbatim.
- * Keep neither the server location nor the tool instructions in the timeline/search index.
- * A partial or inconsistent native note may be hidden, but cannot identify a local upload.
+ * Only explicitly typed user steers enter here. session_busy_controls separates notes and
+ * an optional caption with two LFs. interrupt_control joins consecutive steers with one LF.
+ * The whole batch becomes one physical history row. Never persist its paths or tool instructions.
  */
 internal fun steerImageHistory(text: String, truncated: Boolean = false): NativeImageHistory? {
-    if (!text.startsWith(STEER_IMAGE_PREFIX)) return null
+    if (!text.contains(STEER_IMAGE_PREFIX)) return null
+    val lines = text.split('\n')
+    fun note(index: Int) = lines.getOrNull(index)?.steerNote(truncated && index == lines.lastIndex)
     val images = mutableListOf<RetainedImage>()
-    var verified = true
-    var position = 0
-    while (text.startsWith(STEER_IMAGE_PREFIX, position)) {
-        val from = position + STEER_IMAGE_PREFIX.length
-        val separator = text.indexOf("\n\n", from).takeIf { it >= 0 } ?: text.length
-        val note = text.substring(from, separator)
-        val hint = note.indexOf(STEER_IMAGE_HINT)
-        val path = if (hint < 0) note else note.substring(0, hint)
-        // A user can type the opening phrase themselves. Restrict even partial redaction to
-        // retained inputs. Plain text and ordinary messages never enter this parser.
-        if ("/native-inputs/" !in path.replace('\\', '/') && !(truncated && separator == text.length)) break
-        if (hint < 0 && !truncated) break
-        val retained = retainedImage(path)
-        if (retained != null && images.size < MAX_COMPOSER_IMAGES &&
-            note == path + STEER_IMAGE_HINT + path + STEER_IMAGE_END
-        ) {
-            images += retained
-        } else {
-            verified = false
+    val batch = SteerBatch()
+    var verified = !truncated
+    var from = 0
+    var line = 0
+    while (line < lines.size) {
+        var current = note(line)
+        if (current == null) {
+            line++
+            continue
         }
-        position = if (separator == text.length) separator else separator + 2
+        batch.addText(lines.subList(from, line).joinToString("\n"))
+        val group = mutableListOf<RetainedImage>()
+        var captioned = false
+        while (current != null) {
+            val retained = current.image
+            if (retained == null || group.size >= MAX_COMPOSER_IMAGES) verified = false else group.add(retained)
+            line++
+            if (lines.getOrNull(line) != "") break
+            line++
+            current = note(line)
+            captioned = current == null && line < lines.size && lines[line].isNotEmpty()
+        }
+        if (verified) {
+            images.addAll(group)
+            batch.addImages(checkNotNull(inputFilesDigest(emptyList(), group)), captioned)
+        }
+        from = line
     }
-    if (position == 0) return null
-    return NativeImageHistory(text.substring(position), if (verified) images else emptyList(), native = false)
+    if (from == 0) return null
+    batch.addText(lines.subList(from, lines.size).joinToString("\n"))
+    return NativeImageHistory(batch.text.toString(), if (verified) images else emptyList(), native = false,
+        steerFilesDigest = if (verified) batch.digest() else null)
 }
 
 internal fun String?.verifiedSteerDigest() = this?.takeIf(retainedDigest::matches)

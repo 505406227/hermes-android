@@ -24,8 +24,54 @@ internal data class NativeHistoryUpdate(
 private fun Part.Tool.matchesCall(other: Part.Tool): Boolean = callId.isNotBlank() && callId == other.callId && name == other.name
 
 /**
+ * A physical row can cover multiple accepted steers from the same tool batch. Consume only an
+ * exact ordered partition of the echoes. Matching one prefix must never retire a later echo.
+ */
+private fun List<ChatMsg>.coversSteers(waiting: List<ChatMsg>, admission: String, floor: Long): Boolean {
+    if (size > waiting.size) return false
+    var next = 0
+    var previous = floor
+    for (row in this) {
+        val id = row.serverId ?: return false
+        if (id <= previous || row.role != "user" || row.interjectionLabel != INTERJECT_LABEL ||
+            row.nativeAdmissionId?.let { it != admission } == true || row.partialUserInput
+        ) return false
+        previous = id
+        val expected = row.plainText.trim()
+        val batch = SteerBatch()
+        var matched = false
+        while (next < waiting.size) {
+            val echo = waiting[next++]
+            if (id <= (echo.interjectionAfterRow ?: 0L) || echo.interjectionLabel != INTERJECT_LABEL ||
+                echo.replyTo != row.replyTo || echo.partialUserInput
+            ) return false
+            val text = echo.plainText.trim()
+            if (echo.inputFilesDigest != null) {
+                val digest = echo.inputFilesDigest.verifiedSteerDigest() ?: return false
+                batch.addImages(digest, text.isNotEmpty())
+            } else if (text.isEmpty() || echo.hasHiddenOriginalAttachments ||
+                echo.attachmentIds.isNotEmpty() || echo.attachmentNames.isNotEmpty()
+            ) return false
+            batch.addText(text)
+            if (batch.text.length > expected.length) return false
+            if (batch.text.length == expected.length && expected.contentEquals(batch.text)) {
+                val digest = batch.digest()
+                if (digest == row.inputFilesDigest && (digest != null || !row.hasHiddenOriginalAttachments &&
+                        row.attachmentNames.isEmpty() && row.attachmentIds.isEmpty())
+                ) {
+                    matched = true
+                    break
+                }
+            }
+        }
+        if (!matched) return false
+    }
+    return next == waiting.size
+}
+
+/**
  * The live reply combines commentary and tools which Hermes persists as separate rows. Only match
- * between the same confirmed question and answer. A steer gets its own row only when consumed.
+ * between the same confirmed question and answer. Only consumed batches have a physical row.
  */
 internal fun List<ChatMsg>.matchNativeTurns(rows: List<ChatMsg>): NativeHistoryUpdate {
     if (rows.isEmpty() || isEmpty()) return NativeHistoryUpdate(this, emptyMap())
@@ -61,17 +107,7 @@ internal fun List<ChatMsg>.matchNativeTurns(rows: List<ChatMsg>): NativeHistoryU
         val ids = span.mapNotNull { it.serverId }
         if (ids.size != span.size || ids.zipWithNext().any { (a, b) -> a >= b }) continue
         val confirmed = middle.filter { it.role == "user" }
-        if (confirmed.size != waiting.size || confirmed.indices.any { index ->
-                val row = confirmed[index]
-                val echo = waiting[index]
-                row.interjectionLabel != INTERJECT_LABEL || !row.sameInputKind(echo) ||
-                    row.plainText.trim() != echo.plainText.trim() ||
-                    row.nativeAdmissionId?.let { it != admission } == true ||
-                    (row.serverId ?: 0L) <= (echo.interjectionAfterRow ?: 0L)
-            }
-        ) {
-            continue
-        }
+        if (!confirmed.coversSteers(waiting, admission, ids.first())) continue
 
         val earlier = middle.flatMap { it.parts }.toMutableList()
         val extra =
@@ -117,16 +153,6 @@ internal fun List<ChatMsg>.withoutConsumedSteers(admission: String, question: Ch
     if (waiting.isEmpty() || waiting.any { it.role != "user" || it.serverId != null || it.interjectionLabel != INTERJECT_LABEL }) return this
     val floor = maxOf(questionId, waiting.first().interjectionAfterRow ?: 0L)
     val saved = tail.filter { it.role == "user" && (it.serverId ?: 0L) > floor }
-    if (saved.size != waiting.size) return this
-    for (i in saved.indices) {
-        val physical = saved[i]
-        val echo = waiting[i]
-        if (physical.interjectionLabel != INTERJECT_LABEL ||
-            physical.nativeAdmissionId?.let { it != admission } == true ||
-            (physical.serverId ?: 0L) <= maxOf(echo.interjectionAfterRow ?: 0L, saved.getOrNull(i - 1)?.serverId ?: floor) ||
-            !physical.sameInputKind(echo) ||
-            physical.plainText.trim() != echo.plainText.trim()
-        ) return this
-    }
+    if (!saved.coversSteers(waiting, admission, floor)) return this
     return filterIndexed { i, row -> i <= start || row.localInterjectionOf != admission }
 }
