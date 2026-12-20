@@ -43,6 +43,23 @@ internal fun AttachmentTray(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val itemShape = RoundedCornerShape(14.dp)
+    val copies = session.draftAttachments.any { it.processedCopy && it.isImage }
+    Text(
+        "发给 " + session.attachmentRecipient,
+        Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
+        style = typography.labelMedium,
+        color = scheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+    if (copies) {
+        Text(
+            PROCESSED_PHOTO_NOTICE,
+            Modifier.padding(horizontal = 12.dp),
+            style = typography.labelSmall,
+            color = scheme.primary,
+        )
+    }
     LazyRow(
         Modifier.padding(start = 8.dp, top = 6.dp, end = 6.dp).testTag("draft-attachments"),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -83,6 +100,7 @@ internal fun AttachmentTray(
                 ) {
                     if (item.isImage) {
                         ComposerPicture(uri, 160, p, Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)), ContentScale.Crop, item.name)
+                        if (item.processedCopy) Text("处理副本", style = typography.labelSmall, color = scheme.primary)
                     } else {
                         Icon(painterResource(R.drawable.ic_attach_document), null, Modifier.size(20.dp), tint = scheme.primary)
                         Column {

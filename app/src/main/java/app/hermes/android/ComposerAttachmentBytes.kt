@@ -2,14 +2,40 @@ package app.hermes.android
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.system.ErrnoException
+import android.system.OsConstants
 import java.io.BufferedInputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import kotlin.math.sqrt
 
 internal class AttachmentTooLarge : IOException("文件太大，请选择较小的文件")
+
+internal data class StagedAttachment(
+    val mime: String,
+    val processedCopy: Boolean = false,
+)
+
+private class UnreadablePhoto : IOException()
+private class AnimatedPhoto : IOException()
+
+internal fun attachmentFailure(error: Exception, sharing: Boolean = false): String =
+    when {
+        error is AttachmentTooLarge -> "文件太大，请选择较小的文件"
+        error is UnreadablePhoto -> "图片无法完整读取，请重选原图或另存为 PNG 后重试"
+        error is AnimatedPhoto -> "这张动图无法原样发送，请选择较小的动图"
+        error is SecurityException -> if (sharing) "没有读取附件的授权，请从原应用重新分享" else "无法访问所选附件，请重新授权或重选"
+        generateSequence<Throwable>(error) { it.cause }.take(8).any {
+            it is ErrnoException && it.errno == OsConstants.ENOSPC || it.message?.contains("ENOSPC") == true
+        } -> "手机存储空间不足，请释放空间再试"
+        sharing -> "分享附件读取失败，请从原应用重新分享"
+        else -> "附件读取或保存失败，请检查手机存储后重选"
+    }
 
 private const val MAX_PHOTO_INPUT_BYTES = 48 * 1024 * 1024
 private val convertiblePhotoMimes = setOf("image/heic", "image/heif", "image/avif", "image/bmp", "image/x-ms-bmp")
@@ -57,13 +83,55 @@ internal fun imageMime(bytes: ByteArray): String? {
     }
 }
 
-private fun boundedPhoto(
-    context: Context,
-    uri: Uri,
-    target: File,
-): String {
-    val image = loadComposerPreview(context, uri, 2400) ?: throw IOException("图片无法解码，请重新选择")
+internal fun photoTargetDimensions(width: Int, height: Int, pixels: Long, edge: Int): Pair<Int, Int> {
+    require(width > 0 && height > 0 && pixels > 0 && edge > 0)
+    val ratio = minOf(1.0, edge.toDouble() / maxOf(width, height), sqrt(pixels.toDouble() / width / height))
+    return maxOf(1, (width * ratio).toInt()) to maxOf(1, (height * ratio).toInt())
+}
+
+// Android decodes a static PNG fallback when APNG animation is unsupported.
+// Check pre-IDAT chunks only before attempting to transcode a large PNG.
+internal fun hasPngAnimation(input: InputStream): Boolean {
+    DataInputStream(input).use { stream ->
+        if (stream.skipBytes(8) != 8) throw UnreadablePhoto()
+        while (true) {
+            val bytes = stream.readInt()
+            if (bytes !in 0..MAX_PHOTO_INPUT_BYTES) throw UnreadablePhoto()
+            when (stream.readInt()) {
+                0x6163544c -> return true // acTL
+                0x49444154 -> return false // IDAT
+            }
+            if (stream.skipBytes(bytes + 4) != bytes + 4) throw UnreadablePhoto()
+        }
+    }
+}
+
+/** Decode the bounded copy once. Never reopen a possibly one-shot provider URI. */
+internal fun preparePhoto(target: File, actual: String?): StagedAttachment {
+    val keepBytes = actual != null && target.length() <= MAX_COMPOSER_ATTACHMENT_BYTES
+    if (!keepBytes && actual == "image/png" && hasPngAnimation(target.inputStream().buffered())) throw AnimatedPhoto()
+    val image =
+        try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(target)) { decoder, info, _ ->
+                if (!keepBytes && info.isAnimated) throw AnimatedPhoto()
+                val (width, height) = if (keepBytes) {
+                    photoTargetDimensions(info.size.width, info.size.height, 16_384L, 128)
+                } else {
+                    photoTargetDimensions(info.size.width, info.size.height, 7_000_000L, 16_384)
+                }
+                decoder.setTargetSize(width, height)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setOnPartialImageListener { false }
+            }
+        } catch (error: AnimatedPhoto) {
+            throw error
+        } catch (_: IOException) {
+            throw UnreadablePhoto()
+        } catch (_: IllegalArgumentException) {
+            throw UnreadablePhoto()
+        }
     try {
+        if (keepBytes) return StagedAttachment(checkNotNull(actual))
         val png = image.hasAlpha()
         val format = if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
         target.outputStream().use { stream ->
@@ -78,7 +146,7 @@ private fun boundedPhoto(
             }
             if (target.length() > MAX_COMPOSER_ATTACHMENT_BYTES) throw AttachmentTooLarge()
         }
-        return if (png) "image/png" else "image/jpeg"
+        return StagedAttachment(if (png) "image/png" else "image/jpeg", processedCopy = true)
     } finally {
         image.recycle()
     }
@@ -91,7 +159,7 @@ internal fun stageComposerContent(
     photoOnly: Boolean,
     target: File,
     pdfOnly: Boolean = false,
-): String {
+): StagedAttachment {
     val resolver = context.contentResolver
     val input = resolver.openInputStream(uri) ?: throw IOException("无法打开附件，请重新选择")
     input.buffered().use { stream ->
@@ -99,13 +167,13 @@ internal fun stageComposerContent(
         if (pdfOnly) {
             if (!header.startsWithPdfSignature()) throw IOException("文件不是可识别的 PDF")
             target.outputStream().use { copyAttachmentBytes(stream, it) }
-            return "application/pdf"
+            return StagedAttachment("application/pdf")
         }
         val actual = imageMime(header)
         if (actual == null && !photoOnly && declaredMime !in convertiblePhotoMimes) {
+            if (declaredMime in composerImageMimes) throw UnreadablePhoto()
             target.outputStream().use { copyAttachmentBytes(stream, it) }
-            // Some document providers report an image MIME for ordinary file contents.
-            return if (declaredMime in composerImageMimes) "application/octet-stream" else declaredMime
+            return StagedAttachment(declaredMime)
         }
         val animatedWebp =
             actual == "image/webp" &&
@@ -114,10 +182,8 @@ internal fun stageComposerContent(
                 String(header, 12, 4, Charsets.US_ASCII) == "VP8X"
         val limit = if (actual == "image/gif" || animatedWebp) MAX_COMPOSER_ATTACHMENT_BYTES else MAX_PHOTO_INPUT_BYTES
         target.outputStream().use { copyAttachmentBytes(stream, it, limit) }
-        if (actual != null && target.length() <= MAX_COMPOSER_ATTACHMENT_BYTES) return actual
+        return preparePhoto(target, actual)
     }
-    // Decode from the bounded private copy. A cloud provider may grant a one-shot stream.
-    return boundedPhoto(context, Uri.fromFile(target), target)
 }
 
 private fun ByteArray.startsWithPdfSignature(): Boolean = size >= 5 && String(this, 0, 5, Charsets.US_ASCII) == "%PDF-"

@@ -1,0 +1,50 @@
+package app.hermes.android
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PhotoIntakeDeviceTest {
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun validHeaderAloneNeverBecomesAPhoto() {
+        val store = ComposerAttachmentStore(context)
+        val uri = store.newCapture()
+        try {
+            val truncated = byteArrayOf(-1, -40, -1, -32, 0, 16, 74, 70, 73, 70)
+            requireNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(truncated) }
+            assertEquals("image/jpeg", imageMime(truncated))
+            val error = runCatching { store.importUri(uri, photoOnly = true, captured = true) }.exceptionOrNull()
+            assertTrue(error is Exception && attachmentFailure(error).contains("重选"))
+        } finally {
+            store.discardCapture(uri)
+        }
+    }
+
+    @Test fun copiedBytesRemainIdenticalAndConvertingAPrivateCopyPreservesTransparency() {
+        val file = File.createTempFile("photo", ".part", context.cacheDir)
+        try {
+            val image = Bitmap.createBitmap(96, 320, Bitmap.Config.ARGB_8888)
+            image.eraseColor(Color.TRANSPARENT)
+            image.setPixel(0, 0, Color.BLUE)
+            file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            image.recycle()
+            val bytes = file.readBytes()
+            assertEquals(StagedAttachment("image/png"), preparePhoto(file, "image/png"))
+            assertArrayEquals(bytes, file.readBytes())
+            assertEquals(StagedAttachment("image/png", processedCopy = true), preparePhoto(file, null))
+            val result = requireNotNull(BitmapFactory.decodeFile(file.path))
+            assertEquals(Color.TRANSPARENT, result.getPixel(1, 1))
+            assertEquals(Color.BLUE, result.getPixel(0, 0))
+            result.recycle()
+        } finally {
+            file.delete()
+        }
+    }
+}
