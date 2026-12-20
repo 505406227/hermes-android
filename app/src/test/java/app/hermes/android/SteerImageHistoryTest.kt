@@ -39,6 +39,13 @@ class SteerImageHistoryTest {
             val restored = read(saved, true)
             assertEquals(record.content, restored.content)
             assertTrue(restored.hasHiddenOriginalAttachments)
+            for (input in listOf(record, restored)) {
+                val user = mapHistory(listOf(input)).single()
+                val answer = ChatMsg("assistant", listOf(Part.Text("已收到")), serverId = 30L)
+                assertFalse(isRewindableUserRow(user))
+                assertNull(findPrecedingUserForRegenerate(listOf(user, answer), answer))
+                assertTrue(rewindCandidatesById(listOf(user), listOf(SubagentTimelineMessage(user, 0)), null).isEmpty())
+            }
             assertEquals(record.inputFilesDigest, restored.inputFilesDigest)
             assertNull(read(saved).inputFilesDigest)
         }
