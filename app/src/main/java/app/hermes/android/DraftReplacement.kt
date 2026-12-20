@@ -1,0 +1,66 @@
+package app.hermes.android
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+/** Confirmation belongs to the exact drafts that were visible, including a late attachment import. */
+internal data class DraftReplacement(
+    val owner: SessionState,
+    val incoming: String,
+    val recovery: PendingRewindRecovery? = null,
+    val slot: String = owner.composerSlot,
+    val profile: String? = owner.botProfile,
+    val existing: String = owner.input,
+    val files: List<ComposerAttachment> = owner.draftAttachments,
+    val references: ReferenceSelection? = owner.queue.draftReferences,
+) {
+    val needsConfirmation get() = existing.isNotEmpty() || files.isNotEmpty() || references != null
+}
+
+internal fun SessionState.replaceDraft(
+    approved: DraftReplacement,
+    files: List<ComposerAttachment> = emptyList(),
+): Boolean {
+    if (previewUnavailable || directoryViewOnly ||
+        approved != DraftReplacement(this, approved.incoming, approved.recovery) ||
+        approved.recovery?.canCheckProgressOnly == true ||
+        approved.recovery?.attachmentIds.orEmpty() != files.map { it.id } ||
+        approved.incoming.isBlank() && files.isEmpty()
+    ) {
+        queueNotice = "草稿或会话已变化，未替换。请重新核对"
+        return false
+    }
+    return fitsComposerAttachments(files) && saveComposer(queue.copy(draftReferences = null), approved.incoming, files)
+}
+
+@Composable
+internal fun DraftReplacementDialog(request: DraftReplacement, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("替换当前草稿？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("当前草稿", style = MaterialTheme.typography.titleSmall)
+                if (request.existing.isNotEmpty()) Text(request.existing)
+                for (file in request.files) Text("附件 · ${file.name}")
+                for (source in request.references?.items.orEmpty()) Text("引用 · ${source.title}")
+                Text("将带入的草稿", style = MaterialTheme.typography.titleSmall)
+                if (request.incoming.isNotEmpty()) Text(request.incoming)
+                val count = request.recovery?.attachmentIds.orEmpty().size
+                if (count > 0) Text("原消息的 $count 个附件")
+                Text("替换后不保留当前文字、附件和引用。只放入输入框，不会发送。")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("替换草稿") } },
+    )
+}
