@@ -69,7 +69,8 @@ internal class ScreenGuideSession(
         access?.close()
         access = null
         views.clear()
-        lease = null
+        // The suspended handler still owns this (now invalid) lease until its
+        // finally block. A quick resume must not lend a new call's lease to it.
         sync()
     }
 

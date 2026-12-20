@@ -105,14 +105,14 @@ internal class PhoneShell(
         guard()
         val message = WebMessage(value.toString())
         withContext(Dispatchers.Main.immediate) {
-            check(!closed.get())
+            guard()
             checkNotNull(port).postMessage(message)
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun start(script: String) {
-        check(!closed.get())
+        guard()
         val origin = Uri.parse("https://${UUID.randomUUID()}.invalid")
         val browser = WebView(app)
         view = browser
