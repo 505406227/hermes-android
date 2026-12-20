@@ -364,6 +364,13 @@ internal fun ChatComposer(
     }
 
     if (nativeActions != null && allowDraft && writable) {
+        if (!needsAnswer && !btwModeActive && !running && !importing && !dock.open &&
+            !serverQueueHeld && serverQueueCount == 0 && sessionChoices?.menu == null &&
+            voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing &&
+            replacement == null && !session.replacement.hasRecord(nativeActions.owner)
+        ) {
+            PromptSuggestionChip(nativeActions, editorFocus)
+        }
         ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
         SideImagePanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
             sideDraft = SideImageDraft.capture(session, sideCommand)

@@ -669,6 +669,8 @@ class SessionState(
         accessRevision++
         sideImageDispatch = null
         sideImageOutcome = null
+        suggestion?.close()
+        suggestion = null
         queueIdleConfirmed = false
         val held = queue.settleSteer(SteerDelivery.Unknown, input).queue.pauseWaiting()
         if (held != queue && !saveComposer(held)) queue = held
@@ -689,6 +691,7 @@ class SessionState(
     internal var sideImageDispatch by mutableStateOf<String?>(null)
     internal var sideImageOutcome by mutableStateOf<String?>(null)
     internal val replacement = ReplacementState()
+    internal var suggestion by mutableStateOf<PromptSuggestion?>(null)
     internal var queueNotice: String?
         get() = queueFeedback?.text
         set(value) { feedback.transient(value) }
@@ -3381,6 +3384,18 @@ internal fun Root(
         s.observedNative = null
         applyRunEnded(s, turn, result.status, result.error, System.currentTimeMillis())
         if (canDisplayProfile(s.botProfile)) resultInbox.captureTurn(s, turn, result)
+        if (result.status == "completed" && result.storageIssue == null && !minimal &&
+            profile != null && wave2.hermesFeatures(api).promptSuggestions
+        ) {
+            val auth = state.authGeneration
+            val epoch = sprint.captureProfileEpoch(profile)
+            val sessionEpoch = sprint.captureSessionEpoch(s.key)
+            s.watchSuggestion(state.appScope, turn) {
+                state.logged && state.current === s && navigation.page == HomePage.Chat && workspace == null &&
+                    canChat(profile) && !isSessionDenied(s) &&
+                    sprint.isSessionAllowed(auth, profile, epoch, s.key, sessionEpoch)
+            }
+        }
         s.queueIdleConfirmed = true
         if (recoveredNotice != null && s.sessionId.isNullOrBlank()) {
             state.returnUnsubmittedNewSession(

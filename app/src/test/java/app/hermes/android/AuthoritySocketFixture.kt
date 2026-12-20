@@ -17,7 +17,8 @@ internal class AuthoritySocketFixture(
     var extraCapabilities = emptyList<String>()
     val owner = NativeUploadOwner("synthetic", "default")
     val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
-    val socket = NativeGatewaySocket(5_000, onUnused = NativeGatewaySocket::close, profile = owner.profile, accountIdentity = owner.accountKey)
+    val socket = NativeGatewaySocket(5_000, onUnused = { if (!it.hasConsumers()) it.close() },
+        profile = owner.profile, accountIdentity = owner.accountKey)
     private val request = Request.Builder().url("http://localhost/").build()
     override fun request() = request
     override fun queueSize() = 0L
@@ -25,11 +26,12 @@ internal class AuthoritySocketFixture(
     override fun close(code: Int, reason: String?) = true
     override fun cancel() = Unit
 
-    fun event(type: String, payload: JSONObject, seq: Int = 1) {
+    fun event(type: String, payload: JSONObject, seq: Int = 1, source: RunningTarget? = target) {
         val event = JSONObject().put("type", type).put("payload", payload)
         if (type != "gateway.ready") {
-            event.put("session_id", target.sessionId).put("seq", seq).put("replay_epoch", target.epoch)
-                .put("admission_id", target.admission.id).put("execution_generation", target.admission.generation)
+            event.put("session_id", source?.sessionId ?: target.sessionId).put("seq", seq)
+                .put("replay_epoch", source?.epoch ?: target.epoch)
+            if (source != null) event.put("admission_id", source.admission.id).put("execution_generation", source.admission.generation)
         }
         socket.onMessage(this, JSONObject().put("jsonrpc", "2.0").put("method", "event").put("params", event).toString())
     }
