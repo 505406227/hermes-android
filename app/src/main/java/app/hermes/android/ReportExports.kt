@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.SharedPreferences
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
@@ -167,7 +168,8 @@ internal class ReportExports(
         if (!inFlight.add(key)) throw ApiException("正在导出，请稍候")
         try {
             receipt(preview, format)?.let { return it }
-            if (uncertain(preview, format) && !retryConfirmed) throw ApiException(UNCERTAIN, maybeAccepted = true)
+            val previous = ledger.state(preview, format)
+            if (previous == PENDING && !retryConfirmed) throw ApiException(UNCERTAIN, maybeAccepted = true)
             val item = preview.item
             val original = files.source(item, preview.lease)
             val bytes = files.readFile(item, original.path, original.size, preview.lease)
@@ -182,17 +184,26 @@ internal class ReportExports(
                 files.json(url, preview.lease, body)
             } catch (error: ApiException) {
                 if (error.maybeAccepted) throw ApiException(UNCERTAIN, maybeAccepted = true)
-                ledger.persist(key, null)
+                // An explicit denial of this attempt says nothing about an earlier lost receipt.
+                if (previous != PENDING) ledger.persist(key, previous)
                 throw error
             }
             val delivered = PublishedReport.verified(result, original, preview, format)
                 ?: throw ApiException(UNCERTAIN, maybeAccepted = true)
             try {
-                ledger.persist(key, delivered.marker)
+                withContext(NonCancellable) {
+                    preview.lease.verify()
+                    ledger.persist(key, delivered.marker)
+                    try {
+                        preview.lease.verify()
+                    } catch (revoked: ApiException) {
+                        ledger.persist(key, PENDING)
+                        throw revoked
+                    }
+                }
             } catch (error: ApiException) {
-                throw ApiException("服务端已生成文件，手机未能保存取回记录，请在原工作区核对", maybeAccepted = true)
+                throw ApiException(UNCERTAIN, maybeAccepted = true)
             }
-            preview.lease.verify()
             return delivered
         } finally {
             inFlight.remove(key)
