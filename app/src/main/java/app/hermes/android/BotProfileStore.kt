@@ -67,10 +67,14 @@ internal class BotProfileStore(
     ) {
         accountPreferences = preferences
         onAuthorizedProfiles = onRoster
+        currentRoster = { gateway.knownDirectory }
+        stopObserving = gateway.observeRestrictions(::restrictVisibleProfiles)
     }
 
     private var accountPreferences: BotProfilePreferences? = null
     private var onAuthorizedProfiles: (Set<String>) -> Unit = {}
+    private var stopObserving: (() -> Unit)? = null
+    private var currentRoster: (() -> NativeProfileDirectory?)? = null
     private var phoneCache: PhoneCapabilityCache? = null
 
     fun phoneCapabilities(context: Context, api: Api): PhoneCapabilityCache? {
@@ -208,6 +212,21 @@ internal class BotProfileStore(
         cache?.forget(name)
     }
 
+    private fun restrictVisibleProfiles(allowed: Set<String>) {
+        if (closed) return
+        // Also cover unloaded drafts, including when the first refresh precedes restoration.
+        onAuthorizedProfiles(allowed)
+        val previous = directory
+        cache?.restrictDirectory(allowed)
+        val retained = previous?.restrictedTo(allowed) ?: NativeProfileDirectory("", emptyList())
+        if (retained === previous && allowed.isNotEmpty()) return
+        (previous?.profiles.orEmpty() - allowed).forEach(::forget)
+        directory = retained
+        directoryVerified = false
+        if (allowed.isEmpty()) directoryDenied = true
+        lastRefresh = null
+    }
+
     private fun forgetDirectory() {
         directory?.profiles.orEmpty().forEach(::forget)
         directory = null
@@ -220,6 +239,9 @@ internal class BotProfileStore(
             try {
                 val next = loadDirectory()
                 checkOpen()
+                if (currentRoster?.invoke()?.profiles?.containsAll(next.profiles) == false) {
+                    throw BotProfileProblem("Bot 名单已变化，请重新核对。")
+                }
                 val allowed = next.profiles.toSet()
                 if (!directoryVerified || directory?.profiles != next.profiles) onAuthorizedProfiles(allowed)
                 (directory?.profiles.orEmpty() - allowed).forEach(::forget)
@@ -629,6 +651,8 @@ internal class BotProfileStore(
         }
 
     fun close() {
+        stopObserving?.invoke()
+        stopObserving = null
         phoneCache?.clear()
         phoneCache = null
         for ((name, field) in draftWrites.keys.toList()) {

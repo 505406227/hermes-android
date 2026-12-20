@@ -110,6 +110,9 @@ internal fun ResultReminderSettings() {
             if (granted) save(true)
         }
         ResultReminderSwitch(state.notificationsEnabled, available, failed, request) { save(false) }
+        if (state.noticeWriteFailed) {
+            Text("任务通知的状态未能完整保存，请检查手机存储。仍可从消息列表查看结果。")
+        }
         PromptReminderSettings(account)
     }
 }

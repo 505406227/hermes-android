@@ -17,6 +17,9 @@ internal class BotProfileCache(
 ) {
     private val account = UUID.nameUUIDFromBytes(accountKey.trimEnd('/').toByteArray(Charsets.UTF_8)).toString()
     private val prefs = context.getSharedPreferences("mo.bot-profiles.$account", Context.MODE_PRIVATE)
+    private val approvals = DeliveryEvidence(context, accountKey, "profile-cache")
+    private val receipt = "directory:restricted"
+    private val noGrants = NativeProfileDirectory("", emptyList())
     private val login =
         prefs.getString("login", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("login", it).apply() }
     private val assets = File(context.filesDir, "bot-avatars/$account/$login")
@@ -24,29 +27,56 @@ internal class BotProfileCache(
     val directoryDenied: Boolean get() = prefs.getBoolean("denied", false)
 
     fun directory(): NativeProfileDirectory? {
-        val raw = prefs.getString("directory", null) ?: return null
+        val checked = approvals.matches(receipt, "v1")
+        val raw = prefs.getString("directory", null) ?: return noGrants.takeIf { checked }
         return runCatching {
             val json = JSONObject(raw)
             val current = json.getString("default_profile")
             val profiles = json.getJSONArray("profiles")
             val names = List(profiles.length()) { profiles.getString(it) }
-            require(nativeProfileName.matches(current) && names.all(nativeProfileName::matches))
-            NativeProfileDirectory(current, names, activeProfile = json.optString("active_profile", current))
-        }.getOrNull()
+            require((current.isEmpty() || nativeProfileName.matches(current)) && names.all(nativeProfileName::matches))
+            val cached = NativeProfileDirectory(current, names, activeProfile = json.optString("active_profile", current))
+            if (checked || json.optBoolean("verified_owners")) {
+                cached.restrictedTo(names.filter { approvals.matches(it, login) }.toSet())
+            } else {
+                cached
+            }
+        }.getOrElse { noGrants }
     }
 
-    fun saveDirectory(value: NativeProfileDirectory) {
+    fun saveDirectory(value: NativeProfileDirectory, complete: Boolean = true) {
         if (!current) return
+        if (complete) {
+            value.profiles.forEach { approvals.grant(it, login) }
+            approvals.grant(receipt, "v1")
+        }
         val json =
             JSONObject()
                 .put("default_profile", value.defaultProfile)
                 .put("profiles", JSONArray(value.profiles))
+                .put("verified_owners", true)
                 .put("active_profile", value.activeProfile)
-        prefs
-            .edit()
-            .putString("directory", json.toString())
-            .remove("denied")
-            .apply()
+        prefs.commitRevocation {
+            putString("directory", json.toString())
+            remove("denied")
+        }
+    }
+
+    fun restrictDirectory(allowed: Set<String>) {
+        if (!current) return
+        val known = directory() ?: noGrants
+        val expired = known.profiles - allowed
+        val retained = known.restrictedTo(allowed)
+        if (!approvals.matches(receipt, "v1")) {
+            // Migrate only the intersection with a previously visible legacy snapshot.
+            // The separate marker also fences an old XML file if saving the subset fails.
+            retained.profiles.forEach { approvals.grant(it, login) }
+            approvals.grant(receipt, "v1")
+        } else if (expired.isEmpty()) {
+            return
+        }
+        expired.forEach(approvals::revoke)
+        saveDirectory(retained, complete = false)
     }
 
     fun read(name: String): Pair<BotProfileSummary, BotProfileDetails?>? {
@@ -191,11 +221,11 @@ internal class BotProfileCache(
 
     fun forgetDirectory(denied: Boolean) {
         if (current) {
-            prefs
-                .edit()
-                .remove("directory")
-                .putBoolean("denied", denied)
-                .apply()
+            directory()?.profiles?.forEach(approvals::revoke)
+            prefs.commitRevocation {
+                remove("directory")
+                putBoolean("denied", denied)
+            }
         }
     }
 }

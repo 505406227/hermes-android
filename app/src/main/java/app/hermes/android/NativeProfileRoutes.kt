@@ -10,6 +10,16 @@ internal data class NativeProfileDirectory(
     val summaries: Map<String, BotProfileSummary> = emptyMap(),
 )
 
+internal fun NativeProfileDirectory.restrictedTo(allowed: Set<String>): NativeProfileDirectory {
+    if (profiles.all { it in allowed }) return this
+    return copy(
+        defaultProfile = defaultProfile.takeIf { it in allowed }.orEmpty(),
+        activeProfile = activeProfile.takeIf { it in allowed }.orEmpty(),
+        profiles = profiles.filter { it in allowed },
+        summaries = summaries.filterKeys { it in allowed },
+    )
+}
+
 internal val nativeProfileName = Regex("[a-z0-9][a-z0-9_-]{0,63}")
 
 internal val allowedReasoningEfforts =
