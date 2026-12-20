@@ -39,6 +39,7 @@ internal data class ProjectRecord(
     val fields: ProjectFields,
     val archived: Boolean,
     val folders: List<ProjectFolder>,
+    val agents: List<String>? = null,
 ) {
     val primary: ProjectFolder? get() = folders.singleOrNull { it.primary }
 
@@ -117,7 +118,8 @@ internal fun JSONObject.projectRecord(profile: String): ProjectRecord? {
         } else if (folders.singleOrNull { it.primary }?.path != primary) {
             return null
         }
-        ProjectRecord(profile, id, slug, createdAt, fields, opt("archived") as? Boolean ?: return null, folders)
+        ProjectRecord(profile, id, slug, createdAt, fields, opt("archived") as? Boolean ?: return null, folders,
+            completeProjectAgents())
     } catch (_: ApiException) {
         null
     }

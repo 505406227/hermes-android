@@ -11,6 +11,7 @@ internal val projectWriteMethods =
         "projects.add_folder",
         "projects.set_primary",
         "projects.remove_folder",
+        "projects.set_agents",
     )
 
 /** A single UI choice, bound to one Bot and the complete record the person saw. No delete or set_active. */
@@ -21,6 +22,7 @@ internal class ProjectChange private constructor(
     val fields: ProjectFields,
     val path: String = "",
     private val label: String = "",
+    val sharing: ProjectSharing? = null,
 ) {
     init {
         require(nativeProfileName.matches(profile) && method in projectWriteMethods)
@@ -28,6 +30,8 @@ internal class ProjectChange private constructor(
         require(path.isEmpty() || projectDirectoryPath(path))
         require(label.none(Char::isISOControl))
         require((before == null) == (method == "projects.create"))
+        require((sharing != null) == (method == "projects.set_agents"))
+        if (sharing != null) require(before?.agents == sharing.original)
         if (before != null) {
             require(before.profile == profile && (!before.archived || method == "projects.archive"))
             require(ProjectMembership.validId(before.id) && before.id != "__no_project__")
@@ -52,6 +56,7 @@ internal class ProjectChange private constructor(
                     if (label.isNotBlank()) put("label", label)
                 }
                 "projects.remove_folder", "projects.set_primary" -> put("path", path)
+                "projects.set_agents" -> put("agents", JSONArray(requireNotNull(sharing).members))
             }
         }
 
@@ -63,7 +68,9 @@ internal class ProjectChange private constructor(
         val expected = params()
         if (expected.length() != body.length()) return false
         return expected.keys().asSequence().all { key ->
-            if (key == "folders") {
+            if (key == "agents") {
+                sharing?.exact(body.optJSONArray(key)) == true
+            } else if (key == "folders") {
                 val folders = body.optJSONArray(key)
                 folders?.length() == 1 && folders.opt(0) == path
             } else {
@@ -78,6 +85,8 @@ internal class ProjectChange private constructor(
             return !after.archived && if (path.isEmpty()) after.folders.isEmpty() else after.folders.singleOrNull()?.path == path
         }
         if (!before.sameIdentity(after)) return false
+        if (sharing != null) return before.copy(agents = sharing.members) == after
+        if (before.agents != after.agents) return false
         val archive = method == "projects.archive"
         if ((before.archived != after.archived) != archive) return false
         if (method == "projects.update" || archive) return before.folders == after.folders
@@ -119,6 +128,9 @@ internal class ProjectChange private constructor(
         }
 
         fun archive(project: ProjectRecord) = ProjectChange(project.profile, project, "projects.archive", project.fields)
+
+        fun share(project: ProjectRecord, sharing: ProjectSharing) =
+            ProjectChange(project.profile, project, "projects.set_agents", project.fields, sharing = sharing)
 
         fun add(
             project: ProjectRecord,
