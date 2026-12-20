@@ -347,7 +347,7 @@ private val positiveAuthorityReceiptStatuses =
         "terminal",
     )
 
-private fun JSONObject.matchesExpectedSubmissionId(
+internal fun JSONObject.matchesExpectedSubmissionId(
     key: String,
     submissionId: String,
 ): Boolean {
@@ -356,7 +356,7 @@ private fun JSONObject.matchesExpectedSubmissionId(
     return value.isEmpty() || value == submissionId
 }
 
-private fun JSONObject.hasReceiptError(): Boolean {
+internal fun JSONObject.hasReceiptError(): Boolean {
     if (has("ok") && opt("ok") != true) return true
     if (!has("error") || isNull("error")) return false
     return when (val raw = opt("error")) {

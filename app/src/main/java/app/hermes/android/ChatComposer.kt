@@ -176,7 +176,8 @@ internal fun ChatComposer(
     val nativeCanAct = native?.canControl == true && native.generation != null && !native.stopping && !native.steering
     val canSteer =
         writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() && !session.directoryViewOnly
-    val canStop = running && native?.canControl == true && !native.stopping && !session.directoryViewOnly
+    val canStop = running && native?.canControl == true && !native.stopping && !session.directoryViewOnly &&
+        !session.replacement.writing
     val hasText = input.isNotBlank()
     val hasAttachments = session.draftAttachments.isNotEmpty()
     val attachmentEnabled = allowSend && attachmentIntake != null && session.canOpenAttachmentPanel()
@@ -283,7 +284,18 @@ internal fun ChatComposer(
     val draftReply = queue.draftReply
     val canUseReply = draftReply == null ||
         (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
-    val enabled = (queue.steering?.keptDraft != true && session.sideImageDispatch == null || action == ComposerAction.Stop) &&
+    val replacement = remember(nativeActions, session.replacement.revision) {
+        nativeActions?.let { session.replacement.read(it.owner) }
+    }
+    val retainedReplacement = remember(input, nativeActions, session.replacement.revision) {
+        if (replacement == null) {
+            nativeActions != null && session.replacement.hasRecord(nativeActions.owner)
+        } else {
+            input.isNotBlank() && phoneTextDigest(input) == replacement.draftDigest
+        }
+    }
+    val enabled = !session.replacement.writing && (!retainedReplacement || action == ComposerAction.Stop) &&
+        (queue.steering?.keptDraft != true && session.sideImageDispatch == null || action == ComposerAction.Stop) &&
         (canUseReply || action in setOf(ComposerAction.Clear, ComposerAction.Stop, ComposerAction.Mic)) &&
         when (action) {
             ComposerAction.Clear -> queue.steering == null
@@ -352,7 +364,8 @@ internal fun ChatComposer(
     }
 
     if (nativeActions != null && allowDraft && writable) {
-        SideImagePanel(nativeActions, !importing && !needsAnswer) {
+        ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
+        SideImagePanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
             sideDraft = SideImageDraft.capture(session, sideCommand)
         }
         sideDraft?.let { draft ->
