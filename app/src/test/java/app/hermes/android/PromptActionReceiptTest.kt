@@ -66,6 +66,35 @@ class PromptActionReceiptTest {
         } finally { handle.close() }
     }
 
+    @Test fun aTransferredEditMaySettleAsSteeredOrReturnToTheQueueOnTheNextExactRead() = runBlocking {
+        val running = trace.withReceipt(row("started"))
+        val steered = running.withReceipt(row("terminal", "steered"))
+        assertEquals(ActionStatus.Steered, steered.status)
+        assertTrue(steered.status.terminal && steered.label.contains("插话"))
+        assertEquals(steered, PromptActionReceipt.decode(steered.json()))
+        assertEquals(running, running.withReceipt(row()))
+        assertEquals(running, running.snapshot(snapshot(row())))
+        val goal = running.copy(original = "")
+        assertEquals(ActionStatus.Ended, goal.withReceipt(row("terminal", "steered")).status)
+        var fresh = row(id = "another")
+        val fixture = AuthoritySocketFixture { method, params ->
+            if (method == "prompt.receipt") {
+                assertEquals("new", params.getString("admission_id"))
+                fresh
+            } else JSONObject()
+        }
+        val handle = fixture.attach(receivePrompts = false, control = true)
+        try {
+            val attached = NativeAttachment("a", "a", snapshot())
+            assertEquals(running, running.refresh(handle, attached) {})
+            fresh = row()
+            assertEquals(ActionStatus.Queued, running.refresh(handle, attached) {}.status)
+            assertEquals(goal, goal.refresh(handle, attached) {})
+            assertEquals(steered, steered.refresh(handle, attached) {})
+            assertEquals(3, fixture.methods.count { it == "prompt.receipt" })
+        } finally { handle.close() }
+    }
+
     @Test fun wrongOrIncompleteReplayDoesNotGuessOrRetry() {
         for (replay in listOf(page(row(), epoch = "other"), page(row(), session = "other"), page(row(), seq = 13),
                 page(row()).put("truncated", true), page(row()).put("snapshot_required", true),
