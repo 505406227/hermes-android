@@ -91,6 +91,9 @@ internal data class NativeUploadState(
     }
 }
 
+internal fun desktopSubmitParams(sessionId: String, text: String): JSONObject =
+    JSONObject().put("session_id", sessionId).put("text", text)
+
 internal fun NativeCheckpoint.submitParams(
     sessionId: String,
     text: String,
@@ -102,11 +105,11 @@ internal fun NativeCheckpoint.submitParams(
     uploads.receipts.filter { it.imageMime != null }.forEach {
         images.put(JSONObject().put("path", it.reference).put("mime", it.imageMime))
     }
-    val prompt = references?.message(text) ?: text
+    val prompt = references?.message(text, legacyInputFormat) ?: text
     val body =
         when {
             refs.isNotEmpty() -> withUploadReferences(prompt, refs)
-            prompt.isBlank() && images.length() > 0 -> "请查看所附图片。"
+            prompt.isBlank() && images.length() > 0 -> if (legacyInputFormat) "请查看所附图片。" else "【附图】"
             else -> prompt
         }
     return JSONObject().put("session_id", sessionId).put("text", body).put("submission_id", submissionId).apply {

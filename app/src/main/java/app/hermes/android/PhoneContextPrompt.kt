@@ -39,13 +39,6 @@ internal fun phoneTag(name: String, vararg attributes: Pair<String, Any?>): Stri
 private val legacyTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm XXX", Locale.ROOT)
 internal const val DESKTOP_PHONE_PROMPT_NOTICE = "此会话只发送你输入的内容。"
 
-internal val workgroupProposalGuide =
-    """
-    工作群提议适用于新项目开会或现有项目转阶段。私聊和群成员的最终回复可写明项目、阶段目标和需要谁参与，在末尾另附一个顶层 mo-workroom 代码块。块内为 JSON 对象，例如 {"project":"移动端搜索","stage":"requirements","brief":"确定搜索范围和验收条件","members":[],"roles":[]}。用户点击后可编辑议题、选择成员和来源材料，从可入席的已有 Bot 中选人。发出首条群消息后建群。
-    stage 取 screening 投前初筛、diligence 投中尽调、decision 投决与交易、portfolio 投后跟踪、requirements 需求对齐、design 实现讨论、development 开发联调、validation 独立验收、operations 发布与运行。members 填可入席的已有 Bot ID，最多 6 位。职责说明写入 brief，roles 可留空数组。解释格式时，示例放在外层 markdown 代码块内。
-    按成员现有职责分工，写清可用输入、证据要求、交付标准和交接对象。客户名称和单次任务材料留在议题中。投资和软件项目可以复用红方质询与蓝方举证的同一身份。
-    """.trimIndent()
-
 // Native image turns can store the enriched message verbatim. Count the lines so a
 // quoted example inside the guide cannot become the boundary of the user's caption.
 internal const val PHOTO_CAPTION_TITLE = "【用户消息】"
@@ -101,12 +94,16 @@ internal fun imageCaption(text: String): String {
     return if (text.startsWith(divider, cursor)) text.substring(cursor + divider.length) else text
 }
 
+// Match only the complete examples shipped before per-field settings existed.
+private const val LEGACY_READING_EXAMPLE = "我在 Hermes Android 客户端阅读。请用简短段落，按需使用列表、粗体和带语言的代码块。可以请我从附件面板发送图片或文件。"
+private const val LEGACY_TIME_EXAMPLE = "手机本地时间 {{时间}}，时区 {{时区}}。"
+
 internal fun migratePhonePrompts(
     first: String,
     every: String,
 ): PhonePrompts {
-    val readingExample = first.trim() == phonePromptExample.firstTurn
-    val timeExample = every.trim() == phonePromptExample.everyTurn
+    val readingExample = first.trim() == LEGACY_READING_EXAMPLE
+    val timeExample = every.trim() == LEGACY_TIME_EXAMPLE
     return PhonePrompts(
         firstTurn = if (readingExample) "" else first,
         everyTurn = if (timeExample) "" else every,
@@ -170,8 +167,8 @@ internal fun previewPhonePrompt(
     }
 
     if (useFirst) {
-        val tags = model.readingTags
-        if (model.mobileReading && tags.isNotEmpty() && tags !in custom && phonePromptExample.firstTurn !in custom) {
+        val tags = snapshot.text(PhonePromptField.MOBILE_READING, model).orEmpty()
+        if (model.mobileReading && tags.isNotEmpty() && tags !in custom && LEGACY_READING_EXAMPLE !in custom) {
             add(PromptPhase.First, "手机阅读说明", tags)
         }
         if (model.language && PromptVariable.Language.token !in renderedFields) {

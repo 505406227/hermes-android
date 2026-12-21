@@ -16,6 +16,7 @@ private fun JSONObject.matchesSearch() =
 /** One instance per NativeTurnStream, after session, replay epoch, admission and generation checks. */
 internal class ReferenceReads(
     val selection: ReferenceSelection,
+    val legacyInputFormat: Boolean = false,
 ) {
     private val started = mutableMapOf<String, String>()
     var read by mutableStateOf(emptySet<String>())

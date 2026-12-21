@@ -42,12 +42,6 @@ internal data class PhonePrompts(
     ): String = renderPhonePrompt(this, first, PhoneContextSnapshot(now))
 }
 
-internal val phonePromptExample =
-    PhonePrompts(
-        firstTurn = "我在 Hermes Android 客户端阅读。请用简短段落，按需使用列表、粗体和带语言的代码块。可以请我从附件面板发送图片或文件。",
-        everyTurn = "手机本地时间 {{时间}}，时区 {{时区}}。",
-    )
-
 internal fun botPreferencePrefix(owner: String): String =
     "bot." + Base64.getUrlEncoder().withoutPadding().encodeToString(owner.trimEnd('/').encodeToByteArray()) + "."
 

@@ -290,7 +290,7 @@ internal class MobileActionFlow(
         } catch (stop: CancellationException) {
             throw stop
         } catch (_: Exception) {
-            mobileResult("failed").put("error", "操作未完成或结果未确认，请先在手机核对，勿自动重试")
+            mobileResult("failed").put("error", "操作结果未确认，设备上可能已有变化")
         }
     }
 }

@@ -84,7 +84,7 @@ internal fun NativeCheckpoint.bindPhoneInput(
         if (ordinary == null) throw FirstPhoneInputChanged()
         return BoundPhoneInput(
             null,
-            copy(phonePrompt = ordinary.text, locationUse = ordinary.locationUse),
+            copy(phonePrompt = ordinary.forMessage(attachments.any { it.isImage }), locationUse = ordinary.locationUse),
         )
     }
     if (snapshot.opt("running") != false ||

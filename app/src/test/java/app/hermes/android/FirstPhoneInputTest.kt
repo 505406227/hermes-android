@@ -121,6 +121,21 @@ class FirstPhoneInputTest {
         }
     }
 
+    @Test fun anotherDeviceTakingTheFirstTurnRetainsTheImageCaptionBoundary() {
+        val image = ComposerAttachment("image", "pic.png", "image/png", 3)
+        val receipt = NativeUploadReceipt(image.id, "/pic.png", image.mime)
+        val prepared = NativeCheckpoint(
+            phonePrompt = first.forMessage(true),
+            attachments = listOf(image),
+            uploads = NativeUploadState("a", listOf(receipt)),
+        )
+        val next = bind(snapshot = idle().put("message_count", 1), checkpoint = prepared).checkpoint
+        val request = next.submitParams("a", "图文", "one", false)
+        assertEquals("图文", request.getString("text"))
+        assertEquals("<phone-context lines=\"1\">\n每轮\n</phone-context>\n\n图文", request.getString("api_text"))
+        assertEquals("图文", imageCaption(request.getString("api_text")))
+    }
+
     @Test fun aLostAcknowledgementNeverRewritesAnExistingCheckpoint() {
         val pending = bind().pending
         val uncertain =
@@ -160,6 +175,30 @@ class FirstPhoneInputTest {
                 assertFalse(c.allowsFirstInput(empty.copy(sessionId = "elsewhere")))
             } finally {
                 c.close()
+            }
+        }
+
+    @Test fun localAndRemoteSocketFramesCarryThePreviewOnlyOnTheIntendedTurn() =
+        runBlocking {
+            val model = PhonePrompts(firstEnabled = true, mobileReading = true)
+            val preview = previewPhonePrompt(model, true, source)
+            for (local in listOf(false, true)) {
+                val fixture = AuthoritySocketFixture(onDevice = local).apply { resumeSnapshot = idle() }
+                val connection = fixture.attach()
+                try {
+                    val first = NativeCheckpoint(phonePrompt = preview.forMessage(false))
+                    connection.submitPrompt(first, null, "a", "我的原文", "one", false) {}
+                    val ordinary = NativeCheckpoint(phonePrompt = previewPhonePrompt(model, false, source).forMessage(false))
+                    connection.submitPrompt(ordinary, null, "a", "继续", "two", false) {}
+                    val writes = fixture.frames.filter { it.getString("method") == "prompt.submit" }.map { it.getJSONObject("params") }
+                    assertEquals(2, writes.size)
+                    assertEquals("我的原文", writes[0].getString("text"))
+                    assertEquals(preview.text + "\n\n我的原文", writes[0].getString("api_text"))
+                    assertEquals("继续", writes[1].getString("text"))
+                    assertFalse(writes[1].has("api_text"))
+                } finally {
+                    connection.close()
+                }
             }
         }
 

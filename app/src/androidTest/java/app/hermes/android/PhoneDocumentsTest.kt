@@ -22,6 +22,11 @@ class PhoneDocumentsTest {
         try {
             val settings = BotProfilePreferences(preferences, "account")
             val stock = settings.prompts("alpha")
+            val first = runBlocking { preparePhonePrompt(context, stock, true) }
+            assertEquals(stock.readingTags, first.text)
+            val params = NativeCheckpoint(phonePrompt = first.forMessage(false)).submitParams("session", "原文", "id", false)
+            assertEquals("原文", params.getString("text"))
+            assertEquals(runBlocking { previewPhoneField(context, stock, PhonePromptField.MOBILE_READING) } + "\n\n原文", params.getString("api_text"))
             val edited = stock.withReadingPart(ReadingPart.Format, """<length max="90"/>""")
                 .toggleReadingPart(ReadingPart.Device, false)
             settings.savePrompts(edited, "alpha")
@@ -31,7 +36,7 @@ class PhoneDocumentsTest {
             val transmitted = runBlocking { preparePhonePrompt(context, edited, true) }.text
             assertEquals(transmitted, runBlocking { previewPhoneField(context, edited, PhonePromptField.MOBILE_READING) })
             assertTrue(transmitted.contains("<length "))
-            assertFalse(transmitted.contains("<device "))
+            assertFalse(transmitted.contains("<client "))
             assertEquals("", runBlocking { preparePhonePrompt(context, edited, false) }.text)
             reloaded.savePrompts(edited.restoreReadingPreset(), "alpha")
             assertEquals(stock, reloaded.prompts("alpha"))

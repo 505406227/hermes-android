@@ -4612,7 +4612,7 @@ internal fun Root(
         }
         val now = System.currentTimeMillis()
         val visibleUserText =
-            sources?.takeIf { it.valid }?.message(text)
+            sources?.takeIf { it.valid }?.message(text, s.nativePending?.legacyInputFormat == true)
                 ?: displayText?.takeIf(String::isNotBlank) ?: text
         val user =
             ChatMsg(
@@ -5128,15 +5128,7 @@ internal fun Root(
         check(bound?.created != true && groups.pending(room) == null) { "已有建群请求，请先确认上次发送结果" }
         val target = state.groupSession(room.key, room.profile)
         val previous = workgroupStore.plan(room.key)
-        val opening =
-            if (target.input.isNotBlank() &&
-                previous != null &&
-                target.input != previous.meetingOpening()
-            ) {
-                target.input
-            } else {
-                plan.meetingOpening()
-            }
+        val opening = plan.openingForDraft(target.input, previous)
         val files = workgroupStore.materials(origin.key)
         groupAttachmentError(files)?.let { throw IllegalArgumentException(it) }
         check(target.saveComposer(target.queue, opening, files)) { "首条群消息未能保存" }

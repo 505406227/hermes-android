@@ -79,7 +79,7 @@ internal fun newIndependentReview(
     }
     return IndependentReview(
         UUID.randomUUID().toString(),
-        "请根据你的岗位独立评审以下材料，说明意见、依据和需要核实的问题。\n\n" + material.ifBlank { "请评审所附文件。" },
+        if (material.isBlank()) "请独立评审所附文件。" else "请独立评审以下材料。\n\n$material",
         seats.map { ReviewLane(it, UUID.randomUUID().toString()) },
         draft.attachments.toList(),
     )

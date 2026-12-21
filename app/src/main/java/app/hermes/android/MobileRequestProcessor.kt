@@ -110,7 +110,7 @@ internal class MobileRange(
             if (from >= until) continue
             val last = merged.lastOrNull()
             if (last == null || last.end < from) {
-                if (merged.size == 50) return mobileResult("unavailable").put("error", "忙闲区间过多，请缩短查询时间")
+                if (merged.size == 50) return mobileResult("unavailable").put("error", "合并后的忙闲区间超过本机当前可返回的 50 段")
                 merged.add(CalendarInterval(from, until))
             } else {
                 merged[merged.lastIndex] = CalendarInterval(last.start, maxOf(last.end, until))

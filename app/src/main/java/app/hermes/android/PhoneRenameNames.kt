@@ -64,11 +64,11 @@ internal enum class PhoneNameIssue(
 ) {
     Occupied(
         "原文件夹中已有同名文件，本次改名已停止。请用系统文件管理器核对，保留新文件。",
-        "The destination name is occupied. The rename was stopped. Check the folder before trying again.",
+        "The destination name is occupied. The rename was stopped.",
     ),
     Unconfirmed(
         "未能确认系统按指定名称保存。请在原文件夹核对目标文件和可能带编号的副本，确认前请保留。",
-        "The requested name could not be verified. The provider may have saved a separate copy. Check before retrying.",
+        "The requested name could not be verified. The provider may have saved a separate copy.",
     ),
     ;
 

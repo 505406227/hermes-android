@@ -235,7 +235,7 @@ internal fun NewGroupScreen(
                         if (host == null || !profiles.directoryVerified || !allowed.containsAll(checked)) {
                             error = "未能确认有效群主和全部成员，请核对选择"
                         } else if (selectedStage != null) {
-                            onStage(host, WorkgroupProposal("", selectedStage, "", checked, workgroupStageRoles(selectedStage)))
+                            onStage(host, WorkgroupProposal("", selectedStage, "", checked))
                         } else {
                             val room = groupDraft(host, checked, null, checked.associateWith { profiles.summaries[it]?.label ?: it })
                             onStart(room.copy(name = title.ifEmpty { room.name }, updatedAt = System.currentTimeMillis()))

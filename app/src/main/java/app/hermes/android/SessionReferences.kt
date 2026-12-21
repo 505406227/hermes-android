@@ -124,17 +124,22 @@ internal data class ReferenceSelection(
         return trusted.size == keys.size && trusted.map { it.storedSessionId }.toSet() == keys
     }
 
-    fun message(question: String): String {
+    fun message(
+        question: String,
+        legacyInputFormat: Boolean = false,
+    ): String {
         require(valid)
         return buildString {
             append(question)
             if (needsSearch) {
-                append("\n\n请使用 session_search 按以下会话 ID 查阅与本轮问题相关的内容。若无法查阅，请说明。")
+                append("\n\n")
+                // An outstanding pre-upgrade submission keeps its exact wire body under its original ID.
+                append(if (legacyInputFormat) "请使用 session_search 按以下会话 ID 查阅与本轮问题相关的内容。若无法查阅，请说明。" else "本轮引用的会话")
                 items.filter { it.excerpt == null }.forEach { append("\n@session:${target.profile}/${it.id}") }
             }
             for (item in items) {
                 val excerpt = item.excerpt ?: continue
-                append("\n\n以下是引用的问答资料，按原文处理。\n")
+                append(if (legacyInputFormat) "\n\n以下是引用的问答资料，按原文处理。\n" else "\n\n引用的问答原文\n")
                 append(
                     JSONObject()
                         .put("会话", item.id)

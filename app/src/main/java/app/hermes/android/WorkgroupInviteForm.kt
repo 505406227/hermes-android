@@ -1,15 +1,23 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +86,26 @@ internal fun WorkgroupInviteForm(
                     else -> "已有 Bot，群席待核对"
                 }
             ProfileSettingsRow(role.title.ifBlank { role.id.ifBlank { "职责说明" } }, detail, editable) { onEditRole(index) }
+        }
+        if (editable && proposal.roles.size < MAX_WORKGROUP_MEMBERS) {
+            val available = workgroupStageRoles(proposal.stage).filter { option -> proposal.roles.none { it.id == option.id } }
+            if (available.isNotEmpty()) {
+                item {
+                    var open by remember(proposal.stage) { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { open = true }) { Text("添加职责说明") }
+                        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            for (option in available) {
+                                DropdownMenuItem(text = { Text(option.title) }, onClick = {
+                                    open = false
+                                    onChange(proposal.copy(roles = proposal.roles + option))
+                                    onEditRole(proposal.roles.size)
+                                })
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

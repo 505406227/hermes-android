@@ -194,7 +194,7 @@ internal enum class PromptVariable(
             Charging -> snapshot.facts.chargeLabel
             Power -> snapshot.facts.powerLabel
             Network -> snapshot.facts.network
-            Device -> "Android 手机"
+            Device -> "Android"
             Model -> snapshot.model
             Version -> snapshot.system
             Display -> snapshot.display
