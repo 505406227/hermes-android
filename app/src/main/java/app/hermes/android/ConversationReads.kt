@@ -116,7 +116,8 @@ internal class ConversationReads(
             WhileReaderFocused(session, captured) {
                 if (entry === captured && captured.matches(session)) {
                     entry = null
-                    mark(captured.snapshot)
+                    store.readOnEntry(captured.snapshot.results)
+                    markNotes(captured.snapshot)
                 }
             }
         }
@@ -125,6 +126,10 @@ internal class ConversationReads(
     fun mark(snapshot: UnreadSnapshot) {
         if (!active()) return
         store.readAll(snapshot.results)
+        markNotes(snapshot)
+    }
+
+    private fun markNotes(snapshot: UnreadSnapshot) {
         markers.read(snapshot.notices)
         markers.clearMarks(snapshot.marks)
     }

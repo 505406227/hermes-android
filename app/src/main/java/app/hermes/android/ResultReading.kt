@@ -143,10 +143,20 @@ internal fun GroupRequestReading(
 internal fun GroupResultReading(
     store: ResultInboxStore,
     room: HostedGroupRoom,
+    messages: List<HostedGroupEvent>,
+    list: LazyListState,
 ) {
     val state by store.state.collectAsState()
-    val keys = state.entries.asSequence().filter {
-        it.unread && it.source.kind == ResultKind.Group && it.source.owner == room.key && it.source.profile == room.profile
-    }.map { it.key }.toSet()
-    if (keys.isNotEmpty()) WhileReaderFocused(store, room.key, keys) { store.readAll(keys) }
+    val keys =
+        state.entries
+            .asSequence()
+            .filter { it.unread && it.source.kind == ResultKind.Group && it.source.owner == room.key && it.source.profile == room.profile }
+            .associate { it.eventId to it.key }
+    if (keys.isEmpty()) return
+    WhileReaderFocused(store, room.key, keys, messages, list) {
+        val bySequence = messages.associate { it.seq to keys[it.id] }
+        snapshotFlow {
+            list.layoutInfo.visibleItemsInfo.mapNotNull { bySequence[it.key as? Long] }.toSet()
+        }.collect { store.readAll(it) }
+    }
 }

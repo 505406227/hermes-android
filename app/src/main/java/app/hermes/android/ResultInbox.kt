@@ -79,6 +79,8 @@ internal data class TaskResult(
     val run: ScheduledRun? = null,
     val unread: Boolean = true,
     val storageIssue: ReplyStorageIssue? = null,
+    val failed: Boolean = false,
+    val scheduledGroupDelivery: Boolean = false,
 ) {
     val key: String get() = source.key
     val displayLabel: String get() =
@@ -103,6 +105,8 @@ internal data class TaskResult(
             rowId = rowId ?: incoming.rowId,
             run = run ?: incoming.run,
             storageIssue = warning,
+            failed = failed || incoming.failed,
+            scheduledGroupDelivery = scheduledGroupDelivery || incoming.scheduledGroupDelivery,
             label = if (storageIssue != null && incoming.rowId != null) incoming.label else label,
         )
     }
@@ -146,6 +150,8 @@ internal data class TaskResult(
             .put("run", run?.json())
             .put("unread", unread)
             .put("storageIssue", storageIssue?.name)
+            .put("failed", failed)
+            .put("scheduledGroupDelivery", scheduledGroupDelivery)
             .toString()
 
     companion object {
@@ -162,6 +168,8 @@ internal data class TaskResult(
                 json.optJSONObject("run")?.let { ScheduledRun.decode(source.owner, it) },
                 json.getBoolean("unread"),
                 ReplyStorageIssue.entries.firstOrNull { it.name == json.optString("storageIssue") },
+                json.optBoolean("failed", json.text("label") == "任务失败"),
+                json.optBoolean("scheduledGroupDelivery", json.text("label") in setOf("定时通知", "定时投递")),
             )
         }
     }
@@ -193,7 +201,7 @@ internal fun ResultSource.finish(
             else -> return null
         }
     val body = if (storageIssue != null) text else listOf(text, error).filter(String::isNotBlank).distinct().joinToString("\n\n")
-    return TaskResult(this, at, label, body, row, storageIssue = storageIssue)
+    return TaskResult(this, at, label, body, row, storageIssue = storageIssue, failed = status.lowercase() in setOf("failed", "error"))
 }
 
 internal data class ResultInboxState(
@@ -310,7 +318,7 @@ internal class ResultInboxStore private constructor(
             val relay = PushRelayStore(context)
             val registration = item.source.profile?.let { relay.enabled(account, it) }
             if (registration != null) {
-                if (item.source.kind == ResultKind.Group) recordLinkChange(relay.enqueueGroup(registration, item.key))
+                if (item.hasLocalRelaySource) recordLinkChange(relay.enqueueLocal(registration, item.key))
                 RelayJobs.request(context)
                 continue
             }
@@ -318,44 +326,90 @@ internal class ResultInboxStore private constructor(
         }
     }
 
-    private fun present(notice: ResultNotice) {
+    private fun present(notice: ResultNotice): Boolean {
         val link = links.issue(notice)
         if (link == null) {
             recordLinkChange(false)
+            return false
         } else if (ResultReminders.notify(context, link)) {
             notices.published(notice)
+            return true
         } else {
             recordLinkChange(links.remove(listOf(notice)))
             ResultReminders.cancel(context, listOf(notice.tag))
+            return false
         }
     }
 
     @Synchronized
-    fun groupReady(
+    fun localResult(
         account: DashboardAccount,
         profile: String,
         key: String,
+    ): TaskResult? {
+        if (detached || account !== activeAccount || !data.value.notificationsEnabled) return null
+        val item = data.value.entries.singleOrNull { it.key == key } ?: return null
+        return item.takeIf {
+            it.hasLocalRelaySource &&
+                it.source.profile == profile &&
+                account.permitsNotice(context, profile) &&
+                notificationAvailable(context, ResultReminders.CHANNEL) &&
+                canPresent(it.source)
+        }
+    }
+
+    /** A background group lookup keeps only the route to the original
+     * receipt. Normal foreground group loading may later supply the body. */
+    @Synchronized
+    fun discoveredGroupResult(
+        account: DashboardAccount,
+        entry: RelayRegistration,
+        item: TaskResult,
+        expected: Long,
     ): Boolean {
-        if (detached || account !== activeAccount || !data.value.notificationsEnabled) return false
-        val item = data.value.entries.singleOrNull { it.key == key && it.unread } ?: return false
-        return item.source.kind == ResultKind.Group &&
-            item.source.profile == profile &&
-            account.permitsNotice(context, profile) &&
-            notificationAvailable(context, ResultReminders.CHANNEL) &&
-            canPresent(item.source)
+        require(item.source.kind == ResultKind.Group && item.hasLocalRelaySource && item.body.isEmpty())
+        if (expected != generation || detached || !data.value.notificationsEnabled || account !== activeAccount ||
+            item.source.profile != entry.profile || !entry.belongsTo(account) || !canPresent(item.source) ||
+            !account.permitsNotice(context, entry.profile)
+        ) {
+            return false
+        }
+        val store = PushRelayStore(context)
+        if (!store.current(entry) || !entry.flags.results) return false
+        val original = data.value.entries.singleOrNull { it.key == item.key }
+        val read = original?.unread == false || prefs.contains("read:${item.key}")
+        if (!read && original == null) {
+            if (!prefs.commitOrRestore(mapOf("item:${item.key}" to item.json()))) return false
+            data.value = data.value.copy(entries = (data.value.entries + item).sortedByDescending { it.occurred })
+        }
+        return store.enqueueLocal(entry, item.key, read)
     }
 
     @Synchronized
-    fun presentGroup(
+    fun presentLocal(
         account: DashboardAccount,
-        profile: String,
+        entry: RelayRegistration,
+        item: RelayLocalResult,
+        current: () -> Boolean,
+    ): Boolean {
+        val notice = localResult(account, entry.profile, item.key)?.noticeFor(account.reminderOwner) ?: return false
+        if (!current()) return false
+        val link = links.issue(notice) ?: return false
+        val sent =
+            ResultReminders.submit(context, link) {
+                current() && PushRelayStore(context).transition(entry, item, LocalPhase.Publishing)
+            }
+        if (sent) notices.published(notice) else recordLinkChange(links.remove(listOf(notice)))
+        return sent
+    }
+
+    @Synchronized
+    fun withdrawLocal(
+        account: DashboardAccount,
         key: String,
     ) {
-        if (!groupReady(account, profile, key)) return
-        data.value.entries
-            .singleOrNull { it.key == key }
-            ?.noticeFor(account.reminderOwner)
-            ?.let(::present)
+        if (detached || account !== activeAccount) return
+        cancelNotifications(data.value.entries.filter { it.key == key && it.hasLocalRelaySource })
     }
 
     @Synchronized
@@ -428,6 +482,14 @@ internal class ResultInboxStore private constructor(
         replace(result)
         if (!completedTurn || !data.value.notificationsEnabled || !canPresent(result.source)) return
         val notice = result.noticeFor(activeOwner ?: return) ?: return
+        if (result.hasLocalRelaySource) {
+            // Persist the id before the foreground grace period. If Android
+            // reclaims the process during that delay, the next job resumes it.
+            val account = activeAccount ?: return
+            val store = PushRelayStore(context)
+            val entry = result.source.profile?.let { store.enabled(account, it) }
+            if (entry?.flags?.results == true) recordLinkChange(store.enqueueLocal(entry, result.key))
+        }
         // Allow the visible message to be marked read, and collapse replies arriving in the same burst.
         if (notices.offer(notice)) handler.postDelayed(sendNotices, 1200L)
     }
@@ -475,9 +537,33 @@ internal class ResultInboxStore private constructor(
 
     fun read(key: String) = readAll(setOf(key))
 
+    @Synchronized
+    fun readOnEntry(keys: Set<String>) {
+        val account = activeAccount ?: return
+        val relay = PushRelayStore(context)
+        val observed =
+            data.value.entries.filter { result ->
+                result.key in keys &&
+                    result.hasLocalRelaySource &&
+                    result.source.profile?.let { relay.enabled(account, it)?.flags?.results } == true
+            }
+        readAll(keys - observed.map { it.key }.toSet())
+    }
+
+    @Synchronized
+    fun remoteRead(
+        account: DashboardAccount,
+        key: String,
+    ) {
+        if (activeAccount === account) readAll(setOf(key), share = false)
+    }
+
     /** One snapshot and one disk edit, even when dismissing the whole account's badge. */
     @Synchronized
-    fun readAll(keys: Set<String>) {
+    fun readAll(
+        keys: Set<String>,
+        share: Boolean = true,
+    ) {
         if (detached || keys.isEmpty()) return
         val before = data.value
         val changed = before.entries.filter { it.unread && it.key in keys }
@@ -496,6 +582,18 @@ internal class ResultInboxStore private constructor(
         }
         data.value = before.copy(entries = next.filterNot { it.key in expired })
         cancelNotifications(changed)
+        if (!share) return
+        val account = activeAccount ?: return
+        val store = PushRelayStore(context)
+        var pending = false
+        for (result in changed) {
+            if (!result.hasLocalRelaySource) continue
+            val entry = result.source.profile?.let { store.enabled(account, it) } ?: continue
+            if (entry.flags.results && result.occurred >= store.resultsSince(entry)) {
+                if (store.enqueueLocal(entry, result.key, read = true)) pending = true
+            }
+        }
+        if (pending) RelayJobs.request(context)
     }
 
     @Synchronized

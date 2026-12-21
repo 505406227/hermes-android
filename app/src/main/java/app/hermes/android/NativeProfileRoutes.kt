@@ -256,6 +256,10 @@ internal sealed interface NativeWorkspaceAccess {
         val profile: String,
         val sessionId: String,
     ) : NativeWorkspaceAccess
+
+    data class GroupLookup(
+        val profile: String,
+    ) : NativeWorkspaceAccess
 }
 
 internal fun NativeWorkspaceAccess.allows(
@@ -279,6 +283,12 @@ internal fun NativeWorkspaceAccess.allows(
         NativeWorkspaceAccess.PhoneTools ->
             method == "reload.mcp" && params.length() == 1 && params.opt("confirm") == true
         NativeWorkspaceAccess.Groups -> groupCallAllowed(method, params)
+        is NativeWorkspaceAccess.GroupLookup ->
+            nativeProfileName.matches(profile) &&
+                profile !in setOf("all", "current") &&
+                method in setOf("groups.capabilities", "groups.list", "groups.log", "groups.state") &&
+                !params.has("include_disbanded") &&
+                groupCallAllowed(method, params)
         is NativeWorkspaceAccess.Profile -> profileCallAllowed(name, method, params)
         is NativeWorkspaceAccess.ProjectWrite -> change.accepts(method, params)
         is NativeWorkspaceAccess.PausedCron ->

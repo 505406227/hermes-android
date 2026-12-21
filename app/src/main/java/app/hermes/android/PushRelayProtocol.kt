@@ -343,11 +343,23 @@ internal class PushRelay(
         return response.get("granted") as Boolean
     }
 
-    suspend fun local(key: String): Boolean {
-        val event = phoneTextDigest("local-result:$key")
-        val response = call("local", 2) { put("event", event) }
-        require(response.opt("event") == event)
-        return response.get("granted") as Boolean
+    suspend fun coordinate(
+        item: RelayLocalResult,
+        action: LocalAction,
+    ): LocalReceipt {
+        require(item.device == registration.device && registration.flags.results)
+        val operation = action.name.lowercase()
+        val response =
+            call("result", 4) {
+                put("event", item.event)
+                put("attempt", item.attempt)
+                put("action", operation)
+            }
+        require(response.opt("event") == item.event && response.opt("attempt") == item.attempt && response.opt("action") == operation)
+        val receipt = LocalReceipt.entries.single { it.name.lowercase() == response.opt("state") }
+        if (action == LocalAction.Read) require(receipt == LocalReceipt.Read)
+        if (action == LocalAction.Posted) require(receipt == LocalReceipt.Posted || receipt == LocalReceipt.Read)
+        return receipt
     }
 
     suspend fun posted(

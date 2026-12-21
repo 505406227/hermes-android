@@ -136,12 +136,12 @@ class PushRelayStoreTest {
         store.merge(other, RelayPage(1000, 0, mapOf(event to RelayDisposition.Read)), 1000)
         assertEquals(listOf(publishedB.token), cancelled)
         assertTrue(store.visible(first, publishedA))
-        assertTrue(store.enqueueGroup(first, "group-A"))
-        assertTrue(store.enqueueGroup(other, "group-B"))
+        assertTrue(store.enqueueLocal(first, "group-A"))
+        assertTrue(store.enqueueLocal(other, "group-B"))
         store.retire(first.device)
         assertEquals(listOf(publishedB.token, publishedA.token), cancelled)
-        assertTrue(cold().groups(first.device).isEmpty())
-        assertEquals(listOf("group-B"), cold().groups(other.device))
+        assertTrue(cold().local(first, 1000).isEmpty())
+        assertEquals(listOf("group-B"), cold().local(other, 1000).map { it.key })
         assertNull(cold().take(first, requireNotNull(publishedA.token)))
     }
 
@@ -255,6 +255,36 @@ class PushRelayStoreTest {
         assertTrue(store.visible(entry, next))
         assertTrue(store.seen(entry, true, setOf(second), 1002))
         assertTrue(cold().items(entry.device).all { it.read })
+    }
+
+    @Test
+    fun localGroupAndFailurePhasesAreResumableAndGuardedAcrossGrantChanges() {
+        val a = activate()
+        val b = activate(registration("lily"))
+        store.advanceGroup(a, "private room", 11)
+        assertEquals(11L, cold().groupCursor(a, "private room"))
+        assertNull(cold().groupCursor(b, "private room"))
+        assertFalse(memory.all.toString().contains("private room"))
+        assertTrue(runCatching { store.advanceGroup(a, "private room", 3) }.isFailure)
+        assertTrue(store.enqueueLocal(a, "opaque-key", now = 1000))
+        val first = cold().local(a, 1001).single()
+        assertTrue(store.enqueueLocal(a, "opaque-key", now = 1002))
+        assertEquals(first, cold().local(a, 1003).single())
+        assertEquals(LocalAction.Claim, first.action(false))
+        assertTrue(store.transition(a, first, LocalPhase.Publishing))
+        assertFalse(store.transition(a, first, LocalPhase.Other))
+        val unknown = cold().local(a, 1004).single()
+        assertEquals(LocalAction.Status, unknown.action(false))
+        assertEquals(LocalAction.Posted, unknown.action(true))
+        assertTrue(store.enqueueLocal(a, first.key, read = true, now = 1004))
+        assertFalse(store.transition(a, unknown, LocalPhase.Posted))
+        assertEquals(LocalAction.Read, cold().local(a, 1005).single().action(false))
+        val disabled = store.update(a, RelayFlags(false, true))
+        assertFalse(store.transition(a, unknown, LocalPhase.Posted))
+        assertTrue(cold().local(disabled, 1005).isEmpty())
+        val resumed = store.update(store.markSynced(disabled), flags)
+        assertNull(cold().groupCursor(resumed, "private room"))
+        assertTrue(cold().local(resumed, 1005).isEmpty())
     }
 
     @Test
