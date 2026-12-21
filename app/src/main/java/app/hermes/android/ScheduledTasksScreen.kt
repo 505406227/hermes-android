@@ -149,6 +149,7 @@ internal enum class ScheduledOperation(val action: String, val review: String) {
 
 internal fun scheduledFailure(error: ApiException, operation: ScheduledOperation? = null): String =
     when {
+        error is CronActivationProblem -> error.message.orEmpty()
         error is ScheduledTargetChanged || error is ScheduledDraftConflict -> error.message.orEmpty()
         error is ScheduledCreateRetryForbidden && error.savedId != null -> "任务已保存，请检查定时设置"
         error is ScheduledCreateRetryForbidden -> ScheduledOperation.CREATE.review
@@ -670,9 +671,15 @@ internal fun ScheduledTasksScreen(
         pausedTarget: PausedCronTarget? = null,
         creationPayload: JSONObject? = null,
         install: String? = pausedTarget?.installId,
+        activation: CronActivationReview? = null,
         action: suspend () -> ScheduledTask,
     ) {
-        if (!verified || !canLeave() || reading || pendingOperation != null || missing || (selected != null && !itemWritesAllowed)) return
+        if (!ownerAvailable || !verified || !canLeave() || reading || pendingOperation != null || missing) return
+        if (activation != null) {
+            if (active == null || selected != active.id || expectedEnabled != true || run || !activation.forDisplay(activeClient, active)) return
+        } else if (selected != null && !itemWritesAllowed) {
+            return
+        }
         if (run && active != null && waitingForRun.containsKey(active.id)) return
         val effectiveOwner = targetOwnerProfile?.trim()?.takeIf(String::isNotEmpty) ?: selectedOwnerProfile ?: activeClient.profile
         val effectiveCache = if (effectiveOwner == client.profile) cache else cacheForProfile?.invoke(effectiveOwner)
@@ -1183,6 +1190,11 @@ internal fun ScheduledTasksScreen(
                         allowItemWrites = itemWritesAllowed,
                         ownerBotProfile = ownerProfile,
                         ownerBotLabel = ownerLabel,
+                        pausedClient = activeClient.takeIf { ownerAvailable && verified },
+                        onEnablePaused = { review ->
+                            change(expectedEnabled = true, activation = review) { activeClient.enablePausedTask(review) }
+                        },
+                        onUnauthorized = onUnauthorized,
                         isSplitSecondary = isSplitSecondary,
                         onBackToList = ::back,
                     )

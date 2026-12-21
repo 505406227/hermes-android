@@ -80,8 +80,7 @@ internal fun PausedCronPicker(
                 changed -> "目标服务器已变化。请核对后重新选择保存方式。"
                 target == null -> option.reason
                 install == null -> ""
-                target.issuedBy.allowItemWrites -> "将保存到 ${target.profile}，确认启用后才会定时执行。"
-                else -> "将保存到 ${target.profile}。请在该 Bot 的管理端核对并启用，手机不会自动启动任务。"
+                else -> "将保存到 ${target.profile}。支持核对原计划的服务可在任务详情中确认启用，保存时不会启动。"
             }
         if (instruction.isNotBlank()) {
             Text(

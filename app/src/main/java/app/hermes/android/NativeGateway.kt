@@ -552,6 +552,38 @@ internal class NativeGateway private constructor(
         }
     }
 
+    /** Read the installation and scoped list and, only on the same live
+     * socket, allow one explicit resume of the reviewed paused draft. */
+    internal suspend fun withPausedCron(
+        profile: String,
+        resumeId: String?,
+        block: suspend (PausedCronConnection) -> Unit,
+    ) {
+        val access = NativeWorkspaceAccess.PausedCron(profile, resumeId)
+        val handle = withProfile(profile).openScoped(authenticationGeneration, false, false, access)
+        try {
+            if (handle.contract != NativeChatContract.SessionAuthority) throw NativeGatewayRpcException(-32601, "method_not_found")
+            val connection =
+                object : PausedCronConnection {
+                    private var issued = false
+
+                    override suspend fun profiles() = handle.call("profiles.list", JSONObject().put("include_sessions", false))
+
+                    override suspend fun jobs() =
+                        handle.call("cron.manage", JSONObject().put("action", "list").put("include_disabled", true))
+
+                    override suspend fun resume(beforeSend: () -> Unit): JSONObject {
+                        check(!issued && resumeId != null)
+                        issued = true
+                        return handle.call("cron.manage", JSONObject().put("action", "resume").put("name", resumeId), beforeSend)
+                    }
+                }
+            block(connection)
+        } finally {
+            handle.close()
+        }
+    }
+
     internal suspend fun writeProject(
         change: ProjectChange,
         expectedAuthentication: Long,

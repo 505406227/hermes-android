@@ -109,6 +109,7 @@ class Api internal constructor(
     ): ScheduledTaskClient {
         val owner = identity
         val issued = grant?.let { runCatching { it() }.getOrNull() }
+        val account = owner?.let { AccountStorageScope.forAccount(origin, it).identity }
         return ScheduledTaskClient(
             origin = origin,
             client = client,
@@ -119,6 +120,15 @@ class Api internal constructor(
                     if (grant != null) check(issued != null && grant() == issued)
                 },
             authorizedRoomDeliveries = authorizedRoomDeliveries,
+            activation =
+                if (photoContext != null && account != null && issued != null) {
+                    PausedCronActivation(
+                        photoContext.accountPreferences("pausedCron", account),
+                        PausedCronGateway(nativeGateway::withPausedCron),
+                    )
+                } else {
+                    null
+                },
         )
     }
 

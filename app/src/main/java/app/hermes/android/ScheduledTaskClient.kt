@@ -99,6 +99,7 @@ internal class ScheduledTaskClient(
     val profile: String,
     val allowItemWrites: Boolean = false,
     private val writeGuard: NativeWriteGuard? = null,
+    private val activation: PausedCronActivation? = null,
     private val authorizedRoomDeliveries: () -> Set<String> = { emptySet() },
 ) {
     private val jobs = requireNotNull(origin.resolve("/api/cron/jobs"))
@@ -307,7 +308,9 @@ internal class ScheduledTaskClient(
         if (target.issuedBy !== this || target.profile != profile || !validCronInstall.matches(target.installId)) {
             throw taskOwnerChanged()
         }
-        return submitCreation(fields, target)
+        val created = submitCreation(fields, target)
+        activation?.remember(target, created)
+        return created
     }
 
     /** A list has no installation ID. Verify the routed target on both sides of a fresh scoped read. */
@@ -323,7 +326,36 @@ internal class ScheduledTaskClient(
         if (!slot.stillPending(id) || matches.isEmpty()) return PausedDraftLookup.Unknown
         val row = matches.singleOrNull() ?: return PausedDraftLookup.Changed
         if (!target.matches(row, expected) || slot.savedId?.let { it != row.id } == true) return PausedDraftLookup.Changed
+        activation?.remember(target, row)
         return PausedDraftLookup.Matched(row)
+    }
+
+    private suspend fun readActivation(ticket: CronActivationTicket): ScheduledTask {
+        checkRequestOwner()
+        if (profile != ticket.profile || pausedTarget(ticket.draft).installId != ticket.install) throw ScheduledTargetChanged()
+        val rows = listForOwner(guarded = true)
+        val job = rows.singleOrNull { it.pausedDraft?.id == ticket.draft } ?: throw ScheduledTargetChanged()
+        if (job.id != ticket.jobId || rows.any { it.id != job.id && it.name.equals(job.id, ignoreCase = true) }) {
+            throw ScheduledTargetChanged()
+        }
+        val deliver = job.deliver
+        if (!isLocalCronDeliver(deliver) && deliver != null) {
+            if (!deliver.startsWith("room:", ignoreCase = true)) deliveryTargets()
+            ensureDeliverTargetAllowed(deliver)
+        }
+        if (pausedTarget(ticket.draft).installId != ticket.install) throw ScheduledTargetChanged()
+        checkRequestOwner()
+        return job
+    }
+
+    suspend fun reviewPausedTask(task: ScheduledTask): CronActivationReview {
+        if (activation == null || writeGuard == null) throw CronActivationProblem(CRON_ITEM_WRITE_RESTRICTED_NOTICE)
+        return activation.review(this, task, ::readActivation, ::checkRequestOwner)
+    }
+
+    suspend fun enablePausedTask(review: CronActivationReview): ScheduledTask {
+        if (activation == null || writeGuard == null || review.client !== this) throw taskOwnerChanged()
+        return activation.check(this, review.task, review, ::readActivation, ::checkRequestOwner)
     }
 
     private suspend fun submitCreation(

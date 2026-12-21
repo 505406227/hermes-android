@@ -82,6 +82,10 @@ internal class PausedDraftReceipt private constructor(
     val id: UUID,
     val install: String?,
     val pristine: Boolean,
+    val digest: String,
+    val created: String,
+    val unchanged: Boolean,
+    val plain: Boolean,
 ) {
     override fun toString() = "PausedDraftReceipt(redacted)"
 
@@ -105,10 +109,31 @@ internal class PausedDraftReceipt private constructor(
                     row.opt("success") != false &&
                     row.opt("ok") != false &&
                     (repeat?.has("completed") != true || repeat.nativeInteger("completed") == 0L)
-            return PausedDraftReceipt(id, install, pristine)
+            val created = row.nativeText("created_at")
+            return PausedDraftReceipt(
+                id,
+                install,
+                pristine,
+                receipt.nativeText("digest"),
+                created,
+                row.opt("paused_at") == created,
+                row.isPlainCronPlan(),
+            )
         }
     }
 }
+
+private val otherCronFields =
+    FORBIDDEN_CRON_FIELDS +
+        setOf("origin", "failure_deliver", "jitter_seconds", "wrap_response", "reasoning_effort", "continuity", "monitor_state")
+
+/** Never extend a user confirmation to a script or other options absent from the mobile editor. */
+internal fun JSONObject.isPlainCronPlan(): Boolean =
+    otherCronFields.all { key ->
+        isNull(key) ||
+            key == "no_agent" && opt(key) == false ||
+            (key == "skills" || key == "context_from") && optJSONArray(key)?.length() == 0
+    }
 
 internal class ScheduledTargetChanged : ApiException("目标服务器或执行 Bot 已变化。草稿已保留，请重新核对目标。", 409)
 
