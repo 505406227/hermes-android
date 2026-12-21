@@ -73,7 +73,6 @@ def configure(data):
             raise ValueError("config")
     else:
         cfg = dict(
-            agent=dict(max_turns=12),
             auxiliary=dict(title_generation=dict(model_upgrade_enabled=False)),
             platform_toolsets=dict(cli=["todo", "memory", "session_search"]),
             tools=dict(tool_search=dict(enabled="off")),

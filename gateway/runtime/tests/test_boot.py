@@ -15,6 +15,30 @@ import boot
 
 
 class ConfigTests(unittest.TestCase):
+    def test_new_profile_inherits_hermes_turn_budget(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            settings = dict(port=42680, grant="a"*64, model="remote:1214")
+            for login in (None, "nous"):
+                boot.configure(dict(settings, login=login))
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertNotIn("max_turns", saved.get("agent", {}))
+                self.assertNotIn("max_turns", saved)
+
+    def test_existing_turn_budget_is_a_user_setting(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            settings = dict(port=42680, grant="a"*64, model="remote:1214")
+            for agent in ({}, {"max_turns": 12}, {"max_turns": 15}, {"max_turns": None}, {"max_turns": "unlimited"}):
+                with self.subTest(agent=agent):
+                    cfg.write_text(json.dumps({"agent": agent}), encoding="utf8")
+                    boot.configure(settings)
+                    saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    self.assertEqual(saved["agent"], agent)
+                    self.assertNotIn("max_turns", saved)
+
     def test_reopen_model_directory_written_by_hermes(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
                 patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
