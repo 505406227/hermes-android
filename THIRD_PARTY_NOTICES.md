@@ -16,7 +16,7 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runtime.tgz` 内的 `app/LICENSE`、`usr/share/common-licenses`、`usr/share/doc/*/copyright` 及 `deps/*.dist-info` 保留相应组件的版权和许可。
 
-[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.8-46/Hermes-Android-1.0.8-46-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
+[下载第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.8-47/Hermes-Android-1.0.8-47-sources.zip) · [组件来源与校验值](gateway/runtime/component-sources.json) · [构建与替换](docs/local-gateway.md#从源码构建)
 
 ## 内置浏览器
 
@@ -46,6 +46,8 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 | [CommonMark Java 0.33.0](https://github.com/commonmark/commonmark-java/tree/commonmark-parent-0.33.0) 及表格、删除线、任务列表扩展 | Markdown 消息 | BSD-2-Clause，分别保留 [JAR 内 Atlassian 署名](./app/src/main/assets/licenses/commonmark.txt)和[源码 Robin Stocker 署名](./app/src/main/assets/licenses/commonmark-source.txt) |
 | [Reorderable 3.1.0](https://github.com/Calvin-LL/Reorderable/tree/v3.1.0) | Compose 拖放排序 | Calvin-LL 及贡献者，Apache 2.0 |
 | [ML Kit 中文文字识别 16.0.1](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) | 在获准的应用缺少可读控件时识别窗口中的文字 | Google，[服务条款和隐私说明](https://developers.google.com/ml-kit/terms) |
+| [Firebase Cloud Messaging 26.0.0](https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-messaging/26.0.0/firebase-messaging-26.0.0.pom) 和 [Firebase Installations 20.0.0](https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-installations/20.0.0/firebase-installations-20.0.0.pom) | 用户确认 Firebase 项目后登记安装标识和接收唤醒信号 | Google 与项目贡献者，[Firebase Android SDK](https://github.com/firebase/firebase-android-sdk/blob/main/LICENSE) 中这两个库采用 Apache 2.0 |
+| [Google Play services Tasks 18.4.0](https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-tasks/18.4.0/play-services-tasks-18.4.0.pom) | 等待登记或撤销等异步操作完成 | Google，发布说明指定 [Android Software Development Kit License](https://developer.android.com/studio/terms.html) |
 | [AndroidSVG 1.4](https://github.com/BigBadaboom/androidsvg/tree/Release_1.4) | SVG 渲染 | Paul LeBeau，Apache 2.0 |
 | [OkHttp 5.5.1](https://github.com/lysine-dev/okhttp/tree/parent-5.5.1) 和 [Okio 3.18.1](https://github.com/lysine-dev/okio/tree/parent-3.18.1) | HTTP、WebSocket 和数据流 | Square 及项目贡献者，Apache 2.0 |
 | [Public Suffix List](https://publicsuffix.org/list/) | OkHttp 的域名后缀表 | MPL 2.0，详见下文 |
@@ -55,6 +57,14 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 OkHttp 的 [Android 域名后缀数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/androidMain/assets/PublicSuffixDatabase.list)随包原样提供。对应的[可读数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat)及[来源声明](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE)可在同一版本查阅。见[随包 MPL 2.0 全文](./app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt)。
 
 使用 `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` 可核对完整的运行时依赖树，包括传递引入的 AndroidX、JetBrains 组件、Guava ListenableFuture 和 JSpecify 等。
+
+### 通知相关的库和自托管中继
+
+随 APK 提供的 [google-mobile-01 至 google-mobile-10](app/src/main/assets/licenses) 来自 Google Maven 的 AAR 内 `third_party_licenses.txt`。按各包所附索引提取，合并相同文本，调整空白并为长文分段。与 [apache-2.0](app/src/main/assets/licenses/apache-2.0.txt) 相同的许可共用该全文，涉及的组件见 [components.txt](app/src/main/assets/licenses/components.txt)。来源包括 Google Play services 的 Tasks、Base、Basement、Cloud Messaging 和 Stats，Firebase 的 IID Interop 和 Measurement Connector，以及 Android Data Transport Runtime。
+
+[通知中继](relay/README.md)由管理员独立部署。基础服务使用 Python 标准库。选择 Firebase 唤醒时，服务端另行安装 [google-auth](https://github.com/googleapis/google-auth-library-python/blob/main/LICENSE) 和 [Requests](https://github.com/psf/requests/blob/main/LICENSE)，两者均采用 Apache 2.0。具体版本要求和登记步骤见[中继说明](relay/README.md#可选的-firebase-唤醒)。
+
+[隔离联验](docs/relay-verification.md)单独读取管理员提供的 Hermes Mobile Connector [2.0.3](https://github.com/NousResearch/hermes-official-plugins/tree/b9edfe2e231aa896917703dc7c968cf51a7ac322/hermes-mobile-app-connector) 或 [2.0.4](https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector) 归档。该测试需要 [cryptography](https://github.com/pyca/cryptography/blob/main/LICENSE)，可按 Apache 2.0 或 BSD 许可使用。中继程序、用于联验的连接器归档和服务器凭据均不随 APK 提供。
 
 ## 构建与测试
 
