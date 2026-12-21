@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -99,6 +100,105 @@ class RelayResultOrderTest {
         assertEquals(listOf(stamp(31)), order.candidates(one, rows))
         order.assigned(one.event, stamp(31))
         assertTrue(order.candidates(three, rows).isEmpty())
+    }
+
+    @Test
+    fun aSyncBetweenTwoConnectorPostsReplacesTheWholePageSetBeforeAnyRead() =
+        runTest {
+            val later = two.copy(event = two.event.copy(created = 1009))
+            val requests = mutableListOf<Long>()
+
+            fun page(
+                item: RelayItem,
+                alias: String,
+                cursor: Long,
+                time: Long,
+            ) = RelayPage(
+                time,
+                cursor,
+                mapOf(item.event to RelayDisposition.Ready),
+                mapOf(item.event to RelayAssociation(alias, null)),
+            )
+            val pages =
+                settledRelayPages(page(one, a, 0, 1008)) {
+                    requests.add(it)
+                    if (it == 0L) page(one, a, 1L, 1010) else page(later, b, 0L, 1010)
+                }
+            assertEquals(listOf(0L, 1L), requests)
+            val order = RelayResultOrder()
+            pages.forEach(order::add)
+            val latest =
+                order.answers(later.event) { anchor ->
+                    assertEquals(one.event, anchor)
+                    listOf(first, last)
+                }
+            val earlier = order.answers(one.event) { error("Must reuse the same physical snapshot") }
+            val now = latest.associateBy { stamp(it.id) }
+            assertEquals(listOf(stamp(32)), order.candidates(later, now))
+            order.assigned(later.event, stamp(32))
+            assertEquals(listOf(stamp(31)), order.candidates(one, earlier.associateBy { stamp(it.id) }))
+            val backlog = page(one, a, 0, 2000)
+            assertEquals(listOf(backlog), settledRelayPages(backlog) { error("Old backlog needs no wait") })
+            val prompt = RelayPage(1008, 0, mapOf(one.event.copy(kind = "approval") to RelayDisposition.Ready))
+            assertEquals(listOf(prompt), settledRelayPages(prompt) { error("Prompt-only sync needs no wait") })
+        }
+
+    @Test
+    fun adjacentReceiptSecondsDoNotConsumeASingleOlderReadRowOnAPartialPage() {
+        val later = two.copy(event = two.event.copy(created = 1009))
+        val order = RelayResultOrder()
+        order.record(one, a)
+        order.record(later, b)
+        val partial = answers(first)
+        assertTrue(order.candidates(later, partial).isEmpty())
+        assertTrue(order.candidates(one, partial).isEmpty())
+        val restored = answers(first, last)
+        assertEquals(listOf(stamp(32)), order.candidates(later, restored))
+        order.assigned(later.event, stamp(32))
+        assertEquals(listOf(stamp(31)), order.candidates(one, restored))
+        val enroll = RelayResultOrder(1002)
+        enroll.record(one, a)
+        assertTrue(enroll.candidates(one, partial).isEmpty())
+    }
+
+    @Test
+    fun matchingConnectorPreviewsCannotMergeDistinctPhysicalTurnsAcrossReadOrOfflineSync() {
+        val prefix = "This is the standard project status section. ".repeat(16)
+        val earlier = one.copy(event = one.event.copy(created = 1001))
+        val later = two.copy(event = two.event.copy(created = 1006))
+        for ((x, y) in listOf(
+            prefix + "Total = 17." to prefix + "Total = 18.",
+            "[Report](https://example.invalid/a)" to "[Report](https://example.invalid/b)",
+        )) {
+            val lines = listOf(RelayRow(2, 1000.2, x), RelayRow(4, 1005.2, y))
+            val newer = later.event.answerHistory(lines).associateBy { stamp(it.id) }
+            val older = earlier.event.answerHistory(lines).associateBy { stamp(it.id) }
+            for (read in listOf(true, false)) {
+                val order = RelayResultOrder()
+                if (read) order.record(earlier, a, 2, RelayDisposition.Read) else order.record(earlier, a)
+                order.record(later, a)
+                assertEquals(listOf(stamp(4)), order.candidates(later, newer))
+                order.assigned(later.event, stamp(4))
+                assertEquals(listOf(stamp(2)), order.candidates(earlier, older))
+            }
+        }
+    }
+
+    @Test
+    fun aRewrappedOldReadCannotBlockANewSignalInEitherOrder() {
+        val snapshot = answers(first, last)
+        for (repeatedFirst in listOf(true, false)) {
+            val order = RelayResultOrder()
+            order.record(one, a, 31, RelayDisposition.Read)
+            order.record(two, if (repeatedFirst) a else b)
+            order.record(three, if (repeatedFirst) b else a)
+            val fresh = if (repeatedFirst) three else two
+            val repeated = if (repeatedFirst) two else three
+            if (!repeatedFirst) assertTrue(order.candidates(repeated, snapshot).isEmpty())
+            assertEquals(listOf(stamp(32)), order.candidates(fresh, snapshot))
+            order.assigned(fresh.event, stamp(32))
+            assertTrue(order.candidates(repeated, snapshot).isEmpty())
+        }
     }
 
     @Test

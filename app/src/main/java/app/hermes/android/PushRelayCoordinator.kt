@@ -53,6 +53,7 @@ internal fun RelayEvent.accepts(info: SessionInfo): Boolean =
 internal suspend fun RelayOffer.review(
     context: Context,
     item: RelayItem,
+    order: RelayResultOrder? = null,
     valid: () -> Boolean,
 ): RelaySubjects? {
     val api = account.api
@@ -90,7 +91,10 @@ internal suspend fun RelayOffer.review(
     }
     // Failures use the separate verified local turn-result path.
     if (event.kind != "reply" && event.kind != "delivery") return null
-    val rows = event.answerHistory(api.relayRows(event, profile) { check(allowed()) })
+    val rows =
+        (order ?: RelayResultOrder()).answers(event) { anchor ->
+            api.relayRows(anchor, profile) { check(allowed()) }
+        }
     if (!allowed() || rows.isEmpty()) return null
     val subjects = rows.associateBy { stamp("row:${it.id}") }
     val seen = subjects.filterValues { row -> lastReadAt != null && lastReadAt >= row.at }.keys
@@ -257,7 +261,7 @@ internal object PushRelayCoordinator {
             if (permission != null) {
                 if (permission != RelayDisposition.Mine) return null
                 val stamp = item.stamp ?: return null
-                val reviewed = offer.review(context, item, valid) ?: return null
+                val reviewed = offer.review(context, item, valid = valid) ?: return null
                 return reviewed.info.takeIf { stamp in reviewed.stamps && stamp !in reviewed.read }
             }
             after = page.after
@@ -449,7 +453,7 @@ internal object PushRelayCoordinator {
             return true
         }
         val relay = client(context, store, entry, offer)
-        var page =
+        val first =
             try {
                 syncFirst(store, relay, entry) { RelayNotifications.active(context, it) }
             } catch (failure: RelayProblem) {
@@ -459,13 +463,12 @@ internal object PushRelayCoordinator {
                 return false
             }
         val review = linkedMapOf<RelayItem, Boolean>()
-        val order = RelayResultOrder()
-        do {
+        val since = if (entry.flags.results) store.resultsSince(entry) / 1000L else 0L
+        val order = RelayResultOrder(since)
+        for (page in settledRelayPages(first, relay::sync)) {
             order.add(page)
             review.putAll(store.reviews(entry, page, now()))
-            if (page.after == 0L) break
-            page = relay.sync(page.after)
-        } while (true)
+        }
         val complete =
             reviewRelayItems(review, store::discard) { item, claimable ->
                 deliver(context, store, entry, offer, relay, item, claimable, order)
@@ -528,7 +531,7 @@ internal object PushRelayCoordinator {
     ) {
         fun valid() = offer.valid(context) && store.visible(entry, item) && item.until > now()
 
-        val reviewed = offer.review(context, item, ::valid) ?: return
+        val reviewed = offer.review(context, item, order, ::valid) ?: return
         if (!valid()) return
         val candidates = if (item.event.prompt) reviewed.stamps else order.candidates(item, reviewed.answers)
         if (!item.event.prompt && candidates.isEmpty()) return
