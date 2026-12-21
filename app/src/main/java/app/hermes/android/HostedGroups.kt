@@ -54,6 +54,7 @@ internal class HostedGroups(
     private val draftVersions = mutableMapOf<String, Long>()
     private val historyVersions = mutableMapOf<String, Long>()
     private val directoryRoomVersions = mutableMapOf<String, Long>()
+    private var noticeGrant: GroupNoticeGrant? = null
     private val historyUpdatedSeq = mutableMapOf<String, Long>()
     private val directoryUpdatedSeq = mutableMapOf<String, Long>()
     private var stateClock = 0L
@@ -346,10 +347,20 @@ internal class HostedGroups(
         }
     }
 
-    fun captureNoticeRoom(profile: String, key: String): DeliveryPermission {
+    /** Capture at tap time, before waiting for the profile directory or a previous group refresh. */
+    fun captureNoticeRoom(source: ResultSource): DeliveryPermission {
+        val profile = source.profile ?: return { false }
         val hostVersion = profileVersions[profile]
-        val version = roomVersions[key]
-        return { allowed(profile) && profileVersions[profile] == hostVersion && roomVersions[key] == version }
+        val version = roomVersions[source.owner]
+        val grant = GroupNoticeGrant(profile, source.owner, noticeRoom(source))
+        noticeGrant = grant
+        return {
+            allowed(profile) &&
+                noticeGrant === grant &&
+                grant.current &&
+                profileVersions[profile] == hostVersion &&
+                roomVersions[source.owner] == version
+        }
     }
 
     fun noticeRoom(source: ResultSource): HostedGroupRoom? {
@@ -367,6 +378,7 @@ internal class HostedGroups(
             val source = item.source
             val profile = source.profile ?: return@withLock null
             val revision = directoryRoomVersions[source.owner]
+
             fun sameRoom() = current() && directoryRoomVersions[source.owner] == revision
             if (!sameRoom()) return@withLock null
             val cached = noticeRoom(source)
@@ -572,21 +584,6 @@ internal class HostedGroups(
         )
     }
 
-    private fun sameRoomMembers(
-        aMembers: List<HostedGroupMember>,
-        aHasPeerOrUnknown: Boolean,
-        bMembers: List<HostedGroupMember>,
-        bHasPeerOrUnknown: Boolean,
-    ): Boolean {
-        if (aHasPeerOrUnknown != bHasPeerOrUnknown) return false
-        if (aMembers.size != bMembers.size) return false
-        val aIds = aMembers.map { it.seatIdentity() ?: return false }
-        val bIds = bMembers.map { it.seatIdentity() ?: return false }
-        if (aIds.distinct().size != aIds.size || bIds.distinct().size != bIds.size) return false
-        if (aIds.map { it.id }.distinct().size != aIds.size || bIds.map { it.id }.distinct().size != bIds.size) return false
-        return aIds.toSet() == bIds.toSet()
-    }
-
     private fun sameRoomContext(
         a: HostedGroupRoomContext,
         aLoaded: Boolean,
@@ -770,6 +767,9 @@ internal class HostedGroups(
         if (previous == rooms) return
         val previousByKey = previous.associateBy { it.key }
         val nextByKey = rooms.associateBy { it.key }
+        noticeGrant?.takeIf { it.profile == profile }?.let { grant ->
+            grant.observe(rooms.singleOrNull { it.key == grant.key })
+        }
         for ((key, room) in nextByKey) {
             if (previousByKey[key] != room) {
                 directoryRoomVersions[key] = (directoryRoomVersions[key] ?: 0L) + 1L
@@ -2090,6 +2090,7 @@ internal class HostedGroups(
 
     fun close() {
         closed = true
+        noticeGrant = null
         for (roomKey in histories.keys.toList()) {
             historyVersions[roomKey] = (historyVersions[roomKey] ?: 0L) + 1L
             historyUpdatedSeq[roomKey] = ++stateClock

@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -188,6 +191,156 @@ class GroupResultNoticeTest {
                 if (action == 1) assertEquals("next", pending?.key)
             }
         }
+
+    @Test
+    fun neitherCachedTextNorAnExactEventCanBypassARegressingServerSequence() =
+        runBlocking {
+            val complete = item.copy(body = "已在本机")
+            for (receipt in listOf(item, complete)) {
+                val behind =
+                    lookup(receipt, room) { method, page ->
+                        if (method == "groups.state") page.getJSONObject("room").put("latest_seq", 149)
+                    }
+                assertNull(behind)
+                val missing =
+                    lookup(receipt, room) { method, page ->
+                        if (method == "groups.state") page.getJSONObject("room").remove("latest_seq")
+                    }
+                assertNull(missing)
+            }
+            assertFalse("groups.log" in calls)
+            val old = complete.copy(groupSequence = null)
+            val legacy =
+                lookup(old, room) { method, page ->
+                    if (method == "groups.state") page.getJSONObject("room").remove("latest_seq")
+                }
+            assertEquals(old, legacy?.result)
+            val regressed =
+                lookup(cached = room) { method, page ->
+                    if (method == "groups.log") page.put("latest_seq", 150).put("has_more", false)
+                }
+            assertNull(regressed)
+            val ahead =
+                lookup(cached = room) { method, page ->
+                    if (method == "groups.log") page.put("latest_seq", 174)
+                }
+            assertEquals("答复150", ahead?.result?.body)
+            assertTrue(denied.isEmpty())
+        }
+
+    @Test
+    fun aWrongBotRpcReplyDoesNotForgetTheOriginalRoomOrItsHistory() =
+        runBlocking {
+            for (method in listOf("groups.list", "groups.state", "groups.log")) {
+                val access =
+                    reviewResultPermission({ true }) {
+                        lookup { step, _ ->
+                            if (step == method) throw NativeGatewayRpcException(4003, "profile_mismatch")
+                        } != null
+                    }
+                assertEquals(ResultNoticeAccess.Denied, access)
+                assertTrue(denied.isEmpty())
+            }
+            for (reason in listOf("permission_denied", "not_found")) {
+                val gone =
+                    lookup(cached = room) { step, _ ->
+                        if (step == "groups.log") throw NativeGatewayRpcException(4003, reason)
+                    }
+                assertNull(gone)
+            }
+            assertEquals(listOf(room, room), denied)
+        }
+
+    @Test
+    fun firstDiscoveryAndARefreshOfTheSameMembersKeepTheOriginalGrant() {
+        val initial = room.copy(revision = 12L)
+        val grant = GroupNoticeGrant(room.profile, room.key, null)
+        grant.observe(null)
+        grant.observe(initial.copy(members = emptyList()))
+        grant.observe(initial)
+        grant.observe(initial.copy(updatedAt = 2000, revision = 13L, name = "新群名"))
+        assertTrue(grant.current)
+        grant.observe(initial)
+        assertFalse(grant.current)
+        val duplicate = initial.copy(members = initial.members + initial.members)
+        assertFalse(GroupNoticeGrant(initial.profile, initial.key, duplicate).current)
+    }
+
+    @Test
+    fun aChangedOrWithdrawnGrantCannotRecoverDuringDirectoryWaitOrOfflineFallback() =
+        runBlocking {
+            val initial = room.copy(revision = 7L)
+            val replacements =
+                listOf(
+                    null,
+                    initial.copy(created = false),
+                    initial.copy(profile = "other"),
+                    initial.copy(id = "other"),
+                    initial.copy(updatedAt = 900),
+                    initial.copy(revision = 6L),
+                    initial.copy(members = emptyList()),
+                    initial.copy(members = listOf(HostedGroupMember("beta", id = "alpha"))),
+                )
+            for (changed in replacements) {
+                for (offline in listOf(false, true)) {
+                    val grant = GroupNoticeGrant(initial.profile, initial.key, initial)
+                    val reply = CompletableDeferred<Unit>()
+                    val check =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            reviewResultPermission({ grant.current }) {
+                                reply.await()
+                                if (offline) throw IOException()
+                                true
+                            }
+                        }
+                    grant.observe(changed)
+                    grant.observe(initial)
+                    reply.complete(Unit)
+                    assertEquals(ResultNoticeAccess.Denied, check.await())
+                    assertFalse(grant.current)
+                }
+            }
+        }
+
+    @Test
+    fun aNewGroupSelectionStopsLatePrivateAndApprovalNavigation() =
+        runBlocking {
+            val selected = NoticeOpenings {}
+            val first = selected.begin()
+            val continueLookup = CompletableDeferred<Unit>()
+            var visits = 0
+            val slow =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    continueLookup.await()
+                    if (first()) visits++
+                }
+            val second = selected.begin()
+            val grant = GroupNoticeGrant(room.profile, room.key, room)
+            val group = selected.begin { grant.current }
+            continueLookup.complete(Unit)
+            slow.await()
+            assertEquals(0, visits)
+            assertFalse(first())
+            assertFalse(second())
+            assertTrue(group())
+            grant.observe(null)
+            assertFalse(selected.permitted())
+            assertFalse(group())
+            val newest = selected.begin()
+            assertTrue(newest())
+            assertFalse(group())
+        }
+
+    @Test
+    fun minimalModeKeepsTheConfirmationForAnOfflineBotWithACachedGrant() {
+        assertTrue(source.confirmStandardMode(verified = true, refreshFailed = false, cachedGrant = true))
+        assertTrue(source.confirmStandardMode(verified = false, refreshFailed = true, cachedGrant = true))
+        assertFalse(source.confirmStandardMode(verified = false, refreshFailed = true, cachedGrant = false))
+        assertFalse(source.confirmStandardMode(verified = false, refreshFailed = false, cachedGrant = true))
+        val direct = source.copy(kind = ResultKind.Native)
+        assertFalse(direct.confirmStandardMode(verified = false, refreshFailed = true, cachedGrant = true))
+        assertFalse(direct.confirmStandardMode(verified = true, refreshFailed = false, cachedGrant = true))
+    }
 
     @Test
     fun offlineAccessNeedsAnAuthorizedBodyAndRetryRechecksTheGrant() =

@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.app.Notification
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -55,6 +57,50 @@ class ResultNoticeDeviceTest {
         ui.runOnIdle {
             assertEquals(listOf(item.notice.key, "new"), captures.map { it.key })
             assertNull(pending.value)
+        }
+    }
+
+    @Test fun newerPrivateClickDismissesPendingGroupAndItsLateReplyCannotBeRead() {
+        val pending = mutableStateOf<ResultNoticeTap?>(null)
+        val visible = mutableStateOf(false)
+        val privateOpen = mutableStateOf(false)
+        val waiting = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<Unit>()
+        val reads = AtomicInteger()
+        val clicks =
+            NoticeOpenings {
+                pending.value?.revoke()
+                pending.value = null
+                visible.value = false
+            }
+        clicks.begin()
+        pending.value = ResultNoticeTap(item.notice)
+        ui.setContent {
+            HermesTheme {
+                val current = pending.value
+                ResultNoticeEffect(current, { pending.value }) { tap ->
+                    waiting.complete(Unit)
+                    response.await()
+                    if (tap.current && pending.value === tap) visible.value = true
+                }
+                if (current != null) GroupNoticeProgress(false, onRetry = {}, onDismiss = {})
+                if (privateOpen.value) Text("私聊请求")
+                if (visible.value) ResultBody("旧群回复") { reads.incrementAndGet() }
+            }
+        }
+        ui.waitUntil(5_000) { waiting.isCompleted }
+        ui.onNodeWithText("正在核对这条结果…").assertIsDisplayed()
+        ui.runOnIdle {
+            val selected = clicks.begin()
+            privateOpen.value = selected()
+            response.complete(Unit)
+        }
+        ui.onNodeWithText("私聊请求").assertIsDisplayed()
+        ui.onNodeWithText("旧群回复").assertDoesNotExist()
+        ui.onNodeWithText("正在核对这条结果…").assertDoesNotExist()
+        ui.runOnIdle {
+            assertNull(pending.value)
+            assertEquals(0, reads.get())
         }
     }
 
