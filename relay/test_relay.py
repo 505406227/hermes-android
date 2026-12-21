@@ -148,6 +148,68 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(self.bind(self.a, e, stamp)["status"], "bound")
             self.assertTrue(self.claim(self.a, e, stamp=stamp))
 
+    def ordered(self, phone, after=0):
+        return self.send(
+            phone, "sync", results=phone.results, requests=phone.requests,
+            fid=phone.fid, after=after, associations=True,
+        )["events"]
+
+    def test_queue_delay_cannot_turn_a_different_result_into_a_read(self):
+        self.notify(envelope("reply", "first"))
+        self.notify(envelope("reply", "second"))
+        first, second = self.ordered(self.a)
+        self.assertEqual(first["at"], second["at"])
+        self.assertNotEqual(first["alias"], second["alias"])
+        self.assertIsNone(first["binding"])
+        earlier, latest = digest("row:31"), digest("row:32")
+        self.assertEqual(self.bind(self.a, second, latest)["stamp"], latest)
+        self.assertTrue(self.claim(self.a, second, stamp=latest))
+        self.assertEqual(self.bind(self.b, first, latest)["status"], "deferred")
+        retry, assigned = self.ordered(self.b)
+        self.assertEqual(retry["state"], "ready")
+        self.assertEqual(assigned["state"], "other")
+        self.assertEqual(assigned["binding"], digest("subject:result\0session-A\0" + latest))
+        self.assertEqual(self.bind(self.b, first, earlier)["stamp"], earlier)
+        self.assertTrue(self.claim(self.b, first, stamp=earlier))
+        self.assertEqual(self.ledger.summary()["granted"], 2)
+        self.assertEqual(self.ledger.summary()["acknowledged"], 0)
+        self.assertNotIn("alias", self.sync(self.a)["events"][0])
+
+    def test_reencryption_does_not_walk_back_to_a_different_older_answer(self):
+        self.notify(envelope())
+        first, = self.ordered(self.a)
+        self.assertNotEqual(first["alias"], digest("reply-one"))
+        stamp = digest("row:32")
+        self.assertEqual(self.bind(self.a, first, stamp)["stamp"], stamp)
+        self.send(self.b, "read", event=first["event"])
+        self.now += 8
+        self.notify(envelope())
+        self.notify(envelope("reply", "another"))
+        _, duplicate, next_turn = self.ordered(self.a)
+        self.assertEqual(first["alias"], duplicate["alias"])
+        self.assertEqual(self.bind(self.a, duplicate, stamp, digest("row:31"))["status"], "retired")
+        self.assertEqual(self.bind(self.a, next_turn, stamp, digest("row:31"))["status"], "deferred")
+        self.assertEqual(self.ordered(self.b)[-1]["state"], "ready")
+        self.assertEqual(self.bind(self.b, next_turn, digest("row:33"))["status"], "bound")
+
+    def test_association_labels_are_opt_in_scoped_and_withdrawn_with_access(self):
+        self.notify(envelope())
+        self.notify(envelope("approval"))
+        a, prompt = self.ordered(self.a)
+        self.assertNotIn("alias", prompt)
+        self.assertNotIn("binding", prompt)
+        other_key = secrets.token_urlsafe(32)
+        other = self.enroll(key=other_key, scope=digest("other"))
+        self.notify(envelope(), key=other_key)
+        self.assertNotEqual(self.ordered(other)[0]["alias"], a["alias"])
+        self.revise(self.a, results=False)
+        self.assertEqual(self.ordered(self.a), [prompt])
+        self.revise(self.a, results=True)
+        self.assertEqual(self.ordered(self.a), [prompt])
+        for value in (0, 1, False, None, "true"):
+            with self.assertRaises(Rejected):
+                self.send(self.b, "sync", results=True, requests=True, fid=None, after=0, associations=value)
+
     def test_two_real_connections_race_and_lost_grant_or_receipt_never_rearms_a_notice(self):
         payload = envelope()
         self.assertEqual(self.notify(payload), "queued")

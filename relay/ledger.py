@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS local_claims(
 CREATE TABLE IF NOT EXISTS bindings(
     install TEXT NOT NULL, event TEXT NOT NULL, stamp TEXT NOT NULL,
     PRIMARY KEY(install,event));
+CREATE INDEX IF NOT EXISTS physical_subjects ON bindings(install,stamp);
 CREATE TABLE IF NOT EXISTS wake_floor(
     device TEXT PRIMARY KEY, through INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS local_results(
@@ -280,7 +281,9 @@ class Ledger:
         )
         device = db.execute("SELECT * FROM devices WHERE device=?", (device["device"],)).fetchone()
         rows = db.execute(
-            "SELECT * FROM events WHERE install=? AND seq>? ORDER BY seq LIMIT ?",
+            """SELECT e.*, b.stamp AS binding FROM events e
+                LEFT JOIN bindings b ON b.install=e.install AND b.event=e.event
+                WHERE e.install=? AND e.seq>? ORDER BY e.seq LIMIT ?""",
             (device["install"], p["after"], PAGE + 1),
         ).fetchall()
         events = []
@@ -298,6 +301,13 @@ class Ledger:
                 "kind": event["kind"], "expires": event["expires"], "at": event["created"],
                 "state": state,
             })
+            if p.get("associations") and event["kind"] in ("reply", "delivery"):
+                # An opt-in, installation-scoped equality label. No connector
+                # fingerprint, preview, plaintext hash or message id on wire.
+                events[-1].update(
+                    alias=digest("alias:" + event["install"] + ":" + event["logical"]),
+                    binding=event["binding"],
+                )
         return {"events": events, "after": rows[PAGE - 1]["seq"] if len(rows) > PAGE else 0, "expires": now + LEASE}
 
     @staticmethod
@@ -334,13 +344,27 @@ class Ledger:
             if not db.execute(
                 "SELECT 1 FROM local_claims WHERE install=? AND event=?", (install, legacy)
             ).fetchone():
+                duplicate = False
                 for stamp in candidates:
                     key = subject(row, stamp)
-                    if db.execute(
-                        """SELECT 1 FROM bindings WHERE install=? AND stamp=?
-                           UNION ALL SELECT 1 FROM local_claims WHERE install=? AND event=? LIMIT 1""",
-                        (install, key, install, key),
-                    ).fetchone():
+                    owner = db.execute(
+                        """SELECT e.seq,e.logical FROM bindings b JOIN events e
+                           ON b.install=e.install AND b.event=e.event
+                           WHERE b.install=? AND b.stamp=?""", (install, key),
+                    ).fetchone()
+                    claimed = db.execute(
+                        "SELECT 1 FROM local_claims WHERE install=? AND event=?", (install, key),
+                    ).fetchone()
+                    if owner or claimed:
+                        if row["kind"] in RESULTS:
+                            # A newer envelope cannot walk backwards over
+                            # an earlier turn. A single collision with a
+                            # different hint does not prove consumption.
+                            if not owner:
+                                return {**reply, "status": "deferred"}
+                            if owner["seq"] < row["seq"]:
+                                duplicate = owner["logical"] == row["logical"]
+                                break
                         continue
                     db.execute("INSERT INTO bindings VALUES(?,?,?)", (install, event, key))
                     if row["kind"] in REQUESTS:
@@ -348,6 +372,8 @@ class Ledger:
                         # different newly pending request.
                         db.execute("INSERT OR IGNORE INTO local_claims VALUES(?,?)", (install, legacy))
                     return {"event": event, "stamp": stamp, "status": "bound"}
+                if row["kind"] in RESULTS and not duplicate:
+                    return {**reply, "status": "deferred"}
         db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
         return {**reply, "status": "retired"}
 
@@ -476,6 +502,9 @@ class Ledger:
             "firebase": {"package"},
         }
         require(op in fields, 404, "missing")
+        if op == "sync" and "associations" in p:
+            require(p["associations"] is True)
+            fields[op].add("associations")
         base = {"v", "install", "scope", "device", "revision"}
         require(set(p) == base | fields[op])
         require(type(p["v"]) is int and p["v"] == VERSION)
