@@ -6,6 +6,8 @@
 
 **接手顺序**　先读[核心产品哲学](product-philosophy.md)和 [AGENTS.md](../AGENTS.md)，再看[六项复核](#六项复核)，按[产品要求](#产品要求)和[上游整合](#上游整合)的原编号定位改动。操作细节见[移动界面](mobile-interface.md)和[服务兼容性](compatibility.md)。
 
+**技术演进**　遵守[长期规则](technology-evolution.md)，在[清单](technology-inventory.md)更新当前版本、稳定候选、关键变化、可替代的旧实现和逐路径验证。重大开发、发布准备、定期维护及相关上游能力变化时，复查曾经无法实现的需求。汇总结果与剩余问题写回本页。
+
 ## 登录与返回
 
 构建 47 候选的远端首次登录、设置中的另一服务器登录和本机模型账号共用 [AndroidX Custom Tabs](https://developer.chrome.com/docs/android/custom-tabs)。优先选择支持标签页的默认浏览器，沿用浏览器会话。客户端不读取浏览器 Cookie，不向系统注册能接收授权材料的公共深链。没有标签页提供方时才使用普通浏览器，无法替用户关闭已有浏览任务。详见[远端登录](compatibility.md)与[本机账号](local-gateway.md)。
