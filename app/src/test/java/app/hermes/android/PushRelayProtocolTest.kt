@@ -208,6 +208,48 @@ class PushRelayProtocolTest {
         }
 
     @Test
+    fun historyAssociationsAreScopedOptInAndNeverPersistedInTheWireEvent() =
+        runBlocking {
+            withRelay { server, pending, http ->
+                val entry = pending.copy(stage = RelayStage.Active)
+                val relay = PushRelay(entry, secret, {}, http)
+                val row = event().put("kind", "reply").put("alias", install).put("binding", JSONObject.NULL)
+                val body = page(entry).put("events", JSONArray().put(row))
+                server.enqueue(response(body))
+                val result = relay.sync()
+                assertTrue(JSONObject(server.takeRequest().body.readUtf8()).getBoolean("associations"))
+                val association = result.associations.getValue(result.events.keys.single())
+                assertEquals(install, association.alias)
+                assertNull(association.binding)
+                for (invalid in listOf("raw", 12, JSONObject.NULL)) {
+                    row.put("alias", invalid)
+                    server.enqueue(response(body))
+                    assertTrue(runCatching { relay.sync() }.isFailure)
+                }
+                row.put("alias", install).put("binding", "plaintext")
+                server.enqueue(response(body))
+                assertTrue(runCatching { relay.sync() }.isFailure)
+            }
+        }
+
+    @Test
+    fun oldLedgersRetryOnlyTheReadAfterExplicitUnsupportedFieldRejection() =
+        runBlocking {
+            withRelay { server, pending, http ->
+                val entry = pending.copy(stage = RelayStage.Active)
+                val relay = PushRelay(entry, secret, {}, http)
+                server.enqueue(response(JSONObject().put("error", "invalid")).setResponseCode(400))
+                server.enqueue(response(page(entry)))
+                assertTrue(relay.sync().associations.isEmpty())
+                assertTrue(JSONObject(server.takeRequest().body.readUtf8()).has("associations"))
+                assertFalse(JSONObject(server.takeRequest().body.readUtf8()).has("associations"))
+                server.enqueue(response(JSONObject().put("error", "revoked")).setResponseCode(403))
+                assertTrue(runCatching { relay.sync() }.isFailure)
+                assertEquals(3, server.requestCount)
+            }
+        }
+
+    @Test
     fun aChangedRevisionReachesTheRelayBeforeReceiptsAndAnUnknownAttemptIsNotReplayed() =
         runBlocking {
             withRelay { server, pending, http ->
