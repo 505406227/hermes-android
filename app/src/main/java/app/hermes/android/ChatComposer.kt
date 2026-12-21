@@ -336,8 +336,6 @@ internal fun ChatComposer(
                 ComposerAction.Send ->
                     if (sideInput != null || typedWorkflow) {
                         writable && !importing && !session.preparingPhonePrompt
-                    } else if (btwModeActive) {
-                        writable && hasText && nativeActions != null
                     } else {
                         writable &&
                             !importing &&

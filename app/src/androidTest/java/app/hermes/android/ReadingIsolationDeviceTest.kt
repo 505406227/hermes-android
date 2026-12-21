@@ -167,6 +167,7 @@ class ReadingIsolationDeviceTest {
             }
             clock.advanceTimeBy(650)
             ui.onNodeWithText("下一段", substring = true).assertIsDisplayed()
+            ui.runOnIdle { assertTrue("New segment re-read files in rows $lookup", lookup.isEmpty()) }
             val transcript = ui.onNodeWithTag("chat-transcript")
             repeat(2) {
                 transcript.performTouchInput { swipeDown() }
@@ -184,14 +185,22 @@ class ReadingIsolationDeviceTest {
                     .maxBy { it.boundsInRoot.height }
             val label = visible.config[SemanticsProperties.Text].single().text
             val pinned = ui.onNodeWithText(label, useUnmergedTree = true)
-            val top = pinned.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+            val top =
+                pinned
+                    .assertIsDisplayed()
+                    .fetchSemanticsNode()
+                    .positionInRoot.y
             repeat(12) { step ->
                 ui.runOnIdle {
                     turn.appendText(if (step % 3 == 0) "\n下一行" else "继续")
                     chat.composerEditor.setTextAndPlaceCursorAtEnd("保留草稿$step")
                 }
                 clock.advanceTimeBy(64)
-                val actual = pinned.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+                val actual =
+                    pinned
+                        .assertIsDisplayed()
+                        .fetchSemanticsNode()
+                        .positionInRoot.y
                 assertEquals("Visible text shifted on step $step", top, actual, 3f)
             }
             ui.runOnIdle {

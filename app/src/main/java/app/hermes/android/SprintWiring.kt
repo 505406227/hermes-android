@@ -170,8 +170,7 @@ internal fun rememberToolFullOutputMap(
     messages: List<ChatMsg>,
     live: LiveTurn?,
     loaded: Map<String, ToolFullOutputUiState>,
-): Map<String, ToolFullOutputUiState> =
-    remember(messages, live?.toolParts, loaded) { buildToolFullOutputMap(messages, live, loaded) }
+): Map<String, ToolFullOutputUiState> = remember(messages, live?.toolParts, loaded) { buildToolFullOutputMap(messages, live, loaded) }
 
 internal fun buildToolFullOutputMap(
     messages: List<ChatMsg>,

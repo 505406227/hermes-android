@@ -264,15 +264,25 @@ internal fun ChatScreen(
     // Keep stored calls in chronological order, even when only one of them is replayed.
     val currentTools = live?.toolParts.orEmpty()
     val matches =
-        remember(messages, stream, stream?.userMessage, stream?.confirmedInputRow, stream?.projectedRowId, stream?.inputQueued, liveAdmission, currentTools) {
+        remember(
+            messages,
+            stream,
+            stream?.userMessage,
+            stream?.confirmedInputRow,
+            stream?.projectedRowId,
+            stream?.inputQueued,
+            liveAdmission,
+            currentTools,
+        ) {
             messages.runningTools(stream, currentTools)
         }
     val timeline = remember(completeTimeline, matches) { completeTimeline.showRunningTools(matches) }
     // The live row owns the text subscription. Other readers need only the tools, process
     // structure or completed attachments, never each increment of the answer.
-    val projection = remember(live, matches) {
-        derivedStateOf { LivePartProjection(live?.parts.orEmpty(), matches) }
-    }
+    val projection =
+        remember(live, matches) {
+            derivedStateOf { LivePartProjection(live?.parts.orEmpty(), matches) }
+        }
     val projectedTools = remember(currentTools, matches) { LivePartProjection(currentTools, matches).parts }
     val folds = rememberProcessFolds(displayChoice, timeline, live, projection)
     val historyError =
@@ -442,11 +452,12 @@ internal fun ChatScreen(
 
     val reducedMotion = rememberReducedMotion()
     val isReducedMotion by rememberUpdatedState(reducedMotion)
-    val composing = remember(session) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            session.composerEditor.text.isNotEmpty() || session.draftAttachments.isNotEmpty() || session.groupSending
+    val composing =
+        remember(session) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                session.composerEditor.text.isNotEmpty() || session.draftAttachments.isNotEmpty() || session.groupSending
+            }
         }
-    }
     LaunchedEffect(session, live) {
         if (live != null) {
             previewTurn = null
@@ -881,6 +892,7 @@ internal fun ChatScreen(
     val dock = rememberAttachmentDock(session.key, editing == null && transcriptRequest == null && allowHistory && allowChat && allowAttachments && session.canOpenAttachmentPanel())
     val photoDrag = rememberChatPhotoDrag(session, dock, attachmentIntake, onSendDroppedPhoto)
     val currentDock by rememberUpdatedState(dock)
+
     fun beginRewrite(draft: InlineRewrite) {
         if (currentDock.open) currentDock.close()
         rewindSheetOpen = false
@@ -1100,10 +1112,11 @@ internal fun ChatScreen(
                                 }
                                 previousRole = m.role
                                 val local = m.takeIf { m.sentAt == 0L && m.serverId == null }
-                                val sentAt = stream?.let {
-                                    val time = it.userMessage?.sentAt
-                                    if (m.serverId != null && time != null && time > 0L && it.ownsInput(m)) time else null
-                                }
+                                val sentAt =
+                                    stream?.let {
+                                        val time = it.userMessage?.sentAt
+                                        if (m.serverId != null && time != null && time > 0L && it.ownsInput(m)) time else null
+                                    }
                                 val position =
                                     if (local != null) {
                                         entry.readingRow()

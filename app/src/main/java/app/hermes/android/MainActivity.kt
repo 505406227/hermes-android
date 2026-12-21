@@ -1382,6 +1382,7 @@ class LiveTurn(
     var createKey: String = "",
 ) {
     var parts by mutableStateOf<List<Part>>(emptyList())
+
     // The inbox, dock and editor track request changes, including resolutions. Keep time-based
     // expiry checks at the point of use, so a cached prompt never grants extra time to respond.
     internal val promptParts by derivedStateOf(structuralEqualityPolicy()) {
