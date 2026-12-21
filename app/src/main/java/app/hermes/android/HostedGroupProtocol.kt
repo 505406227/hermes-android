@@ -12,6 +12,7 @@ import java.util.UUID
 
 internal suspend fun listGroupRooms(
     profile: String,
+    onRoom: (HostedGroupRoom) -> Unit = {},
     call: GroupRpc,
 ): List<HostedGroupRoom> {
     val rooms = linkedMapOf<String, HostedGroupRoom>()
@@ -20,6 +21,7 @@ internal suspend fun listGroupRooms(
         val page = call("groups.list", JSONObject().put("offset", offset).put("limit", 100))
         for (row in groupObjects(page.getJSONArray("rooms"))) {
             val room = readGroupRoom(profile, row)
+            onRoom(room)
             rooms[room.id] = room
         }
         if (page.isNull("next_offset")) return rooms.values.toList()
@@ -41,9 +43,10 @@ internal fun Throwable.groupActionNotice(fallback: String): String =
         else -> fallback
     }
 
+/** A reply for a different Bot fails the read but says nothing about access to the original room. */
 internal fun Exception.groupAccessLost(roomQuery: Boolean = false): Boolean =
     when (this) {
-        is NativeGatewayRpcException -> reason in setOf("permission_denied", "profile_mismatch") || (roomQuery && reason == "not_found")
+        is NativeGatewayRpcException -> reason == "permission_denied" || (roomQuery && reason == "not_found")
         is ApiException -> httpCode == 403
         else -> false
     }

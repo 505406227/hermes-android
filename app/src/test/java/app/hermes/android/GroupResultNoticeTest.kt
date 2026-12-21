@@ -38,11 +38,13 @@ class GroupResultNoticeTest {
         receipt: TaskResult = item,
         cached: HostedGroupRoom? = null,
         current: () -> Boolean = { granted },
+        grant: GroupNoticeGrant = GroupNoticeGrant(room.profile, room.key, cached),
+        listed: HostedGroupRoom = room,
         modify: (String, JSONObject) -> Unit = { _, _ -> },
-    ) = readGroupNotice(receipt, cached, current, denied::add) { method, params ->
+    ) = readGroupNotice(receipt, cached, grant, current, denied::add) { method, params ->
         calls.add(method)
         assertTrue(NativeWorkspaceAccess.GroupLookup(room.profile).allows(method, params))
-        val raw = room.saved().put("latest_seq", 173)
+        val raw = listed.saved().put("latest_seq", 173)
         val response =
             when (method) {
                 "groups.list" -> {
@@ -249,6 +251,78 @@ class GroupResultNoticeTest {
                 assertNull(gone)
             }
             assertEquals(listOf(room, room), denied)
+        }
+
+    @Test
+    fun aColdRetryKeepsTheFirstMembersEvenWhenTheBodyWasOffline() =
+        runBlocking {
+            for (failedAt in listOf("groups.state", "groups.log")) {
+                for (changed in listOf(false, true)) {
+                    val grant = GroupNoticeGrant(room.profile, room.key, null)
+                    val first =
+                        reviewResultPermission({ grant.current }) {
+                            lookup(grant = grant) { step, _ ->
+                                if (step == failedAt) throw IOException()
+                            } != null
+                        }
+                    assertEquals(ResultNoticeAccess.Cached, first)
+                    assertEquals(ResultNoticeAccess.Retry, item.noticeReview(first, roomCached = false).access)
+                    calls.clear()
+                    val members = if (changed) room.members + HostedGroupMember("beta") else room.members
+                    val refreshed = room.copy(name = "新群名", updatedAt = 2000, members = members)
+                    val retry = lookup(grant = grant, listed = refreshed)
+                    if (changed) {
+                        assertNull(retry)
+                        assertFalse(grant.current)
+                        assertFalse("groups.log" in calls)
+                        assertNull(lookup(grant = grant))
+                    } else {
+                        assertTrue(grant.current)
+                        assertEquals("答复150", retry?.result?.body)
+                    }
+                    assertTrue(denied.isEmpty())
+                }
+            }
+        }
+
+    @Test
+    fun aFailedLaterDirectoryPageCannotChangeTheFirstMembersOnRetry() =
+        runBlocking {
+            val grant = GroupNoticeGrant(room.profile, room.key, null)
+            val first =
+                reviewResultPermission({ grant.current }) {
+                    lookup(grant = grant) { method, page ->
+                        assertEquals("groups.list", method)
+                        if (!page.has("next_offset")) throw IOException()
+                        page.put("rooms", JSONArray().put(room.saved()))
+                    } != null
+                }
+            assertEquals(ResultNoticeAccess.Cached, first)
+            val changed = room.copy(members = room.members + HostedGroupMember("beta"))
+            assertNull(lookup(grant = grant, listed = changed))
+            assertFalse(grant.current)
+            assertFalse("groups.state" in calls)
+            assertTrue(denied.isEmpty())
+        }
+
+    @Test
+    fun aRetryCannotRollBackTheRoomStateSeenBeforeTheLogWentOffline() =
+        runBlocking {
+            val grant = GroupNoticeGrant(room.profile, room.key, room)
+            val first =
+                reviewResultPermission({ grant.current }) {
+                    lookup(cached = room, grant = grant) { method, page ->
+                        if (method == "groups.state") page.getJSONObject("room").put("revision", 12)
+                        if (method == "groups.log") throw IOException()
+                    } != null
+                }
+            assertEquals(ResultNoticeAccess.Cached, first)
+            calls.clear()
+            val old = room.copy(revision = 11L)
+            assertNull(lookup(cached = room, grant = grant, listed = old))
+            assertFalse(grant.current)
+            assertEquals(listOf("groups.state"), calls)
+            assertTrue(denied.isEmpty())
         }
 
     @Test

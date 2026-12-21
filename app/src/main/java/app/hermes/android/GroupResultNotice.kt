@@ -49,14 +49,18 @@ private fun HostedGroupRoom.continuesNotice(previous: HostedGroupRoom?): Boolean
 internal suspend fun readGroupNotice(
     item: TaskResult,
     cached: HostedGroupRoom?,
-    current: () -> Boolean,
+    grant: GroupNoticeGrant,
+    valid: () -> Boolean,
     onDenied: (HostedGroupRoom) -> Unit,
     call: GroupRpc,
 ): GroupResultNotice? {
     val source = item.source
     val profile = source.profile ?: return null
+    if (source.owner != grant.key || profile != grant.profile) return null
+
+    fun current() = grant.current && valid()
     if (source.kind != ResultKind.Group || source.task != item.eventId || item.eventId.isBlank() || !current()) return null
-    val room = cached ?: lookupNoticeRoom(profile, source.owner, current, call) ?: return null
+    val room = cached ?: lookupNoticeRoom(grant, ::current, call) ?: return null
     if (room.key != source.owner || room.profile != profile || !room.created || !current()) return null
 
     try {
@@ -79,6 +83,8 @@ internal suspend fun readGroupNotice(
         val latest = row.nativeInteger("latest_seq")
         if (row.has("latest_seq") && (latest == null || latest <= 0)) return null
         if (item.groupSequence != null && (latest == null || item.groupSequence !in 1L..latest)) return null
+        grant.observe(fresh)
+        if (!current()) return null
         val result =
             if (item.body.isNotBlank()) {
                 item
@@ -87,8 +93,6 @@ internal suspend fun readGroupNotice(
             }
         return GroupResultNotice(fresh, result).takeIf { current() }
     } catch (failure: Exception) {
-        // A reply from a different Bot proves nothing about access to the requested room.
-        if (failure is NativeGatewayRpcException && failure.reason == "profile_mismatch") return null
         if (!failure.groupAccessLost(roomQuery = true)) throw failure
         if (current()) onDenied(room)
         return null
@@ -96,13 +100,19 @@ internal suspend fun readGroupNotice(
 }
 
 private suspend fun lookupNoticeRoom(
-    profile: String,
-    key: String,
+    grant: GroupNoticeGrant,
     current: () -> Boolean,
     call: GroupRpc,
 ): HostedGroupRoom? {
+    val profile = grant.profile
+
+    // Pin the first seats to this tap even if a later page, state or log request goes offline.
+    fun listed(room: HostedGroupRoom) {
+        if (room.key == grant.key && room.members.isNotEmpty() && current()) grant.observe(room)
+    }
+
     val rooms =
-        listGroupRooms(profile) { method, params ->
+        listGroupRooms(profile, ::listed) { method, params ->
             check(current())
             call(method, params).also { page ->
                 check(current())
@@ -112,7 +122,7 @@ private suspend fun lookupNoticeRoom(
                 }
             }
         }
-    return rooms.singleOrNull { it.key == key }
+    return rooms.singleOrNull { it.key == grant.key }
 }
 
 /** The background worker kept no body. Resolve the exact event on demand only.

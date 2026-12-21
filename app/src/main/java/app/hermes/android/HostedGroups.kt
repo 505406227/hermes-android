@@ -377,15 +377,16 @@ internal class HostedGroups(
         directoryLock.withLock {
             val source = item.source
             val profile = source.profile ?: return@withLock null
+            val grant = noticeGrant ?: return@withLock null
             val revision = directoryRoomVersions[source.owner]
 
-            fun sameRoom() = current() && directoryRoomVersions[source.owner] == revision
+            fun sameRoom() = noticeGrant === grant && current() && directoryRoomVersions[source.owner] == revision
             if (!sameRoom()) return@withLock null
             val cached = noticeRoom(source)
             val gateway = gatewayFor(profile)
             val verified =
                 gateway.withGroupLookup(profile, gateway.authenticationGeneration, { check(sameRoom()) }) { call ->
-                    readGroupNotice(item, cached, ::sameRoom, ::forgetRoom, call)
+                    readGroupNotice(item, cached, grant, ::sameRoom, ::forgetRoom, call)
                 } ?: return@withLock null
             if (!sameRoom()) return@withLock null
             if (cached == null) {
@@ -878,7 +879,7 @@ internal class HostedGroups(
     ) {
         val previous = directory[profile].orEmpty().associateBy { it.key }
         val roomVersionsAtStart = roomVersions.toMap()
-        val rows = listGroupRooms(profile, call)
+        val rows = listGroupRooms(profile, call = call)
         if (!allowed(profile) || profileVersions[profile] != version) return
         val currentDir = directory[profile].orEmpty().associateBy { it.key }
         val concurrent = currentDir.filter { (key, item) -> previous[key] != item }
