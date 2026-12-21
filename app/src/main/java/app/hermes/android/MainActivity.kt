@@ -8529,8 +8529,12 @@ internal fun Root(
                                             libraryActions = libraryActions,
                                             sidePanel = sidePanel,
                                             session = session,
-                                            resultInbox = resultInbox,
-                                            readState = markers.takeIf { mayRead },
+                                            resultInbox = resultInbox.takeIf { mayRead && currentRoom == null },
+                                            readState =
+                                                markers.takeIf {
+                                                    mayRead && state.logged && state.authGeneration == uiAuth &&
+                                                        navigation.page == HomePage.Chat && state.current === session
+                                                },
                                             toolAccount =
                                                 dashboardAccount.takeIf {
                                                     state.logged && uiAuth == state.authGeneration && showSessionHistory &&

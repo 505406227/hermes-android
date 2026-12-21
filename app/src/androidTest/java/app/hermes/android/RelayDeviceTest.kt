@@ -4,6 +4,9 @@ import android.app.Notification
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -99,6 +102,67 @@ class RelayDeviceTest {
             evidence.revoke(pending.device)
             RelayKeys.forget(pending)
             app.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
+    fun aReplyLaidOutUnderAnOverlayOnlyBecomesReadAfterTheReaderIsExposed() {
+        val owner = relayNonce()
+        val markers = MessageReadState(app.getSharedPreferences(owner, Context.MODE_PRIVATE), owner)
+        val store = ResultInboxStore.get(app, owner)
+        val state = ChatState()
+        val session =
+            state.composer.apply {
+                botProfile = "rose"
+                sessionId = "s1"
+                noMore = true
+            }
+        val covered = mutableStateOf(true)
+        val intake = AttachmentIntake(state, ComposerAttachmentStore(app)) { _, _ -> false }
+        val actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {})
+        val answer = TaskResult(ResultSource(ResultKind.Native, "rose", "s1", "task", "Lab"), 1L, "完成", "确认收到", 41L)
+        try {
+            ui.setContent {
+                HermesTheme {
+                    ChatScreen(
+                        LocalPalette.current,
+                        session,
+                        hint = null,
+                        readState = markers.takeUnless { covered.value },
+                        resultInbox = store,
+                        unreadResults = listOf(answer),
+                        loadScope = rememberCoroutineScope(),
+                        loadPage = { _, _ -> null },
+                        onSend = {},
+                        onStop = {},
+                        queue = ComposerQueue(),
+                        queueActions = actions,
+                        attachmentIntake = intake,
+                        onSendDroppedPhoto = { _, _ -> false },
+                        onBranch = {},
+                        onApproval = { _, _, _ -> },
+                        onClarify = { _, _, _ -> },
+                        onRetry = {},
+                        onRetryHistory = {},
+                        onTogglePart = { _, _ -> },
+                        onSettled = {},
+                    )
+                }
+            }
+            ui.runOnIdle {
+                store.publish(answer)
+                session.messages = listOf(ChatMsg("assistant", listOf(Part.Text(answer.body)), serverId = answer.rowId))
+            }
+            ui.onNodeWithText(answer.body, substring = true).assertIsDisplayed()
+            ui.runOnIdle {
+                assertTrue(store.state.value.entries.single().unread)
+                covered.value = false
+            }
+            ui.waitUntil(5000) { !store.state.value.entries.single().unread }
+        } finally {
+            store.clear()
+            store.deactivate()
+            app.deleteSharedPreferences(owner)
         }
     }
 

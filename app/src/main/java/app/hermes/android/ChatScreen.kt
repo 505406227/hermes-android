@@ -294,7 +294,6 @@ internal fun ChatScreen(
     val primaryScroll = rememberScrollState()
     val scrollState = if (editing?.message == null) primaryScroll else rememberScrollState(initial = Int.MAX_VALUE)
     val reading = remember(session) { ChatReadingLayout() }
-    if (editing == null && allowHistory) ResultReading(resultInbox, unreadResults, reading, scrollState, session)
     val switchFade = rememberSwitchFade(session.key)
     val requestedSource by rememberUpdatedState(sourceToReveal)
     val currentCachedMatch by rememberUpdatedState(visibleCachedMatch)
@@ -911,6 +910,23 @@ internal fun ChatScreen(
             ShareSelectionBar(pick, locationSharingRoom?.name ?: session.displayTitle, partial, sharing?.photos, onCloseTranscriptTool)
             return@PhotoDragChatColumn
         }
+        // A drawer or workspace can leave the transcript laid out and the
+        // window focused. The host withdraws readState while it is covered.
+        val canShowFeedback =
+            readState != null &&
+                editing == null &&
+                replacement == null &&
+                replySelection.proposal == null &&
+                !handoffDialogOpen &&
+                !localContextSheetOpen &&
+                !undoDialogOpen &&
+                !rewindSheetOpen &&
+                moaSheetTarget == null &&
+                previewTurn == null &&
+                sessionChoices?.menu == null &&
+                sessionChoices?.confirmation == null
+        val readerVisible = canShowFeedback && allowHistory && !session.previewUnavailable && groupTimeline == null
+        if (readerVisible) ResultReading(resultInbox, unreadResults, reading, scrollState, session)
         val messageArea =
             Modifier
                 .weight(1f)
@@ -1019,7 +1035,7 @@ internal fun ChatScreen(
                 modifier = messageArea,
                 p = p,
                 live = live,
-                readState = readState.takeIf { editing == null },
+                readState = readState.takeIf { readerVisible },
                 allowSessionApproval = allowSessionApproval,
                 notices = session.messageRequests(),
                 busy = session.approvalBusy,
@@ -1360,19 +1376,6 @@ internal fun ChatScreen(
                 }
             }
         }
-        val canShowFeedback =
-            readState != null &&
-                editing == null &&
-                replacement == null &&
-                replySelection.proposal == null &&
-                !handoffDialogOpen &&
-                !localContextSheetOpen &&
-                !undoDialogOpen &&
-                !rewindSheetOpen &&
-                moaSheetTarget == null &&
-                previewTurn == null &&
-                sessionChoices?.menu == null &&
-                sessionChoices?.confirmation == null
         val pendingNotice = session.queueFeedback.takeIf { canShowFeedback && !session.previewUnavailable }
         val choice = sessionChoices?.takeIf {
             canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
