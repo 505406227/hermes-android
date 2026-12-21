@@ -178,7 +178,7 @@ internal fun GeneratedFileRow(
             file.sessionId in source.sessions &&
             actions.privateAllowed(file.profile, file.sessionId)
     if (!allowed()) return
-    if (reference.large) {
+    if (reference.large || reference.media) {
         ManagedSaveCard(file, actions, ::allowed, showTitle = true)
         return
     }

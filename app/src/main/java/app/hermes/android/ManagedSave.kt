@@ -74,7 +74,9 @@ internal class ManagedSave(
         if (!used.compareAndSet(false, true)) throw ApiException("请重新选择保存位置")
         if (!staging.tryAcquire()) throw ApiException("另一份大文件正在保存，请稍后重试")
         try {
-            cache.checkManagedSpace(size)
+            val generatedImage = size == 0L && mime.startsWith("image/")
+            val maximum = if (generatedImage) MAX_NATIVE_IMAGE_BYTES else size
+            cache.checkManagedSpace(if (generatedImage) 1L else size)
             progress("核对来源", 0L)
             recheck()
             verify()
@@ -96,16 +98,23 @@ internal class ManagedSave(
                     val chunk = ByteArray(CHUNK)
                     var count = 0L
                     var capacityCheckedAt = 0L
+                    var headroom = cache.usableSpace - MANAGED_SPACE_RESERVE
                     progress("下载", 0L)
                     fetch { input ->
-                        while (count < size) {
+                        while (count < maximum) {
                             verify()
                             if (count - capacityCheckedAt >= 4L * 1024 * 1024) {
-                                cache.checkManagedSpace(size - count)
+                                if (generatedImage) {
+                                    headroom = cache.usableSpace - MANAGED_SPACE_RESERVE
+                                } else {
+                                    cache.checkManagedSpace(size - count)
+                                }
                                 capacityCheckedAt = count
                             }
-                            val read = input.read(chunk, 0, minOf(chunk.size.toLong(), size - count).toInt())
+                            val read = input.read(chunk, 0, minOf(chunk.size.toLong(), maximum - count).toInt())
+                            if (read == -1 && generatedImage) break
                             if (read <= 0) throw ApiException(CHANGED)
+                            if (generatedImage && count - capacityCheckedAt + read > headroom) throw ApiException(NO_SPACE)
                             verify()
                             val data = ByteBuffer.wrap(chunk, 0, read)
                             try {
@@ -123,7 +132,7 @@ internal class ManagedSave(
                         if (input.read() != -1) throw ApiException(CHANGED)
                     }
                     verify()
-                    if (count != size || file.size() != size) throw ApiException(CHANGED)
+                    if (count == 0L || (!generatedImage && count != size) || file.size() != count) throw ApiException(CHANGED)
                     file.force(false)
                     progress("核对文件", count)
                     file.verifyManagedFormat(name, mime, ::verify)
@@ -139,11 +148,11 @@ internal class ManagedSave(
                     open().use { output ->
                         var copied = 0L
                         val buffer = ByteBuffer.wrap(chunk)
-                        while (copied < size) {
+                        while (copied < count) {
                             verify()
                             buffer.clear()
                             val read = file.read(buffer)
-                            if (read <= 0 || copied + read > size) throw ApiException(CHANGED)
+                            if (read <= 0 || read > count - copied) throw ApiException(CHANGED)
                             verify()
                             output.write(chunk, 0, read)
                             digest.update(chunk, 0, read)
