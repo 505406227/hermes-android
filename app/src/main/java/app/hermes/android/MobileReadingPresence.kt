@@ -69,12 +69,14 @@ internal fun ReadingPresence(
     val lock = remember(activity) { AndroidPhoneLock(activity) }
     WhileReaderFocused(gateway, account, session, profile, sid, session.accessRevision) {
         val reader = MobileReader(account, profile, sid)
+        val endFocus = RelayReading.focus(account, profile, setOfNotNull(sid, session.storedSessionId))
         val auth = gateway.authenticationGeneration
         var current: NativeGatewaySocket? = null
         var locked = false
         val listener =
             lock.observe {
                 locked = true
+                endFocus()
                 current?.withdrawReading(reader)
             }
         try {
@@ -110,6 +112,7 @@ internal fun ReadingPresence(
                 delay(2500)
             }
         } finally {
+            endFocus()
             current?.withdrawReading(reader)
             listener.close()
         }

@@ -416,6 +416,7 @@ internal class DashboardSessions(
             next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
         }
         ResultInboxStore.get(context, next.storage.key).activate(next)
+        PushRelayCoordinator.bind(context, next)
     }
 
     fun requestClaim(from: DashboardAccount) {

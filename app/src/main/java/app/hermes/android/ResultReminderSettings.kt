@@ -89,7 +89,10 @@ internal fun rememberNotificationRequest(channel: String, onReady: (Boolean) -> 
 }
 
 @Composable
-internal fun ResultReminderSettings() {
+internal fun ResultReminderSettings(
+    profile: String? = null,
+    profiles: List<String> = emptyList(),
+) {
     val context = LocalContext.current
     val account = DashboardSessions.get(context).account ?: return
     if (!account.api.hasSession()) return
@@ -114,6 +117,7 @@ internal fun ResultReminderSettings() {
             Text("任务通知的状态未能完整保存，请检查手机存储。仍可从消息列表查看结果。")
         }
         PromptReminderSettings(account)
+        RelaySettings(account, profile, profiles)
     }
 }
 
@@ -133,7 +137,7 @@ internal fun ResultReminderSwitch(
             supporting = when {
                 failed -> "未能保存，请重试。"
                 blocked -> "系统已关闭通知"
-                else -> "应用仍在运行且在线时提醒私聊或群聊的新结果，不显示正文。进程退出后无法接收新通知。"
+                else -> "私聊和群聊的新结果不显示正文。默认在应用在线时提醒，离开应用后的提醒需单独登记。"
             },
             accessory = if (blocked) {
                 { TextButton(onClick = request) { Text("去开启") } }

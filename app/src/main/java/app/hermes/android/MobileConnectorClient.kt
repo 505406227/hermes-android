@@ -116,8 +116,13 @@ internal class MobileConnectorClient(
         require(send("devices/${binding.id}", body).get("status") == "registered")
     }
 
-    /** The connector's pairing belongs to the server install. Never adopt its key or contact its relay. */
+    /** The connector's pairing belongs to the server install. Never request its key or change its pairing. */
     suspend fun pushConfiguration(): ServerPushConfiguration = parseServerPushConfiguration(send("pair"))
+
+    suspend fun pushTarget(): RelayTarget {
+        check(setup() in setOf("2.0.3", "2.0.4"))
+        return RelayTarget.fromPairing(send("pair"))
+    }
 
     /** The plugin cancels queued work if another device changes its grants. Check again after user review. */
     suspend fun verifyActive(

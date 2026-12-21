@@ -146,7 +146,7 @@ class PrivatePromptReminderDeviceTest {
         ui.onNodeWithText("服务器 · 尚未核对").assertExists()
         ui.onNodeWithText("只读核对服务器推送设置").assertIsEnabled().performClick()
         ui.onNodeWithText("服务器 · 连接器已有服务器配对").assertExists()
-        ui.onNodeWithText("这台手机 · 本应用尚未接入独立推送服务", substring = true).assertExists()
+        ui.onNodeWithText("这台手机 · 尚未登记这个 Bot 的远程提醒", substring = true).assertExists()
         ui.onNodeWithText("本地通知 · 应用仍在运行", substring = true).assertExists()
     }
 

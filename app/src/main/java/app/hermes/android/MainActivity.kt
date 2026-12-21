@@ -1841,7 +1841,10 @@ class MainActivity : ComponentActivity() {
         // 窗口底色与系统栏跟主题偏好一致：键盘弹出 / 冷启动 / 转场都不会闪出错误底色
         applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), systemDark()))
         receiveSharedContent(intent, savedInstanceState?.getString("mo.shareDelivery"), savedInstanceState?.getString("mo.shareRecipient"))
-        if (dashboard.account == null) ResultReminders.take(intent, null)
+        if (dashboard.account == null) {
+            ResultReminders.take(intent, null)
+            RelayNotifications.consume(intent)
+        }
         receiveAssistPage(intent)
         setContent {
             val current = currentWorkspace()
@@ -1938,7 +1941,10 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         receiveSharedContent(intent, null, null)
-        if (dashboard.account == null) ResultReminders.take(intent, null)
+        if (dashboard.account == null) {
+            ResultReminders.take(intent, null)
+            RelayNotifications.consume(intent)
+        }
         receiveAssistPage(intent)
     }
 
@@ -6366,6 +6372,38 @@ internal fun Root(
             )
         }
     }
+    BindRelayNotifications(
+        activity,
+        dashboardAccount,
+        state,
+        directoryReady = profiles.directoryVerified || profiles.directoryDenied || profiles.directoryError.isNotBlank(),
+        mayLeave = scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane(),
+        allowed = { bot, id ->
+            profiles.directoryVerified &&
+                !profiles.directoryDenied &&
+                canListSessions(bot) &&
+                !sprint.isPhysicalSessionDenied(bot, id)
+        },
+        capture = { bot, id ->
+            val key = profileSessionKey(bot, id)
+            val target = state.sessions.values.singleOrNull { key in it.knownSessionKeys() }
+            val directory = state.directory.sessions().singleOrNull { key in it.allKnownKeys() }
+            if (canListSessions(bot)) reads.snapshot(target, directory, ::canPresentResult) else UnreadSnapshot()
+        },
+    ) { bot, info, snapshot ->
+        val opened =
+            openWorkspaceSession(info.id, profile = bot, sourceHint = info.source) { target, directory ->
+                target.botProfile == bot &&
+                    target.hostedRoomKey == null &&
+                    !target.previewUnavailable &&
+                    !isSessionDenied(target) &&
+                    (!isExternalChannelSource(target.sourceChannel) || target.sourceChannel == info.source) &&
+                    directory?.archived != true &&
+                    directory?.allKnownKeys()?.any { sprint.isPhysicalSessionDenied(bot, it) } != true
+            }
+        if (opened) reads.entering(state.current, snapshot)
+        opened
+    }
     BindPromptNotifications(
         activity,
         dashboardAccount,
@@ -7120,7 +7158,10 @@ internal fun Root(
                 ) {
                     return
                 }
-                val snapshot = row.unreadSnapshot(markers.marked(row.key))
+                val snapshot =
+                    row.unreadSnapshot(markers.marked(row.key)).copy(
+                        relay = resultInbox.relaySnapshot(target.sessionIds),
+                    )
                 target.onSelect()
                 if (navigation.page != HomePage.Chat || !row.namesDestination(state.current)) return
                 reads.entering(state.current, snapshot)
