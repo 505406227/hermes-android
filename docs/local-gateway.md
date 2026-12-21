@@ -65,6 +65,8 @@ python -I -B gateway/runtime/prepare.py --abi arm64-v8a --cache build/hermes-cac
 
 使用预构建包时，Gradle 会核对上游安装记录中的版本和提交、必需模块、手机启动脚本和工具插件。文件过期时，重新准备运行环境或去掉 `-PgatewayRuntime` 再构建。
 
+本机 `phone_documents` 的三个工具通过注册接口说明各自的输入、输出和实际执行条件。工具定义、错误文字或插件代码改变后，已生成的运行时会过期。对所需架构分别重建 `runtime.tar.gz`，由 `:app:embedRuntime` 写入新的 `assets/runtime.sha256`。[运行时校验](../gateway/runtime/runtime_payload.py)逐文件比对插件内容。[组件源码包](../gateway/runtime/source_archive.py)也收录这些文件，正式发布时重新生成并校验摘要。
+
 首次准备请选择空目录。可按 [prepare.py](../gateway/runtime/prepare.py) 的文件映射替换 `lib` 下的原生组件，或更改运行环境后重新生成 `runtime.tar.gz`，再用自己的签名构建。
 
 第三方源码和构建脚本随 APK 一起发布。在[发布列表](https://github.com/505406227/hermes-android/releases)中选择与 APK 相同的版本和构建号，下载以 `-sources.zip` 结尾的文件。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。

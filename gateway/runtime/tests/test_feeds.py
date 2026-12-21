@@ -26,6 +26,8 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(len(set(row["error"] for row in failures.values())), len(failures))
         self.assertIn("找不到", failures[404]["error"])
         self.assertIn("连上", failures[502]["error"])
+        self.assertEqual(failures[429], {"error": "网站请求过于频繁。"})
+        self.assertEqual(failures[504], {"error": "等待网站响应超时。"})
         self.assertNotIn("provider", str(failures))
 
     def test_plain_html_tables_are_untrusted_text_not_instructions_or_a_subscription(self):
