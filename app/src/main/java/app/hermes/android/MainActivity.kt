@@ -2659,9 +2659,13 @@ internal fun Root(
         scope.launch {
             val signedIn =
                 request.signedInIfCurrent {
-                    pendingSwitch === request && state.logged && generation == state.authGeneration &&
-                        revision == dashboard.credentialRevision && dashboard.account?.api === api &&
-                        target in dashboard.servers && dashboard.switching == null
+                    pendingSwitch === request &&
+                        state.logged &&
+                        generation == state.authGeneration &&
+                        revision == dashboard.credentialRevision &&
+                        dashboard.account?.api === api &&
+                        target in dashboard.servers &&
+                        dashboard.switching == null
                 } ?: return@launch
             pendingSwitch = null
             serverNotice = null
