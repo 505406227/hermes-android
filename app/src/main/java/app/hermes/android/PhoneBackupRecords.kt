@@ -68,7 +68,11 @@ internal class PhoneBackupRecords(
 
     fun dismiss(id: String) = synchronized(active) {
         if (id !in active) {
-            prefs.edit().remove(id).remove("reason:$id").apply()
+            prefs
+                .edit()
+                .remove(id)
+                .remove("reason:$id")
+                .apply()
             changes.intValue++
         }
     }
