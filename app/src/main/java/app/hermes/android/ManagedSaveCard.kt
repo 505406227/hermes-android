@@ -26,7 +26,7 @@ internal fun ManagedSaveCard(
     allowed: DeliveryPermission,
     showTitle: Boolean,
 ) {
-    val reference = file.deliveryReference()?.takeIf { it.large } ?: return
+    val reference = file.deliveryReference()?.takeIf { it.large || it.media } ?: return
     if (!allowed()) return
     val owner = "${actions.owner}:delivery:${file.id}:${file.messageId}"
     key(owner) {
@@ -47,18 +47,19 @@ internal fun ManagedSaveCard(
                 .fillMaxWidth()
                 .hermesSegmentedCard(0, 1)
                 .padding(14.dp)
-                .testTag("large-generated-file"),
+                .testTag(if (reference.media) "generated-file" else "large-generated-file"),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (showTitle) Text(file.title, style = MaterialTheme.typography.titleMedium)
             Text(
-                "${file.profile} · ${deliverySubtitle(false, reference.size)}",
+                "${file.profile} · ${deliverySubtitle(reference.media, reference.size)}",
                 style = MaterialTheme.typography.bodyMedium,
             )
             val message =
                 when {
                     !reference.canStage -> "文件大小无法在手机上安全暂存，请在原会话核对文件。"
                     client == null -> "无法核对来源，请回到原会话检查连接。"
+                    reference.media -> "通过图片接口保存原件，服务端最多返回 25 MiB。大图可直接保存，无需打开预览。"
                     else -> "先在手机上核实完整文件，另需 32 MiB 可用空间，再写入所选位置。请保持此页打开。大文件不预览或转发。"
                 }
             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -83,7 +84,10 @@ internal fun ManagedSaveCard(
                                     lastPhase = phase
                                     status =
                                         when (phase) {
-                                            "写入", "下载" -> "$phase · ${formatArtifactSize(bytes)} / ${formatArtifactSize(reference.size)}"
+                                            "写入", "下载" -> {
+                                                val total = if (reference.media) "" else " / " + formatArtifactSize(reference.size)
+                                                "$phase · ${formatArtifactSize(bytes)}$total"
+                                            }
                                             else -> "正在$phase…"
                                         }
                                 }

@@ -413,7 +413,9 @@ private fun LibraryArtifactPreviewSheet(
     val pager = rememberPagerState(initialPage = initialPage) { pages.size }
     val artifact = pages.getOrNull(pager.currentPage) ?: return
     if (!actions.canRead(artifact)) return
-    val large = artifact.deliveryReference()?.large == true
+    val reference = artifact.deliveryReference()
+    val large = reference?.large == true
+    val streamSave = large || reference?.media == true
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val darkInk = if (p.bg.luminance() < 0.5f) "#%06X".format(p.ink.toArgb() and 0xFFFFFF) else null
@@ -559,7 +561,7 @@ private fun LibraryArtifactPreviewSheet(
                 }
             }
 
-            if (large) {
+            if (streamSave) {
                 ManagedSaveCard(artifact, actions, { actions.canRead(artifact) }, showTitle = false)
             }
 
@@ -590,7 +592,7 @@ private fun LibraryArtifactPreviewSheet(
                             onClick = { save(csvName, "text/csv") { csvData.encodeToByteArray() } },
                         )
                     }
-                    !large && actions.downloadable(artifact) -> {
+                    !streamSave && actions.downloadable(artifact) -> {
                         val mime = artifact.picture?.mime ?: artifact.deliveryReference()?.mime ?: requireNotNull(artifact.group?.file).mime
                         HermesButton(
                             text =

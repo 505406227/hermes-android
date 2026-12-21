@@ -64,7 +64,7 @@ internal class DeliveryReference(
     val pathKey: String,
 ) {
     val large: Boolean get() = !media && size > MAX_COMPOSER_ATTACHMENT_BYTES
-    val canStage: Boolean get() = large && hasManagedSpace(Long.MAX_VALUE, size)
+    val canStage: Boolean get() = media || large && hasManagedSpace(Long.MAX_VALUE, size)
 }
 
 internal fun deliverySubtitle(

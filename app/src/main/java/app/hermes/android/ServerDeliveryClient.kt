@@ -11,14 +11,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.URLDecoder
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 private const val RESPONSE_LIMIT = 2 * 1024 * 1024
-private const val MEDIA_LIMIT = ((MAX_COMPOSER_ATTACHMENT_BYTES + 2) / 3) * 4 + 256
 private const val CHANGED = "原文件已变化，请回到原消息核对"
 private const val DENIED = "文件来源已不可访问"
 private const val UNKNOWN = "导出结果尚未确认，请先在原工作区核对"
@@ -115,30 +114,14 @@ internal class ServerDeliveryClient(
         val lease = lease(item, allowed)
         val file = source(item, lease)
         return if (file.media) {
-            val endpoint =
-                endpoint("/api/media")
-                    .addQueryParameter("profile", item.profile)
-                    .addQueryParameter("path", file.path)
-                    .build()
-            val result = json(endpoint, lease, limit = MEDIA_LIMIT)
             val mime = requireNotNull(generatedMime(file.name))
             val bytes =
-                withContext(Dispatchers.Default) {
-                    val prefix = "data:$mime;base64,"
-                    val url = result.nativeText("data_url")
-                    if (!url.startsWith(prefix)) throw ApiException("图片格式不匹配")
-                    val decoded =
-                        try {
-                            Base64.getDecoder().decode(url.substring(prefix.length))
-                        } catch (_: IllegalArgumentException) {
-                            throw ApiException("图片内容不完整")
-                        }
-                    if (decoded.size !in 1..MAX_COMPOSER_ATTACHMENT_BYTES ||
-                        imageMime(decoded) != mime
-                    ) {
-                        throw ApiException("图片格式不匹配或过大，请在原会话让 Bot 缩小图片或另存到受管目录")
+                request(mediaEndpoint(item, file), lease, body = null) { response ->
+                    val output = ByteArrayOutputStream()
+                    response.readGeneratedImage(mime, MAX_COMPOSER_ATTACHMENT_BYTES.toLong(), lease::verify) {
+                        it.copyTo(output)
                     }
-                    decoded
+                    output.toByteArray().also { if (imageMime(it) != mime) throw ApiException("图片格式不匹配") }
                 }
             verifyVersion(item, "source", bytes, lease)
             bytes
@@ -172,6 +155,14 @@ internal class ServerDeliveryClient(
     }
 
     fun endpoint(route: String): HttpUrl.Builder = requireNotNull(origin.resolve(route)).newBuilder()
+
+    private fun mediaEndpoint(
+        item: SafeLibraryArtifact,
+        file: ServerDelivery,
+    ) = endpoint("/api/media")
+        .addQueryParameter("profile", item.profile)
+        .addQueryParameter("path", file.path)
+        .build()
 
     fun scopedEndpoint(
         route: String,
@@ -210,11 +201,9 @@ internal class ServerDeliveryClient(
             item.deliveryReference()?.takeIf { it.canStage }
                 ?: throw ApiException("此文件不能分块另存，请在原会话核对大小和格式")
         val initial = lease(item, allowed)
-        withContext(Dispatchers.IO) { cache.checkManagedSpace(reference.size) }
+        withContext(Dispatchers.IO) { cache.checkManagedSpace(if (reference.media) 1L else reference.size) }
         initial.verify()
         val original = source(item, initial)
-        val expected = stat(item, original.path, initial, reference.size)
-        if (expected.first != reference.size) throw ApiException(CHANGED)
         val bound =
             DeliveryLease {
                 initial.verify()
@@ -222,6 +211,24 @@ internal class ServerDeliveryClient(
                 true
             }
         bound.verify()
+        if (reference.media) {
+            return ManagedSave(
+                cache,
+                reference.size,
+                item.title,
+                reference.mime,
+                bound,
+                recheck = { source(item, bound) },
+                fetch = { consume ->
+                    request(mediaEndpoint(item, original), bound, body = null, streaming = true) { response ->
+                        response.readGeneratedImage(reference.mime, MAX_NATIVE_IMAGE_BYTES, bound::verify, consume)
+                    }
+                },
+                pin = { versions.verifyDigest(item, "source", it, bound) },
+            )
+        }
+        val expected = stat(item, original.path, bound, reference.size)
+        if (expected.first != reference.size) throw ApiException(CHANGED)
         val endpoint = scopedEndpoint("/api/fs/download", item, original.path)
         return ManagedSave(
             cache,
@@ -304,7 +311,6 @@ internal class ServerDeliveryClient(
             require(response.body.contentType()?.subtype == "json")
             val source = response.body.source()
             if (source.request(limit + 1L)) {
-                if (limit == MEDIA_LIMIT) throw ApiException("图片过大，请在原会话让 Bot 缩小图片或另存到受管目录")
                 throw ApiException("文件信息过长，无法核实来源")
             }
             val data = source.readByteArray().decodeToString(throwOnInvalidSequence = true)
