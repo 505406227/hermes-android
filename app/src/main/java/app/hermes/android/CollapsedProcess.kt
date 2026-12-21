@@ -110,17 +110,21 @@ internal fun rememberProcessFolds(
         }
     }
     val source = current?.first
-    return remember(stored, current, display.revision) {
-        foldProcessRows(if (source == null) stored else stored + source, opened, current?.second)
+    val cells = remember(stored, current) {
+        foldProcessRows(if (source == null) stored else stored + source, current?.second)
+    }
+    // A new segment may extend a disclosure in an earlier row. Only give those rows
+    // new fold handles. Replacing all of them would invalidate every stored message.
+    return cells.mapIndexed { index, parts ->
+        remember(index, parts, display.revision) { FoldedProcessRow(index, parts, opened) }
     }
 }
 
 /** Consecutive process parts can arrive in one live turn or in several physical history rows. */
 private fun foldProcessRows(
     sources: List<ProcessSource>,
-    opened: MutableMap<String, Boolean>,
     activity: String?,
-): List<FoldedProcessRow> {
+): List<List<ProcessGroup?>> {
     val cells = sources.map { MutableList<ProcessGroup?>(it.parts.size) { null } }
     val pending = mutableListOf<Pair<Int, Int>>()
     var question: String? = null
@@ -159,5 +163,5 @@ private fun foldProcessRows(
     }
     // The disclosure may live on the first saved row, even while the last step is still streaming.
     finish(activity)
-    return cells.mapIndexed { index, parts -> FoldedProcessRow(index, parts, opened) }
+    return cells
 }

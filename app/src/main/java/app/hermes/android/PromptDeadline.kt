@@ -45,7 +45,11 @@ internal fun ObservePromptDeadlines(state: ChatState) {
         snapshotFlow {
             state.sessions.values.mapNotNull { session ->
                 val turn = session.live?.takeUnless { it.finished } ?: return@mapNotNull null
-                val deadline = turn.promptParts.asSequence().mapNotNull(Part::promptExpiry).minOrNull()
+                val deadline =
+                    turn.promptParts
+                        .asSequence()
+                        .mapNotNull(Part::promptExpiry)
+                        .minOrNull()
                 deadline?.let { turn to it }
             }
         }.collectLatest { deadlines ->
