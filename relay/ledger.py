@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS seen(
 CREATE TABLE IF NOT EXISTS local_claims(
     install TEXT NOT NULL, event TEXT NOT NULL,
     PRIMARY KEY(install,event));
+CREATE TABLE IF NOT EXISTS bindings(
+    install TEXT NOT NULL, event TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(install,event));
+CREATE TABLE IF NOT EXISTS wake_floor(
+    device TEXT PRIMARY KEY, through INTEGER NOT NULL);
 """
 
 
@@ -148,6 +153,8 @@ class Ledger:
     def clean(db, now):
         db.execute("DELETE FROM invites WHERE expires<=?", (now,))
         db.execute("DELETE FROM events WHERE expires<=?", (now,))
+        db.execute("""DELETE FROM bindings WHERE NOT EXISTS (
+                      SELECT 1 FROM events e WHERE e.install=bindings.install AND e.event=bindings.event)""")
         db.execute(
             "UPDATE devices SET fid=NULL,wake=0,revoked=1 WHERE expires<=? AND revoked=0",
             (now,),
@@ -298,32 +305,45 @@ class Ledger:
             "SELECT * FROM events WHERE install=? AND event=?", (device["install"], event)
         ).fetchone()
         require(row and self.enabled(device, row), 410, "expired")
+        bound = db.execute(
+            "SELECT stamp FROM bindings WHERE install=? AND event=?", (device["install"], event)
+        ).fetchone()
         if op == "read":
             db.execute("UPDATE events SET consumed=1 WHERE seq=? AND consumed=0", (row["seq"],))
-            if row["kind"] in REQUESTS:
-                db.execute(
-                    "INSERT OR IGNORE INTO local_claims VALUES(?,?)",
-                    (device["install"], digest("remote:" + row["logical"])),
-                )
+            # Legacy reads before a binding have no row evidence. Keep the
+            # exact connector fingerprint suppressed rather than re-arm it.
+            key = bound["stamp"] if bound else digest("remote:" + row["logical"])
+            db.execute("INSERT OR IGNORE INTO local_claims VALUES(?,?)", (device["install"], key))
             return {"event": event, "status": "read"}
         attempt = p["attempt"]
         require(matches(DEVICE, attempt))
         result = {"event": event, "attempt": attempt}
         if op == "claim":
-            # The same hook may be re-encrypted with a new nonce. Prompt
-            # fingerprints already include the request id. For equal reply
-            # previews, distinguish new turns by verified session metadata.
+            # Never infer identity from a new nonce or mutable session
+            # counters. A digest refers to a verified row or open request.
             stamp = p["stamp"]
-            require(matches(ID, stamp) if row["kind"] in RESULTS else stamp is None)
+            require(matches(ID, stamp) or (row["kind"] in REQUESTS and stamp is None))
+            legacy = digest("remote:" + row["logical"])
+            key = digest("subject:" + stamp) if stamp else legacy
             if row["winner"] or row["consumed"]:
+                resume = (
+                    not row["consumed"] and not row["posted"]
+                    and row["winner"] == device["device"] and row["attempt"] == attempt
+                    and bound is not None and bound["stamp"] == key
+                )
+                return {**result, "granted": resume}
+            if stamp and db.execute(
+                "SELECT 1 FROM local_claims WHERE install=? AND event=?", (device["install"], legacy)
+            ).fetchone():
+                db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
                 return {**result, "granted": False}
-            key = digest("remote:" + row["logical"] + (stamp or ""))
             fresh = db.execute(
                 "INSERT OR IGNORE INTO local_claims VALUES(?,?)", (device["install"], key)
             ).rowcount == 1
             if not fresh:
                 db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
                 return {**result, "granted": False}
+            db.execute("INSERT INTO bindings VALUES(?,?,?)", (device["install"], event, key))
             granted = db.execute(
                 "UPDATE events SET winner=?,attempt=? WHERE seq=? AND winner IS NULL AND consumed=0",
                 (device["device"], attempt, row["seq"]),
@@ -390,11 +410,15 @@ class Ledger:
         with self.transaction() as db:
             self.clean(db, now)
             row = db.execute(
-                """SELECT d.* FROM devices d JOIN events e ON d.wake=e.seq
+                """SELECT d.* FROM devices d LEFT JOIN wake_floor f ON f.device=d.device
                    WHERE d.revoked=0 AND d.fid IS NOT NULL AND d.next_try<=?
-                   AND (CASE WHEN e.kind IN ('reply','delivery','turn_error')
-                             THEN d.results_after ELSE d.requests_after END) < e.seq
-                   AND e.consumed=0 AND e.winner IS NULL ORDER BY d.next_try LIMIT 1""",
+                   AND d.wake>0 AND EXISTS (
+                       SELECT 1 FROM events e WHERE e.install=d.install AND e.seq<=d.wake
+                       AND e.seq>COALESCE(f.through,0)
+                       AND (CASE WHEN e.kind IN ('reply','delivery','turn_error')
+                                 THEN d.results_after ELSE d.requests_after END) < e.seq
+                       AND e.consumed=0 AND e.winner IS NULL
+                   ) ORDER BY d.next_try LIMIT 1""",
                 (now,),
             ).fetchone()
             if row:
@@ -409,7 +433,9 @@ class Ledger:
             if outcome == "invalid":
                 db.execute("UPDATE devices SET wake=0,fid=NULL " + match, args)
             elif outcome == "sent" or row["failures"] >= 4:
-                db.execute("UPDATE devices SET wake=0 " + match, args)
+                cleared = db.execute("UPDATE devices SET wake=0 " + match, args)
+                if cleared.rowcount and outcome == "sent":
+                    db.execute("INSERT OR REPLACE INTO wake_floor VALUES(?,?)", (row["device"], row["wake"]))
             else:
                 retry = int(self.clock()) + 5 * (2 ** row["failures"])
                 db.execute("UPDATE devices SET failures=failures+1,next_try=? " + match, (retry, *args))

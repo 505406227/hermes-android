@@ -100,7 +100,11 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(sum(won), 1)
         winner, loser = (self.a, self.b) if won[0] else (self.b, self.a)
         self.ledger = Ledger(self.path, lambda: self.now)
-        self.assertFalse(self.claim(winner, event, attempt, digest("revision 1")))
+        self.now += 900
+        self.assertTrue(self.claim(winner, event, attempt, digest("revision 1")))
+        self.assertFalse(self.claim(winner, event, secrets.token_hex(16), digest("revision 1")))
+        self.assertFalse(self.claim(winner, event, attempt, digest("different subject")))
+        self.assertFalse(self.claim(loser, event, attempt, digest("revision 1")))
         with self.assertRaises(Rejected):
             self.send(loser, "posted", event=event["event"], attempt=attempt)
         with self.assertRaises(Rejected):
@@ -109,6 +113,7 @@ class RelayTests(unittest.TestCase):
             reply = self.send(winner, "posted", event=event["event"], attempt=attempt)
             self.assertEqual(reply["status"], "posted")
         self.assertEqual(self.sync(winner)["events"][0]["state"], "mine")
+        self.assertFalse(self.claim(winner, event, attempt, digest("revision 1")))
         self.assertEqual(self.sync(loser)["events"][0]["state"], "other")
         self.assertEqual(
             self.ledger.summary(),
@@ -150,6 +155,28 @@ class RelayTests(unittest.TestCase):
         self.assertFalse(self.claim(self.a, duplicate))
         self.assertTrue(self.claim(self.a, later))
         self.assertEqual(self.ledger.summary()["acknowledged"], 1)
+
+    def test_read_before_a_grant_does_not_rearm_the_same_unbound_reply(self):
+        self.notify(envelope())
+        first, = self.sync(self.a)["events"]
+        self.send(self.a, "read", event=first["event"])
+        self.notify(envelope())
+        self.assertFalse(self.claim(self.b, self.sync(self.b)["events"][-1], stamp=digest("row:7")))
+
+    def test_a_later_claimed_approval_does_not_hide_an_earlier_wake_for_a_reply(self):
+        self.revise(self.a, fid="A" * 22)
+        self.revise(self.b, results=False)
+        self.notify(envelope())
+        self.notify(envelope("approval", "prompt A"))
+        prompt, = self.sync(self.b)["events"]
+        self.assertTrue(self.claim(self.b, prompt))
+        self.now += 180
+        old = self.ledger.next_wake()
+        self.assertEqual(old["fid"], self.a.fid)
+        self.ledger.wake_result(old, "sent")
+        self.notify(envelope("approval", "prompt B"))
+        self.assertTrue(self.claim(self.b, self.sync(self.b)["events"][-1]))
+        self.assertIsNone(self.ledger.next_wake())
 
     def test_unregistered_installation_can_return_to_pull_without_reenrollment(self):
         self.revise(self.a, fid="A" * 22)
