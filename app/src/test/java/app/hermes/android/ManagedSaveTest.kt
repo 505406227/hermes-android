@@ -89,6 +89,7 @@ class ManagedSaveTest {
     private var stamp = "v1"
     private var observedPath = path
     private var content = 65
+    private var crlfTail = false
     private var code = 200
     private var disconnect = false
     private var afterRead: () -> Unit = {}
@@ -115,7 +116,14 @@ class ManagedSaveTest {
                         if (disconnect && wired > 0) throw IOException("disconnected")
                         if (wired == actualSize) return -1L
                         val count = minOf(actualSize - wired, byteCount, bytes.size.toLong()).toInt()
-                        sink.write(bytes, 0, count)
+                        if (crlfTail && wired + count > actualSize - 2) {
+                            val chunk = bytes.copyOf(count)
+                            if (wired <= actualSize - 2) chunk[(actualSize - 2 - wired).toInt()] = 13
+                            if (wired + count == actualSize) chunk[count - 1] = 10
+                            sink.write(chunk)
+                        } else {
+                            sink.write(bytes, 0, count)
+                        }
                         wired += count
                         afterRead()
                         return count.toLong()
@@ -299,6 +307,29 @@ class ManagedSaveTest {
             assertEquals(expected, wired)
             assertEquals(0, opened)
             assertTrue(versions.isEmpty())
+            clean()
+        }
+
+    @Test fun preservedCrLfIsVerifiedAtStreamingSizeEvenWithAnUnchangedStamp() =
+        runBlocking {
+            val text = "A".repeat(expected.toInt() - 2) + "\n"
+            val proof = HistoryWriteProof.compute(20L, text)
+            val part = row(expected).copy(writeProof = proof)
+            val recorded = requireNotNull(ServerDelivery.from(part)?.artifact("rose", "s1", "整理", 11))
+            val before = stamp
+            val first = client.prepareManagedSave(recorded, cache.root) { true }
+            assertTrue(runCatching { first.write({}, { destination() }) }.isFailure)
+            assertEquals(0, opened)
+            assertTrue(versions.isEmpty())
+            wired = 0L
+            crlfTail = true
+            val second = client.prepareManagedSave(recorded, cache.root) { true }
+            second.write({}, { destination() })
+            assertEquals(expected, wired)
+            assertEquals(expected, written)
+            assertEquals(1, opened)
+            assertEquals(before, stamp)
+            assertEquals(phoneTextDigest(text.dropLast(1) + "\r\n"), versions.values.single())
             clean()
         }
 

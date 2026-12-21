@@ -124,8 +124,8 @@ internal class ConfirmedDeliveries {
                         val proof =
                             part?.takeIf {
                                 it.serverMessageId == key.answer && it.name == key.tool && it.callId == key.call
-                            }?.writeDigest
-                        ServerDelivery.from(actual.copy(writeDigest = proof))
+                            }?.writeProof
+                        ServerDelivery.from(actual.copy(writeProof = proof))
                     } else {
                         key.confirmedResult(rows)
                     }

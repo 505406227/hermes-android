@@ -592,7 +592,11 @@ internal class LibraryArtifactIndex internal constructor(
             val row = requireNotNull(delivery.messageId)
             // A partial refresh without the originating tool call must
             // never erase the stronger evidence stored for the same row.
-            if (previous?.writeDigest != null && previous.writeDigest != delivery.writeDigest) return false
+            if (previous?.writeDigest != null && previous.writeDigest != delivery.writeDigest &&
+                (previous.payloadText != delivery.payloadText || !delivery.writeDigest.upgradesWriteDigest(previous.writeDigest))
+            ) {
+                return false
+            }
             if (row < latestKnown(ref.pathKey)) return false
             val advanced = rememberReceipt(ref.pathKey, row)
             if (delivery.id in dismissed || ref.pathKey in dismissed) return advanced
@@ -601,7 +605,7 @@ internal class LibraryArtifactIndex internal constructor(
                 if (latest.messageId == row) {
                     // A legacy path-only id can be upgraded in place. Keep
                     // its timestamp, star, dismissals and historical byte pin.
-                    if (latest.payloadText != delivery.payloadText || latest.writeDigest != null || delivery.writeDigest == null) {
+                    if (latest.payloadText != delivery.payloadText || !delivery.writeDigest.upgradesWriteDigest(latest.writeDigest)) {
                         return false
                     }
                     items[latest.id] = latest.copy(writeDigest = delivery.writeDigest)
