@@ -676,7 +676,14 @@ internal fun ScheduledTasksScreen(
     ) {
         if (!ownerAvailable || !verified || !canLeave() || reading || pendingOperation != null || missing) return
         if (activation != null) {
-            if (active == null || selected != active.id || expectedEnabled != true || run || !activation.forDisplay(activeClient, active)) return
+            if (active == null ||
+                selected != active.id ||
+                expectedEnabled != true ||
+                run ||
+                !activation.forDisplay(activeClient, active)
+            ) {
+                return
+            }
         } else if (selected != null && !itemWritesAllowed) {
             return
         }

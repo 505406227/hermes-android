@@ -164,7 +164,9 @@ internal class PushRelayStore(
 
     fun all(): List<RelayRegistration> =
         synchronized(prefs) {
-            prefs.all.keys.filter { it.startsWith("device:") }.mapNotNull { raw(it.removePrefix("device:")) }
+            prefs.all.keys
+                .filter { it.startsWith("device:") }
+                .mapNotNull { raw(it.removePrefix("device:")) }
         }
 
     fun enabled(
@@ -271,7 +273,9 @@ internal class PushRelayStore(
 
     fun items(device: String): List<RelayItem> =
         synchronized(prefs) {
-            prefs.all.keys.filter { it.startsWith("event:$device:") }.mapNotNull(::getItem)
+            prefs.all.keys
+                .filter { it.startsWith("event:$device:") }
+                .mapNotNull(::getItem)
         }
 
     private fun clearItems(
@@ -411,7 +415,9 @@ internal class PushRelayStore(
     fun groups(device: String): List<String> =
         synchronized(prefs) {
             val start = "group:$device:"
-            prefs.all.keys.filter { it.startsWith(start) }.map { it.removePrefix(start) }
+            prefs.all.keys
+                .filter { it.startsWith(start) }
+                .map { it.removePrefix(start) }
         }
 
     fun finishGroup(

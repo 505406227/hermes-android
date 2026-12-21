@@ -22,7 +22,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class PhoneProtocol(val supported: Boolean, val profiles: Boolean, val connections: Boolean) {
+internal data class PhoneProtocol(
+    val supported: Boolean,
+    val profiles: Boolean,
+    val connections: Boolean,
+) {
     fun addressedTo(
         expected: String,
         claimed: Any?,
@@ -113,33 +117,45 @@ internal class PhoneEndpoint(
         session: (String) -> PhoneCallScope?,
         send: (JSONObject) -> Unit,
         replyLock: Any = Any(),
-    ): PhoneBridge = PhoneBridge(
-        access.deviceId, profile, protocol, parent,
-        phoneLock = AndroidPhoneLock(context),
-        profileAccess = access.profileAccess,
-        onlyProfile = onlyProfile,
-        current = { selected() && (access.folder?.let(folders::current) != false) &&
-            (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile)) },
-        scope = session,
-        canWrite = access.folder?.edit == true,
-        approve = { request, deadline -> access.folder?.let { PhonePermissions.ask(it, request, deadline) } == true },
-        computer = access.computer?.let { it::execution },
-        onPhone = { scope, call, name ->
-            phoneToolExecution(context, owner, profile, scope, call, name)
-        },
-        clock = SystemClock::elapsedRealtime,
-        create = { request, deadline, allowed ->
-            val folder = requireNotNull(access.folder)
-            val shell = PhoneShell(context, folder, request, allowed) { write -> PhonePermissions.save(folder, write, deadline) }
-            object : PhoneExecution {
-                override suspend fun execute(command: String, cwd: String?, input: String?, seconds: Int) =
-                    shell.exec(command, cwd, input, seconds)
-                override suspend fun dispose() = shell.dispose()
-            }
-        },
-        replyLock = replyLock,
-        send = send,
-    )
+    ): PhoneBridge =
+        PhoneBridge(
+            access.deviceId,
+            profile,
+            protocol,
+            parent,
+            phoneLock = AndroidPhoneLock(context),
+            profileAccess = access.profileAccess,
+            onlyProfile = onlyProfile,
+            current = {
+                selected() &&
+                    (access.folder?.let(folders::current) != false) &&
+                    (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile))
+            },
+            scope = session,
+            canWrite = access.folder?.edit == true,
+            approve = { request, deadline -> access.folder?.let { PhonePermissions.ask(it, request, deadline) } == true },
+            computer = access.computer?.let { it::execution },
+            onPhone = { scope, call, name ->
+                phoneToolExecution(context, owner, profile, scope, call, name)
+            },
+            clock = SystemClock::elapsedRealtime,
+            create = { request, deadline, allowed ->
+                val folder = requireNotNull(access.folder)
+                val shell = PhoneShell(context, folder, request, allowed) { write -> PhonePermissions.save(folder, write, deadline) }
+                object : PhoneExecution {
+                    override suspend fun execute(
+                        command: String,
+                        cwd: String?,
+                        input: String?,
+                        seconds: Int,
+                    ) = shell.exec(command, cwd, input, seconds)
+
+                    override suspend fun dispose() = shell.dispose()
+                }
+            },
+            replyLock = replyLock,
+            send = send,
+        )
 }
 
 /** One physical socket and one profile. A tool grant covers that tool's setup and exec scripts, never the next call. */
@@ -249,7 +265,10 @@ internal class PhoneBridge(
         grants.values.filter { it.owner.session == sid }.forEach { it.revoke() }
     }
 
-    fun withdraw(sid: String, id: String) {
+    fun withdraw(
+        sid: String,
+        id: String,
+    ) {
         pending[id]?.takeIf { it.session == sid }?.let {
             it.execution?.grant?.revoke()
             it.job.cancel()
@@ -315,46 +334,47 @@ internal class PhoneBridge(
                 null
             }
         val entered = AtomicBoolean()
-        val job = tasks.launch(start = CoroutineStart.LAZY) {
-            entered.set(true)
-            try {
-                if (scope(sid) != owner || !protocol.accepts(profile, params.opt("profile"), onlyProfile()) || !live(ticket)) {
-                    error(id, 4403)
-                    return@launch
-                }
-                val result =
-                    when {
-                        control != null -> control
-                        execution != null -> execute(execution, params)
-                        method == "device.authorize" -> authorize(id, owner, params, ticket)
-                        else -> return@launch error(id, -32601)
+        val job =
+            tasks.launch(start = CoroutineStart.LAZY) {
+                entered.set(true)
+                try {
+                    if (scope(sid) != owner || !protocol.accepts(profile, params.opt("profile"), onlyProfile()) || !live(ticket)) {
+                        error(id, 4403)
+                        return@launch
                     }
-                currentCoroutineContext().ensureActive()
-                if (!live(ticket)) throw SecurityException()
-                val token = execution?.grant?.key ?: (result.opt("grant") as? String)
-                // Use the same lock as stop, detach and incoming control frames.
-                // Never hand bytes from a retired execution to a replacement turn.
-                synchronized(replyLock) {
-                    if (!phoneLock.unlocked()) locked()
-                    val valid =
-                        pending[id]?.job?.isActive == true &&
-                            profileAccess.current &&
-                            generation.get() == ticket &&
-                            scope(sid) == owner &&
-                            (token == null || grants[token]?.let { it.owner == owner && clock() < it.deadline } == true)
-                    if (!valid) throw SecurityException()
-                    send(envelope(id).put("result", result))
+                    val result =
+                        when {
+                            control != null -> control
+                            execution != null -> execute(execution, params)
+                            method == "device.authorize" -> authorize(id, owner, params, ticket)
+                            else -> return@launch error(id, -32601)
+                        }
+                    currentCoroutineContext().ensureActive()
+                    if (!live(ticket)) throw SecurityException()
+                    val token = execution?.grant?.key ?: (result.opt("grant") as? String)
+                    // Use the same lock as stop, detach and incoming control frames.
+                    // Never hand bytes from a retired execution to a replacement turn.
+                    synchronized(replyLock) {
+                        if (!phoneLock.unlocked()) locked()
+                        val valid =
+                            pending[id]?.job?.isActive == true &&
+                                profileAccess.current &&
+                                generation.get() == ticket &&
+                                scope(sid) == owner &&
+                                (token == null || grants[token]?.let { it.owner == owner && clock() < it.deadline } == true)
+                        if (!valid) throw SecurityException()
+                        send(envelope(id).put("result", result))
+                    }
+                } catch (_: CancellationException) {
+                    if (supervisor.isActive) error(id, 4403)
+                } catch (_: SecurityException) {
+                    error(id, 4403)
+                } catch (problem: FolderProblem) {
+                    error(id, 4500, problem.reason)
+                } catch (_: Exception) {
+                    error(id, 4500)
                 }
-            } catch (_: CancellationException) {
-                if (supervisor.isActive) error(id, 4403)
-            } catch (_: SecurityException) {
-                error(id, 4403)
-            } catch (problem: FolderProblem) {
-                error(id, 4500, problem.reason)
-            } catch (_: Exception) {
-                error(id, 4500)
             }
-        }
         pending[id] = Pending(sid, job, ticket, execution)
         job.invokeOnCompletion {
             pending.remove(id)

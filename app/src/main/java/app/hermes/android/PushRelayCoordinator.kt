@@ -108,7 +108,11 @@ internal object PushRelayCoordinator {
         }
         guard()
         val identity = requireNotNull(account.api.identity)
-        check(account.api.capabilities.accountInfo()?.subject == identity.userId)
+        check(
+            account.api.capabilities
+                .accountInfo()
+                ?.subject == identity.userId,
+        )
         guard()
         check(profile in gateway.profileDirectory().profiles)
         guard()

@@ -44,7 +44,9 @@ class PausedCronActivationTest {
         var changeReceipt: (JSONObject) -> Unit = {}
         val attempts = AtomicInteger()
         val posts = AtomicInteger()
-        val enabledBots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val enabledBots =
+            java.util.concurrent.ConcurrentHashMap
+                .newKeySet<String>()
 
         fun row(bot: String): JSONObject {
             val enabled = bot in enabledBots
@@ -171,7 +173,11 @@ class PausedCronActivationTest {
             assertFalse(lab.row("lily").getBoolean("enabled"))
             assertEquals(1, lab.attempts.get())
             assertEquals(1, lab.posts.get())
-            assertFalse(lab.prefs.all.toString().contains(prompt))
+            assertFalse(
+                lab.prefs.all
+                    .toString()
+                    .contains(prompt),
+            )
         }
 
     @Test

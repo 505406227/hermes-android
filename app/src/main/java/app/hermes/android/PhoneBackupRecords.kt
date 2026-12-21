@@ -60,9 +60,10 @@ internal class PhoneBackupRecords(
 
     fun unresolved(owner: String): String? = pending(owner)?.ids?.firstOrNull()
 
-    fun pending(owner: String): PhoneSaveReview? = synchronized(active) {
-        phoneSaveReview(prefs.all, owner, active)
-    }
+    fun pending(owner: String): PhoneSaveReview? =
+        synchronized(active) {
+            phoneSaveReview(prefs.all, owner, active)
+        }
 
     // The provider can rename successfully without returning. Record that
     // possibility BEFORE the final identity, directory and grant checks. The

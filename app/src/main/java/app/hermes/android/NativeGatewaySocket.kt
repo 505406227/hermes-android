@@ -534,7 +534,9 @@ internal class NativeGatewaySocket(
                     is NativeWorkspaceAccess.InboxRead ->
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     is NativeWorkspaceAccess.PausedCron ->
-                        workspace.profile == profile && handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
+                        workspace.profile == profile &&
+                            handle.contract == NativeChatContract.SessionAuthority &&
+                            workspace.allows(method, params)
                     is NativeWorkspaceAccess.ProjectWrite ->
                         workspace.change.profile == profile &&
                             (workspace.change.sharing == null || handle.contract == NativeChatContract.SessionAuthority) &&

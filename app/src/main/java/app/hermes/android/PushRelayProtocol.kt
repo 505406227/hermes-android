@@ -187,8 +187,7 @@ internal class PushRelay(
             .put("device", registration.device)
             .put("revision", registration.revision)
 
-    private fun JSONObject.withFlags(): JSONObject =
-        put("results", registration.flags.results).put("requests", registration.flags.requests)
+    private fun JSONObject.withFlags(): JSONObject = put("results", registration.flags.results).put("requests", registration.flags.requests)
 
     private suspend fun call(
         operation: String,
@@ -200,7 +199,12 @@ internal class PushRelay(
         require(relayCode.matches(token))
         val request = identity().apply(fields)
         val payload = request.toString().encodeToByteArray()
-        val url = registration.target.url.newBuilder().addPathSegment("v1").addPathSegment(operation).build()
+        val url =
+            registration.target.url
+                .newBuilder()
+                .addPathSegment("v1")
+                .addPathSegment(operation)
+                .build()
         val response =
             suspendCancellableCoroutine<JSONObject> { continuation ->
                 val permission =

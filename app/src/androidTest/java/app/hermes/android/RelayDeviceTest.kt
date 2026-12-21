@@ -64,7 +64,11 @@ class RelayDeviceTest {
         }
         assertTrue(data.getBoolean("firebase_messaging_installation_id_enabled"))
         val packageFlags = PackageManager.PackageInfoFlags.of(PackageManager.GET_PROVIDERS.toLong())
-        val providers = app.packageManager.getPackageInfo(app.packageName, packageFlags).providers.orEmpty()
+        val providers =
+            app.packageManager
+                .getPackageInfo(app.packageName, packageFlags)
+                .providers
+                .orEmpty()
         assertFalse(providers.any { it.name == "com.google.firebase.provider.FirebaseInitProvider" })
     }
 

@@ -352,7 +352,10 @@ internal class ResultInboxStore private constructor(
         key: String,
     ) {
         if (!groupReady(account, profile, key)) return
-        data.value.entries.singleOrNull { it.key == key }?.noticeFor(account.reminderOwner)?.let(::present)
+        data.value.entries
+            .singleOrNull { it.key == key }
+            ?.noticeFor(account.reminderOwner)
+            ?.let(::present)
     }
 
     @Synchronized
