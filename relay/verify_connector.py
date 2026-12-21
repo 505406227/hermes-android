@@ -102,8 +102,9 @@ def check_endpoint(origin, ledger, protect):
         stamp = None if kind in {"approval", "clarify", "input"} else digest(str(index))
         identity = {"attempt": nonce, "event": events[-1]["event"]}
         checked(rpc("claim", **identity, stamp=stamp)["granted"])
-        checked(not rpc("claim", **identity, stamp=stamp)["granted"])
+        checked(rpc("claim", **identity, stamp=stamp)["granted"])
         checked(rpc("posted", **identity)["status"] == "posted")
+        checked(not rpc("claim", **identity, stamp=stamp)["granted"])
         checked(rpc("read", event=identity["event"])["status"] == "read")
     checked(rpc("retire")["status"] == "retired")
     data = ledger.path.read_bytes()
