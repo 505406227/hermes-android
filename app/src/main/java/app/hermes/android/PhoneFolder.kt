@@ -15,10 +15,15 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CancellationException
 
 internal const val PHONE_HOME = "/home/phone"
 internal const val PHONE_FILE_LIMIT = 6 * 1024 * 1024
-internal class FolderProblem(val notice: String, val reason: String) : IOException(reason)
+internal class FolderProblem(
+    val notice: String,
+    val reason: String,
+    val nameIssue: PhoneNameIssue? = null,
+) : IOException(reason)
 
 internal fun phonePath(path: String): Boolean =
     path.isNotEmpty() && path.length <= 2048 && path.split('/').let { parts ->
@@ -371,6 +376,7 @@ internal class PhoneTree(
         var stage: Item? = null
         var evidence: PhoneStagingFile? = null
         var stageGone = false
+        var nameIssue: PhoneNameIssue? = null
         try {
             guard()
             val created =
@@ -412,6 +418,7 @@ internal class PhoneTree(
             saved.digest = digest(write.contents)
             index[write.path] = saved
         } catch (failure: Exception) {
+            nameIssue = (failure as? FolderProblem)?.nameIssue
             // A revoked session cannot make more reads or install any new data.
             // Only allow local recovery of these two randomly named documents.
             val repair = PhoneTree(resolver, folder, request) { true }
@@ -429,6 +436,7 @@ internal class PhoneTree(
                         }
                     }
                 } catch (recovery: Exception) {
+                    (recovery as? FolderProblem)?.nameIssue?.let { nameIssue = it }
                     failure.addSuppressed(recovery)
                 } finally {
                     val clear = runCatching { repair.fresh(original) == null && repair.fresh(write.path) != null }.getOrDefault(false)
@@ -452,6 +460,7 @@ internal class PhoneTree(
         } finally {
             evidence?.close()
             records?.finish(stageRecord, stageGone)
+            nameIssue?.let { records?.noteNameIssue(folder.owner, key, it) }
         }
         retained?.let {
             val removed = cleanup(it, checkNotNull(write.previous), index.getValue(write.path))
@@ -473,23 +482,78 @@ internal class PhoneTree(
         bytes: ByteArray,
         beforeRename: (StageVersion) -> StageVersion,
     ): Item {
-        check(fresh(path) == null)
+        if (fresh(path) != null) throw PhoneNameIssue.Occupied.problem()
         val checked = verified(source.path, source.uri, bytes)
         guard()
         val expected = beforeRename(checkNotNull(checked.version))
-        val moved =
-            changeDocument(checked, expected, { fresh(path) == null }) {
-                checkNotNull(DocumentsContract.renameDocument(resolver, source.uri, path.substringAfterLast('/')))
+        var dispatched = false
+        try {
+            val moved =
+                changeDocument(checked, expected, finalNames = { renameNamesMatch(source, path) }) {
+                    dispatched = true
+                    checkNotNull(DocumentsContract.renameDocument(resolver, source.uri, path.substringAfterLast('/')))
+                }
+            val result = verified(path, moved, bytes)
+            check(expected.sameFile(checkNotNull(result.version)))
+            return result
+        } catch (failure: Exception) {
+            if (!dispatched || failure is SecurityException || failure is CancellationException) throw failure
+            if (failure is FolderProblem) throw failure
+            throw PhoneNameIssue.Unconfirmed.problem().also { it.addSuppressed(failure) }
+        }
+    }
+
+    // Document IDs are opaque. Do not guess a destination URI, or treat an
+    // unsupported direct lookup as proof that the destination is vacant.
+    private fun renameNamesMatch(
+        source: Item,
+        destination: String,
+    ): Boolean {
+        val parentPath = source.path.substringBeforeLast('/', "")
+        fun uncertain(): Nothing = throw FolderProblem("无法核对原文件夹中的名称，已停止保存", "Unable to verify the directory names")
+
+        if (destination.substringBeforeLast('/', "") != parentPath) uncertain()
+        val parent = index[parentPath] ?: uncertain()
+        val parentId = DocumentsContract.getDocumentId(parent.uri)
+        val listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME)
+        val names =
+            PhoneRenameNames(
+                DocumentsContract.getDocumentId(source.uri),
+                source.path.substringAfterLast('/'),
+                destination.substringAfterLast('/'),
+            )
+        val cursor = resolver.query(listing, columns, null, null, null) ?: uncertain()
+        cursor.use {
+            fun incomplete(): Boolean {
+                val extras = cursor.extras
+                return extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+                    extras.containsKey(DocumentsContract.EXTRA_ERROR) ||
+                    extras.containsKey(DocumentsContract.EXTRA_INFO)
             }
-        val result = verified(path, moved, bytes)
-        check(expected.sameFile(checkNotNull(result.version)))
-        return result
+
+            val id = it.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
+            val name = it.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+            val count = it.count
+            if (id < 0 || name < 0 || count !in 1..8192 || incomplete()) uncertain()
+            var seen = 0
+            while (it.moveToNext()) {
+                if (seen > 0 && seen % 128 == 0) guard()
+                if (++seen > count) uncertain()
+                names.observe(it.getString(id), it.getString(name))
+            }
+            if (seen != count || incomplete()) uncertain()
+        }
+        if (names.occupied) throw PhoneNameIssue.Occupied.problem()
+        if (!names.canRename) uncertain()
+        return true
     }
 
     private fun <T> changeDocument(
         item: Item,
         expected: StageVersion,
-        destinationMatches: () -> Boolean,
+        destinationMatches: () -> Boolean = { true },
+        finalNames: (() -> Boolean)? = null,
         change: () -> T,
     ): T {
         check(expected.sameFile(checkNotNull(item.version)))
@@ -500,6 +564,7 @@ internal class PhoneTree(
                     directoryMatches = { fresh(item.path)?.uri == item.uri && destinationMatches() },
                     atPath = { versionAt(item.uri) },
                     held = { phoneFileVersion(held.fileDescriptor) },
+                    finalNames = finalNames,
                     guard = ::guard,
                 )
             if (!ready) throw FolderProblem("文件已变化，请核对后再保存", "The source or destination changed")

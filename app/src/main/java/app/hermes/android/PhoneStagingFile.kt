@@ -49,6 +49,7 @@ internal class PhoneStagingFile(
     private var retained: ParcelFileDescriptor? = null
     private var expected: StageVersion? = null
     private var cleanupVersion: StageVersion? = null
+    private var cleanupRechecked = false
     private var written = 0
     private var republished = false
     private var splitMountContents: ByteArray? = null
@@ -233,12 +234,28 @@ internal class PhoneStagingFile(
     fun unchanged(): Boolean {
         val verified = cleanupVersion ?: return false
         val descriptor = retained?.fileDescriptor ?: return false
-        val current =
+        cleanupVersion =
             runCatching {
-                verified.pathStatus(::atPath, { phoneFileVersion(descriptor) }) {} == StagePathStatus.Current
-            }.getOrDefault(false)
-        if (!current) cleanupVersion = null
-        return current
+                verified.cleanupProof(::atPath, { phoneFileVersion(descriptor) }) {
+                    recheckCleanup(verified)
+                }
+            }.getOrNull()
+        return cleanupVersion != null
+    }
+
+    // A last metadata publication can arrive after the writer is closed on
+    // interruption. Only reopen this same random temporary name, never the
+    // destination. This is local evidence for cleanup, not a new tool grant.
+    private fun recheckCleanup(verified: StageVersion): StageVersion? {
+        val planned = splitMountContents ?: return null
+        if (cleanupRechecked || written == 0) return null
+        cleanupRechecked = true
+        return open("r").use { document ->
+            val fd = document.fileDescriptor
+            verified.verifyReader(written, planned, { phoneFileVersion(fd) }) { data, offset, count ->
+                readMatches(fd, data, offset, count, {})
+            }
+        }
     }
 }
 
@@ -324,6 +341,24 @@ internal data class StageVersion(
         return StagePathStatus.Recheck
     }
 
+    /** A completed comparison can be reused only while the live path and the
+     * retained inode still agree. A one-off ctime change requires all bytes again. */
+    fun cleanupProof(
+        atPath: () -> StageVersion?,
+        held: () -> StageVersion?,
+        reverify: () -> StageVersion?,
+    ): StageVersion? {
+        when (pathStatus(atPath, held) {}) {
+            StagePathStatus.Current -> return this
+            StagePathStatus.Lost -> return null
+            StagePathStatus.Recheck -> {
+                val checked = reverify() ?: return null
+                if (!canRecheck(checked)) return null
+                return checked.takeIf { it.pathStatus(atPath, held) {} == StagePathStatus.Current }
+            }
+        }
+    }
+
     /** Android may finish publishing the just-created empty file during its first
      * read. Only a stable EOF on the original empty inode can settle this case. */
     fun verifyEmpty(
@@ -350,11 +385,18 @@ internal data class StageVersion(
         directoryMatches: () -> Boolean,
         atPath: () -> StageVersion?,
         held: () -> StageVersion?,
+        finalNames: (() -> Boolean)? = null,
         guard: () -> Unit,
     ): Boolean {
         if (pathStatus(atPath, held, guard) != StagePathStatus.Current) return false
         if (!directoryMatches()) return false
-        return pathStatus(atPath, held, guard) == StagePathStatus.Current
+        if (pathStatus(atPath, held, guard) != StagePathStatus.Current) return false
+        // For a rename, inspect both names together AFTER the last provider open.
+        // Only the live grant and a stat of the pinned descriptor follow this query.
+        if (finalNames == null) return true
+        if (!finalNames()) return false
+        guard()
+        return held() == this
     }
 
     /** Only a pinned system split mount supplies a payload. A ctime change alone is not
