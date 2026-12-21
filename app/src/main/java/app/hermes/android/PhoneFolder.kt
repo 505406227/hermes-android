@@ -18,6 +18,7 @@ import java.util.UUID
 
 internal const val PHONE_HOME = "/home/phone"
 internal const val PHONE_FILE_LIMIT = 6 * 1024 * 1024
+
 internal class FolderProblem(
     val notice: String,
     val reason: String,
@@ -405,13 +406,14 @@ internal class PhoneTree(
             if (existing != null) {
                 // Set before the rename. The provider can move the document and then
                 // throw, or the Bot can be disconnected during the response.
-                retained = move(existing, original, checkNotNull(write.previous), backup) {
-                    proof.verify(::guard)
-                    records?.begin(folder.owner, key)
-                    backupRecorded = true
-                    guard()
-                    checkNotNull(write.previousVersion)
-                }
+                retained =
+                    move(existing, original, checkNotNull(write.previous), backup) {
+                        proof.verify(::guard)
+                        records?.begin(folder.owner, key)
+                        backupRecorded = true
+                        guard()
+                        checkNotNull(write.previousVersion)
+                    }
             }
             val saved = move(ready, write.path, write.contents, installation) { proof.verify(::guard) }
             stage = null
@@ -521,6 +523,7 @@ internal class PhoneTree(
         destination: String,
     ): Boolean {
         val parentPath = source.path.substringBeforeLast('/', "")
+
         fun uncertain(): Nothing = throw FolderProblem("无法核对原文件夹中的名称，已停止保存", "Unable to verify the directory names")
 
         if (destination.substringBeforeLast('/', "") != parentPath) uncertain()
