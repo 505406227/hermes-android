@@ -110,6 +110,16 @@ private fun PendingRelayRemoval(entry: RelayRegistration) {
     }
 }
 
+internal fun relayProbeFailure(error: Exception): String =
+    when {
+        error is MobileSetupProblem -> error.explanation
+        error is ApiException && error.httpCode in setOf(401, 403) ||
+            error is IllegalStateException -> "登录或 Bot 权限未能核实，请先检查账号及访问范围。"
+        error is java.io.IOException || error is ApiException && (error.httpCode == 0 || error.httpCode >= 500) ->
+            "暂时无法连接服务器，请检查网络后重新核对。"
+        else -> "未找到可用的 HTTPS 中继，请核对连接器与中继配置。"
+    }
+
 @Composable
 private fun RelaySettingsActions(
     account: DashboardAccount,
@@ -125,7 +135,7 @@ private fun RelaySettingsActions(
     var closing by remember { mutableStateOf(false) }
 
     fun runAction(
-        failure: String,
+        failure: String? = null,
         action: suspend () -> String,
     ) {
         if (busy || DashboardSessions.get(context).account !== account || !account.signedInForReminders()) return
@@ -138,8 +148,8 @@ private fun RelaySettingsActions(
                 if (DashboardSessions.get(context).account === account) feedback = result
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                feedback = failure
+            } catch (error: Exception) {
+                if (DashboardSessions.get(context).account === account) feedback = failure ?: relayProbeFailure(error)
             } finally {
                 busy = false
             }
@@ -154,7 +164,7 @@ private fun RelaySettingsActions(
                 if (!relayFlags(context, account).any) {
                     feedback = "请先打开至少一项提醒，并允许系统通知。"
                 } else {
-                    runAction("未找到可用的 HTTPS 中继。请核对登录、Bot 和连接器设置。") {
+                    runAction {
                         pending = PushRelayCoordinator.probe(context, account, profile)
                         ""
                     }

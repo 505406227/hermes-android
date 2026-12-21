@@ -139,6 +139,28 @@ class PushRelayProtocolTest {
         }
 
     @Test
+    fun relaySetupDistinguishesAnUnverifiedConnectorFromAccessAndNetworkFailures() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                server.enqueue(
+                    response(
+                        JSONObject()
+                            .put("state", "ready")
+                            .put("plugin_version", "2.0.2")
+                            .put("protocol_version", 2)
+                            .put("profiles", JSONArray().put("rose")),
+                    ),
+                )
+                val error = runCatching { api.mobileConnector("rose").pushTarget() }.exceptionOrNull() as MobileSetupProblem
+                assertEquals(SharingAvailability.UnverifiedVersion, error.availability)
+                assertTrue(relayProbeFailure(error).contains("2.0.3"))
+                assertTrue(relayProbeFailure(ApiException("private", 403)).contains("权限"))
+                assertTrue(relayProbeFailure(java.io.IOException("private")).contains("网络"))
+                assertEquals(1, server.requestCount)
+            }
+        }
+
+    @Test
     fun httpsDeviceWireCarriesOnlyOnePurposeSpecificBearerAndEchoesExactReceipts() =
         runBlocking {
             withRelay { server, pending, http ->
