@@ -209,7 +209,13 @@ class LoginTabsDeviceTest {
                     repeat(10) {
                         delay(100)
                         assertEquals("Background task became visible", false, task.taskInfo?.isVisible)
-                        assertEquals("Authorization replaced the foreground app", home, automation.rootInActiveWindow?.packageName?.toString())
+                        assertEquals(
+                            "Authorization replaced the foreground app",
+                            home,
+                            automation.rootInActiveWindow
+                                ?.packageName
+                                ?.toString(),
+                        )
                     }
                 }
             }

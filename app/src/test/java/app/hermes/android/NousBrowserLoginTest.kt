@@ -221,7 +221,12 @@ class NousBrowserLoginTest {
         MockWebServer().use { server ->
             server.useHttps(keys.sslSocketFactory(), false)
             server.start(InetAddress.getByName("127.0.0.1"), 0)
-            val site = server.url("/").newBuilder().host("127.0.0.1").build()
+            val site =
+                server
+                    .url("/")
+                    .newBuilder()
+                    .host("127.0.0.1")
+                    .build()
             val protocol = HermesLoginProtocol(site, transport)
             server.enqueue(MockResponse().setBody("""{"auth_required":true,"auth_flows":["native_pkce"],"auth_providers":["nous"]}"""))
             server.enqueue(exchangeResponse)
@@ -297,7 +302,12 @@ class NousBrowserLoginTest {
                     attempt.cancelAndJoin()
                     assertTrue(attempt.isCancelled)
                     server.enqueue(MockResponse().setBody("ok"))
-                    val probe = server.url("/shared").newBuilder().host("127.0.0.1").build()
+                    val probe =
+                        server
+                            .url("/shared")
+                            .newBuilder()
+                            .host("127.0.0.1")
+                            .build()
                     withContext(Dispatchers.IO) {
                         shared.newCall(Request.Builder().url(probe).build()).execute().use { assertEquals("ok", it.body.string()) }
                     }
