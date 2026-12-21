@@ -254,7 +254,7 @@ dependencies {
     implementation(libs.androidx.browser)
     implementation(libs.androidx.core.ktx)
     implementation(libs.okhttp)
-    implementation("org.mozilla.geckoview:geckoview-$abi:162.0.20261214154921")
+    implementation("org.mozilla.geckoview:geckoview-$abi:162.0.20261218144139")
     implementation(libs.commonmark)
     implementation(libs.commonmark.tables)
     implementation(libs.commonmark.strikethrough)

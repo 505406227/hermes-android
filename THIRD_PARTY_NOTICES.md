@@ -22,9 +22,9 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 
 ## 内置浏览器
 
-使用 Mozilla 发布的 [GeckoView 162.0.20261214154921](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261214154921/geckoview-arm64-v8a-162.0.20261214154921.pom)，未改动其代码。GeckoView 依照 [MPL 2.0](app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt) 分发。浏览器组件的其他许可与版权声明随引擎提供，见应用内「关于 Hermes → 开源许可与素材来源 → 浏览器组件声明」。
+使用 Mozilla 发布的 [GeckoView 162.0.20261218144139](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261218144139/geckoview-arm64-v8a-162.0.20261218144139.pom)，未改动其代码。GeckoView 依照 [MPL 2.0](app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt) 分发。浏览器组件的其他许可与版权声明随引擎提供，见应用内「关于 Hermes → 开源许可与素材来源 → 浏览器组件声明」。
 
-[Mozilla 源码版本](https://hg.mozilla.org/releases/mozilla-release/rev/fdd738b6e67272b321ff9d63b5fe032badd32d90) · [Mozilla 162.0 源码包](https://archive.mozilla.org/pub/firefox/releases/162.0/source/firefox-162.0.source.tar.xz) · [GeckoView Java 源码](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261214154921/geckoview-arm64-v8a-162.0.20261214154921-sources.jar)
+[Mozilla 源码版本](https://hg.mozilla.org/releases/mozilla-release/rev/b9752a64d66f3a56ba7c6ae2811da23650f41a50) · [Mozilla 162.0.2 源码包](https://archive.mozilla.org/pub/firefox/releases/162.0.2/source/firefox-162.0.2.source.tar.xz) · [GeckoView Java 源码](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261218144139/geckoview-arm64-v8a-162.0.20261218144139-sources.jar)
 
 ## 图标与图像
 
