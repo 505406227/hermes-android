@@ -50,11 +50,11 @@ class PhoneRenameAttemptTest {
                 val cold = PhoneBackupRecords(prefs)
                 val reminder = "rename:$key"
                 assertEquals(reminder, cold.unresolved(owner))
-                assertEquals(PhoneNameIssue.Unconfirmed, cold.nameIssue(reminder))
+                assertEquals(PhoneNameIssue.Unconfirmed, cold.pending(owner)?.issue)
                 assertNull(cold.unresolved("other"))
                 assertEquals(setOf(reminder, "reason:$reminder"), prefs.all.keys)
                 assertEquals(setOf(phoneTextDigest(owner), PhoneNameIssue.Unconfirmed.name), prefs.all.values.toSet())
-                cold.dismiss(reminder)
+                cold.dismiss(owner, checkNotNull(cold.pending(owner)))
                 assertTrue(prefs.all.isEmpty())
             }
         }
@@ -140,8 +140,8 @@ class PhoneRenameAttemptTest {
             records.finishStage(owner, key, true, installation, null)
             val cold = PhoneBackupRecords(prefs)
             assertEquals(key, cold.unresolved(owner))
-            assertEquals(if (completed) null else PhoneNameIssue.Unconfirmed, cold.nameIssue(key))
-            cold.dismiss(key)
+            assertEquals(if (completed) null else PhoneNameIssue.Unconfirmed, cold.pending(owner)?.issue)
+            cold.dismiss(owner, checkNotNull(cold.pending(owner)))
             assertTrue(prefs.all.isEmpty())
         }
     }
@@ -166,8 +166,8 @@ class PhoneRenameAttemptTest {
             val cold = PhoneBackupRecords(prefs)
             val reminder = if (removed) "rename:$key" else stage
             assertEquals(reminder, cold.unresolved(owner))
-            assertEquals(PhoneNameIssue.Unconfirmed, cold.nameIssue(reminder))
-            cold.dismiss(reminder)
+            assertEquals(PhoneNameIssue.Unconfirmed, cold.pending(owner)?.issue)
+            cold.dismiss(owner, checkNotNull(cold.pending(owner)))
             assertNull(cold.unresolved(owner))
         }
     }
