@@ -35,6 +35,19 @@ class Route:
 
 
 class PhoneFolderTest(unittest.TestCase):
+    def test_denial_and_missing_grant_are_distinct_and_neither_executes(self):
+        for answer, expected in [
+            ({"denied": True, "grant": "ignored"}, "Declined on the phone."),
+            ({}, "No folder grant was returned by the phone."),
+        ]:
+            route = Route()
+            with patch.object(route, "request", return_value=answer) as request:
+                result = folder._run({"action": "write", "path": "notes.txt", "content": "notes"},
+                                     route, lambda: False)
+                self.assertEqual(json.loads(json.dumps(result)), {"error": expected})
+                self.assertEqual(request.call_count, 1)
+                self.assertEqual(request.call_args.args[0], "device.authorize")
+
     @patch("subprocess.Popen", side_effect=AssertionError("must never open a host process"))
     def test_missing_route_deny_and_interruption_never_fall_back(self, _):
         for route in [None, Route(allow=False), Route()]:

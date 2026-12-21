@@ -1,6 +1,6 @@
 name: phone_documents
 version: "1.0.0"
-description: Read public web pages and feeds. Create and inspect mobile Word, Excel and PowerPoint files.
+description: Android tools for public web pages and feeds, shared folders and Office documents.
 provides_tools:
   - phone_feed
   - phone_folder
