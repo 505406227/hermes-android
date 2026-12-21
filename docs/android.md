@@ -23,10 +23,12 @@
 
 ## 核对安装包
 
-每个版本都附带 `SHA256SUMS.txt`。下载 APK 后，对照文件中的摘要。
+从[正式发布页](https://github.com/505406227/hermes-android/releases/latest)的 **Assets** 下载以 `-arm64.apk` 结尾的安装包和同页的 `SHA256SUMS.txt`，放进一个空文件夹。核对旧版时先在[全部发布版本](https://github.com/505406227/hermes-android/releases)中选对构建号。在该文件夹中执行以下操作。
 
-- Windows PowerShell 用 `Get-FileHash .\Hermes-Android-1.0.8-47-arm64.apk`。
-- Linux 用 `sha256sum -c SHA256SUMS.txt --ignore-missing`。
+- Windows PowerShell 用 `Get-FileHash -Algorithm SHA256 -Path .\Hermes-Android-*-arm64.apk`，与清单中同名文件的摘要核对，十六进制字母不区分大小写。
+- Linux 用 `sha256sum -c SHA256SUMS.txt --ignore-missing`，确认输出中包含该 APK 且校验成功。
+
+需要第三方源码时，从同一发布页下载以 `-sources.zip` 结尾的文件。PowerShell 命令中的 `-arm64.apk` 要换成 `-sources.zip`。文件名或摘要不符时先停止安装，重新确认版本和下载来源。
 
 公开版应用 ID 为 `app.hermes.android`。签名证书的 SHA-256 指纹如下，可用 Android SDK 的 `apksigner verify --print-certs` 检查。证书指纹用于识别签名，APK 文件摘要随版本变化。
 

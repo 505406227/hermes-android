@@ -1,8 +1,8 @@
 # 在手机上运行 Hermes
 
-[下载 Hermes Android APK](https://github.com/505406227/hermes-android/releases/download/v1.0.8-47/Hermes-Android-1.0.8-47-arm64.apk) · ARM64 手机 · 构建 46 起需要 Android 14 或更高版本
+[下载最新正式版](https://github.com/505406227/hermes-android/releases/latest) · ARM64 手机 · 构建 46 起需要 Android 14 或更高版本
 
-只装一个 APK。本机和远端共用同一个图标。建议留出 1 GB 空间。
+在发布页的 **Assets** 中选择以 `-arm64.apk` 结尾的文件，对照同页的 `SHA256SUMS.txt` 核对摘要后安装。本机和远端共用同一个图标。建议留出 1 GB 空间。
 
 ## 第一次使用
 
@@ -67,4 +67,4 @@ python -I -B gateway/runtime/prepare.py --abi arm64-v8a --cache build/hermes-cac
 
 首次准备请选择空目录。可按 [prepare.py](../gateway/runtime/prepare.py) 的文件映射替换 `lib` 下的原生组件，或更改运行环境后重新生成 `runtime.tar.gz`，再用自己的签名构建。
 
-[第三方源码和构建脚本](https://github.com/505406227/hermes-android/releases/download/v1.0.8-47/Hermes-Android-1.0.8-47-sources.zip)供开发者查阅。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。
+第三方源码和构建脚本随 APK 一起发布。在[发布列表](https://github.com/505406227/hermes-android/releases)中选择与 APK 相同的版本和构建号，下载以 `-sources.zip` 结尾的文件。手机只需安装 APK。见[许可与来源](../THIRD_PARTY_NOTICES.md)。
