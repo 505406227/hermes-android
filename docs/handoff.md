@@ -8,6 +8,14 @@
 
 **技术演进**　遵守[长期规则](technology-evolution.md)，在[清单](technology-inventory.md)更新当前版本、稳定候选、关键变化、可替代的旧实现和逐路径验证。重大开发、发布准备、定期维护及相关上游能力变化时，复查曾经无法实现的需求。汇总结果与剩余问题写回本页。
 
+## 构建 47 的技术变更和验收进度
+
+- 新建本机配置时，客户端继承原版 Hermes 的设置，已删除固定的 12 轮上限。已有配置保留原值。切换账号、未配置和显式设限的回归测试见 [test_boot.py](../gateway/runtime/tests/test_boot.py)。
+- [12ac595](https://github.com/505406227/hermes-android/commit/12ac595c158e0a6335db32de8828b97a5bf7eecc) 的 x86_64 和 ARM64 运行环境均已从固定的 Hermes Agent 1.0.8 离线重建。与前一批同锁载荷相比，最后一次仅改变启动脚本。两份载荷的 93 项 Python 包记录和 14 份对应源码归档均与上游锁匹配。53 项运行时测试通过，包括原版订阅解析器。
+- 候选 [789041c](https://github.com/505406227/hermes-android/commit/789041c070417f644396789c839b29f221eb29a9) 已采用 Gradle 9.9.4 和 GeckoView 162.0.2。官方发行包和两个架构的引擎已核对摘要与来源。新引擎暂时关闭网页 fetch 请求体的流式上传，应用的消息附件使用原生接口，外部网站的上传、滚动和页面切换仍需实测。详见[技术清单](technology-inventory.md)。
+- [eeaf5d2](https://github.com/505406227/hermes-android/commit/eeaf5d2278c1e8c23b2e43509215b520ec70f0e8) 通过群通知的 18 项定向单元测试。首次打开通知时，若已确认群成员却暂时取不到正文，刷新或移除其他群不会取消重试。目标群成员改变、权限撤销或完整目录确认群已不可见时，旧请求仍会失效。见 [GroupResultNoticeTest](../app/src/test/java/app/hermes/android/GroupResultNoticeTest.kt)。
+- 这些结果限于依赖、构建配置和隔离测试。正式验收仍需对应提交的 APK、设备回归、升级、签名和最终源码包核验。真实云端推送和实体手机单列。
+
 ## 登录与返回
 
 构建 47 候选的远端首次登录、设置中的另一服务器登录和本机模型账号共用 [AndroidX Custom Tabs](https://developer.chrome.com/docs/android/custom-tabs)。优先选择支持标签页的默认浏览器，沿用浏览器会话。客户端不读取浏览器 Cookie，不向系统注册能接收授权材料的公共深链。没有标签页提供方时才使用普通浏览器，无法替用户关闭已有浏览任务。详见[远端登录](compatibility.md)与[本机账号](local-gateway.md)。
