@@ -56,6 +56,15 @@ internal class RelayResultOrder(
     private val bySession = mutableMapOf<String, MutableList<Hint>>()
     private val owners = mutableMapOf<String, Hint>()
     private val snapshots = linkedMapOf<String, Pair<Long, List<RelayRow>>>()
+    private val completeHistory = mutableSetOf<String>()
+
+    fun checkHistory(
+        session: String,
+        expected: Int,
+        actual: Int,
+    ) {
+        if (expected > 0 && expected == actual) completeHistory.add(session) else completeHistory.remove(session)
+    }
 
     /** A split history response must never serve as an independent view of
      * the same queue. Keep only physical ids, times and ephemeral equality
@@ -72,6 +81,7 @@ internal class RelayResultOrder(
                 .map { it.event }
                 .filter { it.created in event.created - RELAY_HISTORY_SECONDS..event.created }
                 .minByOrNull { it.created } ?: event
+        completeHistory.remove(event.session)
         val rows = load(earliest)
         if (snapshots.size >= 8) snapshots.remove(snapshots.keys.first())
         snapshots[event.session] = earliest.created to rows
@@ -116,61 +126,80 @@ internal class RelayResultOrder(
         answers: Map<String, RelayRow>,
     ): List<String> {
         val event = item.event
-        if (answers.isEmpty()) return emptyList()
-        item.stamp?.let { return listOf(it).filter(answers::containsKey) }
+        val eligible = answers.filterValues { it.at >= registeredAt }
+        if (eligible.isEmpty()) return emptyList()
+        item.stamp?.let { return listOf(it).filter(eligible::containsKey) }
         val hint = byEvent[event]
         if (hint == null) {
             // Legacy relay: no proof about other deliveries. Keep the
             // original nearest-second behavior, never widen its search.
-            val second = answers.values.first().at.toLong()
-            return answers.filterValues { it.at >= registeredAt && it.at.toLong() == second }.keys.toList()
+            val second = eligible.values.first().at.toLong()
+            return eligible.filterValues { it.at.toLong() == second }.keys.toList()
         }
         val subjects = answers.keys.associateWith { resultSubject(event.session, it) }
-        hint.subject?.let { known -> return subjects.filterValues { it == known }.keys.toList() }
+        hint.subject?.let { known -> return eligible.keys.filter { subjects[it] == known } }
         if (hint.closed) return emptyList()
         val peers =
             bySession.getValue(event.session).filter {
                 it.event.kind == event.kind && it !== hint &&
                     it.event.created in event.created - RELAY_HISTORY_SECONDS..event.created + RELAY_HISTORY_SECONDS
             }
-        val eligible = answers.filterValues { it.at >= registeredAt }
-        val occupied = eligible.keys.associateWith { owners[subjects.getValue(it)] }
-        val free =
+        val occupied = subjects.mapValues { owners[it.value] }
+        val available =
             occupied.keys
                 .takeWhile { (occupied[it]?.event?.sequence ?: Long.MAX_VALUE) > event.sequence }
                 .filter { occupied[it] == null }
+        val free = available.filter(eligible::containsKey)
         if (free.isEmpty()) return emptyList()
+        // A second device can enroll between two equal answers while both
+        // hooks are still queued. Earlier authorized rows are ordering
+        // evidence only. They never become subjects on this device.
+        val front = eligible.getValue(free.first())
+        val prior =
+            peers.filter { it.event.sequence < event.sequence && it.alias == hint.alias && it.subject == null && !it.closed }
+        val context =
+            available.filter { id ->
+                val row = answers.getValue(id)
+                row.at < registeredAt && front.sameAnswer(row) && prior.any { row.at < it.event.created + 1 }
+            }.take(prior.size)
+        val positions = free + context
         // Count the still-unresolved signals which can refer to these rows,
         // even across receipt seconds. A late partial page must not cause a
         // read of the only visible row on behalf of a different result.
         val unresolved =
             peers.filter { peer ->
                 peer.subject == null && !peer.closed &&
-                    free.any { eligible.getValue(it).at < peer.event.created + 1 }
+                    positions.any { answers.getValue(it).at < peer.event.created + 1 }
             }
         // The Dashboard can already contain several completed turns when
         // the worker is still posting the first one. An interval or the
         // nearest row cannot establish which turn that one alert is for.
-        if (free.size > unresolved.size + 1) {
+        // A missing physical row is indistinguishable from a second
+        // envelope of the same turn without a complete segment.
+        val uncertainCopies =
+            positions.size < unresolved.size + 1 &&
+                unresolved.all { it.alias == hint.alias } &&
+                (event.session !in completeHistory || available.size > positions.size)
+        if (free.size > unresolved.size + 1 || uncertainCopies) {
             incomplete = true
             return emptyList()
         }
         val waiting = unresolved.filterNot { it.postponed }
         val previous = peers.filter { it.subject != null && it.event.sequence < event.sequence }.mapTo(mutableSetOf()) { it.alias }
         val distinct = (waiting + hint).mapTo(mutableSetOf()) { it.alias } - previous
-        if (free.size < distinct.size) {
+        if (positions.size < distinct.size) {
             incomplete = true
             return emptyList()
         }
         // A fresh signal has priority over a possible re-seal of a known
         // row. The displaced signal stays unconsumed on both devices.
         val repeated = hint.alias in previous || waiting.any { it.alias == hint.alias && it.event.sequence < event.sequence }
-        if (repeated && free.size == distinct.size) {
+        if (repeated && positions.size == distinct.size) {
             hint.postponed = true
             return emptyList()
         }
         if (waiting.any { it.event.sequence > event.sequence }) return emptyList()
-        var pendingNewer = occupied.values.count { it != null && it.event.sequence > event.sequence }
+        var pendingNewer = eligible.keys.count { (occupied[it]?.event?.sequence ?: 0L) > event.sequence }
         for ((stamp, candidate) in eligible) {
             val owner = occupied[stamp]
             if (owner != null) {
@@ -201,7 +230,7 @@ internal class RelayResultOrder(
                     it.event.sequence < event.sequence && it.subject == null && !it.closed && candidate.at < it.event.created + 1
                 }
             if (earlier > 0) {
-                val copies = eligible.count { (id, row) -> occupied[id] == null && candidate.sameAnswer(row) }
+                val copies = positions.count { candidate.sameAnswer(answers.getValue(it)) }
                 if (copies <= earlier) {
                     hint.postponed = true
                     return emptyList()

@@ -92,6 +92,7 @@ class RelayResultOrderTest {
     fun mixedRewrapAndFreshQueueKeepEachStableSubjectWithOneOwner() {
         val rows = answers(first, last)
         val order = RelayResultOrder()
+        order.checkHistory("s1", 4, 4)
         order.record(one, a)
         order.record(two, b)
         order.record(three, a)
@@ -190,6 +191,7 @@ class RelayResultOrderTest {
         val earlier = one.copy(event = one.event.copy(created = 1001))
         for (repeatFirst in listOf(true, false)) {
             val order = RelayResultOrder()
+            order.checkHistory("s1", 4, 4)
             val lines = listOf(RelayRow(151, 1000.2, "A"), RelayRow(152, 1005.2, "B"))
             val old = earlier.event.answerHistory(lines).associateBy { stamp(it.id) }
             val full = answers(*lines.toTypedArray())
@@ -264,6 +266,57 @@ class RelayResultOrderTest {
             order.assigned(fresh.event, stamp(32))
             assertTrue(order.candidates(repeated, snapshot).isEmpty())
         }
+    }
+
+    @Test
+    fun lateEnrollmentUsesPriorPositionsWithoutAcknowledgingAnOlderDevicesAnswers() {
+        val prefix = "x".repeat(731)
+        for ((x, y) in listOf("hello" to "hello", prefix + "17" to prefix + "18")) {
+            val rows = answers(RelayRow.fromText(2, 1000.2, x), RelayRow.fromText(4, 1005.2, y))
+            val late = RelayResultOrder(1002.0)
+            late.record(one, a)
+            late.record(two, a)
+            assertEquals(listOf(stamp(4)), late.candidates(two, rows))
+            late.assigned(two.event, stamp(4))
+            assertTrue(late.candidates(one, rows).isEmpty())
+            assertTrue(late.candidates(one.copy(stamp = stamp(2)), rows).isEmpty())
+            val early = RelayResultOrder()
+            early.record(one, a)
+            early.record(two, a, 4, RelayDisposition.Read)
+            assertEquals(listOf(stamp(2)), early.candidates(one, rows))
+            val reverse = RelayResultOrder(1002.0)
+            reverse.record(one, a, 2, RelayDisposition.Other)
+            reverse.record(two, a)
+            assertTrue(reverse.candidates(one, rows).isEmpty())
+            assertEquals(listOf(stamp(4)), reverse.candidates(two, rows))
+            val single = RelayResultOrder(1002.0)
+            single.record(two, a)
+            assertEquals(listOf(stamp(4)), single.candidates(two, rows))
+        }
+    }
+
+    @Test
+    fun aMissingEarlierOrLaterCopyRequiresRecoveryBeforeBindingEitherHint() {
+        val copy = RelayRow(32, 1005.2, "private first")
+        for (only in listOf(first, copy)) {
+            val order = RelayResultOrder()
+            order.record(one, a)
+            order.record(two, a)
+            order.checkHistory("s1", 4, 3)
+            assertTrue(order.candidates(two, answers(only)).isEmpty())
+            assertTrue(order.candidates(one, answers(only)).isEmpty())
+            assertTrue(order.incomplete)
+            val restored = answers(first, copy)
+            assertEquals(listOf(stamp(32)), order.candidates(two, restored))
+            order.assigned(two.event, stamp(32))
+            assertEquals(listOf(stamp(31)), order.candidates(one, restored))
+        }
+        val genuineRepeat = RelayResultOrder()
+        genuineRepeat.record(one, a)
+        genuineRepeat.record(two, a)
+        genuineRepeat.checkHistory("s1", 2, 2)
+        assertTrue(genuineRepeat.candidates(two, answers(copy)).isEmpty())
+        assertEquals(listOf(stamp(32)), genuineRepeat.candidates(one, answers(copy)))
     }
 
     @Test

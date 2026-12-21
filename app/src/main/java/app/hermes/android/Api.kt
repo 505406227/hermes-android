@@ -351,6 +351,7 @@ class Api internal constructor(
     internal suspend fun relayRows(
         event: RelayEvent,
         profile: String,
+        onComplete: (Int) -> Unit = {},
         guard: () -> Unit,
     ): List<RelayRow> {
         val sid = event.session
@@ -360,6 +361,7 @@ class Api internal constructor(
         val limit = 32
         var offset = 0
         val rows = linkedMapOf<Long, RelayRow>()
+        val physicalIds = mutableSetOf<Long>()
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
         do {
@@ -387,6 +389,8 @@ class Api internal constructor(
                 val prior = rows.put(answer.id, answer)
                 require(prior == null || prior == answer)
             }
+            physicalIds.addAll(page.physicalIds)
+            if (!page.more) onComplete(physicalIds.size)
             val enough = rows.values.count { it.at < event.created + 1 } >= 48
             if (!page.more || page.oldest < event.created - RELAY_HISTORY_SECONDS || enough) break
             if (page.cursor != null) require(cursors.add(page.cursor))
