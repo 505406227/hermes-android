@@ -58,12 +58,19 @@ internal data class TaskSchedule(
         )
     }
 
-    fun label(zone: ZoneId = ZoneId.systemDefault()): String {
-        val time = form(zone) ?: return display.ifBlank { value.ifBlank { "已有计划" } }
+    fun label(
+        zone: ZoneId = ZoneId.systemDefault(),
+        timezone: String? = null,
+    ): String {
+        val explicitZone = timezone?.trim()?.takeIf(String::isNotBlank)
+        val shownZone = explicitZone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: zone
+        val suffix = explicitZone ?: "服务端时区"
+        val fallback = display.ifBlank { value.ifBlank { "已有计划" } }
+        val time = form(shownZone) ?: return explicitZone?.let { "$fallback · $it" } ?: fallback
         return when (time.frequency) {
-            TaskFrequency.ONCE -> "一次 · ${taskTimestamp(value, zone)}"
-            TaskFrequency.DAILY -> "每日 ${time.time} · 服务端时区"
-            TaskFrequency.WEEKLY -> "每${weekDayNames[time.weekDay]} ${time.time} · 服务端时区"
+            TaskFrequency.ONCE -> "一次 · ${taskTimestamp(value, shownZone)}"
+            TaskFrequency.DAILY -> "每日 ${time.time} · $suffix"
+            TaskFrequency.WEEKLY -> "每${weekDayNames[time.weekDay]} ${time.time} · $suffix"
             TaskFrequency.ORIGINAL -> display
         }
     }

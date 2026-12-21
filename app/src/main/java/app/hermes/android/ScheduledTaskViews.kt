@@ -145,7 +145,7 @@ internal fun ScheduledTaskList(
                         )
                     }
                     Text(
-                        text = job.schedule.label(),
+                        text = job.schedule.label(timezone = job.timezone),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -245,7 +245,7 @@ internal fun ScheduledTaskDetail(
                 HermesTonalBadge(text = job.stateLabel, tone = job.badgeTone(), tabular = false)
             }
             Text(
-                text = job.schedule.label(),
+                text = job.schedule.label(timezone = job.timezone),
                 color = scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -258,10 +258,6 @@ internal fun ScheduledTaskDetail(
             }
             val metaLine =
                 buildList {
-                    job.timezone
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { add("时区 $it") }
                     job.deliver
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
@@ -413,7 +409,7 @@ internal fun ScheduledTaskDetail(
             onDismissRequest = { confirmResume = false },
             title = { Text("启用定时任务？") },
             text = {
-                Text("$resolvedOwnerLabel 将按计划执行「${job.name}」。\n${job.schedule.label()}\n${job.prompt.take(240)}")
+                Text("$resolvedOwnerLabel 将按计划执行「${job.name}」。\n${job.schedule.label(timezone = job.timezone)}\n${job.prompt.take(240)}")
             },
             dismissButton = {
                 HermesButton(text = "取消", style = HermesButtonStyle.Tonal, onClick = { confirmResume = false })
