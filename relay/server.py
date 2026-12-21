@@ -157,6 +157,7 @@ def main():
     invite.add_argument("--scope", required=True)
     retire = parts.add_parser("retire")
     retire.add_argument("--device", required=True)
+    parts.add_parser("summary")
     serve = parts.add_parser("serve")
     serve.add_argument("--port", type=int, default=8719)
     serve.add_argument("--firebase")
@@ -169,6 +170,8 @@ def main():
             print(ledger.invite(args.install, args.scope))
         elif args.operation == "retire":
             ledger.revoke(args.device)
+        elif args.operation == "summary":
+            print(json.dumps(ledger.summary()))
         else:
             cfg = firebase_settings(args.firebase) if args.firebase else None
             with make_server("127.0.0.1", args.port, App(ledger, cfg), handler_class=Quiet) as server:

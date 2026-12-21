@@ -188,6 +188,22 @@ class Ledger:
         with self.transaction() as db:
             self.retire(db, device)
 
+    def summary(self):
+        """Operator-only counters for diagnostics, with no identifiers or bodies."""
+        now = int(self.clock())
+        with self.transaction() as db:
+            devices = db.execute(
+                "SELECT count(*) AS active,count(fid) AS wake_enabled FROM devices WHERE revoked=0 AND expires>?",
+                (now,),
+            ).fetchone()
+            events = db.execute(
+                """SELECT count(*) AS events,count(winner) AS granted,
+                          COALESCE(sum(posted),0) AS posted,COALESCE(sum(consumed=1),0) AS acknowledged
+                   FROM events WHERE expires>?""",
+                (now,),
+            ).fetchone()
+            return {**dict(devices), **dict(events)}
+
     @staticmethod
     def threshold(db):
         return db.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
@@ -235,6 +251,7 @@ class Ledger:
             else:
                 updates.append(self.threshold(db) if old is None else old)
         if p["revision"] == device["revision"]:
+            require(fid is None or device["fid"] is not None, 409, "invalid_fid")
             require(
                 updates == [device["results_after"], device["requests_after"]] and fid == device["fid"],
                 409, "stale",
@@ -282,7 +299,12 @@ class Ledger:
         ).fetchone()
         require(row and self.enabled(device, row), 410, "expired")
         if op == "read":
-            db.execute("UPDATE events SET consumed=1 WHERE seq=?", (row["seq"],))
+            db.execute("UPDATE events SET consumed=1 WHERE seq=? AND consumed=0", (row["seq"],))
+            if row["kind"] in REQUESTS:
+                db.execute(
+                    "INSERT OR IGNORE INTO local_claims VALUES(?,?)",
+                    (device["install"], digest("remote:" + row["logical"])),
+                )
             return {"event": event, "status": "read"}
         attempt = p["attempt"]
         require(matches(DEVICE, attempt))
@@ -300,7 +322,7 @@ class Ledger:
                 "INSERT OR IGNORE INTO local_claims VALUES(?,?)", (device["install"], key)
             ).rowcount == 1
             if not fresh:
-                db.execute("UPDATE events SET consumed=1 WHERE seq=?", (row["seq"],))
+                db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
                 return {**result, "granted": False}
             granted = db.execute(
                 "UPDATE events SET winner=?,attempt=? WHERE seq=? AND winner IS NULL AND consumed=0",
