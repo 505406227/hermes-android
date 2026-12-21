@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +33,62 @@ import java.util.UUID
 
 class ReadingIsolationDeviceTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun previouslyVisibleMarkdownTracksLateDefinitionsAndLinkReadiness() {
+        val plain = "https://reading.invalid/plain"
+        val first = "https://reading.invalid/first"
+        val other = "https://reading.invalid/other"
+        val body = mutableStateOf("[查看说明][target]\n\n$plain\n\n**正文继续**\n\n[target]: $first")
+        val shown = mutableStateOf(body.value.indexOf("继续"))
+        ui.setContent {
+            HermesTheme {
+                AssistantMessageBody(LocalPalette.current, body.value, visibleCharacters = shown.value)
+            }
+        }
+
+        fun links(label: String): List<String> {
+            val node = ui.onNodeWithText(label, substring = true, useUnmergedTree = true).fetchSemanticsNode()
+            val text = node.config[SemanticsProperties.Text].single()
+            return text.getLinkAnnotations(0, text.length).mapNotNull { (it.item as? LinkAnnotation.Url)?.url }
+        }
+
+        ui.onNodeWithText("正文", substring = true, useUnmergedTree = true).assertExists()
+        ui.onNodeWithText("继续", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(links("查看说明").isEmpty())
+        assertTrue(links(plain).isEmpty())
+        ui.runOnIdle { shown.value = body.value.length }
+        assertEquals(listOf(first), links("查看说明"))
+        assertEquals(listOf(plain), links(plain))
+        ui.runOnIdle { body.value = body.value.replace(first, other) }
+        assertEquals(listOf(other), links("查看说明"))
+        ui.runOnIdle { body.value += "\n\n下一段" }
+        assertTrue(links("查看说明").isEmpty())
+        assertTrue(links(plain).isEmpty())
+        ui.runOnIdle { shown.value = body.value.length }
+        ui.onNodeWithText("下一段", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(listOf(other), links("查看说明"))
+    }
+
+    @Test
+    fun partialTableHidesUnfinishedRowsAndUpdatesEarlierCells() {
+        val body = mutableStateOf("| 名称 | 数量 |\n| --- | --- |\n| 已读 | 1 |\n| 待看 | 2 |")
+        val shown = mutableStateOf(body.value.indexOf("待看") + 1)
+        ui.setContent {
+            HermesTheme {
+                AssistantMessageBody(LocalPalette.current, body.value, visibleCharacters = shown.value, allowTableExport = false)
+            }
+        }
+        ui.onNodeWithText("已读", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("待看", useUnmergedTree = true).assertDoesNotExist()
+        ui.runOnIdle {
+            body.value = body.value.replace("已读", "更改")
+            shown.value = body.value.length
+        }
+        ui.onNodeWithText("更改", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("已读", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("待看", useUnmergedTree = true).assertIsDisplayed()
+    }
 
     @Test
     fun typingAndPacedRepliesLeaveHistoryAloneWhileFilesAndPromptAccessStillUpdate() {

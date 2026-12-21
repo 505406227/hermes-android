@@ -59,8 +59,9 @@ import androidx.compose.ui.unit.sp
 internal fun AssistantProseBlock(
     p: Palette,
     block: AssistantRichBlock,
-    source: String,
+    partialSource: String?,
     visible: Int,
+    linksReady: Boolean,
     allowTableExport: Boolean,
     sourceOffset: Int = 0,
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
@@ -80,18 +81,18 @@ internal fun AssistantProseBlock(
         if (visible >= block.end) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = p.line)
         return
     }
-    val cutoff = minOf(visible, block.end)
     if (block.mathBlock != null) {
         val visibleExpr =
-            remember(block, source, cutoff) {
-                if (cutoff >= block.end) {
+            remember(block, partialSource, visible) {
+                if (partialSource == null) {
                     block.mathBlock
                 } else {
-                    parseStandaloneLatexBlock(source.substring(block.start, cutoff))
+                    val raw = partialSource.substring(block.start, visible)
+                    parseStandaloneLatexBlock(raw)
                         ?: LatexBlockExpression(
-                            rawLatex = source.substring(block.start, cutoff),
+                            rawLatex = raw,
                             closed = false,
-                            result = LatexParseResult.Fallback(source.substring(block.start, cutoff), LatexFallbackReason.Unclosed),
+                            result = LatexParseResult.Fallback(raw, LatexFallbackReason.Unclosed),
                         )
                 }
             }
@@ -124,9 +125,13 @@ internal fun AssistantProseBlock(
         return
     }
 
-    val runs = remember(block, source, cutoff) { block.visibleRuns(source, cutoff) }
+    val runs =
+        if (partialSource == null) {
+            block.runs
+        } else {
+            remember(block, partialSource, visible) { block.visibleRuns(partialSource, visible) }
+        }
     if (runs.isEmpty() && !imagesReady) return
-    val linksReady = visible >= source.length
     val fontSize =
         when (block.heading) {
             0 -> 15.5.sp
