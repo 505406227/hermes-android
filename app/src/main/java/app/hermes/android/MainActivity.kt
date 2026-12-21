@@ -2402,13 +2402,19 @@ internal fun Root(
     var requestedLocation by remember(state, state.authGeneration) { mutableStateOf<TimelineLocation?>(null) }
     var requestedRooms by remember(state, state.authGeneration, minimal) { mutableStateOf<Set<String>?>(null) }
     var showResults by remember(state, state.authGeneration) { mutableStateOf(false) }
-    var openResult by remember(state, state.authGeneration) { mutableStateOf<String?>(null) }
+    var openResult by remember(state, state.authGeneration) { mutableStateOf<TaskResult?>(null) }
     var cachedNotice by remember(state, state.authGeneration) { mutableStateOf<String?>(null) }
     var requestedResult by remember(state, state.authGeneration) { mutableStateOf<ResultNoticeTap?>(null) }
     DisposableEffect(activity, accountKey, resultInbox, state.authGeneration) {
         val open =
             Consumer<Intent> { intent ->
-                if (state.logged) resultInbox.takeNotification(intent)?.let { requestedResult = it }
+                if (state.logged) {
+                    resultInbox.takeNotification(intent)?.let {
+                        openResult = null
+                        showResults = false
+                        requestedResult = it
+                    }
+                }
             }
         activity.intent?.let(open::accept)
         activity.addOnNewIntentListener(open)
@@ -6475,7 +6481,14 @@ internal fun Root(
             archivedCount = archivedCount,
         )
     val activeResult = requestedResult?.takeIf { it.current }
-    val requestedSource = activeResult?.let { tap -> visibleResults.singleOrNull { it.key == tap.key }?.source }
+    val resultLock = remember(activity) { AndroidPhoneLock(activity) }
+    DisposableEffect(activeResult, resultLock) {
+        val watch = activeResult?.let { resultLock.observe(it::revoke) }
+        onDispose { watch?.close() }
+    }
+    val requestedItem = activeResult?.target(visibleResults, resultInbox.state.collectAsState().value.entries)
+    val requestedSource = requestedItem?.source
+    var retryNotice by remember(activeResult) { mutableStateOf(false) }
     val hiddenResult =
         requestedSource?.takeIf {
             minimal &&
@@ -6484,61 +6497,75 @@ internal fun Root(
                 it.profile in verifiedRoutes
         }
     val canOpenResult = requestedResult == null || scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
-    LaunchedEffect(
+    ResultNoticeEffect(
         requestedResult,
+        { requestedResult },
         activeResult,
         state.logged,
-        visibleResults,
+        requestedSource,
+        retryNotice,
         profiles.directoryVerified,
         profiles.directoryDenied,
         profiles.directoryError,
         minimal,
         canOpenResult,
-    ) {
-        val tap = requestedResult ?: return@LaunchedEffect
-        if (activeResult == null || !resultInbox.validNotification(tap)) {
+    ) { tap ->
+        if (activeResult == null || !resultLock.unlocked() || !resultInbox.validNotification(tap)) {
             requestedResult = null
-            return@LaunchedEffect
+            return@ResultNoticeEffect
         }
         val key = tap.key
-        if (!canOpenResult) return@LaunchedEffect
-        if (!state.logged || hiddenResult != null) return@LaunchedEffect
-        if (!profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank()) return@LaunchedEffect
+        if (!canOpenResult || retryNotice) return@ResultNoticeEffect
+        if (!state.logged || hiddenResult != null) return@ResultNoticeEffect
+        if (!profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank()) return@ResultNoticeEffect
         val account = dashboardAccount
         if (account == null ||
+            requestedItem == null ||
             requestedSource == null ||
+            !requestedSource.visibleTo(resultProfiles) ||
             profiles.directoryDenied ||
             minimal &&
             requestedSource.kind != ResultKind.Native
         ) {
             requestedResult = null
             state.hint = "此结果目前无法访问"
-            return@LaunchedEffect
+            return@ResultNoticeEffect
         }
         val generation = state.authGeneration
-        val lock = AndroidPhoneLock(activity)
-        val access =
-            reviewResultNotice(account, requestedSource, profiles, sprint, groups, ::evictUnavailablePhysicalSession) {
+        val review =
+            reviewResultNotice(account, requestedItem, profiles, sprint, groups, ::evictUnavailablePhysicalSession) {
                 requestedResult === tap &&
                     state.logged &&
                     state.authGeneration == generation &&
                     activity.dashboard.account === account &&
                     resultInbox.validNotification(tap) &&
-                    lock.unlocked()
+                    resultLock.unlocked()
             }
         currentCoroutineContext().ensureActive()
-        if (requestedResult !== tap) return@LaunchedEffect
+        if (requestedResult !== tap) return@ResultNoticeEffect
+        if (review.access == ResultNoticeAccess.Retry && resultInbox.validNotification(tap)) {
+            retryNotice = true
+            return@ResultNoticeEffect
+        }
         requestedResult = null
-        if (access == ResultNoticeAccess.Denied) {
+        if (review.result == null || !resultInbox.validNotification(tap)) {
             resultInbox.invalidateDeniedNotifications()
             state.hint = "无法核实这条通知，请回到消息列表查看"
-            return@LaunchedEffect
+            return@ResultNoticeEffect
         }
-        cachedNotice = key.takeIf { access == ResultNoticeAccess.Cached }
-        openResult = key
+        cachedNotice = key.takeIf { review.access == ResultNoticeAccess.Cached }
+        openResult = review.result
     }
-    LaunchedEffect(openResult, resultEntries) {
-        if (openResult != null && resultEntries.none { it.key == openResult }) openResult = null
+    if (activeResult != null && state.logged && canOpenResult && !minimal && requestedSource?.kind == ResultKind.Group) {
+        GroupNoticeProgress(
+            retryNotice,
+            onRetry = { if (requestedResult === activeResult) retryNotice = false },
+            onDismiss = { if (requestedResult === activeResult) requestedResult = null },
+        )
+    }
+    val openKey = openResult?.key
+    LaunchedEffect(openKey, resultEntries) {
+        if (openKey != null && openResult?.key == openKey && resultEntries.none { it.key == openKey }) openResult = null
     }
 
     fun openResultDiscussion(
@@ -6549,7 +6576,7 @@ internal fun Root(
         val profile = source.profile ?: return false
         if (!state.logged ||
             generation != state.authGeneration ||
-            openResult != item.key ||
+            openResult?.key != item.key ||
             cachedNotice == item.key ||
             !canDisplayProfile(profile) ||
             !canPresentResult(source)
@@ -6591,7 +6618,9 @@ internal fun Root(
         return true
     }
 
-    resultEntries.firstOrNull { it.key == openResult }?.let { item ->
+    resultEntries.firstOrNull { it.key == openResult?.key }?.let { entry ->
+        // Only a currently visible receipt can display an in-memory, freshly verified group body.
+        val item = openResult?.takeIf { entry.body.isBlank() && entry.source.kind == ResultKind.Group && it.key == entry.key } ?: entry
         val source = item.source
         val storageSession =
             state.sessions.values.singleOrNull {
@@ -6607,7 +6636,11 @@ internal fun Root(
             item,
             resultProfiles,
             cachedOnly = cachedNotice == item.key,
-            onRead = { resultInbox.read(item.key) },
+            onRead = {
+                if (state.logged && state.authGeneration == checkAuth && openResult?.key == item.key && resultLock.unlocked()) {
+                    resultInbox.read(item.key)
+                }
+            },
             onSource =
                 if (cachedNotice != item.key &&
                     (source.kind == ResultKind.Native || source.kind == ResultKind.Group) &&
@@ -6624,14 +6657,14 @@ internal fun Root(
                 } else {
                     null
                 },
-            onDismiss = { openResult = null },
+            onDismiss = { if (openResult?.key == item.key) openResult = null },
             onCheckStorage =
                 storageSession?.takeUnless { cachedNotice == item.key }?.let { original ->
                     suspend {
                         resultInbox.checkReplyStorage(item, original, sprint, checkAuth) {
                             state.logged &&
                                 state.authGeneration == checkAuth &&
-                                openResult == item.key &&
+                                openResult?.key == item.key &&
                                 state.sessions[original.key] === original &&
                                 canDisplayProfile(source.profile)
                         }
@@ -6668,8 +6701,9 @@ internal fun Root(
             results = resultEntries,
             onResult = {
                 showResults = false
+                requestedResult = null
                 cachedNotice = null
-                openResult = it.key
+                openResult = it
             },
         )
     }
@@ -6876,9 +6910,9 @@ internal fun Root(
         val label = if (hiddenResult.kind == ResultKind.Group) "群聊" else "定时任务"
         StandardModeRequest(
             "这条通知来自$label，当前私聊草稿会保留。",
-            onCancel = { requestedResult = null },
+            onCancel = { if (requestedResult === activeResult) requestedResult = null },
             onContinue = {
-                if (requestedResult?.let { it.key == hiddenResult.key && resultInbox.validNotification(it) } == true) {
+                if (requestedResult === activeResult && activeResult != null && resultInbox.validNotification(activeResult)) {
                     changeMode(UsageMode.Standard)
                 }
             },
@@ -8430,7 +8464,7 @@ internal fun Root(
                                         val mayRead =
                                             workspace == null &&
                                                 requestedRooms == null &&
-                                                hiddenResult == null &&
+                                                requestedResult == null &&
                                                 !showResults &&
                                                 openResult == null &&
                                                 transcriptRequest == null &&

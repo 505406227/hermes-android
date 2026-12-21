@@ -81,6 +81,7 @@ internal data class TaskResult(
     val storageIssue: ReplyStorageIssue? = null,
     val failed: Boolean = false,
     val scheduledGroupDelivery: Boolean = false,
+    val groupSequence: Long? = null,
 ) {
     val key: String get() = source.key
     val displayLabel: String get() =
@@ -94,6 +95,8 @@ internal data class TaskResult(
     /** A generic duplicate must not erase an earlier warning. A positive saved row is new evidence. */
     fun mergeReceipt(incoming: TaskResult): TaskResult {
         if (incoming.key != key || (rowId != null && incoming.rowId != null && rowId != incoming.rowId)) return this
+        val differentSequence = groupSequence != null && incoming.groupSequence != null && groupSequence != incoming.groupSequence
+        if (source.kind == ResultKind.Group && (eventId != incoming.eventId || differentSequence)) return this
         val warning =
             when {
                 incoming.rowId != null -> incoming.storageIssue
@@ -107,6 +110,7 @@ internal data class TaskResult(
             storageIssue = warning,
             failed = failed || incoming.failed,
             scheduledGroupDelivery = scheduledGroupDelivery || incoming.scheduledGroupDelivery,
+            groupSequence = groupSequence ?: incoming.groupSequence,
             label = if (storageIssue != null && incoming.rowId != null) incoming.label else label,
         )
     }
@@ -147,6 +151,7 @@ internal data class TaskResult(
             .put("body", body)
             .put("row", rowId)
             .put("event", eventId)
+            .put("groupSequence", groupSequence)
             .put("run", run?.json())
             .put("unread", unread)
             .put("storageIssue", storageIssue?.name)
@@ -170,6 +175,7 @@ internal data class TaskResult(
                 ReplyStorageIssue.entries.firstOrNull { it.name == json.optString("storageIssue") },
                 json.optBoolean("failed", json.text("label") == "任务失败"),
                 json.optBoolean("scheduledGroupDelivery", json.text("label") in setOf("定时通知", "定时投递")),
+                json.optLong("groupSequence").takeIf { it > 0 },
             )
         }
     }

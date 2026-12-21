@@ -194,13 +194,16 @@ class ResultNoticeTest {
             val denied = mutableListOf<HostedGroupRoom>()
             var current = true
 
+            val source = ResultSource(ResultKind.Group, room.profile, room.key, "event", room.name)
+            val receipt = TaskResult(source, 1234, "已完成", "正文", eventId = "event")
+
             suspend fun review(read: () -> JSONObject) =
-                checkNoticeRoom(room, { current }, denied::add) { method, params ->
+                readGroupNotice(receipt, room, { current }, denied::add) { method, params ->
                     assertEquals("groups.state", method)
                     assertEquals(1, params.length())
                     assertEquals(room.id, params.getString("room_id"))
                     JSONObject().put("room", read())
-                }
+                } != null
 
             assertTrue(review { room.saved() })
             assertFalse(review { room.saved().put("profile", "beta") })

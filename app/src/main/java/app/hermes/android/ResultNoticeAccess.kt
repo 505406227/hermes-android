@@ -3,10 +3,22 @@ package app.hermes.android
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import java.io.IOException
 
-internal enum class ResultNoticeAccess { Current, Cached, Denied }
+internal enum class ResultNoticeAccess { Current, Cached, Denied, Retry }
+
+internal class ReviewedNotice(val access: ResultNoticeAccess, val result: TaskResult? = null)
+
+internal fun TaskResult.noticeReview(
+    access: ResultNoticeAccess,
+    roomCached: Boolean,
+): ReviewedNotice =
+    when {
+        access == ResultNoticeAccess.Denied || access == ResultNoticeAccess.Retry -> ReviewedNotice(access)
+        access == ResultNoticeAccess.Cached && source.kind == ResultKind.Group && (body.isBlank() || !roomCached) ->
+            ReviewedNotice(ResultNoticeAccess.Retry)
+        else -> ReviewedNotice(access, this)
+    }
 
 /** A partial directory can remove a previously confirmed Bot even when refresh later fails. */
 internal fun DashboardAccount.permitsNotice(
@@ -64,33 +76,38 @@ internal suspend fun Api.verifyNoticeSession(
     return result.getOrThrow() != null
 }
 
+/** Only a group tap may need a directory lookup before its receipt is visible.
+ * The result list and private conversation visibility rules remain unchanged. */
+internal fun ResultNoticeTap.target(
+    visible: List<TaskResult>,
+    receipts: List<TaskResult>,
+): TaskResult? {
+    if (!current) return null
+    return visible.singleOrNull { it.key == key }
+        ?: receipts.singleOrNull { it.key == key && it.source.kind == ResultKind.Group }
+}
+
 internal suspend fun reviewResultNotice(
     account: DashboardAccount,
-    source: ResultSource,
+    item: TaskResult,
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
     groups: HostedGroups,
     onDenied: (String) -> Unit,
     valid: () -> Boolean,
-): ResultNoticeAccess {
-    val profile = source.profile ?: return ResultNoticeAccess.Denied
-    val grant = profiles.avatarGrant(profile) ?: return ResultNoticeAccess.Denied
+): ReviewedNotice {
+    val denied = ReviewedNotice(ResultNoticeAccess.Denied)
+    val source = item.source
+    val profile = source.profile ?: return denied
+    val grant = profiles.avatarGrant(profile) ?: return denied
     val gateway = account.api.nativeGateway
     val auth = gateway.authenticationGeneration
     val route = gateway.phoneProfileAccess(profile)
-    val room =
-        if (source.kind == ResultKind.Group) {
-            groups.rooms.singleOrNull {
-                it.key == source.owner && it.profile == profile && it.created && it.members.isNotEmpty()
-            } ?: return ResultNoticeAccess.Denied
-        } else {
-            null
-        }
     val permissions =
         when (source.kind) {
             ResultKind.Native -> listOf(source.owner, source.storedId).distinct().map { sprint.captureDeliveryAccess(profile, it) }
-            ResultKind.Group -> listOf(groups.captureDownload(requireNotNull(room)))
-            else -> return ResultNoticeAccess.Denied
+            ResultKind.Group -> listOf(groups.captureNoticeRoom(profile, source.owner))
+            else -> return denied
         }
 
     fun current() =
@@ -100,42 +117,17 @@ internal suspend fun reviewResultNotice(
             permissions.all { it() } &&
             account.signedInForReminders() &&
             valid()
-    return reviewResultPermission(::current) {
-        if (profile !in gateway.profileDirectory().profiles || !current()) return@reviewResultPermission false
-        if (room != null) return@reviewResultPermission groups.verifyNoticeRoom(room, ::current)
-        account.api.verifyNoticeSession(source, ::current, onDenied)
-    }
-}
 
-/** Check only the original room, without joining it or reading any log entries. */
-internal suspend fun checkNoticeRoom(
-    room: HostedGroupRoom,
-    current: () -> Boolean,
-    onDenied: (HostedGroupRoom) -> Unit,
-    call: GroupRpc,
-): Boolean {
-    if (!room.created || room.members.isEmpty() || !current()) return false
-    val state =
-        try {
-            call("groups.state", JSONObject().put("room_id", room.id))
-        } catch (failure: Exception) {
-            if (!failure.groupAccessLost(roomQuery = true)) throw failure
-            if (current()) onDenied(room)
-            return false
+    var preview = item
+    val access =
+        reviewResultPermission(::current) {
+            if (profile !in gateway.profileDirectory().profiles || !current()) return@reviewResultPermission false
+            if (source.kind == ResultKind.Group) {
+                preview = groups.verifyNoticeRoom(item, ::current) ?: return@reviewResultPermission false
+                true
+            } else {
+                account.api.verifyNoticeSession(source, ::current, onDenied)
+            }
         }
-    if (!current()) return false
-    val row = state.optJSONObject("room") ?: return false
-    if (row.nativeText("room_id") != room.id ||
-        listOf(state, row).any { it.has("profile") && it.nativeText("profile") != room.profile }
-    ) {
-        return false
-    }
-    val fresh = readGroupStateRoom(room.profile, state)
-    if (fresh.key != room.key || fresh.updatedAt < room.updatedAt || !current()) return false
-    if (!row.isNull("disbanded_at")) {
-        val ended = (row.opt("disbanded_at") as? Number)?.toDouble()
-        if (ended != null && ended.isFinite() && ended > 0) onDenied(room)
-        return false
-    }
-    return fresh.created && fresh.members.isNotEmpty()
+    return preview.noticeReview(access, source.kind == ResultKind.Group && groups.noticeRoom(source) != null)
 }

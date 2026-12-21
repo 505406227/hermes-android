@@ -1,0 +1,209 @@
+package app.hermes.android
+
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+class GroupResultNoticeTest {
+    private val room = HostedGroupRoom("alpha", "target", "原群", listOf(HostedGroupMember("alpha")), true, 1000)
+    private val source = ResultSource(ResultKind.Group, room.profile, room.key, "e150", "群聊")
+    private val item = TaskResult(source, 3500, "成员任务已完成", "", eventId = source.task, groupSequence = 150)
+    private val owner = ResultReminderOwner("account", "https://example.invalid", "person")
+    private val calls = mutableListOf<String>()
+    private val denied = mutableListOf<HostedGroupRoom>()
+    private var granted = true
+
+    private fun event(
+        seq: Long = 150,
+        failure: Boolean = false,
+    ) = JSONObject()
+        .put("room_id", room.id)
+        .put("seq", seq)
+        .put("event_id", "e$seq")
+        .put("created_at", 3.5)
+        .put("kind", if (failure) "turn.failed" else "message.member")
+        .put("actor", JSONObject().put("kind", if (failure) "gateway" else "member").put("id", "alpha"))
+        .put("payload", JSONObject().put("member_id", "alpha").put("text", "答复$seq").put("error", "不得展示的内部错误"))
+
+    private suspend fun lookup(
+        receipt: TaskResult = item,
+        cached: HostedGroupRoom? = null,
+        current: () -> Boolean = { granted },
+        modify: (String, JSONObject) -> Unit = { _, _ -> },
+    ) = readGroupNotice(receipt, cached, current, denied::add) { method, params ->
+        calls.add(method)
+        assertTrue(NativeWorkspaceAccess.GroupLookup(room.profile).allows(method, params))
+        val raw = room.saved().put("latest_seq", 173)
+        val response =
+            when (method) {
+                "groups.list" -> {
+                    val first = params.getInt("offset") == 0
+                    val row = if (first) room.copy(id = "other").saved() else raw
+                    JSONObject().put("rooms", JSONArray().put(row)).apply { if (first) put("next_offset", 1) }
+                }
+                "groups.state" -> {
+                    assertEquals(room.id, params.getString("room_id"))
+                    JSONObject().put("room", raw)
+                }
+                "groups.log" -> {
+                    assertEquals(room.id, params.getString("room_id"))
+                    val recent = receipt.groupSequence == null
+                    assertEquals(if (recent) 73L else 149L, params.getLong("since_seq"))
+                    assertEquals(if (recent) 100 else 1, params.getInt("limit"))
+                    val events = if (recent) (74L..173L).map { event(it) } else listOf(event(failure = receipt.failed))
+                    JSONObject()
+                        .put("events", JSONArray(events))
+                        .put("cursor", if (recent) 173 else 150)
+                        .put("latest_seq", 173)
+                        .put("has_more", !recent)
+                }
+                else -> error("Unexpected group call")
+            }
+        response.also { modify(method, it) }
+    }
+
+    @Test
+    fun coldTapFindsOnlyTheOriginalRoomAndReadsExactlyTheRequestedEvent() =
+        runBlocking {
+            val tap = ResultNoticeTap(requireNotNull(item.noticeFor(owner)))
+            val decoded = TaskResult.decode(item.json())
+            assertEquals(item, decoded)
+            assertEquals(item, tap.target(emptyList(), listOf(decoded)))
+            val verified = requireNotNull(lookup(decoded))
+            assertEquals(room.key, verified.room.key)
+            assertEquals(item.key, verified.result.key)
+            assertEquals("答复150", verified.result.body)
+            assertTrue(verified.result.unread)
+            assertTrue(decoded.body.isEmpty())
+            assertEquals(listOf("groups.list", "groups.list", "groups.state", "groups.log"), calls)
+            val native = item.copy(source = source.copy(kind = ResultKind.Native))
+            assertNull(ResultNoticeTap(requireNotNull(native.noticeFor(owner))).target(emptyList(), listOf(native)))
+            tap.revoke()
+            assertNull(tap.target(listOf(item), listOf(item)))
+        }
+
+    @Test
+    fun cachedBodyNeedsOnlyStateAndMetadataNeedsTheExactRecord() =
+        runBlocking {
+            val complete = item.copy(body = "本机答复")
+            assertEquals(complete, lookup(complete, room)?.result)
+            assertEquals(listOf("groups.state"), calls)
+            calls.clear()
+            val failure = requireNotNull(lookup(item.copy(failed = true, label = "成员任务失败"), room))
+            assertEquals("成员回复失败", failure.result.body)
+            assertFalse(failure.result.body.contains("内部错误"))
+            assertTrue(failure.result.unread)
+            assertEquals(listOf("groups.state", "groups.log"), calls)
+            assertEquals("答复150", lookup(item.copy(groupSequence = null), room)?.result?.body)
+            assertEquals(item, item.mergeReceipt(complete.copy(groupSequence = 151)))
+            assertEquals(item, item.mergeReceipt(complete.copy(eventId = "other")))
+        }
+
+    @Test
+    fun missingForeignChangedOrDisbandedRoomCannotRevealAResult() =
+        runBlocking {
+            assertNull(lookup { method, page -> if (method == "groups.list") page.put("rooms", JSONArray()) })
+            assertNull(lookup(cached = room.copy(profile = "other")))
+            assertNull(lookup(cached = room.copy(id = "other")))
+            val wrongMember = room.copy(members = listOf(HostedGroupMember("beta")))
+            assertNull(lookup(cached = room) { method, page -> if (method == "groups.state") page.put("room", wrongMember.saved()) })
+            assertNull(lookup(cached = room) { method, page -> if (method == "groups.state") page.put("profile", "beta") })
+            assertNull(lookup(cached = room) { _, page -> page.getJSONObject("room").put("disbanded_at", 12) })
+            assertEquals(listOf(room), denied)
+            assertFalse("groups.log" in calls)
+        }
+
+    @Test
+    fun staleWrongOrEmptyEventCannotBeSubstitutedForTheReceipt() =
+        runBlocking {
+            val wrong =
+                listOf<(JSONObject) -> Unit>(
+                    { it.put("profile", "beta") },
+                    { it.put("room_id", "other") },
+                    { it.put("event_id", "e151") },
+                    { it.put("seq", 151) },
+                    { it.put("created_at", 9.7) },
+                    { it.getJSONObject("actor").put("id", "beta") },
+                    { it.getJSONObject("payload").put("text", "") },
+                )
+            for (mutate in wrong) {
+                val access =
+                    reviewResultPermission({ granted }) {
+                        lookup(cached = room) { method, page ->
+                            if (method == "groups.log") mutate(page.getJSONArray("events").getJSONObject(0))
+                        } != null
+                    }
+                assertEquals(ResultNoticeAccess.Denied, access)
+            }
+            val changed =
+                lookup(cached = room) { method, page ->
+                    if (method == "groups.log") page.put("events", JSONArray().put(event(150, true)))
+                }
+            assertNull(changed)
+            assertTrue(denied.isEmpty())
+        }
+
+    @Test
+    fun lateDirectoryStateAndLogCannotSurvivePermissionOrAccountLoss() =
+        runBlocking {
+            granted = false
+            assertNull(lookup())
+            assertTrue(calls.isEmpty())
+            for (step in listOf("groups.list", "groups.state", "groups.log")) {
+                granted = true
+                val access =
+                    reviewResultPermission({ granted }) {
+                        lookup { method, _ -> if (method == step) granted = false } != null
+                    }
+                assertEquals(ResultNoticeAccess.Denied, access)
+                assertEquals(step, calls.last())
+            }
+        }
+
+    @Test
+    fun aReplacementOrNewerTapOrClosingWhileWaitingDiscardsTheLateBody() =
+        runBlocking {
+            for (action in 0..2) {
+                val links = ResultNoticeLinks(ChatReadingPositionStoreTest.InMemoryReadingPrefs())
+                val notice = requireNotNull(item.noticeFor(owner))
+                val original = requireNotNull(links.take(requireNotNull(links.issue(notice))))
+                var pending: ResultNoticeTap? = original
+                val result =
+                    lookup(current = { original.current && pending === original }) { method, _ ->
+                        if (method == "groups.log") {
+                            when (action) {
+                                0 -> links.issue(notice.copy(key = "newer"))
+                                1 -> pending = links.take(requireNotNull(links.issue(ResultNotice("other", "next"))))
+                                else -> pending = null
+                            }
+                        }
+                    }
+                assertNull(result)
+                if (action == 1) assertEquals("next", pending?.key)
+            }
+        }
+
+    @Test
+    fun offlineAccessNeedsAnAuthorizedBodyAndRetryRechecksTheGrant() =
+        runBlocking {
+            val access =
+                reviewResultPermission({ granted }) {
+                    lookup { method, _ -> if (method == "groups.log") throw IOException() } != null
+                }
+            val cached = item.copy(body = "本机答复")
+            assertEquals(ResultNoticeAccess.Cached, cached.noticeReview(access, true).access)
+            assertEquals(ResultNoticeAccess.Retry, cached.noticeReview(access, false).access)
+            assertEquals(ResultNoticeAccess.Retry, item.noticeReview(access, true).access)
+            assertNull(item.noticeReview(access, true).result)
+            assertNull(cached.noticeReview(ResultNoticeAccess.Denied, true).result)
+            assertEquals("答复150", lookup()?.result?.body)
+            granted = false
+            assertNull(lookup(cached, room))
+        }
+}

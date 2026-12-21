@@ -346,18 +346,42 @@ internal class HostedGroups(
         }
     }
 
-    suspend fun verifyNoticeRoom(
-        room: HostedGroupRoom,
-        current: () -> Boolean,
-    ): Boolean {
-        fun sameRoom() = current() && directory[room.profile]?.singleOrNull { it.key == room.key } == room
-        if (!sameRoom()) return false
-        return gatewayFor(room.profile).withGroupConnection(
-            beforeSend = { check(sameRoom()) },
-        ) { call ->
-            checkNoticeRoom(room, ::sameRoom, ::forgetRoom, call)
-        }
+    fun captureNoticeRoom(profile: String, key: String): DeliveryPermission {
+        val hostVersion = profileVersions[profile]
+        val version = roomVersions[key]
+        return { allowed(profile) && profileVersions[profile] == hostVersion && roomVersions[key] == version }
     }
+
+    fun noticeRoom(source: ResultSource): HostedGroupRoom? {
+        val profile = source.profile ?: return null
+        if (!allowed(profile)) return null
+        return directory[profile]?.singleOrNull { it.key == source.owner && it.profile == profile && it.created && it.members.isNotEmpty() }
+    }
+
+    /** Wait for an in-flight listing before looking up a cold target. Never bind or select a draft. */
+    suspend fun verifyNoticeRoom(
+        item: TaskResult,
+        current: () -> Boolean,
+    ): TaskResult? =
+        directoryLock.withLock {
+            val source = item.source
+            val profile = source.profile ?: return@withLock null
+            val revision = directoryRoomVersions[source.owner]
+            fun sameRoom() = current() && directoryRoomVersions[source.owner] == revision
+            if (!sameRoom()) return@withLock null
+            val cached = noticeRoom(source)
+            val gateway = gatewayFor(profile)
+            val verified =
+                gateway.withGroupLookup(profile, gateway.authenticationGeneration, { check(sameRoom()) }) { call ->
+                    readGroupNotice(item, cached, ::sameRoom, ::forgetRoom, call)
+                } ?: return@withLock null
+            if (!sameRoom()) return@withLock null
+            if (cached == null) {
+                val rooms = directory[profile].orEmpty().filterNot { it.key == source.owner }
+                rememberDirectory(profile, rooms + verified.room)
+            }
+            verified.result
+        }
 
     fun draftKeyFor(room: HostedGroupRoom): String? = bindings.entries.firstOrNull { it.value.key == room.key }?.key
 
