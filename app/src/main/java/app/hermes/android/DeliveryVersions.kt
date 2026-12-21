@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.toByteString
+import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -136,28 +137,26 @@ internal class DeliveryView(
     }
 }
 
-/** Have Android open the document as well. The private scratch name is unlinked before parsing. */
-internal fun readableReportPdf(
-    directory: File,
-    bytes: ByteArray,
-): Boolean {
-    if (!bytes.hasPdfIndex()) return false
-    val scratch = File.createTempFile("report-check-", ".tmp", directory)
-    return try {
-        scratch.writeBytes(bytes)
-        ParcelFileDescriptor.open(scratch, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-            scratch.delete()
-            PdfRenderer(descriptor).use { pdf ->
-                if (pdf.pageCount <= 0) return false
-                for (page in setOf(0, pdf.pageCount - 1)) {
-                    pdf.openPage(page).use { if (it.width <= 0 || it.height <= 0) return false }
-                }
-                true
+internal interface StagedPdfReader : Closeable {
+    fun readable(): Boolean
+}
+
+/** Hold a read-only descriptor to the empty stage before unlinking it. Android
+ * checks the first and last pages in place, without a second copy of the PDF. */
+internal class AndroidReportPdf(file: File) : StagedPdfReader {
+    private val input = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+
+    override fun readable(): Boolean =
+        try {
+            PdfRenderer(input).use { pdf ->
+                pdf.pageCount > 0 &&
+                    setOf(0, pdf.pageCount - 1).all { page ->
+                        pdf.openPage(page).use { it.width > 0 && it.height > 0 }
+                    }
             }
+        } catch (_: Exception) {
+            false
         }
-    } catch (_: Exception) {
-        false
-    } finally {
-        scratch.delete()
-    }
+
+    override fun close() = input.close()
 }

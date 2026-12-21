@@ -148,7 +148,6 @@ internal class Wave2WorkspaceController(
             permission = ::captureDelivery,
             versions = DeliveryVersions(appContext.accountPreferences("delivery_versions", accountKey)),
             currentReceipt = libraryIndex::currentReceipt,
-            pdfReadable = { readableReportPdf(appContext.cacheDir, it) },
         )
 
     fun captureDelivery(

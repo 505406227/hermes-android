@@ -81,7 +81,7 @@ internal class PendingDelivery private constructor(
         managed: ManagedSave,
         permitted: DeliveryPermission,
         progress: (String, Long) -> Unit,
-    ) : this(owner, permitted, null, { verify, open -> managed.write(verify, open, progress) })
+    ) : this(owner, { permitted() && managed.current() }, null, { verify, open -> managed.write(verify, open, progress) })
 
     fun allowed(currentOwner: String) = owner == currentOwner && permitted()
 

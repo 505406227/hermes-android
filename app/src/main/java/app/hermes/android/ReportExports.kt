@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 internal enum class ReportFormat(
@@ -141,6 +142,8 @@ internal class ReportLedger(
         preview: ReportPreview,
         format: ReportFormat,
     ) = read(key(preview, format))
+
+    fun matches(key: String, marker: String) = read(key) == marker
 
     suspend fun persist(
         key: String,
@@ -295,43 +298,19 @@ internal class ReportExports(
         }
     }
 
-    suspend fun retrieve(
+    suspend fun prepareSave(
         preview: ReportPreview,
         report: PublishedReport,
-    ): ByteArray {
+        cache: File,
+        allowed: DeliveryPermission,
+    ): ManagedSave {
         preview.lease.verify()
         val saved =
             receipt(preview, report.format)?.takeIf { it.marker == report.marker }
                 ?: throw ApiException(CHANGED_REPORT)
-        val original = files.source(preview.item, preview.lease)
-        val bytes =
-            files.readFile(
-                preview.item,
-                saved.resolve(original),
-                expectedSize = null,
-                preview.lease,
-            )
-        val verified =
-            withContext(Dispatchers.IO) {
-                when (saved.format) {
-                    ReportFormat.Markdown -> bytes.toByteString().sha256().hex() == preview.digest
-                    ReportFormat.Pdf -> files.readablePdf(bytes)
-                    ReportFormat.Word -> bytes.completeOffice("docx")
-                }
-            }
-        preview.lease.verify()
-        if (!verified) throw ApiException("导出文件不完整或格式不符，请回到原工作区核对")
-        if (receipt(preview, report.format)?.marker !=
-            saved.marker
-        ) {
-            throw ApiException(CHANGED_REPORT)
+        val key = ledger.key(preview, saved.format)
+        return files.prepareReportSave(preview, saved, cache) {
+            allowed() && preview.lease.current() && ledger.matches(key, saved.marker)
         }
-        files.verifyVersion(
-            preview.item,
-            "report:${preview.digest}:${saved.format.extension}:${saved.marker}",
-            bytes,
-            preview.lease,
-        )
-        return bytes
     }
 }

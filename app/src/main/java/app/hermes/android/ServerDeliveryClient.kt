@@ -46,6 +46,13 @@ internal class DeliveryLease(
     fun verify() {
         if (!allowed()) throw ApiException(DENIED, 403)
     }
+
+    fun current(): Boolean =
+        try {
+            allowed()
+        } catch (_: ApiException) {
+            false
+        }
 }
 
 /** Bind the historical receipt, directory permission and every request to a single authorization generation. */
@@ -56,7 +63,7 @@ internal class ServerDeliveryClient(
     private val permission: (String, String) -> DeliveryPermission,
     private val versions: DeliveryVersions,
     private val currentReceipt: (SafeLibraryArtifact) -> Boolean = { true },
-    private val pdfReadable: (ByteArray) -> Boolean = { false },
+    private val pdfReader: (File) -> StagedPdfReader = ::AndroidReportPdf,
 ) {
     private val http =
         transport
@@ -203,12 +210,27 @@ internal class ServerDeliveryClient(
         item: SafeLibraryArtifact,
         cache: File,
         allowed: DeliveryPermission,
+    ): ManagedSave = prepareManagedSave(item, cache, allowed, null, null)
+
+    suspend fun prepareReportSave(
+        preview: ReportPreview,
+        published: PublishedReport,
+        cache: File,
+        allowed: DeliveryPermission,
+    ): ManagedSave = prepareManagedSave(preview.item, cache, allowed, published, preview.digest)
+
+    private suspend fun prepareManagedSave(
+        item: SafeLibraryArtifact,
+        cache: File,
+        allowed: DeliveryPermission,
+        report: PublishedReport?,
+        snapshot: String?,
     ): ManagedSave {
         val reference =
-            item.deliveryReference()?.takeIf { it.canStage }
+            item.deliveryReference()?.takeIf { if (report == null) it.canStage else it.mime == "text/markdown" }
                 ?: throw ApiException("此文件不能分块另存，请在原会话核对大小和格式")
         val initial = lease(item, allowed)
-        withContext(Dispatchers.IO) { cache.checkManagedSpace(if (reference.media) 1L else reference.size) }
+        withContext(Dispatchers.IO) { cache.checkManagedSpace(if (reference.media || report != null) 1L else reference.size) }
         initial.verify()
         val original = source(item, initial)
         val bound =
@@ -234,35 +256,55 @@ internal class ServerDeliveryClient(
                 pin = { versions.verifyDigest(item, "source", it, bound) },
             )
         }
-        val expected = stat(item, original.path, bound, reference.size, original.completedAt)
-        if (expected.first != reference.size) throw ApiException(CHANGED)
-        val endpoint = scopedEndpoint("/api/fs/download", item, original.path)
+        // The helper verifies the snapshot and the output path, but publishes
+        // neither a size nor a content hash for DOCX/PDF. Bind stat before
+        // the picker, then pin the first complete, format-checked transfer.
+        val path = report?.resolve(original) ?: original.path
+        val name = report?.name ?: item.title
+        val mime = report?.mime ?: reference.mime
+        if (deliverySegments(path)?.lastOrNull() != name) throw ApiException(CHANGED)
+        val completed = if (report == null) original.completedAt else null
+        val expected = stat(item, path, bound, if (report == null) reference.size else Long.MAX_VALUE, completed)
+        val size = expected.first
+        if (report == null && size != reference.size) throw ApiException(CHANGED)
+        if (report?.format == ReportFormat.Markdown && size != reference.size) throw ApiException(CHANGED)
+        if (report != null) withContext(Dispatchers.IO) { cache.checkManagedSpace(size) }
+        val variant = if (report == null) "source" else "report:$snapshot:${report.format.extension}:${report.marker}"
+        val endpoint = scopedEndpoint("/api/fs/download", item, path)
+        bound.verify()
         return ManagedSave(
             cache,
-            reference.size,
-            item.title,
-            reference.mime,
+            size,
+            name,
+            mime,
             bound,
             recheck = {
                 val same = source(item, bound)
-                if (same.completedAt != original.completedAt || stat(item, same.path, bound, reference.size, same.completedAt) != expected) {
+                if (same.path != original.path ||
+                    same.completedAt != original.completedAt ||
+                    stat(item, path, bound, size, completed) != expected
+                ) {
                     throw ApiException(CHANGED)
                 }
             },
             fetch = { consume ->
                 request(endpoint, bound, body = null, streaming = true) { response ->
                     val body = response.body
-                    if (!response.matchesFile(original.path) || !response.matchesManagedFormat(reference.mime)) {
+                    if (!response.matchesFile(path) || !response.matchesManagedFormat(mime)) {
                         throw ApiException("服务未返回对应格式的附件，请在原会话核对文件")
                     }
                     val length = body.contentLength()
-                    if (response.header("Content-Range") != null || length >= 0 && length != reference.size) {
+                    if (response.header("Content-Range") != null || length >= 0 && length != size) {
                         throw ApiException(CHANGED)
                     }
                     consume(body.byteStream())
                 }
             },
-            pin = { versions.verifyDigest(item, "source", it, bound) },
+            pin = { digest ->
+                if (report?.format == ReportFormat.Markdown && digest != snapshot) throw ApiException(CHANGED)
+                versions.verifyDigest(item, variant, digest, bound)
+            },
+            pdfReader = pdfReader.takeIf { report?.format == ReportFormat.Pdf },
         )
     }
 
@@ -307,8 +349,6 @@ internal class ServerDeliveryClient(
         if (!currentReceipt(item)) throw ApiException(CHANGED)
         versions.verify(item, variant, bytes, lease)
     }
-
-    fun readablePdf(bytes: ByteArray) = pdfReadable(bytes)
 
     suspend fun json(
         url: HttpUrl,

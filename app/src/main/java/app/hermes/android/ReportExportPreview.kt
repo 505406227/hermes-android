@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -157,41 +155,23 @@ private fun PublishedFileRow(
     report: ReportPreview,
     published: PublishedReport,
 ) {
-    val context = LocalContext.current
     val item = report.item
-    val client = actions.deliveries ?: return
-    var saveFailure by remember(published.marker) { mutableStateOf<String?>(null) }
-    val save =
-        rememberDeliverySaver(
-            owner =
-                "${actions.owner}:${item.id}:${report.digest}:" +
-                    "${published.name}:${published.marker}",
-            allowed = { actions.canRead(item) },
-            capture = { actions.capture(item.profile, item.sessionId) },
-            recheck = { client.source(item, report.lease) },
-        ) {
-            saveFailure = it?.takeUnless { message -> message == "文件已保存" }
-            if (it != null) Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
-        }
     Text(
         "上次导出位置 · ${published.folder} / ${published.name}",
         style = MaterialTheme.typography.bodyMedium,
     )
-    saveFailure?.let {
-        Text(
-            it,
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
     if (published.images > 0) {
         Text("只保存 Markdown 正文。配图保留在服务端的导出文件夹中。", style = MaterialTheme.typography.bodySmall)
     }
-    HermesButton(
-        text = "保存 ${published.format.label} 到手机",
-        style = HermesButtonStyle.Tonal,
-        leadingIcon = AppIconName.Download,
-        modifier = Modifier.fillMaxWidth(),
-        onClick = { save(published.name, published.mime) { exports.retrieve(report, published) } },
-    )
+    ManagedSaveActions(
+        file = item,
+        actions = actions,
+        owner = "${actions.owner}:${item.id}:${report.digest}:${published.name}:${published.marker}",
+        allowed = { actions.canRead(item) && report.lease.current() },
+        name = published.name,
+        mime = published.mime,
+        report = published.format,
+    ) { cache, permitted ->
+        exports.prepareSave(report, published, cache, permitted)
+    }
 }
