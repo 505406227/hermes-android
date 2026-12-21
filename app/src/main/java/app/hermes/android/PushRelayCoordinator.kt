@@ -118,7 +118,7 @@ internal suspend fun reviewRelayItems(
         } catch (failure: RelayProblem) {
             when {
                 failure.status == 410 -> discard(item)
-                failure.status == 409 && failure.reason == "mismatch" -> complete = false
+                failure.status == 409 && failure.reason in setOf("mismatch", "result_changed") -> complete = false
                 else -> throw failure
             }
         } catch (error: ApiException) {
@@ -536,7 +536,7 @@ internal object PushRelayCoordinator {
         val candidates = if (item.event.prompt) reviewed.stamps else order.candidates(item, reviewed.answers)
         if (!item.event.prompt && candidates.isEmpty()) return
         val stamp =
-            when (val match = relay.bind(item.event, candidates)) {
+            when (val match = relay.bind(item.event, candidates, order.through(item.event))) {
                 RelayBinding.Deferred -> return
                 RelayBinding.Retired -> {
                     store.discard(item)

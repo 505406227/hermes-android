@@ -340,13 +340,16 @@ internal class PushRelay(
     suspend fun bind(
         event: RelayEvent,
         candidates: List<String>,
+        through: Long? = null,
     ): RelayBinding {
         require(candidates.size <= 48 && candidates.distinct().size == candidates.size)
         require(candidates.all(relayDigest::matches))
+        require(through == null || (!event.prompt && through in event.sequence..9_007_199_254_740_991L))
         val response =
             call("bind", 3) {
                 put("event", event.id)
                 put("candidates", JSONArray(candidates))
+                if (through != null) put("through", through)
             }
         require(response.opt("event") == event.id)
         val stamp = response.get("stamp")

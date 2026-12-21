@@ -97,6 +97,14 @@ internal class RelayResultOrder(
         owners[key] = hint
     }
 
+    /** The server rejects a new binding if another result arrived after
+     * this authorized snapshot. No extra data for legacy ledgers or prompts. */
+    fun through(event: RelayEvent): Long? {
+        val hint = byEvent[event] ?: return null
+        if (hint.subject != null) return null
+        return bySession.getValue(event.session).filter { it.event.kind == event.kind }.maxOf { it.event.sequence }
+    }
+
     /** Called newest-first. Crossing a previously assigned row is only
      * valid if its owner is a later hint in the same ordered delivery queue.
      * A reseal arriving after a read must not walk back into older history. */

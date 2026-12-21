@@ -221,6 +221,12 @@ class PushRelayProtocolTest {
                 val association = result.associations.getValue(result.events.keys.single())
                 assertEquals(install, association.alias)
                 assertNull(association.binding)
+                val event = result.events.keys.single()
+                server.enqueue(response(JSONObject().put("error", "result_changed")).setResponseCode(409))
+                val stale = runCatching { relay.bind(event, listOf(stamp), event.sequence + 1) }.exceptionOrNull()
+                assertEquals("result_changed", (stale as RelayProblem).reason)
+                assertEquals(event.sequence + 1, JSONObject(server.takeRequest().body.readUtf8()).getLong("through"))
+                assertEquals(2, server.requestCount)
                 for (invalid in listOf("raw", 12, JSONObject.NULL)) {
                     row.put("alias", invalid)
                     server.enqueue(response(body))

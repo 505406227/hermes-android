@@ -175,6 +175,32 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.ledger.summary()["acknowledged"], 0)
         self.assertNotIn("alias", self.sync(self.a)["events"][0])
 
+    def test_a_new_post_during_dashboard_review_rejects_a_stale_binding_not_the_next_session(self):
+        self.notify(envelope())
+        old, = self.ordered(self.a)
+        seen = old["seq"]
+        self.now += 2
+        self.notify(envelope("reply", "second"))
+        first, second = self.ordered(self.b)
+        offered = digest("row:132")
+        with self.assertRaises(Rejected) as rejection:
+            self.send(self.a, "bind", event=first["event"], candidates=[offered], through=seen)
+        self.assertEqual((rejection.exception.status, rejection.exception.reason), (409, "result_changed"))
+        self.assertTrue(all(not row["binding"] and row["state"] == "ready" for row in self.ordered(self.a)))
+        self.notify(envelope("reply", "other", "session-B"))
+        self.notify(envelope("approval", "unrelated"))
+        through = second["seq"]
+        for invalid in (0, True, "1", -1, None):
+            with self.assertRaises(Rejected):
+                self.send(self.a, "bind", event=second["event"], candidates=[offered], through=invalid)
+        for row, key in ((second, offered), (first, digest("row:131"))):
+            request = dict(event=row["event"], candidates=[key], through=through)
+            self.assertEqual(self.send(self.b, "bind", **request)["stamp"], key)
+        self.notify(envelope("reply", "third"))
+        existing = self.send(self.a, "bind", event=second["event"], candidates=[offered], through=through)
+        self.assertEqual(existing["stamp"], offered)
+        self.assertEqual(self.ledger.summary()["acknowledged"], 0)
+
     def test_reencryption_does_not_walk_back_to_a_different_older_answer(self):
         self.notify(envelope())
         first, = self.ordered(self.a)
