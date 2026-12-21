@@ -116,30 +116,38 @@ class DownloadDeliveryDeviceTest {
             val json = "application/json".toMediaType()
             var downloads = 0
             val http =
-                OkHttpClient.Builder().addInterceptor { chain ->
-                    val request = chain.request()
-                    verifyNativeWriteGuard(request)
-                    val url = request.url
-                    check(request.method == "GET" && url.queryParameter("profile") == item.profile)
-                    if (url.encodedPath != "/api/files") {
-                        check(url.queryParameter("session_id") == item.sessionId && url.queryParameter("path") == path)
-                    }
-                    val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
-                    val body =
-                        when (url.encodedPath) {
-                            "/api/files" ->
-                                """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
-                                    .toResponseBody(json)
-                            "/api/fs/stat" -> """{"path":"$path","stamp":"once","size":${fixture.length()} }""".toResponseBody(json)
-                            "/api/fs/download" -> {
-                                downloads++
-                                response.header("Content-Disposition", "attachment; filename=\"${published.name}\"")
-                                fixture.source().buffer().asResponseBody(published.mime.toMediaType(), fixture.length())
-                            }
-                            else -> error("unexpected route")
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val request = chain.request()
+                        verifyNativeWriteGuard(request)
+                        val url = request.url
+                        check(request.method == "GET" && url.queryParameter("profile") == item.profile)
+                        if (url.encodedPath != "/api/files") {
+                            check(url.queryParameter("session_id") == item.sessionId && url.queryParameter("path") == path)
                         }
-                    response.body(body).build()
-                }.build()
+                        val response =
+                            Response
+                                .Builder()
+                                .request(request)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("fixture")
+                        val body =
+                            when (url.encodedPath) {
+                                "/api/files" ->
+                                    """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
+                                        .toResponseBody(json)
+                                "/api/fs/stat" -> """{"path":"$path","stamp":"once","size":${fixture.length()} }""".toResponseBody(json)
+                                "/api/fs/download" -> {
+                                    downloads++
+                                    response.header("Content-Disposition", "attachment; filename=\"${published.name}\"")
+                                    fixture.source().buffer().asResponseBody(published.mime.toMediaType(), fixture.length())
+                                }
+                                else -> error("unexpected route")
+                            }
+                        response.body(body).build()
+                    }.build()
             val client =
                 ServerDeliveryClient(
                     "https://fixture.invalid/".toHttpUrl(),

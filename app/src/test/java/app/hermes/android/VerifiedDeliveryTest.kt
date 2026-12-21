@@ -98,7 +98,12 @@ class VerifiedDeliveryTest {
                     { readBytes = { it.apply { this[lastIndex]++ } } },
                     { afterClose = { throw IllegalStateException("device full") } },
                     { afterClose = { permitted = false } },
-                    { readBytes = { current = "other"; it } },
+                    {
+                        readBytes = {
+                            current = "other"
+                            it
+                        }
+                    },
                     { beforePublish = { permitted = false } },
                 )
             for (fail in failures) {

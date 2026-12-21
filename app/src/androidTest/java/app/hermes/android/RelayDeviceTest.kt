@@ -155,10 +155,18 @@ class RelayDeviceTest {
             }
             ui.onNodeWithText(answer.body, substring = true).assertIsDisplayed()
             ui.runOnIdle {
-                assertTrue(store.state.value.entries.single().unread)
+                assertTrue(
+                    store.state.value.entries
+                        .single()
+                        .unread,
+                )
                 covered.value = false
             }
-            ui.waitUntil(5000) { !store.state.value.entries.single().unread }
+            ui.waitUntil(5000) {
+                !store.state.value.entries
+                    .single()
+                    .unread
+            }
         } finally {
             store.clear()
             store.deactivate()

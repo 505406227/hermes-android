@@ -90,7 +90,15 @@ class RelaySubjectsTest {
     fun silentAndHiddenRowsCannotDisplaceTheActualHookEvenWhenPersistedLater() {
         val markers =
             listOf(
-                "NO_REPLY", "[SILENT]", "[ 静默 ]", "[审核]", "*NO_REPLY*", "\u200b[silent]", "「沉默」", "No \t reply", "SILENT.",
+                "NO_REPLY",
+                "[SILENT]",
+                "[ 静默 ]",
+                "[审核]",
+                "*NO_REPLY*",
+                "\u200b[silent]",
+                "「沉默」",
+                "No \t reply",
+                "SILENT.",
             )
         for (marker in markers) {
             val messages =
