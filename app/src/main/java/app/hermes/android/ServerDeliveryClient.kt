@@ -213,7 +213,7 @@ internal class ServerDeliveryClient(
         withContext(Dispatchers.IO) { cache.checkManagedSpace(reference.size) }
         initial.verify()
         val original = source(item, initial)
-        val expected = stat(item, original.path, initial, MAX_MANAGED_SAVE_BYTES)
+        val expected = stat(item, original.path, initial, reference.size)
         if (expected.first != reference.size) throw ApiException(CHANGED)
         val bound =
             DeliveryLease {
@@ -231,10 +231,10 @@ internal class ServerDeliveryClient(
             bound,
             recheck = {
                 val same = source(item, bound)
-                if (stat(item, same.path, bound, MAX_MANAGED_SAVE_BYTES) != expected) throw ApiException(CHANGED)
+                if (stat(item, same.path, bound, reference.size) != expected) throw ApiException(CHANGED)
             },
             fetch = { consume ->
-                request(endpoint, bound, body = null) { response ->
+                request(endpoint, bound, body = null, streaming = true) { response ->
                     val body = response.body
                     if (!response.matchesFile(original.path) || !response.matchesManagedFormat(reference.mime)) {
                         throw ApiException("服务未返回对应格式的附件，请在原会话核对文件")
@@ -324,6 +324,7 @@ internal class ServerDeliveryClient(
         url: HttpUrl,
         lease: DeliveryLease,
         body: JSONObject?,
+        streaming: Boolean = false,
         decode: (Response) -> T,
     ): T {
         lease.verify()
@@ -367,6 +368,14 @@ internal class ServerDeliveryClient(
                                 310L,
                                 TimeUnit.SECONDS,
                             ).callTimeout(310L, TimeUnit.SECONDS)
+                            .build()
+                    } else if (streaming) {
+                        // Overall duration depends on file size. A stalled socket
+                        // still times out and cancellation closes the actual call.
+                        http
+                            .newBuilder()
+                            .callTimeout(0L, TimeUnit.SECONDS)
+                            .readTimeout(60L, TimeUnit.SECONDS)
                             .build()
                     } else {
                         http

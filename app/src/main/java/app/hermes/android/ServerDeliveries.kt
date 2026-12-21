@@ -53,9 +53,8 @@ internal fun deliverySegments(path: String): List<String>? {
     return parts
 }
 
-// A receipt is cheap to keep even when the phone cannot stage its bytes. The
-// composer, preview and transfer budgets are deliberately independent of this.
-internal const val MAX_MANAGED_SAVE_BYTES = 256L * 1024 * 1024
+// Keep the receipt even if there is insufficient space on this phone. Actual
+// capacity is checked at transfer time. This is not the composer/preview cap.
 private val serverRef = Regex("delivery:(media|file):(0|[1-9][0-9]{0,18}):([0-9a-f]{64})")
 
 internal class DeliveryReference(
@@ -65,7 +64,7 @@ internal class DeliveryReference(
     val pathKey: String,
 ) {
     val large: Boolean get() = !media && size > MAX_COMPOSER_ATTACHMENT_BYTES
-    val canStage: Boolean get() = large && size <= MAX_MANAGED_SAVE_BYTES
+    val canStage: Boolean get() = large && hasManagedSpace(Long.MAX_VALUE, size)
 }
 
 internal fun deliverySubtitle(
@@ -74,7 +73,6 @@ internal fun deliverySubtitle(
 ): String =
     when {
         media -> "取回当前路径的图片"
-        size > MAX_MANAGED_SAVE_BYTES -> "原会话文件 · ${formatArtifactSize(size)} · 超过手机另存上限"
         size > MAX_COMPOSER_ATTACHMENT_BYTES -> "原会话文件 · ${formatArtifactSize(size)} · 另存前需核对来源"
         else -> "取回当前路径的文件 · ${formatArtifactSize(size)}"
     }

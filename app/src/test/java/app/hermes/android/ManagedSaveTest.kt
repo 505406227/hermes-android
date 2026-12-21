@@ -33,7 +33,8 @@ import java.util.zip.ZipOutputStream
 class ManagedSaveTest {
     @get:Rule val cache = TemporaryFolder()
     private val path = "/reports/month.txt"
-    private val expected = MAX_COMPOSER_ATTACHMENT_BYTES + 65537L
+    private var expected = MAX_COMPOSER_ATTACHMENT_BYTES + 65537L
+    private val oldLimit = 256L * 1024 * 1024
 
     private fun row(size: Long) =
         Part.Tool(
@@ -51,7 +52,7 @@ class ManagedSaveTest {
 
     @Test fun fullReceiptSurvivesReloadEvenWhenBytesCannotBeStagedOrForwarded() {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
-        for (size in listOf(MAX_COMPOSER_ATTACHMENT_BYTES + 1L, MAX_MANAGED_SAVE_BYTES, MAX_MANAGED_SAVE_BYTES + 1, Long.MAX_VALUE)) {
+        for (size in listOf(MAX_COMPOSER_ATTACHMENT_BYTES + 1L, oldLimit - 1, oldLimit, oldLimit + 1, 1L shl 33, Long.MAX_VALUE)) {
             val receipt = row(size)
             val message = ChatMsg("assistant", listOf(receipt), serverId = 21)
             val files = privateReplyRows(listOf(message), null, "rose", "s1", false)
@@ -62,7 +63,7 @@ class ManagedSaveTest {
             val ref = requireNotNull(restored.deliveryReference())
             assertEquals(size, ref.size)
             assertTrue(ref.large)
-            assertEquals(size <= MAX_MANAGED_SAVE_BYTES, ref.canStage)
+            assertEquals(size != Long.MAX_VALUE, ref.canStage)
             assertTrue(restored.subtitle.contains("原会话"))
             assertNull(restored.transferContent())
             assertFalse(prefs.all.toString().contains("/reports/"))
@@ -72,6 +73,10 @@ class ManagedSaveTest {
         assertFalse(requireNotNull(item(MAX_COMPOSER_ATTACHMENT_BYTES.toLong()).deliveryReference()).large)
         assertFalse(hasManagedSpace(expected + MANAGED_SPACE_RESERVE - 1, expected))
         assertTrue(hasManagedSpace(expected + MANAGED_SPACE_RESERVE, expected))
+        assertFalse(hasManagedSpace(Long.MIN_VALUE, expected))
+        assertFalse(hasManagedSpace(Long.MAX_VALUE, Long.MAX_VALUE))
+        assertTrue(hasManagedSpace(Long.MAX_VALUE, Long.MAX_VALUE - MANAGED_SPACE_RESERVE))
+        assertFalse(hasManagedSpace(oldLimit + MANAGED_SPACE_RESERVE, oldLimit + 1))
     }
 
     private val allowed = AtomicBoolean(true)
@@ -208,6 +213,40 @@ class ManagedSaveTest {
                 .orEmpty()
                 .isEmpty(),
         )
+
+    @Test fun aRealScratchFileLargerThanTheFormerLimitIsVerifiedAndCopiedWithoutAllocatingItsContents() =
+        runBlocking {
+            expected = oldLimit + 1L
+            actualSize = expected
+            declared = expected
+            prepare().write({}, {
+                assertEquals(expected, wired)
+                assertEquals(0L, written)
+                destination()
+            })
+            assertEquals(expected, written)
+            assertEquals(1, opened)
+            clean()
+        }
+
+    @Test fun randomAccessChecksPreserveOffsetsBeyondTheSignedIntegerRange() {
+        val length = (1L shl 33) + 51
+        val xref = length - 2048
+
+        fun index(offset: Long) =
+            DeliveryView(length) { start, count ->
+                assertTrue(count in 1..1024)
+                when (start) {
+                    0L -> "%PDF-".encodeToByteArray()
+                    length - 1024 -> "startxref\n$offset\n%%EOF\n".padStart(count).encodeToByteArray()
+                    xref -> "xref\n".padEnd(count).encodeToByteArray()
+                    else -> ByteArray(count)
+                }
+            }
+        assertTrue(index(xref).pdfIndex())
+        assertFalse(index(xref - 1).pdfIndex())
+        assertFalse(index(Long.MAX_VALUE).pdfIndex())
+    }
 
     @Test fun chunkedResponseIsCheckedBeforeAnyDestinationWriteAndUsesTheExistingVersionPin() =
         runBlocking {

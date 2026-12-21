@@ -48,7 +48,7 @@ class LibraryArtifactsDeviceTest {
             )
         try {
             val path = "/reports/budget.txt"
-            val data = """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":${MAX_MANAGED_SAVE_BYTES + 1}}"""
+            val data = """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":${Long.MAX_VALUE}}"""
             val row = Part.Tool("op", "write_file", "completed", "", data, 1L, false, serverMessageId = 9L)
             val file = requireNotNull(ServerDelivery.from(row)?.artifact("rose", "s1", "预算", 1L))
             assertTrue(LibraryArtifactIndex(prefs, "fixture").recordDeliveries(listOf(file)))
@@ -57,7 +57,7 @@ class LibraryArtifactsDeviceTest {
                 HermesTheme { ManagedSaveCard(reopened, actions, { allowed.value }, showTitle = true) }
             }
             ui.onNodeWithText("budget.txt").assertIsDisplayed()
-            ui.onNodeWithText("最多另存 256 MiB", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("无法在手机上安全暂存", substring = true).assertIsDisplayed()
             ui.onNodeWithText("分块另存").assertDoesNotExist()
             ui.runOnIdle { allowed.value = false }
             ui.onNodeWithTag("large-generated-file").assertDoesNotExist()

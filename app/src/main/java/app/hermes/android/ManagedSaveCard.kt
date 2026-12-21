@@ -57,9 +57,9 @@ internal fun ManagedSaveCard(
             )
             val message =
                 when {
-                    !reference.canStage -> "本应用最多另存 256 MiB。请在原会话让 Bot 将文件拆分成较小的独立文件。"
+                    !reference.canStage -> "文件大小无法在手机上安全暂存，请在原会话核对文件。"
                     client == null -> "无法核对来源，请回到原会话检查连接。"
-                    else -> "取回当前路径的文件，暂不预览或转发。保存期间保持此页打开。如服务不支持，请在原会话让 Bot 拆分文件。"
+                    else -> "先在手机上核实完整文件，另需 32 MiB 可用空间，再写入所选位置。请保持此页打开。大文件不预览或转发。"
                 }
             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }

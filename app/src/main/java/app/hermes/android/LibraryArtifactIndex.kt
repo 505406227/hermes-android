@@ -154,7 +154,8 @@ internal fun formatArtifactSize(bytes: Long): String =
     when {
         bytes < 1024L -> "$bytes B"
         bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
-        else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GiB", bytes / (1024.0 * 1024 * 1024))
     }
 
 private fun inferMermaidTitle(code: String): String {

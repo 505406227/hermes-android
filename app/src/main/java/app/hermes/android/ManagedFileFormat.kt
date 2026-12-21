@@ -17,17 +17,17 @@ internal fun FileChannel.verifyManagedFormat(
     verify: () -> Unit,
 ) {
     verify()
-    val length = size().takeIf { it in 1L..MAX_MANAGED_SAVE_BYTES }?.toInt() ?: throw ApiException(INVALID_FILE)
+    val length = size().takeIf { it > 0L } ?: throw ApiException(INVALID_FILE)
 
     fun slice(
-        start: Int,
+        start: Long,
         count: Int,
     ): ByteArray {
         if (start < 0 || count !in 1..65557 || start > length - count) throw ApiException(INVALID_FILE)
         val data = ByteBuffer.allocate(count)
         while (data.hasRemaining()) {
             verify()
-            if (read(data, start.toLong() + data.position()) <= 0) throw ApiException(INVALID_FILE)
+            if (read(data, start + data.position()) <= 0) throw ApiException(INVALID_FILE)
         }
         return data.array()
     }
@@ -49,7 +49,10 @@ internal fun FileChannel.verifyManagedFormat(
                             )
                         "image/gif" -> slice(length - 1, 1)[0] == 59.toByte()
                         "image/jpeg" -> slice(length - 2, 2).contentEquals(byteArrayOf(-1, -39))
-                        "image/webp" -> ByteBuffer.wrap(slice(4, 4)).order(ByteOrder.LITTLE_ENDIAN).int == length - 8
+                        "image/webp" -> {
+                            val declared = ByteBuffer.wrap(slice(4, 4)).order(ByteOrder.LITTLE_ENDIAN).int
+                            (declared.toLong() and 0xffff_ffffL) == length - 8
+                        }
                         else -> false
                     }
             mime == "application/pdf" -> view.pdfIndex()

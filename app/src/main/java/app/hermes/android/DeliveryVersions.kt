@@ -57,47 +57,54 @@ internal class DeliveryVersions(
     }
 }
 
-internal fun ByteArray.completeOffice(extension: String): Boolean =
-    matchesOffice(extension) && DeliveryView(size) { offset, length -> copyOfRange(offset, offset + length) }.zipIndex()
+private fun ByteArray.deliveryView() =
+    DeliveryView(size.toLong()) { offset, length ->
+        require(offset >= 0 && length >= 0 && offset <= size - length)
+        copyOfRange(offset.toInt(), offset.toInt() + length)
+    }
 
-internal fun ByteArray.hasPdfIndex(): Boolean = DeliveryView(size) { offset, length -> copyOfRange(offset, offset + length) }.pdfIndex()
+internal fun ByteArray.completeOffice(extension: String): Boolean = matchesOffice(extension) && deliveryView().zipIndex()
 
-private val pdfEnd = Regex("""startxref\s+(\d{1,10})\s+%%EOF\s*$""")
+internal fun ByteArray.hasPdfIndex(): Boolean = deliveryView().pdfIndex()
+
+private val pdfEnd = Regex("""startxref\s+(\d{1,19})\s+%%EOF\s*$""")
 private val pdfIndexStart = Regex("""^(?:xref\s|\d+\s+\d+\s+obj\b)""")
 
 /** Small random reads let the in-memory report and the private disk copy share integrity checks. */
 internal class DeliveryView(
-    private val size: Int,
-    private val slice: (Int, Int) -> ByteArray,
+    private val size: Long,
+    private val slice: (Long, Int) -> ByteArray,
 ) {
     private fun block(
-        offset: Int,
+        offset: Long,
         length: Int,
     ) = ByteBuffer.wrap(slice(offset, length)).order(ByteOrder.LITTLE_ENDIAN)
 
     private fun ByteBuffer.shortAt(offset: Int) = getShort(offset).toInt() and 0xffff
 
+    private fun ByteBuffer.unsignedAt(offset: Int) = getInt(offset).toLong() and 0xffff_ffffL
+
     fun zipIndex(): Boolean {
         if (size < 22) return false
-        val first = maxOf(0, size - 22 - 65535)
-        val tail = block(first, size - first)
+        val first = maxOf(0L, size - 22 - 65535)
+        val tail = block(first, (size - first).toInt())
         val end =
             (tail.limit() - 22 downTo 0).firstOrNull {
                 tail.getInt(it) == 0x06054b50 && it + 22 + tail.shortAt(it + 20) == tail.limit()
             } ?: return false
         val count = tail.shortAt(end + 10)
         if (count !in 2..2048 || tail.shortAt(end + 8) != count || tail.getInt(end + 4) != 0) return false
-        val length = tail.getInt(end + 12)
-        val start = tail.getInt(end + 16)
+        val length = tail.unsignedAt(end + 12)
+        val start = tail.unsignedAt(end + 16)
         val limit = end + first
-        if (length !in 1..limit || start !in 1 until limit || start != limit - length) return false
+        if (length !in 1L..limit || start !in 1L until limit || start != limit - length) return false
         var offset = start
         repeat(count) {
             if (offset > limit - 46) return false
             val central = block(offset, 46)
             if (central.getInt(0) != 0x02014b50) return false
-            val local = central.getInt(42)
-            if (local !in 0..(start - 30)) return false
+            val local = central.unsignedAt(42)
+            if (local !in 0L..(start - 30)) return false
             val header = block(local, 30)
             if (header.getInt(0) != 0x04034b50) return false
             val nameLength = central.shortAt(28)
@@ -116,12 +123,12 @@ internal class DeliveryView(
 
     fun pdfIndex(): Boolean {
         if (size < 48 || String(slice(0, 5), Charsets.US_ASCII) != "%PDF-") return false
-        val length = minOf(1024, size)
+        val length = minOf(1024L, size).toInt()
         val trailer = String(slice(size - length, length), Charsets.ISO_8859_1)
         val match = pdfEnd.find(trailer) ?: return false
-        val offset = match.groupValues[1].toIntOrNull() ?: return false
-        if (offset !in 8 until size - length + match.range.first) return false
-        return pdfIndexStart.containsMatchIn(String(slice(offset, minOf(64, size - offset)), Charsets.ISO_8859_1))
+        val offset = match.groupValues[1].toLongOrNull() ?: return false
+        if (offset !in 8L until size - length + match.range.first) return false
+        return pdfIndexStart.containsMatchIn(String(slice(offset, minOf(64L, size - offset).toInt()), Charsets.ISO_8859_1))
     }
 }
 

@@ -38,7 +38,7 @@ internal fun Response.matchesManagedFormat(mime: String): Boolean {
 internal fun hasManagedSpace(
     available: Long,
     size: Long,
-): Boolean = size in 1L..MAX_MANAGED_SAVE_BYTES && available >= MANAGED_SPACE_RESERVE + size
+): Boolean = available > MANAGED_SPACE_RESERVE && size in 1L..(available - MANAGED_SPACE_RESERVE)
 
 internal fun File.checkManagedSpace(size: Long) {
     if (!hasManagedSpace(usableSpace, size)) throw ApiException(NO_SPACE)
@@ -95,10 +95,15 @@ internal class ManagedSave(
                     val digest = MessageDigest.getInstance("SHA-256")
                     val chunk = ByteArray(CHUNK)
                     var count = 0L
+                    var capacityCheckedAt = 0L
                     progress("下载", 0L)
                     fetch { input ->
                         while (count < size) {
                             verify()
+                            if (count - capacityCheckedAt >= 4L * 1024 * 1024) {
+                                cache.checkManagedSpace(size - count)
+                                capacityCheckedAt = count
+                            }
                             val read = input.read(chunk, 0, minOf(chunk.size.toLong(), size - count).toInt())
                             if (read <= 0) throw ApiException(CHANGED)
                             verify()
