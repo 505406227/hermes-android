@@ -315,16 +315,23 @@ internal class NativeGatewaySocket(
                         if (endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
                         if (!contract.profiles && !endpoint.onlyProfile()) return@withTimeoutOrNull GuideRouteStatus.Ambiguous
                         val instance =
-                            endpoint.connect(access, contract, lifetime, ::executionScope) { response ->
-                                synchronized(lock) {
-                                    if (!isClosed &&
-                                        access.profileAccess.current &&
-                                        activePhoneAccess == access
-                                    ) {
-                                        socket?.send(response.toString())
+                            endpoint.connect(
+                                access,
+                                contract,
+                                lifetime,
+                                ::executionScope,
+                                send = { response ->
+                                    synchronized(lock) {
+                                        if (!isClosed &&
+                                            access.profileAccess.current &&
+                                            activePhoneAccess == access
+                                        ) {
+                                            socket?.send(response.toString())
+                                        }
                                     }
-                                }
-                            }
+                                },
+                                replyLock = lock,
+                            )
                         synchronized(lock) {
                             if (isClosed || !access.profileAccess.current) {
                                 instance.close()
