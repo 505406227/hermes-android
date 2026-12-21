@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.util.Base64
@@ -11,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -181,6 +183,7 @@ internal class PhoneTree(
 ) {
     private class Item(val path: String, val uri: Uri, val dir: Boolean, val size: Long, val modified: Long) {
         var digest: ByteArray? = null
+        var version: StageVersion? = null
     }
     private val items = mutableListOf<Item>()
     private val index = linkedMapOf<String, Item>()
@@ -254,19 +257,21 @@ internal class PhoneTree(
     private fun load(item: Item): ByteArray {
         if (item.size > PHONE_FILE_LIMIT) limit()
         guard()
-        return checkNotNull(resolver.openInputStream(item.uri)).use { input ->
-            val buffer = ByteArray(32768)
-            val bytes = ByteArrayOutputStream()
-            while (true) {
-                if (Thread.currentThread().isInterrupted) throw IOException("Interrupted")
-                guard()
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (bytes.size() + count > PHONE_FILE_LIMIT) limit()
-                bytes.write(buffer, 0, count)
-            }
-            bytes.toByteArray()
+        return checkNotNull(resolver.openInputStream(item.uri)).use(::readContents)
+    }
+
+    private fun readContents(input: InputStream): ByteArray {
+        val buffer = ByteArray(32768)
+        val bytes = ByteArrayOutputStream()
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw IOException("Interrupted")
+            guard()
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (bytes.size() + count > PHONE_FILE_LIMIT) limit()
+            bytes.write(buffer, 0, count)
         }
+        return bytes.toByteArray()
     }
 
     /** Writes never trust paths or provider IDs supplied by the worker. Only one file can change per confirmation. */
@@ -282,9 +287,38 @@ internal class PhoneTree(
         val previous = index[path]
         val actual = fresh(path)
         check(actual?.uri == previous?.uri && actual?.dir != true)
-        val original = actual?.let(::load)
+        val original = actual?.let(::loadForChange)
         check(previous?.digest == null || digest(checkNotNull(original)).contentEquals(previous.digest))
-        return PhoneWrite(path, content, original)
+        return PhoneWrite(path, content, original, actual?.version)
+    }
+
+    private fun versionAt(uri: Uri): StageVersion =
+        checkNotNull(resolver.openFileDescriptor(uri, "r")?.use { phoneFileVersion(it.fileDescriptor) })
+
+    // Bind the user's approval to the document at that name, even if another
+    // document later appears there with identical bytes and a reused URI.
+    private fun loadForChange(item: Item): ByteArray {
+        if (item.size > PHONE_FILE_LIMIT) limit()
+        var first: StageVersion? = null
+        repeat(2) {
+            guard()
+            val file = checkNotNull(resolver.openFileDescriptor(item.uri, "r"))
+            ParcelFileDescriptor.AutoCloseInputStream(file).use { input ->
+                val descriptor = file.fileDescriptor
+                val before = checkNotNull(phoneFileVersion(descriptor))
+                first?.let { check(it.metadataAdvanced(before)) }
+                val data = readContents(input)
+                check(before.size == data.size.toLong())
+                val status = before.pathStatus({ versionAt(item.uri) }, { phoneFileVersion(descriptor) }, ::guard)
+                if (status == StagePathStatus.Current) {
+                    item.version = before
+                    return data
+                }
+                check(status == StagePathStatus.Recheck && item.uri.isSystemDocument())
+                first = before
+            }
+        }
+        throw FolderProblem("文件正在变化，请重新核对", "The document version did not settle")
     }
 
     private fun fresh(path: String): Item? {
@@ -318,8 +352,12 @@ internal class PhoneTree(
         fun checkOriginal(): Item? {
             val now = fresh(write.path)
             check(now?.uri == index[write.path]?.uri && now?.dir != true)
-            if (now != null) check(load(now).contentEquals(checkNotNull(write.previous)))
-            else check(write.previous == null)
+            if (now != null) {
+                check(loadForChange(now).contentEquals(checkNotNull(write.previous)))
+                check(now.version == write.previousVersion)
+            } else {
+                check(write.previous == null && write.previousVersion == null)
+            }
             return now
         }
 
@@ -347,7 +385,10 @@ internal class PhoneTree(
             val temp = checkNotNull(fresh(staging))
             check(!temp.dir && temp.uri == created && index.values.none { it.uri == created })
             stage = temp
-            val proof = PhoneStagingFile(created, resolver::openFileDescriptor)
+            val proof =
+                PhoneStagingFile(created, resolver::openFileDescriptor) {
+                    check(fresh(staging)?.uri == created)
+                }
             evidence = proof
             proof.write(write.contents, ::guard)
             val ready = verified(staging, created, write.contents)
@@ -362,6 +403,7 @@ internal class PhoneTree(
                     records?.begin(folder.owner, key)
                     attempted = true
                     guard()
+                    checkNotNull(write.previousVersion)
                 }
             }
             val saved = move(ready, write.path, write.contents) { proof.verify(::guard) }
@@ -378,8 +420,13 @@ internal class PhoneTree(
                 try {
                     if (repair.fresh(write.path) == null) {
                         val old = checkNotNull(repair.fresh(original))
-                        if (retained != null) check(old.uri == retained.uri)
-                        repair.move(old, write.path, write.previous)
+                        val known = retained
+                        if (known != null) check(old.uri == known.uri)
+                        repair.move(old, write.path, write.previous) { backup ->
+                            check(checkNotNull(write.previousVersion).sameFile(backup))
+                            check(known == null || known.version == backup)
+                            backup
+                        }
                     }
                 } catch (recovery: Exception) {
                     failure.addSuppressed(recovery)
@@ -407,7 +454,7 @@ internal class PhoneTree(
             records?.finish(stageRecord, stageGone)
         }
         retained?.let {
-            val removed = cleanup(it, checkNotNull(write.previous))
+            val removed = cleanup(it, checkNotNull(write.previous), index.getValue(write.path))
             records?.finish(key, removed)
         }
     }
@@ -416,26 +463,66 @@ internal class PhoneTree(
 
     private fun verified(path: String, uri: Uri, bytes: ByteArray): Item {
         val present = checkNotNull(fresh(path))
-        check(!present.dir && present.uri == uri && load(present).contentEquals(bytes))
+        check(!present.dir && present.uri == uri && loadForChange(present).contentEquals(bytes))
         return present
     }
 
-    private fun move(source: Item, path: String, bytes: ByteArray, beforeRename: () -> Unit = {}): Item {
+    private fun move(
+        source: Item,
+        path: String,
+        bytes: ByteArray,
+        beforeRename: (StageVersion) -> StageVersion,
+    ): Item {
         check(fresh(path) == null)
-        verified(source.path, source.uri, bytes)
+        val checked = verified(source.path, source.uri, bytes)
         guard()
-        beforeRename()
-        val moved = checkNotNull(DocumentsContract.renameDocument(resolver, source.uri, path.substringAfterLast('/')))
-        return verified(path, moved, bytes)
+        val expected = beforeRename(checkNotNull(checked.version))
+        val moved =
+            changeDocument(checked, expected, { fresh(path) == null }) {
+                checkNotNull(DocumentsContract.renameDocument(resolver, source.uri, path.substringAfterLast('/')))
+            }
+        val result = verified(path, moved, bytes)
+        check(expected.sameFile(checkNotNull(result.version)))
+        return result
     }
 
-    private fun cleanup(item: Item, bytes: ByteArray): Boolean {
+    private fun <T> changeDocument(
+        item: Item,
+        expected: StageVersion,
+        destinationMatches: () -> Boolean,
+        change: () -> T,
+    ): T {
+        check(expected.sameFile(checkNotNull(item.version)))
+        guard()
+        return checkNotNull(resolver.openFileDescriptor(item.uri, "r")).use { held ->
+            val ready =
+                expected.readyToMove(
+                    directoryMatches = { fresh(item.path)?.uri == item.uri && destinationMatches() },
+                    atPath = { versionAt(item.uri) },
+                    held = { phoneFileVersion(held.fileDescriptor) },
+                    guard = ::guard,
+                )
+            if (!ready) throw FolderProblem("文件已变化，请核对后再保存", "The source or destination changed")
+            change()
+        }
+    }
+
+    private fun cleanup(
+        item: Item,
+        bytes: ByteArray,
+        installed: Item,
+    ): Boolean {
         // Only our own scratch document or an unchanged backup, never a newly
         // appearing document at the user's requested path. Leave it if unsure.
         return runCatching {
-            verified(item.path, item.uri, bytes)
-            guard()
-            DocumentsContract.deleteDocument(resolver, item.uri)
+            val backup = verified(item.path, item.uri, bytes)
+            val expected = checkNotNull(item.version)
+            val stillInstalled = {
+                fresh(installed.path)?.uri == installed.uri && versionAt(installed.uri) == installed.version
+            }
+            changeDocument(backup, expected, stillInstalled) {
+                DocumentsContract.deleteDocument(resolver, item.uri)
+            }
         }.getOrDefault(false)
     }
 
@@ -446,4 +533,9 @@ internal class PhoneTree(
     private fun digest(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)
 }
 
-internal class PhoneWrite(val path: String, val contents: ByteArray, val previous: ByteArray?)
+internal class PhoneWrite(
+    val path: String,
+    val contents: ByteArray,
+    val previous: ByteArray?,
+    val previousVersion: StageVersion?,
+)

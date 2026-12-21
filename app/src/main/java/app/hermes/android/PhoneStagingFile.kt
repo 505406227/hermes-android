@@ -10,6 +10,8 @@ import java.util.Arrays
 private const val STAGE_BLOCK_SIZE = 32 * 1024
 private const val STAGE_VERIFY_SIZE = 512 * 1024
 
+internal fun Uri.isSystemDocument(): Boolean = scheme == "content" && authority == "com.android.externalstorage.documents"
+
 /** Each append is one system call on the pinned temporary document. After a verified
  * publication, grow the middle writes to bound the cost of proving the entire prefix
  * again on every reopen. Keep the first and last writes small. Never retry a short
@@ -37,13 +39,21 @@ internal fun appendStageBlock(
 internal class PhoneStagingFile(
     private val created: Uri,
     private val openDescriptor: (Uri, String) -> ParcelFileDescriptor?,
+    private val checkLocation: () -> Unit,
 ) {
+    constructor(
+        created: Uri,
+        openDescriptor: (Uri, String) -> ParcelFileDescriptor?,
+    ) : this(created, openDescriptor, {})
+
     private var retained: ParcelFileDescriptor? = null
     private var expected: StageVersion? = null
+    private var cleanupVersion: StageVersion? = null
     private var written = 0
     private var republished = false
     private var splitMountContents: ByteArray? = null
     private var block = ByteArray(STAGE_BLOCK_SIZE)
+    private val systemStorage = created.isSystemDocument()
 
     fun write(
         contents: ByteArray,
@@ -54,10 +64,10 @@ internal class PhoneStagingFile(
         val reader = open("r")
         retained = reader
         val original = reader.fileDescriptor
-        val empty = version(original) ?: changed()
-        if (empty.size != 0L || Os.pread(original, ByteArray(1), 0, 1, 0L) != 0 || version(original) != empty) changed()
+        val empty = phoneFileVersion(original) ?: changed()
+        if (empty.size != 0L || !atEnd(original)) changed()
         expected = empty
-        verify(guard)
+        val prepared = checkedReader(guard)
         if (contents.isEmpty()) return
         // A truncating open could destroy a replacement before we ever compare its identity.
         // Providers without a seekable, non-truncating descriptor cannot safely save this way.
@@ -65,16 +75,15 @@ internal class PhoneStagingFile(
         open("rw").use { document ->
             guard()
             val writer = document.fileDescriptor
-            val systemStorage = created.scheme == "content" && created.authority == "com.android.externalstorage.documents"
-            val binding = StageWriteBinding.bind(empty, version(writer), systemStorage) ?: changed()
-            if (Os.pread(writer, ByteArray(1), 0, 1, 0L) != 0) changed()
+            val binding = StageWriteBinding.bind(prepared, phoneFileVersion(writer), systemStorage) ?: changed()
+            if (!atEnd(writer)) changed()
             if (binding.splitMount) {
                 splitMountContents = contents
                 if (contents.size > block.size) block = ByteArray(minOf(contents.size, STAGE_VERIFY_SIZE))
             }
 
             fun checkWriter(readerVersion: StageVersion) {
-                if (!binding.matches(readerVersion, version(writer))) changed()
+                if (!binding.matches(readerVersion, phoneFileVersion(writer))) changed()
             }
 
             while (written < contents.size) {
@@ -89,7 +98,7 @@ internal class PhoneStagingFile(
                 written += count
                 // The write mount can cache its timestamps. Only the retained read descriptor
                 // supplies the next version for reopening the URI, installation and cleanup.
-                val after = version(original) ?: changed()
+                val after = phoneFileVersion(original) ?: changed()
                 if (!before.sameFile(after) || after.size != written.toLong()) changed()
                 checkWriter(after)
                 expected = after
@@ -113,12 +122,13 @@ internal class PhoneStagingFile(
 
     private fun changed(): Nothing {
         expected = null
+        cleanupVersion = null
         throw FolderProblem("无法核实临时文件，已停止保存", "The temporary document changed or could not be verified")
     }
 
-    fun verify(guard: () -> Unit) {
-        checkedReader(guard)
-    }
+    private fun atEnd(fd: FileDescriptor): Boolean = Os.pread(fd, ByteArray(1), 0, 1, 0L) == 0
+
+    fun verify(guard: () -> Unit): StageVersion = checkedReader(guard)
 
     private fun checkedReader(guard: () -> Unit): StageVersion {
         val original = retained?.fileDescriptor ?: changed()
@@ -127,21 +137,36 @@ internal class PhoneStagingFile(
             val current =
                 open("r").use { document ->
                     guard()
-                    confirmed(document.fileDescriptor, guard) ?: changed()
+                    val fd = document.fileDescriptor
+                    if (written == 0 && systemStorage) {
+                        expected?.verifyEmpty({ phoneFileVersion(fd) }) { atEnd(fd) } ?: changed()
+                    } else {
+                        confirmed(fd, guard) ?: changed()
+                    }
                 }
-            // A full prefix check may outlast the grant. Check again before authorizing
-            // the next write or rename, and require both views to still agree.
+            // Both open descriptors can follow a move outside the selected folder.
+            // Resolve the name again after all callbacks and long prefix scans.
             guard()
-            val pinned = version(original) ?: changed()
-            if (pinned == current) {
-                expected = current
-                return current
+            // Android's ExternalStorageProvider resolves a path on each open.
+            // Providers with opaque IDs also need a fresh directory membership check.
+            if (!systemStorage) checkLocation()
+            val status = current.pathStatus(::atPath, { phoneFileVersion(original) }, guard)
+            when (status) {
+                StagePathStatus.Current -> {
+                    expected = current
+                    return current
+                }
+                StagePathStatus.Recheck -> {
+                    if (splitMountContents == null && !(systemStorage && written == 0)) changed()
+                    expected = current
+                }
+                StagePathStatus.Lost -> changed()
             }
-            if (splitMountContents == null || !current.canRecheck(pinned)) changed()
-            expected = current
         }
         changed()
     }
+
+    private fun atPath(): StageVersion? = open("r").use { phoneFileVersion(it.fileDescriptor) }
 
     private fun readMatches(
         fd: FileDescriptor,
@@ -169,7 +194,7 @@ internal class PhoneStagingFile(
     ): StageVersion? {
         val before = expected ?: return null
         val verified =
-            before.verifyReader(written, splitMountContents, { version(fd) }) { contents, offset, count ->
+            before.verifyReader(written, splitMountContents, { phoneFileVersion(fd) }) { contents, offset, count ->
                 guard()
                 readMatches(fd, contents, offset, count, guard)
             } ?: return null
@@ -190,36 +215,52 @@ internal class PhoneStagingFile(
         size: Long,
         bytes: ByteArray,
     ): Boolean {
+        cleanupVersion = null
         val original = retained?.fileDescriptor ?: return false
         if (uri != created || size != written.toLong() || confirmed(original) {} == null) return false
         val current = openDescriptor(uri, "r") ?: return false
-        return ParcelFileDescriptor.AutoCloseInputStream(current).use { input ->
-            if (confirmed(current.fileDescriptor) {} == null) return@use false
-            val content = input.readNBytes(written + 1)
-            val after = confirmed(current.fileDescriptor) {} ?: return@use false
-            after.ownsPrefix(version(current.fileDescriptor), written, bytes, content) && confirmed(original) {} != null
-        }
+        cleanupVersion =
+            ParcelFileDescriptor.AutoCloseInputStream(current).use { input ->
+                if (confirmed(current.fileDescriptor) {} == null) return false
+                val content = input.readNBytes(written + 1)
+                val after = confirmed(current.fileDescriptor) {} ?: return false
+                if (!after.ownsPrefix(phoneFileVersion(current.fileDescriptor), written, bytes, content)) return false
+                after
+            }
+        return unchanged()
     }
 
     fun unchanged(): Boolean {
+        val verified = cleanupVersion ?: return false
         val descriptor = retained?.fileDescriptor ?: return false
-        return confirmed(descriptor) {} != null
+        val current =
+            runCatching {
+                verified.pathStatus(::atPath, { phoneFileVersion(descriptor) }) {} == StagePathStatus.Current
+            }.getOrDefault(false)
+        if (!current) cleanupVersion = null
+        return current
     }
+}
 
-    private fun version(fd: FileDescriptor): StageVersion? =
-        runCatching {
-            val stat = Os.fstat(fd)
-            if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L || stat.st_ino <= 0L) return null
-            StageVersion(
-                stat.st_dev,
-                stat.st_ino,
-                stat.st_size,
-                stat.st_ctim.tv_sec,
-                stat.st_ctim.tv_nsec,
-                stat.st_mtim.tv_sec,
-                stat.st_mtim.tv_nsec,
-            )
-        }.getOrNull()
+internal fun phoneFileVersion(fd: FileDescriptor): StageVersion? =
+    runCatching {
+        val stat = Os.fstat(fd)
+        if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L || stat.st_ino <= 0L) return null
+        StageVersion(
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_ctim.tv_sec,
+            stat.st_ctim.tv_nsec,
+            stat.st_mtim.tv_sec,
+            stat.st_mtim.tv_nsec,
+        )
+    }.getOrNull()
+
+internal enum class StagePathStatus {
+    Current,
+    Recheck,
+    Lost,
 }
 
 /** ExternalStorageProvider may return a lower filesystem reader and a FUSE writer for
@@ -266,6 +307,56 @@ internal data class StageVersion(
 ) {
     fun sameFile(other: StageVersion): Boolean = device == other.device && inode == other.inode
 
+    /** Never turn a changed descriptor into permission to continue. A metadata-only
+     * update can at most request a new full proof followed by another path lookup. */
+    fun pathStatus(
+        atPath: () -> StageVersion?,
+        held: () -> StageVersion?,
+        guard: () -> Unit,
+    ): StagePathStatus {
+        guard()
+        val named = atPath() ?: return StagePathStatus.Lost
+        guard()
+        val pinned = held() ?: return StagePathStatus.Lost
+        if (this == named && named == pinned) return StagePathStatus.Current
+        if (this != named && !metadataAdvanced(named)) return StagePathStatus.Lost
+        if (named != pinned && !named.metadataAdvanced(pinned)) return StagePathStatus.Lost
+        return StagePathStatus.Recheck
+    }
+
+    /** Android may finish publishing the just-created empty file during its first
+     * read. Only a stable EOF on the original empty inode can settle this case. */
+    fun verifyEmpty(
+        stat: () -> StageVersion?,
+        atEnd: () -> Boolean,
+    ): StageVersion? {
+        if (size != 0L) return null
+        var previous = this
+        repeat(2) {
+            val current = stat() ?: return null
+            if (previous != current && !previous.metadataAdvanced(current)) return null
+            if (!atEnd()) return null
+            val after = stat() ?: return null
+            if (current == after) return current
+            if (!current.metadataAdvanced(after)) return null
+            previous = after
+        }
+        return null
+    }
+
+    /** Both a slow proof and a directory listing can become stale. Inspect the
+     * current name after them and only act on the exact version that was approved. */
+    fun readyToMove(
+        directoryMatches: () -> Boolean,
+        atPath: () -> StageVersion?,
+        held: () -> StageVersion?,
+        guard: () -> Unit,
+    ): Boolean {
+        if (pathStatus(atPath, held, guard) != StagePathStatus.Current) return false
+        if (!directoryMatches()) return false
+        return pathStatus(atPath, held, guard) == StagePathStatus.Current
+    }
+
     /** Only a pinned system split mount supplies a payload. A ctime change alone is not
      * proof of ownership. Require a complete, stable byte comparison for that exact prefix. */
     fun verifyReader(
@@ -295,9 +386,10 @@ internal data class StageVersion(
         return null
     }
 
-    fun canRecheck(observed: StageVersion): Boolean =
-        size > 0 &&
-            sameFile(observed) &&
+    private fun canRecheck(observed: StageVersion): Boolean = size > 0 && metadataAdvanced(observed)
+
+    fun metadataAdvanced(observed: StageVersion): Boolean =
+        sameFile(observed) &&
             size == observed.size &&
             modified == observed.modified &&
             modifiedNanos == observed.modifiedNanos &&
