@@ -15,7 +15,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.CancellationException
 
 internal const val PHONE_HOME = "/home/phone"
 internal const val PHONE_FILE_LIMIT = 6 * 1024 * 1024
@@ -371,7 +370,9 @@ internal class PhoneTree(
         guard()
         val stageRecord = "stage:$key"
         records?.begin(folder.owner, stageRecord)
-        var attempted = false
+        val backup = PhoneRenameAttempt()
+        val installation = PhoneRenameAttempt()
+        var backupRecorded = false
         var retained: Item? = null
         var stage: Item? = null
         var evidence: PhoneStagingFile? = null
@@ -404,15 +405,15 @@ internal class PhoneTree(
             if (existing != null) {
                 // Set before the rename. The provider can move the document and then
                 // throw, or the Bot can be disconnected during the response.
-                retained = move(existing, original, checkNotNull(write.previous)) {
+                retained = move(existing, original, checkNotNull(write.previous), backup) {
                     proof.verify(::guard)
                     records?.begin(folder.owner, key)
-                    attempted = true
+                    backupRecorded = true
                     guard()
                     checkNotNull(write.previousVersion)
                 }
             }
-            val saved = move(ready, write.path, write.contents) { proof.verify(::guard) }
+            val saved = move(ready, write.path, write.contents, installation) { proof.verify(::guard) }
             stage = null
             stageGone = true
             saved.digest = digest(write.contents)
@@ -423,23 +424,29 @@ internal class PhoneTree(
             // Only allow local recovery of these two randomly named documents.
             val repair = PhoneTree(resolver, folder, request) { true }
             repair.index.putAll(index)
-            if (attempted && write.previous != null) {
+            if (backupRecorded && write.previous != null) {
+                val restoration = PhoneRenameAttempt()
                 try {
-                    if (repair.fresh(write.path) == null) {
+                    if (backup.dispatched && repair.fresh(write.path) == null) {
                         val old = checkNotNull(repair.fresh(original))
                         val known = retained
                         if (known != null) check(old.uri == known.uri)
-                        repair.move(old, write.path, write.previous) { backup ->
-                            check(checkNotNull(write.previousVersion).sameFile(backup))
-                            check(known == null || known.version == backup)
-                            backup
+                        repair.move(old, write.path, write.previous, restoration) { version ->
+                            check(checkNotNull(write.previousVersion).sameFile(version))
+                            check(known == null || known.version == version)
+                            version
                         }
                     }
                 } catch (recovery: Exception) {
                     (recovery as? FolderProblem)?.nameIssue?.let { nameIssue = it }
                     failure.addSuppressed(recovery)
                 } finally {
-                    val clear = runCatching { repair.fresh(original) == null && repair.fresh(write.path) != null }.getOrDefault(false)
+                    val clear =
+                        backup.backupResolved(restoration) {
+                            runCatching {
+                                repair.fresh(original) == null && repair.fresh(write.path) != null
+                            }.getOrDefault(false)
+                        }
                     records?.finish(key, clear)
                 }
             }
@@ -459,8 +466,7 @@ internal class PhoneTree(
             throw failure
         } finally {
             evidence?.close()
-            records?.finish(stageRecord, stageGone)
-            nameIssue?.let { records?.noteNameIssue(folder.owner, key, it) }
+            records?.finishStage(folder.owner, key, stageGone, installation, nameIssue)
         }
         retained?.let {
             val removed = cleanup(it, checkNotNull(write.previous), index.getValue(write.path))
@@ -470,9 +476,20 @@ internal class PhoneTree(
 
     private fun Item.child(name: String) = if (path.isBlank()) name else "$path/$name"
 
-    private fun verified(path: String, uri: Uri, bytes: ByteArray): Item {
-        val present = checkNotNull(fresh(path))
-        check(!present.dir && present.uri == uri && loadForChange(present).contentEquals(bytes))
+    private fun verified(
+        path: String,
+        uri: Uri,
+        bytes: ByteArray,
+        renamed: StageVersion? = null,
+    ): Item {
+        val present = fresh(path)
+        if (present == null || present.dir || present.uri != uri || !loadForChange(present).contentEquals(bytes)) {
+            if (renamed != null) throw PhoneNameIssue.Unconfirmed.problem()
+            error("The source document changed")
+        }
+        if (renamed != null && !renamed.sameFile(checkNotNull(present.version))) {
+            throw PhoneNameIssue.Unconfirmed.problem()
+        }
         return present
     }
 
@@ -480,27 +497,21 @@ internal class PhoneTree(
         source: Item,
         path: String,
         bytes: ByteArray,
+        attempt: PhoneRenameAttempt,
         beforeRename: (StageVersion) -> StageVersion,
     ): Item {
         if (fresh(path) != null) throw PhoneNameIssue.Occupied.problem()
         val checked = verified(source.path, source.uri, bytes)
         guard()
         val expected = beforeRename(checkNotNull(checked.version))
-        var dispatched = false
-        try {
-            val moved =
-                changeDocument(checked, expected, finalNames = { renameNamesMatch(source, path) }) {
-                    dispatched = true
-                    checkNotNull(DocumentsContract.renameDocument(resolver, source.uri, path.substringAfterLast('/')))
+        val moved =
+            changeDocument(checked, expected, finalNames = { renameNamesMatch(source, path) }) {
+                attempt.dispatch {
+                    DocumentsContract.renameDocument(resolver, source.uri, path.substringAfterLast('/'))
+                        ?: throw PhoneNameIssue.Unconfirmed.problem()
                 }
-            val result = verified(path, moved, bytes)
-            check(expected.sameFile(checkNotNull(result.version)))
-            return result
-        } catch (failure: Exception) {
-            if (!dispatched || failure is SecurityException || failure is CancellationException) throw failure
-            if (failure is FolderProblem) throw failure
-            throw PhoneNameIssue.Unconfirmed.problem().also { it.addSuppressed(failure) }
-        }
+            }
+        return attempt.verify { verified(path, moved, bytes, expected) }
     }
 
     // Document IDs are opaque. Do not guess a destination URI, or treat an

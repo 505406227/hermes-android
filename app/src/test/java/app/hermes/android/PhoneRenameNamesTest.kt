@@ -153,12 +153,15 @@ class PhoneRenameNamesTest {
         for (existing in listOf("id", "stage:id", null)) {
             val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
             val records = PhoneBackupRecords(prefs)
-            if (existing != null) {
+            records.begin("owner", "stage:id")
+            if (existing == "id") {
                 records.begin("owner", existing)
                 records.finish(existing, false)
             }
             val issue = if (existing == null) PhoneNameIssue.Unconfirmed else PhoneNameIssue.Occupied
-            records.noteNameIssue("owner", "id", issue)
+            val installation = PhoneRenameAttempt()
+            if (existing == null) installation.dispatch { Unit }
+            records.finishStage("owner", "id", existing != "stage:id", installation, issue)
             val cold = PhoneBackupRecords(prefs)
             val key = existing ?: "rename:id"
             assertNull(cold.unresolved("other"))
