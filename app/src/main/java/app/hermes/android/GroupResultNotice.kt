@@ -1,8 +1,49 @@
 package app.hermes.android
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
-internal class GroupResultNotice(val room: HostedGroupRoom, val result: TaskResult)
+internal class GroupResultNotice(
+    val room: HostedGroupRoom,
+    val result: TaskResult,
+)
+
+/** The first listing may establish an unknown room. A lost or replaced grant cannot be revived by a later listing. */
+internal class GroupNoticeGrant(
+    val profile: String,
+    val key: String,
+    initial: HostedGroupRoom?,
+) {
+    private var previous: HostedGroupRoom? = null
+    var current by mutableStateOf(true)
+        private set
+
+    init {
+        observe(initial)
+    }
+
+    fun observe(room: HostedGroupRoom?) {
+        if (!current) return
+        if (previous == null && (room == null || room.members.isEmpty())) return
+        if (room == null || room.profile != profile || room.key != key || !room.continuesNotice(previous)) {
+            previous = null
+            current = false
+        } else {
+            previous = room
+        }
+    }
+}
+
+private fun HostedGroupRoom.continuesNotice(previous: HostedGroupRoom?): Boolean {
+    if (!created || members.isEmpty()) return false
+    val prior = previous ?: this
+    if (prior.key != key || updatedAt < prior.updatedAt) return false
+    if (prior.revision != null && (revision == null || revision < prior.revision)) return false
+    val seats = prior.takeIf { it.members.isNotEmpty() } ?: this
+    return sameRoomMembers(members, hasPeerOrUnknownMembers, seats.members, seats.hasPeerOrUnknownMembers)
+}
 
 /** A tap is a request to check one receipt. Its opaque key is not a room grant. */
 internal suspend fun readGroupNotice(
@@ -34,16 +75,20 @@ internal suspend fun readGroupNotice(
             if (ended != null && ended.isFinite() && ended > 0) onDenied(room)
             return null
         }
-        if (!fresh.created || fresh.members.isEmpty()) return null
-        if (room.members.isNotEmpty() && room.noticeMembers() != fresh.noticeMembers()) return null
+        if (!fresh.continuesNotice(room)) return null
+        val latest = row.nativeInteger("latest_seq")
+        if (row.has("latest_seq") && (latest == null || latest <= 0)) return null
+        if (item.groupSequence != null && (latest == null || item.groupSequence !in 1L..latest)) return null
         val result =
             if (item.body.isNotBlank()) {
                 item
             } else {
-                item.readNoticeEvent(fresh, row.nativeInteger("latest_seq"), call) ?: return null
+                item.readNoticeEvent(fresh, latest ?: return null, call) ?: return null
             }
         return GroupResultNotice(fresh, result).takeIf { current() }
     } catch (failure: Exception) {
+        // A reply from a different Bot proves nothing about access to the requested room.
+        if (failure is NativeGatewayRpcException && failure.reason == "profile_mismatch") return null
         if (!failure.groupAccessLost(roomQuery = true)) throw failure
         if (current()) onDenied(room)
         return null
@@ -70,20 +115,18 @@ private suspend fun lookupNoticeRoom(
     return rooms.singleOrNull { it.key == key }
 }
 
-private fun HostedGroupRoom.noticeMembers() = members.map { Triple(it.id, it.profile, it.targetKind) }.toSet()
-
 /** The background worker kept no body. Resolve the exact event on demand only.
  * Older receipts have no sequence. Search one recent page, never the whole room. */
 private suspend fun TaskResult.readNoticeEvent(
     room: HostedGroupRoom,
-    latest: Long?,
+    latest: Long,
     call: GroupRpc,
 ): TaskResult? {
-    if (latest == null || latest <= 0 || groupSequence != null && groupSequence !in 1L..latest) return null
     val after = groupSequence?.minus(1) ?: (latest - 100).coerceAtLeast(0)
     val limit = if (groupSequence == null) 100 else 1
     val params = JSONObject().put("room_id", room.id).put("since_seq", after).put("limit", limit)
     val page = call("groups.log", params)
+    if ((page.nativeInteger("latest_seq") ?: return null) < latest) return null
     val rows = page.getJSONArray("events")
     if (rows.length() > limit) return null
     val receipt = page.relayGroupPage(room, after, 0).results.singleOrNull { it.key == key } ?: return null

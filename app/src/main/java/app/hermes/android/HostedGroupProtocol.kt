@@ -442,6 +442,21 @@ internal fun HostedGroupMember.seatIdentity(): HostedGroupSeatIdentity? {
     )
 }
 
+internal fun sameRoomMembers(
+    aMembers: List<HostedGroupMember>,
+    aHasPeerOrUnknown: Boolean,
+    bMembers: List<HostedGroupMember>,
+    bHasPeerOrUnknown: Boolean,
+): Boolean {
+    if (aHasPeerOrUnknown != bHasPeerOrUnknown) return false
+    if (aMembers.size != bMembers.size) return false
+    val aIds = aMembers.map { it.seatIdentity() ?: return false }
+    val bIds = bMembers.map { it.seatIdentity() ?: return false }
+    if (aIds.distinct().size != aIds.size || bIds.distinct().size != bIds.size) return false
+    if (aIds.map { it.id }.distinct().size != aIds.size || bIds.map { it.id }.distinct().size != bIds.size) return false
+    return aIds.toSet() == bIds.toSet()
+}
+
 internal fun groupMembersMatchSubmittedSeats(
     actual: HostedGroupRoom,
     expected: List<HostedGroupMember>,

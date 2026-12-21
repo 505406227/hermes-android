@@ -53,6 +53,7 @@ private class RelayTap(
     val entry: RelayRegistration,
     val item: RelayItem,
     val snapshot: UnreadSnapshot,
+    val selected: DeliveryPermission,
 )
 
 @Composable
@@ -60,6 +61,7 @@ internal fun BindRelayNotifications(
     activity: MainActivity,
     account: DashboardAccount?,
     state: ChatState,
+    openings: NoticeOpenings,
     directoryReady: Boolean,
     mayLeave: Boolean,
     allowed: (String, String) -> Boolean,
@@ -72,19 +74,18 @@ internal fun BindRelayNotifications(
     val present by rememberUpdatedState(open)
     val canRead by rememberUpdatedState(allowed)
     val canLeave by rememberUpdatedState(mayLeave)
-    var pending by remember(account) { mutableStateOf<RelayTap?>(null) }
+    var pending by remember(account, openings) { mutableStateOf<RelayTap?>(null) }
 
-    DisposableEffect(activity, account) {
+    DisposableEffect(activity, account, openings) {
         val listener =
             Consumer<Intent> { intent ->
                 val token = RelayNotifications.consume(intent) ?: return@Consumer
-                pending = null
                 if (!account.signedInForReminders() || DashboardSessions.get(activity).account !== account) return@Consumer
                 for (entry in store.all()) {
                     if (!entry.belongsTo(account) || entry.stage != RelayStage.Active) continue
                     val item = store.take(entry, token) ?: continue
                     val before = snapshot(entry.profile, item.event.session)
-                    pending = RelayTap(entry, item, before)
+                    pending = RelayTap(entry, item, before, openings.begin())
                     return@Consumer
                 }
                 state.hint = "这条提醒已处理或已失效"
@@ -118,7 +119,7 @@ internal fun BindRelayNotifications(
         }
     }
 
-    val tap = pending
+    val tap = pending?.takeIf { it.selected() }
     LaunchedEffect(tap, state.logged, directoryReady, mayLeave) {
         if (tap == null || !state.logged || !directoryReady || !mayLeave) return@LaunchedEffect
         val entry = tap.entry
@@ -130,6 +131,7 @@ internal fun BindRelayNotifications(
 
         fun valid() =
             pending === tap &&
+                tap.selected() &&
                 canLeave &&
                 state.logged &&
                 generation == state.authGeneration &&
@@ -149,7 +151,7 @@ internal fun BindRelayNotifications(
                 null
             }
         ensureActive()
-        if (pending !== tap) return@LaunchedEffect
+        if (pending !== tap || !tap.selected()) return@LaunchedEffect
         val opened =
             info != null &&
                 valid() &&

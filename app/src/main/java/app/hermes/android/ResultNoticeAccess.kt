@@ -1,13 +1,48 @@
 package app.hermes.android
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 internal enum class ResultNoticeAccess { Current, Cached, Denied, Retry }
 
-internal class ReviewedNotice(val access: ResultNoticeAccess, val result: TaskResult? = null)
+internal class ReviewedNotice(
+    val access: ResultNoticeAccess,
+    val result: TaskResult? = null,
+)
+
+/** One selection per signed-in workspace. Only a successfully consumed link replaces its predecessor. */
+internal class NoticeOpenings(
+    private val dismiss: () -> Unit,
+) {
+    private var latest by mutableStateOf(Any())
+    private var permission: DeliveryPermission = { true }
+
+    fun begin(grant: DeliveryPermission = { true }): DeliveryPermission {
+        val token = Any()
+        latest = token
+        permission = grant
+        dismiss()
+        return { latest === token && grant() }
+    }
+
+    fun permitted() = permission()
+}
+
+internal fun ResultSource.confirmStandardMode(
+    verified: Boolean,
+    refreshFailed: Boolean,
+    cachedGrant: Boolean,
+): Boolean =
+    when (kind) {
+        ResultKind.Group -> verified || refreshFailed && cachedGrant
+        ResultKind.Schedule -> verified
+        else -> false
+    }
 
 internal fun TaskResult.noticeReview(
     access: ResultNoticeAccess,
@@ -106,7 +141,8 @@ internal suspend fun reviewResultNotice(
     val permissions =
         when (source.kind) {
             ResultKind.Native -> listOf(source.owner, source.storedId).distinct().map { sprint.captureDeliveryAccess(profile, it) }
-            ResultKind.Group -> listOf(groups.captureNoticeRoom(profile, source.owner))
+            // The caller captured the room grant at click time, before the directory or mode dialog could suspend.
+            ResultKind.Group -> emptyList()
             else -> return denied
         }
 

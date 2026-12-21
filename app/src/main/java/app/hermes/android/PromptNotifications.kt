@@ -186,6 +186,7 @@ internal fun BindPromptNotifications(
     account: DashboardAccount?,
     state: ChatState,
     markers: MessageReadState,
+    openings: NoticeOpenings,
     allowed: (String?) -> Boolean,
     denied: (String?, String?) -> Boolean,
     snapshot: (SessionState) -> UnreadSnapshot,
@@ -200,7 +201,7 @@ internal fun BindPromptNotifications(
     val capture by rememberUpdatedState(snapshot)
     val open by rememberUpdatedState(onOpen)
     val generation = state.authGeneration
-    DisposableEffect(activity, account, state, generation, enabled, markers) {
+    DisposableEffect(activity, account, state, generation, enabled, markers, openings) {
         val system = PromptNotifications(activity)
         system.clearOrphans()
         if (!enabled) return@DisposableEffect onDispose {}
@@ -261,7 +262,6 @@ internal fun BindPromptNotifications(
             Consumer<Intent> { intent ->
                 val token = system.consume(intent) ?: return@Consumer
                 val notice = queue.take(token, pending())
-                opening?.cancel()
                 if (notice == null ||
                     !valid() ||
                     !account.permitsNotice(activity, notice.profile) ||
@@ -275,8 +275,11 @@ internal fun BindPromptNotifications(
                 val session = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return@Consumer
                 val entry = ConversationReads.Entry(session, capture(session))
                 val grant = notice.route?.takeIf { it.current } ?: return@Consumer
+                val selected = openings.begin()
+                opening?.cancel()
                 opening =
                     scope.launch {
+                        if (!selected() || !valid()) return@launch
                         val permitted =
                             try {
                                 notice.profile in gateway.profileDirectory().profiles
@@ -286,7 +289,7 @@ internal fun BindPromptNotifications(
                                 false
                             }
                         ensureActive()
-                        if (!valid()) return@launch
+                        if (!selected() || !valid()) return@launch
                         if (!permitted ||
                             !grant.current ||
                             !account.permitsNotice(activity, notice.profile) ||
