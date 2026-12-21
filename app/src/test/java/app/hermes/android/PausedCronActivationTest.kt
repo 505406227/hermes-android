@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -306,6 +307,70 @@ class PausedCronActivationTest {
                 assertTrue(runCatching { client.enablePausedTask(review) }.isFailure)
                 assertEquals(1, lab.attempts.get())
             }
+        }
+
+    @Test
+    fun aDisconnectBeforeTheSocketCallbackRestoresOnlyANewManualReview() =
+        runBlocking {
+            for (failure in listOf(ApiException("offline"), CancellationException("left screen"))) {
+                val lab = Lab()
+                val client = lab.client()
+                val other = lab.client()
+                val paused = lab.save(client)
+                val first = client.reviewPausedTask(paused)
+                val sibling = other.reviewPausedTask(paused)
+                lab.beforeWrite = { throw failure }
+                val problem = runCatching { client.enablePausedTask(first) }.exceptionOrNull()
+                if (failure is CancellationException) {
+                    assertTrue(problem is CancellationException)
+                } else {
+                    assertTrue(problem is CronActivationProblem && problem.retryCheck && !problem.maybeAccepted)
+                }
+                lab.beforeWrite = {}
+                assertTrue(runCatching { client.enablePausedTask(first) }.isFailure)
+                assertTrue(runCatching { other.enablePausedTask(sibling) }.isFailure)
+                val restored = lab.client()
+                val reviewed = restored.reviewPausedTask(paused)
+                assertEquals(0, lab.attempts.get())
+                assertTrue(restored.enablePausedTask(reviewed).scheduleEnabled)
+                assertEquals(1, lab.attempts.get())
+                assertEquals(1, lab.posts.get())
+            }
+        }
+
+    @Test
+    fun anUnsentFailureCannotRestoreOverADifferentReservation() =
+        runBlocking {
+            val lab = Lab()
+            val client = lab.client()
+            val paused = lab.save(client)
+            val review = client.reviewPausedTask(paused)
+            val replacement = "sent:${UUID.randomUUID()}"
+            lab.beforeWrite = {
+                lab.prefs.edit().putString(review.ticket.key, replacement).commit()
+                throw ApiException("stale transport")
+            }
+            assertTrue(runCatching { client.enablePausedTask(review) }.isFailure)
+            assertEquals(replacement, lab.prefs.getString(review.ticket.key, null))
+            assertTrue(runCatching { lab.client().reviewPausedTask(paused) }.isFailure)
+            assertEquals(0, lab.attempts.get())
+        }
+
+    @Test
+    fun enteringTheCallbackConsumesApprovalEvenWhenTheFinalGuardRejects() =
+        runBlocking {
+            val lab = Lab()
+            val client = lab.client()
+            val paused = lab.save(client)
+            val review = client.reviewPausedTask(paused)
+            lab.beforeWrite = { lab.authorized = false }
+            val problem = runCatching { client.enablePausedTask(review) }.exceptionOrNull()
+            assertTrue(problem is ApiException && problem.maybeAccepted)
+            lab.authorized = true
+            lab.beforeWrite = {}
+            assertTrue(runCatching { lab.client().reviewPausedTask(paused) }.isFailure)
+            assertTrue(runCatching { client.enablePausedTask(review) }.isFailure)
+            assertEquals(0, lab.attempts.get())
         }
 
     @Test

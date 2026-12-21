@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.SharedPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,9 +46,13 @@ internal class CronActivationTicket(
     val install: String,
     val draft: UUID,
     val fingerprint: String,
+    private val revision: UUID? = null,
 ) {
     val key = "paused:" + phoneTextDigest("$profile\u0000$jobId")
-    val value = "$install:$draft:$fingerprint"
+    private val proof = "$install:$draft:$fingerprint"
+    val value = if (revision == null) proof else "$proof:$revision"
+
+    fun freshReview() = "$proof:${UUID.randomUUID()}"
 
     fun matches(task: ScheduledTask): Boolean {
         val receipt = task.pausedDraft ?: return false
@@ -147,22 +152,57 @@ internal class PausedCronActivation(
     ): CronActivationTicket {
         val key = "paused:" + phoneTextDigest("$profile\u0000$id")
         val raw = prefs.getString(key, null) ?: throw CronActivationProblem("没有本机保存的暂停凭据，请在原管理端启用。")
-        if (raw == "sent") uncertain()
+        if (raw == "sent" || raw.startsWith("sent:")) uncertain()
         val parts = raw.split(':')
-        if (parts.size != 3 || !validCronInstall.matches(parts[0])) changed()
+        if (parts.size !in 3..4 || !validCronInstall.matches(parts[0])) changed()
         val draft = runCatching { UUID.fromString(parts[1]) }.getOrNull() ?: changed()
-        val ticket = CronActivationTicket(profile, id, parts[0], draft, parts[2])
+        val revision = parts.getOrNull(3)?.let { runCatching { UUID.fromString(it) }.getOrNull() ?: changed() }
+        val ticket = CronActivationTicket(profile, id, parts[0], draft, parts[2], revision)
         if (ticket.value != raw) changed()
         return ticket
     }
 
-    private suspend fun reserve(ticket: CronActivationTicket) =
-        withContext(Dispatchers.IO) {
-            synchronized(prefs) {
-                if (prefs.getString(ticket.key, null) != ticket.value) uncertain()
-                if (!prefs.commitOrRestore(mapOf(ticket.key to "sent"))) throw CronActivationProblem("未能保存启用记录，本次未提交。")
+    private suspend fun resumeOnce(
+        ticket: CronActivationTicket,
+        connection: PausedCronConnection,
+        beforeSend: () -> Unit,
+    ): JSONObject {
+        val marker = "sent:${UUID.randomUUID()}"
+        var reserved = false
+        var entered = false
+        try {
+            withContext(Dispatchers.IO) {
+                synchronized(prefs) {
+                    if (prefs.getString(ticket.key, null) != ticket.value) uncertain()
+                    if (!prefs.commitOrRestore(mapOf(ticket.key to marker))) throw CronActivationProblem("未能保存启用记录，本次未提交。")
+                    reserved = true
+                }
             }
+            val response =
+                connection.resume {
+                    if (entered) uncertain()
+                    entered = true
+                    beforeSend()
+                }
+            check(entered)
+            return response
+        } catch (failure: Exception) {
+            if (!reserved || entered) throw failure
+            // The socket never entered its send callback. Restore this
+            // caller's proof only, invalidating all old review dialogs. A
+            // process death or any error after entering remains non-replayable.
+            val restored =
+                withContext(NonCancellable + Dispatchers.IO) {
+                    synchronized(prefs) {
+                        prefs.getString(ticket.key, null) == marker &&
+                            prefs.commitOrRestore(mapOf(ticket.key to ticket.freshReview()))
+                    }
+                }
+            if (failure is CancellationException) throw failure
+            if (!restored) throw CronActivationProblem("本次启用未发出，凭据已变化或无法恢复，请在管理端核对。")
+            throw CronActivationProblem("连接中断，本次启用未发出。请重新核对后再确认。", retryCheck = true)
         }
+    }
 
     suspend fun check(
         client: ScheduledTaskClient,
@@ -170,7 +210,7 @@ internal class PausedCronActivation(
         confirmed: CronActivationReview?,
         read: suspend (CronActivationTicket) -> ScheduledTask,
         guard: () -> Unit,
-        onScheduler: (Boolean?) -> Unit = {},
+        onReview: (CronActivationReview) -> Unit = {},
     ): ScheduledTask {
         guard()
         if (displayed.profile != client.profile || !jobIdPattern.matches(displayed.id) || !displayed.paused || displayed.enabled) changed()
@@ -203,7 +243,7 @@ internal class PausedCronActivation(
                 ticket.verifyJobs(jobs, task, active = false)
                 guard()
                 if (confirmed == null) {
-                    onScheduler(jobs.opt("gateway_running") as? Boolean)
+                    onReview(CronActivationReview(client, ticket, task, jobs.opt("gateway_running") as? Boolean))
                     result = task
                 } else {
                     // cron.manage lists only 100 code points of the prompt.
@@ -211,12 +251,10 @@ internal class PausedCronActivation(
                     // last remote precondition, after opening this gateway.
                     checkPlan(read(ticket))
                     guard()
-                    reserve(ticket)
                     val response =
-                        connection.resume {
-                            guard()
-                            if (attempted) uncertain()
+                        resumeOnce(ticket, connection) {
                             attempted = true
+                            guard()
                         }
                     if (!attempted || !response.validSuccess()) uncertain()
                     ticket.verifyJob(response.optJSONObject("job") ?: uncertain(), task, active = true)
@@ -257,11 +295,9 @@ internal class PausedCronActivation(
         read: suspend (CronActivationTicket) -> ScheduledTask,
         guard: () -> Unit,
     ): CronActivationReview {
-        var schedulerRunning: Boolean? = null
-        val task = check(client, displayed, null, read, guard) { schedulerRunning = it }
-        val ticket = ticket(client.profile, task.id)
-        if (!ticket.matches(task)) changed()
-        return CronActivationReview(client, ticket, task, schedulerRunning)
+        var reviewed: CronActivationReview? = null
+        val task = check(client, displayed, null, read, guard) { reviewed = it }
+        return reviewed?.takeIf { it.ticket.value == ticket(client.profile, task.id).value && it.ticket.matches(task) } ?: changed()
     }
 }
 
