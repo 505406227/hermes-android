@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
 import android.content.Intent
 import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.browser.customtabs.CustomTabsClient
@@ -14,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -24,12 +26,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.Proxy
 import java.net.Socket
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -119,6 +128,62 @@ class LoginTabsDeviceTest {
                     .readText()
                     .startsWith("HTTP/1.1 200"),
             )
+        }
+    }
+
+    @Test
+    fun retryOnMainThreadAcceptsVerifiedIdentityWithPersistentTls() {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val keys = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val transport =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .proxy(Proxy.NO_PROXY)
+                .build()
+        MockWebServer().use { server ->
+            server.useHttps(keys.sslSocketFactory(), false)
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val site = "https://127.0.0.1:${server.port}/".toHttpUrl()
+            val protocol = HermesLoginProtocol(site, transport)
+            val status = """{"auth_required":true,"auth_flows":["native_pkce"],"auth_providers":["nous"]}"""
+            val grant = """{"provider":"nous","token_type":"Bearer","access_token":"test","user_id":"lab","expires_at":4102444800}"""
+            repeat(2) { server.enqueue(MockResponse().setBody(status)) }
+            server.enqueue(MockResponse().setBody(grant))
+            server.enqueue(MockResponse().setBody("""{"authenticated":true,"provider":"nous","user_id":"lab"}"""))
+            try {
+                runBlocking {
+                    withTimeout(20_000) {
+                        withContext(Dispatchers.Main) {
+                            assertSame(Looper.getMainLooper(), Looper.myLooper())
+                            val cancelled =
+                                runCatching {
+                                    protocol.signIn { _, dismiss ->
+                                        dismiss()
+                                        LoginWindow(true) {}
+                                    }
+                                }.exceptionOrNull()
+                            assertTrue("取消" in cancelled?.message.orEmpty())
+                            val verified =
+                                protocol.signIn { url, _ ->
+                                    launch(Dispatchers.IO) { acceptSyntheticCallback(url) }
+                                    LoginWindow(true) {}
+                                }
+                            assertEquals("lab", verified.userId)
+                        }
+                    }
+                }
+                assertEquals(4, server.requestCount)
+                val requests = List(4) { checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+                assertTrue(requests.all { it.handshake != null })
+                assertEquals(listOf("/api/status", "/api/status", "/auth/native/token", "/api/auth/me"), requests.map { it.path })
+                assertEquals(listOf(0, 0, 0, 1), requests.map { it.sequenceNumber })
+            } finally {
+                transport.connectionPool.evictAll()
+                transport.dispatcher.executorService.shutdown()
+            }
         }
     }
 

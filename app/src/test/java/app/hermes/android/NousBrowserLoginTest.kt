@@ -206,6 +206,7 @@ class NousBrowserLoginTest {
 
     private suspend fun withExchangeServer(
         exchangeResponse: MockResponse,
+        warmShared: Boolean = false,
         verify: suspend (MockWebServer, OkHttpClient, suspend () -> NativeCredentials) -> Unit,
     ) {
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
@@ -228,6 +229,16 @@ class NousBrowserLoginTest {
                     .host("127.0.0.1")
                     .build()
             val protocol = HermesLoginProtocol(site, transport)
+            if (warmShared) {
+                server.enqueue(MockResponse().setBody("ok"))
+                val probe = Request.Builder().url(requireNotNull(site.resolve("/shared-before"))).build()
+                withContext(Dispatchers.IO) {
+                    transport.newCall(probe).execute().use { assertEquals("ok", it.body.string()) }
+                }
+                val first = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                assertEquals("/shared-before", first.path)
+                assertEquals(0, first.sequenceNumber)
+            }
             server.enqueue(MockResponse().setBody("""{"auth_required":true,"auth_flows":["native_pkce"],"auth_providers":["nous"]}"""))
             server.enqueue(exchangeResponse)
             val login: suspend () -> NativeCredentials = {
@@ -293,10 +304,12 @@ class NousBrowserLoginTest {
     fun cancellingTheExchangeLeavesTheSharedDashboardConnectionUsable() =
         runBlocking {
             withTimeout(15_000) {
-                withExchangeServer(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) { server, shared, login ->
+                withExchangeServer(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE), warmShared = true) { server, shared, login ->
                     val attempt = async { login() }
                     withContext(Dispatchers.IO) {
-                        assertEquals("/api/status", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+                        val preflight = checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                        assertEquals("/api/status", preflight.path)
+                        assertEquals(0, preflight.sequenceNumber)
                         assertEquals("/auth/native/token", server.takeRequest(5, TimeUnit.SECONDS)?.path)
                     }
                     attempt.cancelAndJoin()
@@ -314,7 +327,7 @@ class NousBrowserLoginTest {
                     val remaining = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
                     assertEquals("/shared", remaining.path)
                     assertEquals(1, remaining.sequenceNumber)
-                    assertEquals(3, server.requestCount)
+                    assertEquals(4, server.requestCount)
                 }
             }
         }
