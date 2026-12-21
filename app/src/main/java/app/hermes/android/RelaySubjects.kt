@@ -119,8 +119,7 @@ internal class RelaySubjects(
     val read: Set<String> = emptySet(),
 )
 
-/** Shared clarify requests have no stock, non-attaching lookup. Only use
- * the authenticated live viewer's current, still open questions. */
+/** Prefer the authenticated viewer's current shared questions over replay. */
 internal object RelayQuestions {
     private class Viewer(
         val account: DashboardAccount,
