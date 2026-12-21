@@ -101,6 +101,28 @@ internal fun AssistantProseBlock(
     }
 
     var page by remember { mutableStateOf<String?>(null) }
+    // A single unstyled paragraph needs the same selectable Text and reading anchor,
+    // but no span builder, list layout, image column or link handler.
+    if (page == null && block.plainSource && block.heading == 0 && !block.quoted && block.listDepth == 0) {
+        val plain = block.runs.single().text
+        if ("://" !in plain) {
+            val readingText = rememberReadingText(sourceOffset + block.start)
+            Text(
+                text = if (partialSource == null) plain else partialSource.substring(block.start, visible),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (block.start == 0) 0.dp else 3.dp)
+                        .then(readingText?.modifier ?: Modifier),
+                onTextLayout = readingText?.onLayout ?: {},
+                color = p.ink,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Normal,
+                lineHeight = 24.sp,
+            )
+            return
+        }
+    }
     val context = LocalContext.current
     val openExternalUrl: (String) -> Unit =
         remember(context) {
@@ -128,6 +150,10 @@ internal fun AssistantProseBlock(
     val runs =
         if (partialSource == null) {
             block.runs
+        } else if (!block.plainSource) {
+            // A receipt can extend the unread suffix without changing the text on screen.
+            val fragment = partialSource.substring(block.lineStart, visible)
+            remember(fragment) { visibleProseRuns(fragment) }
         } else {
             remember(block, partialSource, visible) { block.visibleRuns(partialSource, visible) }
         }
@@ -423,7 +449,13 @@ internal fun assistantAnnotatedText(
     baseFontSize: TextUnit,
     open: (String) -> Unit,
 ) = buildAnnotatedString {
+    val plain = AssistantInlineStyle()
     for ((text, style) in runs) {
+        // Unstyled runs inherit Text's appearance. Avoid a redundant Android span for each one.
+        if (style == plain && (!linksReady || "://" !in text) && '$' !in text && "\\(" !in text) {
+            append(text)
+            continue
+        }
         val decoration =
             when {
                 style.strikethrough -> TextDecoration.LineThrough

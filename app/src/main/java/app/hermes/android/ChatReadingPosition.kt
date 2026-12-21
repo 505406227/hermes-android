@@ -150,8 +150,9 @@ internal class ChatReadingLayout {
         part: String?,
         coords: LayoutCoordinates,
     ) {
-        children[token] = row to part
-        geometry[token] = coords
+        val child = children[token]
+        if (child == null || child.first !== row || child.second != part) children[token] = row to part
+        if (geometry[token] !== coords) geometry[token] = coords
         if (token is ReadingTextSection) token.root = coords
         update(token, coords)
     }
@@ -164,9 +165,10 @@ internal class ChatReadingLayout {
         if (!coords.isAttached) return
         val (row, part) = children[token] ?: return
         val top = origin.localPositionOf(coords, Offset.Zero).y.roundToInt()
-        val mark = ReadingMark(row, part, top, coords.size.height)
         val previous = marks[token]
-        if (previous == mark) return
+        val height = coords.size.height
+        if (previous != null && previous.top == top && previous.height == height && previous.row == row && previous.part == part) return
+        val mark = ReadingMark(row, part, top, height)
         if (previous != null) sections.remove(previous)
         marks[token] = mark
         if (token is ReadingTextSection) sections[mark] = token

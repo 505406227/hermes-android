@@ -92,8 +92,18 @@ internal data class AssistantRichBlock(
             plainSource -> listOf(AssistantRun(source.substring(start, visible)))
             // Only parse the currently revealed part of this paragraph. This also handles still-open
             // delimiters, entity references and link labels whose destinations have not arrived.
-            else -> assistantRichBlocks(source.substring(lineStart, visible)).flatMap { it.runs }
+            else -> visibleProseRuns(source.substring(lineStart, visible))
         }
+}
+
+/** The full block already owns its previews and images. A partial paragraph only needs its inline runs. */
+internal fun visibleProseRuns(fragment: String): List<AssistantRun> {
+    val tree = assistantMarkdownParser.parse(fragment)
+    val only = tree.firstChild
+    if ((only is Paragraph || only is Heading) && only.next == null && only.sourceSpans.isNotEmpty()) {
+        return inlineRuns(only)
+    }
+    return assistantRichBlocks(fragment, tree).flatMap { it.runs }
 }
 
 internal fun safeAssistantUrl(value: String): String? {

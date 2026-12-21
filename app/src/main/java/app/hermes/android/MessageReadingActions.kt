@@ -46,8 +46,8 @@ internal fun CopyMessageButton(
     if (text.isBlank()) return
     val context = LocalContext.current
     var copied by remember(text) { mutableIntStateOf(0) }
-    LaunchedEffect(copied) {
-        if (copied > 0) {
+    if (copied > 0) {
+        LaunchedEffect(copied) {
             delay(700)
             copied = 0
         }

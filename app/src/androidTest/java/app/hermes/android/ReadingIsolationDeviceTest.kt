@@ -21,6 +21,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -33,6 +37,88 @@ import java.util.UUID
 
 class ReadingIsolationDeviceTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun plainRunsKeepNestedStylesAndBothLinkRangesAtTheirOriginalOffsets() {
+        val label = "https://reading.invalid/label"
+        val bare = "https://reading.invalid/bare"
+        val runs =
+            listOf(
+                AssistantRun("正文👋"),
+                AssistantRun("重点", AssistantInlineStyle(strong = true, emphasis = true)),
+                AssistantRun("以及"),
+                AssistantRun("代码", AssistantInlineStyle(code = true)),
+                AssistantRun("删除", AssistantInlineStyle(strikethrough = true)),
+                AssistantRun("资料", AssistantInlineStyle(url = label)),
+                AssistantRun(" $bare"),
+            )
+        val message = "正文👋重点以及代码删除资料 $bare"
+        val text = assistantAnnotatedText(runs, LightPalette, true) {}
+        assertEquals(message, text.text)
+        val styles = text.spanStyles.associateBy { message.substring(it.start, it.end) }
+        assertTrue("正文👋" !in styles && "以及" !in styles)
+        assertEquals(FontWeight.Bold, styles.getValue("重点").item.fontWeight)
+        assertEquals(FontStyle.Italic, styles.getValue("重点").item.fontStyle)
+        assertEquals(FontFamily.Monospace, styles.getValue("代码").item.fontFamily)
+        assertEquals(TextDecoration.LineThrough, styles.getValue("删除").item.textDecoration)
+        val links =
+            text.getLinkAnnotations(0, text.length).associate {
+                message.substring(it.start, it.end) to (it.item as LinkAnnotation.Url).url
+            }
+        assertEquals(mapOf("资料" to label, bare to bare), links)
+        val partial = assistantAnnotatedText(runs, LightPalette, false) {}
+        assertEquals(message, partial.text)
+        assertTrue(partial.getLinkAnnotations(0, partial.length).isEmpty())
+    }
+
+    @Test
+    fun runningMarkdownKeepsParagraphsExactAcrossUnseenAppendsAndCorrections() {
+        val initial = "普通首段。\n\n### 第二段\n\n中文**重点**。"
+        val source = mutableStateOf(initial)
+        val shown = mutableStateOf(initial.length)
+        val live = mutableStateOf(true)
+        ui.setContent {
+            HermesTheme {
+                AssistantMessageBody(
+                    LocalPalette.current,
+                    source.value,
+                    visibleCharacters = shown.value,
+                    animateReveal = live.value,
+                    generating = live.value,
+                )
+            }
+        }
+
+        fun label(text: String) = ui.onNodeWithText(text, substring = true, useUnmergedTree = true)
+        label("普通首段。").assertIsDisplayed()
+        label("中文重点。").assertIsDisplayed()
+        ui.runOnIdle { source.value += " `行内代码` 后续内容。" }
+        label("行内代码").assertDoesNotExist()
+        label("中文重点。").assertIsDisplayed()
+        ui.runOnIdle { shown.value = source.value.indexOf(" 后续") }
+        label("行内代码").assertIsDisplayed()
+        label("后续内容").assertDoesNotExist()
+        ui.runOnIdle { source.value += "\n\n新段落👋" }
+        label("行内代码").assertIsDisplayed()
+        label("新段落").assertDoesNotExist()
+        ui.runOnIdle {
+            source.value = source.value.replace("普通", "修订").replace("重点", "更新")
+            shown.value = source.value.length
+        }
+        label("普通首段").assertDoesNotExist()
+        label("重点").assertDoesNotExist()
+        label("修订首段。").assertIsDisplayed()
+        label("中文更新。").assertIsDisplayed()
+        label("新段落👋").assertIsDisplayed()
+        ui.runOnIdle {
+            source.value = initial
+            shown.value = initial.length
+            live.value = false
+        }
+        label("修订首段").assertDoesNotExist()
+        label("新段落").assertDoesNotExist()
+        label("中文重点。").assertIsDisplayed()
+    }
 
     @Test
     fun previouslyVisibleMarkdownTracksLateDefinitionsAndLinkReadiness() {
