@@ -162,6 +162,8 @@ internal class PushRelayStore(
             prefs.getString(deviceKey(id), null)?.let(::registration)?.takeIf { it.device == id }
         }.getOrNull()
 
+    fun latest(device: String): RelayRegistration? = synchronized(prefs) { raw(device) }
+
     fun all(): List<RelayRegistration> =
         synchronized(prefs) {
             prefs.all.keys
@@ -175,14 +177,17 @@ internal class PushRelayStore(
     ): RelayRegistration? =
         all().singleOrNull { it.profile == profile && it.belongsTo(account) && it.stage == RelayStage.Active && current(it) }
 
+    private fun RelayRegistration.sameGrant(expected: RelayRegistration) =
+        revision == expected.revision &&
+            stage == expected.stage &&
+            target == expected.target &&
+            scope == expected.scope &&
+            profile == expected.profile
+
     fun current(expected: RelayRegistration): Boolean =
         synchronized(prefs) {
             val actual = raw(expected.device) ?: return@synchronized false
-            actual.revision == expected.revision &&
-                actual.stage == expected.stage &&
-                actual.target == expected.target &&
-                actual.scope == expected.scope &&
-                actual.profile == expected.profile &&
+            actual.sameGrant(expected) &&
                 (actual.stage != RelayStage.Active || evidence?.matches(actual.device, actual.scope) != false)
         }
 
@@ -235,6 +240,13 @@ internal class PushRelayStore(
             val next = requireNotNull(raw(expected.device)).copy(synced = expected.revision, lastCheck = System.currentTimeMillis())
             check(prefs.commitOrRestore(mapOf(deviceKey(next.device) to next.encode())))
             next
+        }
+
+    /** A stale poll or failed probe cannot retire a successor revision.
+     * Explicit account and user revocations always retire the latest grant. */
+    fun retire(expected: RelayRegistration): RelayRegistration? =
+        synchronized(prefs) {
+            if (raw(expected.device)?.sameGrant(expected) == true) retire(expected.device) else null
         }
 
     /** Stop delivery before any network call. Only the original endpoint and
@@ -316,7 +328,8 @@ internal class PushRelayStore(
                 }
                 val item = old?.copy(until = minOf(old.until, fresh.until)) ?: fresh
                 if (item != old) changes[item.key] = item.encode()
-                if (state == RelayDisposition.Ready && !item.read && item.attempt == null && item.until > now) ready.add(item)
+                val recoverable = state == RelayDisposition.Ready || state == RelayDisposition.Mine && item.attempt != null
+                if (recoverable && !item.read && !item.posted && item.token == null && item.until > now) ready.add(item)
             }
             if (changes.isNotEmpty()) check(prefs.commitOrRestore(changes))
             cancelled.forEach(cancel)
@@ -339,29 +352,49 @@ internal class PushRelayStore(
             !stored.read
     }
 
-    /** Never replay a winning response. Persist the one-shot handle before
-     * posting, and acknowledge only if Android accepted the notification. */
+    /** Commit the attempt BEFORE the network call. A process killed with an
+     * outstanding HTTPS grant can only replay this same unpublished attempt. */
+    fun beginClaim(
+        expected: RelayRegistration,
+        item: RelayItem,
+    ): RelayItem? =
+        synchronized(prefs) {
+            if (!visible(expected, item) || item.token != null || item.posted) return@synchronized null
+            if (item.attempt != null) return@synchronized item
+            val reserved = item.copy(attempt = relayNonce())
+            if (prefs.commitOrRestore(mapOf(reserved.key to reserved.encode()))) reserved else null
+        }
+
+    /** The token marks the Android boundary. If the process dies HERE, use
+     * only an existing, matching notification as proof. A dismissed notice
+     * is indistinguishable from a crash inside notify(), so never re-alert. */
     fun publish(
         expected: RelayRegistration,
         item: RelayItem,
-        attempt: String,
         post: (RelayItem) -> Boolean,
     ): RelayItem? =
         synchronized(prefs) {
-            if (!visible(expected, item) || item.attempt != null) return@synchronized null
-            val key = deviceKey(expected.device)
-            val reserved = item.copy(token = relayNonce(), attempt = attempt)
+            if (!visible(expected, item) || item.token != null || item.posted || item.attempt == null) return@synchronized null
+            val reserved = item.copy(token = relayNonce())
             if (!prefs.commitOrRestore(mapOf(item.key to reserved.encode()))) return@synchronized null
-            if (!post(reserved)) return@synchronized null
-            val posted = reserved.copy(posted = true)
-            val updated = requireNotNull(raw(expected.device)).copy(lastPost = System.currentTimeMillis())
-            if (!visible(expected, reserved) ||
-                !prefs.commitOrRestore(mapOf(posted.key to posted.encode(), key to updated.encode()))
-            ) {
-                cancel(requireNotNull(posted.token))
+            if (!post(reserved)) {
+                // An explicit refusal *before* notify() is safe to retry.
+                if (visible(expected, reserved)) prefs.commitOrRestore(mapOf(item.key to item.encode()))
                 return@synchronized null
             }
-            posted
+            confirmPublished(expected, reserved)
+        }
+
+    fun confirmPublished(
+        expected: RelayRegistration,
+        item: RelayItem,
+    ): RelayItem? =
+        synchronized(prefs) {
+            if (!visible(expected, item) || item.token == null || item.attempt == null || item.posted) return@synchronized null
+            val key = deviceKey(expected.device)
+            val posted = item.copy(posted = true)
+            val updated = requireNotNull(raw(expected.device)).copy(lastPost = System.currentTimeMillis())
+            if (prefs.commitOrRestore(mapOf(posted.key to posted.encode(), key to updated.encode()))) posted else null
         }
 
     fun posted(item: RelayItem) =

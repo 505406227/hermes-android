@@ -100,7 +100,7 @@ class PushRelayStoreTest {
         val device = activate()
         val firstEvent = event(1)
         val first = store.merge(device, ready(firstEvent), 1000).single()
-        val posted = requireNotNull(store.publish(device, first, relayNonce()) { true })
+        val posted = requireNotNull(store.publish(device, requireNotNull(store.beginClaim(device, first))) { true })
         assertTrue(posted.posted)
         val token = requireNotNull(posted.token)
         val reopened = cold()
@@ -129,8 +129,8 @@ class PushRelayStoreTest {
         val event = event(1)
         val a = store.merge(first, ready(event), 1000).single()
         val b = store.merge(other, ready(event), 1000).single()
-        val publishedA = requireNotNull(store.publish(first, a, relayNonce()) { true })
-        val publishedB = requireNotNull(store.publish(other, b, relayNonce()) { true })
+        val publishedA = requireNotNull(store.publish(first, requireNotNull(store.beginClaim(first, a))) { true })
+        val publishedB = requireNotNull(store.publish(other, requireNotNull(store.beginClaim(other, b))) { true })
         store.merge(other, RelayPage(1000, 0, mapOf(event to RelayDisposition.Read)), 1000)
         assertEquals(listOf(publishedB.token), cancelled)
         assertTrue(store.visible(first, publishedA))
@@ -148,28 +148,68 @@ class PushRelayStoreTest {
         val device = activate()
         val item = store.merge(device, ready(event(1)), 1000).single()
         durable = false
-        assertNull(store.publish(device, item, relayNonce()) { error("not durable") })
+        assertNull(store.beginClaim(device, item))
         durable = true
         val disabled = store.update(device, RelayFlags(false, true))
         assertFalse(store.current(device))
         assertTrue(store.current(disabled))
-        assertNull(store.publish(device, item, relayNonce()) { error("stale") })
+        assertNull(store.beginClaim(device, item))
         assertTrue(cold().items(device.device).isEmpty())
     }
 
     @Test
-    fun notificationFailureAfterTheGrantDoesNotReplayItOnRestart() {
+    fun aLostClaimOrDefiniteRefusalBeforeNotifyCanOnlyResumeTheSameAttempt() {
         val device = activate()
         val event = event(2, prompt = true)
         val item = store.merge(device, ready(event), 1000).single()
-        assertNull(store.publish(device, item, relayNonce()) { false })
-        assertTrue(cold().merge(device, ready(event), 1000).isEmpty())
-        assertNull(cold().publish(device, item, relayNonce()) { error("duplicate") })
-        val failed = cold().items(device.device).single()
-        assertFalse(failed.posted)
-        assertNull(cold().take(device, requireNotNull(failed.token)))
+        val first = requireNotNull(store.beginClaim(device, item))
+        val mine = RelayPage(1000, 0, mapOf(event to RelayDisposition.Mine))
+        assertEquals(first, cold().merge(device, ready(event), 1000).single())
+        assertEquals(first, cold().merge(device, mine, 1000).single())
+        assertNull(cold().beginClaim(device, item))
+        assertNull(store.publish(device, first) { false })
+        val resumed = cold().merge(device, mine, 1000).single()
+        assertEquals(first, resumed)
+        val accepted = requireNotNull(cold().publish(device, resumed) { true })
+        assertEquals(first.attempt, accepted.attempt)
+        assertTrue(cold().merge(device, mine, 1000).isEmpty())
+        assertNull(cold().publish(device, resumed) { error("duplicate") })
         store.prune(device.device, 1100)
         assertTrue(cold().items(device.device).isEmpty())
+    }
+
+    @Test
+    fun aCrashInsideNotifyRequiresSystemEvidenceAndCannotReplay() {
+        val device = activate()
+        val event = event(7)
+        val first = store.merge(device, ready(event), 1000).single()
+        val reserved = requireNotNull(store.beginClaim(device, first))
+        assertTrue(runCatching { store.publish(device, reserved) { error("binder reply lost") } }.isFailure)
+        val saved = cold().items(device.device).single()
+        assertFalse(saved.posted)
+        assertTrue(cold().merge(device, RelayPage(1000, 0, mapOf(event to RelayDisposition.Mine)), 1000).isEmpty())
+        assertNull(cold().beginClaim(device, saved))
+        val published = requireNotNull(cold().confirmPublished(device, saved))
+        assertEquals(reserved.attempt, published.attempt)
+        assertTrue(published.posted)
+        assertNull(cold().confirmPublished(device, saved))
+    }
+
+    @Test
+    fun togglingWhileTheFirstBotIsBlockedCannotRetireTheOtherBot() {
+        val a = activate()
+        val b = activate(registration("lily"))
+        val retained = store.merge(b, ready(event(3, prompt = true)), 1000).single()
+        val queue = store.all()
+        val changed = RelayFlags(false, true)
+        val nextA = store.update(a, changed)
+        val nextB = store.update(b, changed)
+        for (old in queue) assertNull(store.retire(old))
+        assertEquals(nextA, cold().latest(a.device))
+        assertEquals(nextB, cold().latest(b.device))
+        assertTrue(cold().visible(nextB, retained))
+        assertTrue(cold().current(nextA))
+        assertEquals(RelayStage.Retiring, cold().retire(nextB)?.stage)
     }
 
     @Test
