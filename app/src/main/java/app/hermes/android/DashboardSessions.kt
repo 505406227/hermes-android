@@ -567,6 +567,10 @@ internal class DashboardSessions(
         private const val DEFER_CLAIM = "dashboard_defer_legacy_claim"
         private var instance: DashboardSessions? = null
 
+        /** Worker callbacks may observe a live session but must never create one. */
+        @Synchronized
+        fun currentAccount(): DashboardAccount? = instance?.account
+
         @Synchronized
         fun get(context: Context): DashboardSessions = instance ?: DashboardSessions(context.applicationContext).also { instance = it }
     }

@@ -52,12 +52,15 @@ internal object RelayFirebaseClient {
         return app
     }
 
-    fun authorized(context: Context): RelayFirebase? {
+    fun authorized(
+        context: Context,
+        currentAccount: () -> DashboardAccount? = { DashboardSessions.currentAccount() },
+    ): RelayFirebase? {
         if (cleanupPending(context)) return null
         val store = PushRelayStore(context)
         val candidates = store.all().filter { it.firebase != null && it.stage == RelayStage.Active && it.flags.any }
         if (candidates.isEmpty()) return null
-        val account = DashboardSessions.get(context).account ?: return null
+        val account = currentAccount() ?: return null
         return candidates
             .filter { store.current(it) && it.belongsTo(account) && account.permitsNotice(context, it.profile) }
             .mapNotNull { it.firebase }
@@ -67,7 +70,8 @@ internal object RelayFirebaseClient {
 
     fun restore(context: Context): RelayFirebase? =
         runCatching {
-            val config = authorized(context) ?: return null
+            // Only service creation may reopen the dashboard, and only for an active enrollment.
+            val config = authorized(context) { DashboardSessions.get(context).account } ?: return null
             initialize(context, config)
             config
         }.getOrNull()
@@ -92,7 +96,7 @@ internal object RelayFirebaseClient {
     ) {
         if (!relayFid.matches(fid) || authorized(context) != config) return
         val store = PushRelayStore(context)
-        val account = DashboardSessions.get(context).account ?: return
+        val account = DashboardSessions.currentAccount() ?: return
         for (entry in store.all()) {
             if (entry.stage == RelayStage.Active &&
                 entry.firebase == config &&
@@ -139,7 +143,7 @@ internal object RelayFirebaseClient {
 /** FCM supplies a wake signal only. It never selects a conversation, sets a
  * badge, submits an approval or carries the Dashboard session. */
 class RelayMessagingService : FirebaseMessagingService() {
-    private var project: RelayFirebase? = null
+    @Volatile private var project: RelayFirebase? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -159,9 +163,16 @@ class RelayMessagingService : FirebaseMessagingService() {
         val config = project ?: return
         val app = applicationContext
         if (RelayFirebaseClient.authorized(app) != config) return
+        val account = DashboardSessions.currentAccount() ?: return
         val store = PushRelayStore(app)
         for (entry in store.all()) {
-            if (entry.stage == RelayStage.Active && entry.firebase == config && entry.fid == installationId) {
+            if (entry.stage == RelayStage.Active &&
+                entry.firebase == config &&
+                entry.fid == installationId &&
+                entry.belongsTo(account) &&
+                store.current(entry) &&
+                account.permitsNotice(app, entry.profile)
+            ) {
                 runCatching { store.update(entry, fid = null) }
             }
         }
