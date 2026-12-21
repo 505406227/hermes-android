@@ -46,10 +46,11 @@ internal class StoppedPhoneWork(
 
     private fun store(id: String): Boolean {
         stopped.add(id)
-        if (id in durable || storage == null) return true
+        if (id in durable) return true
+        val write = storage ?: return true
         // Mark in memory before any disk work. A failed commit must never
         // roll back the running process's stop or count as a durable record.
-        val saved = runCatching { storage.invoke()?.edit()?.putBoolean(id, true)?.commit() == true }.getOrDefault(false)
+        val saved = runCatching { write()?.edit()?.putBoolean(id, true)?.commit() == true }.getOrDefault(false)
         if (saved) durable.add(id)
         return saved
     }

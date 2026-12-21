@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.collectLatest
 /** A wrapper can hide the Activity. Use the actual screen lifecycle, including dialog focus changes. */
 @Composable
 internal fun WhileReaderFocused(
-    vararg keys: Any,
+    vararg keys: Any?,
     observe: suspend () -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
