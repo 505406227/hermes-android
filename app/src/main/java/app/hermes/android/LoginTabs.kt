@@ -121,7 +121,10 @@ internal class LoginTabs(
             return LoginWindow(provider != null) {
                 if (active === visit) {
                     active = null
-                    if (provider != null) activity.finishActivity(visit.request)
+                    if (provider != null) {
+                        activity.finishActivity(visit.request)
+                        returnFromForwardedLoginTab(activity, provider)
+                    }
                 }
             }
         } catch (_: ActivityNotFoundException) {

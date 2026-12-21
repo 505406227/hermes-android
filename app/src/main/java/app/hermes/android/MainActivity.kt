@@ -1962,6 +1962,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // A task-only return contains no authorization data. Preserve any pending share and its delivery ID.
+        if (intent.action == LOGIN_TAB_RETURN) return
         setIntent(intent)
         receiveSharedContent(intent, null, null)
         if (dashboard.account == null) {

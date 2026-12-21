@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -15,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -22,6 +25,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -68,25 +72,27 @@ class LoginTabsDeviceTest {
         inHermes: Boolean,
         browsers: List<String> = emptyList(),
     ) {
-        withTimeout(15_000) {
-            while (true) {
-                val foreground =
-                    withContext(Dispatchers.Main) {
-                        host.hasWindowFocus() && host.lifecycle.currentState == Lifecycle.State.RESUMED
-                    }
-                val owner =
-                    instrumentation.uiAutomation.rootInActiveWindow
-                        ?.packageName
-                        ?.toString()
-                val expectedOwner = if (inHermes) owner == context.packageName else owner != null && owner in browsers
-                if (foreground == inHermes && expectedOwner) return@withTimeout
-                delay(80)
+        val arrived =
+            withTimeoutOrNull(15_000) {
+                while (true) {
+                    val foreground =
+                        withContext(Dispatchers.Main) {
+                            host.hasWindowFocus() && host.lifecycle.currentState == Lifecycle.State.RESUMED
+                        }
+                    val owner =
+                        instrumentation.uiAutomation.rootInActiveWindow
+                            ?.packageName
+                            ?.toString()
+                    val expectedOwner = if (inHermes) owner == context.packageName else owner != null && owner in browsers
+                    if (foreground == inHermes && expectedOwner) break
+                    delay(80)
+                }
+                true
             }
-        }
+        assertTrue("Focus timeout, expected Hermes=$inHermes, token exchanges=${exchanges.get()}", arrived == true)
     }
 
-    @Test
-    fun browserClosesOnValidCallbackReturnsToSameTaskAndBackCancels() {
+    private fun openIsolatedBrowserHost(): Pair<MainActivity, List<String>> {
         assumeTrue("Isolated emulator only", InstrumentationRegistry.getArguments().getString("loginTabsIsolated") == "true")
         val available =
             context.packageManager
@@ -95,11 +101,36 @@ class LoginTabsDeviceTest {
         assumeTrue("No Custom Tabs browser", CustomTabsClient.getPackageName(context, available) != null)
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val host = instrumentation.startActivitySync(intent) as MainActivity
+        return host to available
+    }
+
+    private fun acceptSyntheticCallback(url: HttpUrl) {
+        val callback = requireNotNull(url.queryParameter("redirect_uri")).toHttpUrl()
+        val state = requireNotNull(url.queryParameter("state"))
+        assertEquals("127.0.0.1", callback.host)
+        Socket(callback.host, callback.port).use { socket ->
+            socket.soTimeout = 4000
+            val request = "GET /cb?state=$state&code=lab HTTP/1.1\r\nHost: ${callback.host}:${callback.port}\r\n\r\n"
+            socket.getOutputStream().write(request.encodeToByteArray())
+            assertTrue(
+                socket
+                    .getInputStream()
+                    .bufferedReader()
+                    .readText()
+                    .startsWith("HTTP/1.1 200"),
+            )
+        }
+    }
+
+    @Test
+    fun browserClosesOnValidCallbackReturnsToSameTaskAndBackCancels() {
+        val (host, available) = openIsolatedBrowserHost()
         try {
             runBlocking {
                 withTimeout(60_000) {
                     awaitFocus(host, true)
                     val originalTask = host.taskId
+                    val originalIntent = host.intent
                     val opened = CompletableDeferred<HttpUrl>()
                     val login =
                         async(Dispatchers.Main) {
@@ -118,29 +149,17 @@ class LoginTabsDeviceTest {
                         assertEquals(setOf("hermes.login.next", "hermes.login.pending"), state.keySet())
                         assertTrue(LoginTabs(host).restore(state))
                     }
-                    val callback = requireNotNull(url.queryParameter("redirect_uri")).toHttpUrl()
-                    val state = requireNotNull(url.queryParameter("state"))
-                    assertEquals("127.0.0.1", callback.host)
-                    Socket(callback.host, callback.port).use { socket ->
-                        socket.soTimeout = 4000
-                        val request = "GET /cb?state=$state&code=lab HTTP/1.1\r\nHost: ${callback.host}:${callback.port}\r\n\r\n"
-                        socket.getOutputStream().write(request.encodeToByteArray())
-                        assertTrue(
-                            socket
-                                .getInputStream()
-                                .bufferedReader()
-                                .readText()
-                                .startsWith("HTTP/1.1 200"),
-                        )
-                    }
+                    acceptSyntheticCallback(url)
                     assertEquals("lab", login.await().userId)
                     awaitFocus(host, true)
                     assertEquals(originalTask, host.taskId)
+                    assertSame("A tab return must preserve the original launch or share", originalIntent, host.intent)
                     val second =
                         async(Dispatchers.Main) {
                             runCatching { HermesLoginProtocol(origin, client).signIn(host.loginTabs) }.exceptionOrNull()
                         }
                     awaitFocus(host, false, available)
+                    assertTrue("Browser handoff must not cancel login", !second.isCompleted)
                     val start = SystemClock.uptimeMillis()
                     for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
                         val event = KeyEvent(start, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_BACK, 0)
@@ -153,6 +172,49 @@ class LoginTabsDeviceTest {
             }
         } finally {
             instrumentation.runOnMainSync { host.finish() }
+        }
+    }
+
+    @Test
+    fun validCallbackWhileHomeIsVisibleDoesNotStealFocus() {
+        val (host, available) = openIsolatedBrowserHost()
+        try {
+            runBlocking {
+                withTimeout(60_000) {
+                    awaitFocus(host, true)
+                    val manager = checkNotNull(host.getSystemService(ActivityManager::class.java))
+                    val task = manager.appTasks.first { it.taskInfo?.taskId == host.taskId }
+                    val opened = CompletableDeferred<HttpUrl>()
+                    val login =
+                        async(Dispatchers.Main) {
+                            HermesLoginProtocol(origin, client).signIn { url, dismiss ->
+                                val window = host.loginTabs.open(url, dismiss)
+                                check(window.inApp)
+                                opened.complete(url)
+                                window
+                            }
+                        }
+                    val url = opened.await()
+                    awaitFocus(host, false, available)
+                    val automation = instrumentation.uiAutomation
+                    assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                    var home: String?
+                    do {
+                        delay(100)
+                        home = automation.rootInActiveWindow?.packageName?.toString()
+                    } while (home == null || home == context.packageName || home in available || task.taskInfo?.isVisible != false)
+                    acceptSyntheticCallback(url)
+                    assertEquals("lab", login.await().userId)
+                    assertEquals(1, exchanges.get())
+                    repeat(10) {
+                        delay(100)
+                        assertEquals("Background task became visible", false, task.taskInfo?.isVisible)
+                        assertEquals("Authorization replaced the foreground app", home, automation.rootInActiveWindow?.packageName?.toString())
+                    }
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { host.finishAndRemoveTask() }
         }
     }
 }
