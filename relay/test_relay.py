@@ -82,6 +82,72 @@ class RelayTests(unittest.TestCase):
             phone, "claim", event=event["event"], attempt=attempt or secrets.token_hex(16), stamp=stamp,
         )["granted"]
 
+    def bind(self, phone, event, *candidates):
+        return self.send(phone, "bind", event=event["event"], candidates=list(candidates))
+
+    def test_overlapping_approvals_are_bound_to_exact_outstanding_ids_only(self):
+        a, b = digest("approval:1"), digest("approval:2")
+        self.notify(envelope("approval", "id:1"))
+        old, = self.sync(self.a)["events"]
+        self.assertEqual(self.bind(self.a, old, a)["stamp"], a)
+        self.assertTrue(self.claim(self.a, old, stamp=a))
+        self.notify(envelope("approval", "id:2"))
+        current = self.sync(self.b)["events"][-1]
+        self.assertEqual(self.bind(self.b, current, b)["stamp"], b)
+        self.assertEqual(self.bind(self.b, old, b)["status"], "retired")
+        self.assertEqual(self.sync(self.a)["events"][0]["state"], "read")
+        self.assertFalse(self.claim(self.a, current, stamp=a))
+        self.assertTrue(self.claim(self.b, current, stamp=b))
+        self.assertFalse(self.claim(self.a, current, stamp=b))
+        self.notify(envelope("approval", "id:1"))
+        duplicate = self.sync(self.a)["events"][-1]
+        self.assertEqual(self.bind(self.a, duplicate, digest("approval:3"))["status"], "retired")
+
+    def test_two_prompts_seen_for_the_first_time_offline_have_one_actual_pending_id(self):
+        self.notify(envelope("approval", "resolved"))
+        self.notify(envelope("approval", "pending"))
+        old, current = self.sync(self.a)["events"]
+        stamp = digest("pending")
+        self.assertEqual(self.bind(self.a, current, stamp)["stamp"], stamp)
+        self.assertEqual(self.bind(self.b, old, stamp)["status"], "retired")
+        self.assertEqual(self.bind(self.a, current)["status"], "retired")
+        self.assertFalse(self.claim(self.a, current, stamp=stamp))
+
+    def test_offline_equal_replies_and_seen_before_claim_use_physical_rows(self):
+        first, second = digest("sessionA/row:101"), digest("sessionA/row:104")
+        self.notify(envelope())
+        self.notify(envelope())
+        old, newer = self.sync(self.b)["events"]
+        self.assertEqual(self.bind(self.a, newer, second, first)["stamp"], second)
+        self.assertEqual(self.bind(self.b, old, second, first)["stamp"], first)
+        self.assertEqual(self.bind(self.a, old, second)["status"], "deferred")
+        self.assertFalse(self.claim(self.a, old, stamp=second))
+        self.send(self.b, "read", event=old["event"])
+        self.assertFalse(self.claim(self.a, old, stamp=first))
+        self.assertTrue(self.claim(self.a, newer, stamp=second))
+        for report in (first, second):
+            self.notify(envelope())
+            extra = self.sync(self.b)["events"][-1]
+            self.assertEqual(self.bind(self.b, extra, report)["status"], "retired")
+            self.assertFalse(self.claim(self.b, extra, stamp=report))
+        self.notify(envelope())
+        third = self.sync(self.b)["events"][-1]
+        self.assertEqual(self.bind(self.a, third, digest("sessionA/row:106"))["status"], "bound")
+        self.assertTrue(self.claim(self.b, third, stamp=digest("sessionA/row:106")))
+
+    def test_binding_refuses_unscoped_or_malformed_data_and_keeps_sessions_separate(self):
+        self.notify(envelope())
+        self.notify(envelope(session="session-B"))
+        a, b = self.sync(self.a)["events"]
+        stamp = digest("1")
+        for invalid in ([stamp, stamp], ["clear text"], [3], [None], [digest(str(i)) for i in range(49)]):
+            with self.assertRaises(Rejected):
+                self.bind(self.b, a, *invalid)
+        for e in a, b:
+            self.assertEqual(self.bind(self.a, e)["status"], "deferred")
+            self.assertEqual(self.bind(self.a, e, stamp)["status"], "bound")
+            self.assertTrue(self.claim(self.a, e, stamp=stamp))
+
     def test_two_real_connections_race_and_lost_grant_or_receipt_never_rearms_a_notice(self):
         payload = envelope()
         self.assertEqual(self.notify(payload), "queued")
@@ -346,9 +412,16 @@ class RelayTests(unittest.TestCase):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
             def post(path, data, token):
+                # A server that rejects the headers before reading a body
+                # may reset TCP with unread bytes on Windows. Exercise that
+                # exact early refusal without sending the prohibited body.
+                headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+                if len(data) > 16384 or path == "/v1/other":
+                    headers["Content-Length"] = str(len(data))
+                    data = b""
                 request = urllib.request.Request(
                     base + path, data=data,
-                    headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
+                    headers=headers,
                 )
                 with opener.open(request, timeout=2) as response:
                     self.assertEqual(response.headers["Cache-Control"], "no-store")

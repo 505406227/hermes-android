@@ -99,8 +99,10 @@ def check_endpoint(origin, ledger, protect):
         events = rpc("sync", results=True, requests=True, after=0, fid=None)["events"]
         checked(len(events) == index + 1 and events[-1]["kind"] == kind and events[-1]["state"] == "ready")
         nonce = secrets.token_hex(16)
-        stamp = None if kind in {"approval", "clarify", "input"} else digest(str(index))
+        stamp = digest("synthetic row or request:" + str(index))
         identity = {"attempt": nonce, "event": events[-1]["event"]}
+        match = rpc("bind", event=identity["event"], candidates=[stamp])
+        checked(match["status"] == "bound" and match["stamp"] == stamp)
         checked(rpc("claim", **identity, stamp=stamp)["granted"])
         checked(rpc("claim", **identity, stamp=stamp)["granted"])
         checked(rpc("posted", **identity)["status"] == "posted")
