@@ -1,0 +1,124 @@
+package app.hermes.android
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+@Composable
+internal fun PausedCronSwitch(
+    job: ScheduledTask,
+    client: ScheduledTaskClient?,
+    label: String,
+    enabled: Boolean,
+    activate: ((CronActivationReview) -> Unit)?,
+    onUnauthorized: () -> Unit,
+) {
+    if (client == null || activate == null || job.profile != client.profile) {
+        ProfileSettingSwitch(
+            title = "启用定时任务",
+            supporting = "当前连接无法安全确认单条任务的写入范围。请在 $label 的管理端核对后启用。",
+            checked = false,
+            enabled = false,
+            onCheckedChange = {},
+        )
+        return
+    }
+    var revision by remember(client, job) { mutableIntStateOf(0) }
+    var review by remember(client, job, revision) { mutableStateOf<CronActivationReview?>(null) }
+    var status by remember(client, job, revision) { mutableStateOf("正在核对原计划、服务器和执行 Bot…") }
+    var retry by remember(client, job, revision) { mutableStateOf(false) }
+    var confirm by remember(review, enabled) { mutableStateOf(false) }
+    LaunchedEffect(client, job, revision) {
+        try {
+            val checked = client.reviewPausedTask(job)
+            currentCoroutineContext().ensureActive()
+            review = checked
+            status = "已核对本机保存的暂停计划，确认后才会按时执行。"
+        } catch (error: ApiException) {
+            currentCoroutineContext().ensureActive()
+            if (error.httpCode == 401) onUnauthorized()
+            status = scheduledFailure(error)
+            retry =
+                when (error) {
+                    is CronActivationProblem -> error.retryCheck
+                    else -> error.httpCode !in setOf(401, 403, 404, 405) && !error.maybeAccepted
+                }
+        }
+    }
+    val checked = review
+    val allowed = checked != null && enabled && checked.forDisplay(client, job)
+    ProfileSettingSwitch(
+        title = "启用定时任务",
+        supporting = status,
+        checked = false,
+        enabled = allowed,
+        onCheckedChange = { if (it && allowed) confirm = true },
+    )
+    if (retry) TextButton(onClick = { revision++ }, enabled = enabled) { Text("重新核对") }
+    if (confirm && allowed && checked != null) {
+        PausedCronConfirmation(
+            task = checked.task,
+            label = label,
+            dismiss = { confirm = false },
+            proceed = {
+                if (confirm && checked.forDisplay(client, job)) {
+                    confirm = false
+                    review = null
+                    status = "请核对启用结果"
+                    retry = true
+                    activate(checked)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun PausedCronConfirmation(
+    task: ScheduledTask,
+    label: String,
+    dismiss: () -> Unit,
+    proceed: () -> Unit,
+) {
+    val owner = if (label == task.profile) label else "$label（${task.profile}）"
+    val delivery = task.deliver?.takeUnless(::isLocalCronDeliver) ?: "仅保存到服务器"
+    val repeat = task.repeat?.let { "共 $it 次" } ?: "持续执行"
+    AlertDialog(
+        onDismissRequest = dismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text("启用定时任务？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("$owner 将按计划执行「${task.name}」。")
+                Text("${task.schedule.label()} · $repeat")
+                task.timezone?.let { Text("时区 · $it") }
+                task.model?.let { Text("模型 · $it") }
+                task.provider?.let { Text("服务商 · $it") }
+                Text("发送到 · $delivery")
+                if (task.catchUp == true) Text("错过计划时允许补跑，请核对执行时间。")
+                task.graceMinutes?.let { Text("宽限时间 · $it 分钟") }
+                Text(task.prompt, style = MaterialTheme.typography.bodyMedium)
+            }
+        },
+        dismissButton = { HermesButton(text = "取消", style = HermesButtonStyle.Tonal, onClick = dismiss) },
+        confirmButton = { HermesButton(text = "确认启用", onClick = proceed) },
+    )
+}

@@ -242,6 +242,11 @@ internal sealed interface NativeWorkspaceAccess {
         val change: ProjectChange,
     ) : NativeWorkspaceAccess
 
+    class PausedCron(
+        val profile: String,
+        val resumeId: String?,
+    ) : NativeWorkspaceAccess
+
     data class InboxRead(
         val profile: String,
         val sessionId: String,
@@ -263,6 +268,20 @@ internal fun NativeWorkspaceAccess.allows(
         NativeWorkspaceAccess.Groups -> groupCallAllowed(method, params)
         is NativeWorkspaceAccess.Profile -> profileCallAllowed(name, method, params)
         is NativeWorkspaceAccess.ProjectWrite -> change.accepts(method, params)
+        is NativeWorkspaceAccess.PausedCron ->
+            nativeProfileName.matches(profile) &&
+                profile !in setOf("all", "current") &&
+                when (method) {
+                    "profiles.list" -> params.length() == 1 && params.opt("include_sessions") == false
+                    "cron.manage" ->
+                        params.length() == 2 &&
+                            when (params.opt("action")) {
+                                "list" -> params.opt("include_disabled") == true
+                                "resume" -> resumeId != null && jobIdPattern.matches(resumeId) && params.opt("name") == resumeId
+                                else -> false
+                            }
+                    else -> false
+                }
     }
 }
 

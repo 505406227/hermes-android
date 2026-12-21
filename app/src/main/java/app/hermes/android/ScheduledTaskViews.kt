@@ -179,6 +179,9 @@ internal fun ScheduledTaskDetail(
     isSplitSecondary: Boolean = false,
     onBackToList: (() -> Unit)? = null,
     avatars: Map<String, Bitmap> = emptyMap(),
+    pausedClient: ScheduledTaskClient? = null,
+    onEnablePaused: ((CronActivationReview) -> Unit)? = null,
+    onUnauthorized: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
@@ -303,13 +306,7 @@ internal fun ScheduledTaskDetail(
         }
 
         if (!allowItemWrites && job.paused) {
-            ProfileSettingSwitch(
-                title = "启用定时任务",
-                supporting = "当前连接无法安全确认单条任务的写入范围。请在 $resolvedOwnerLabel 的管理端核对后启用。",
-                checked = false,
-                enabled = false,
-                onCheckedChange = {},
-            )
+            PausedCronSwitch(job, pausedClient, resolvedOwnerLabel, enabled, onEnablePaused, onUnauthorized)
         }
         if (job.prompt.isNotBlank()) {
             SelectionContainer {

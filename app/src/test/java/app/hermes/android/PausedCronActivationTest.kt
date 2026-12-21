@@ -1,0 +1,307 @@
+package app.hermes.android
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+
+class PausedCronActivationTest {
+    private val id = "abcde1234567"
+    private val install = "a".repeat(32)
+    private val draft = UUID.fromString("568801a8-1cec-4957-9206-2ae92478aabb")
+    private val created = "2026-01-03T04:05:06Z"
+    private val next = "2038-01-04T08:00:00Z"
+    private val prompt = "🌏".repeat(101)
+    private val fields =
+        JSONObject()
+            .put("name", "同名计划")
+            .put("prompt", prompt)
+            .put("deliver", "local")
+            .put("schedule", "0 8 * * *")
+
+    private inner class Lab(
+        val prefs: ChatReadingPositionStoreTest.InMemoryReadingPrefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
+    ) : PausedCronGateway {
+        var dashboardInstall = install
+        var gatewayInstall = install
+        var scoped: String? = "rose"
+        var authorized = true
+        var beforeWrite: () -> Unit = {}
+        var changeRow: (JSONObject) -> Unit = {}
+        var changeRpc: (JSONObject) -> Unit = {}
+        var changeReceipt: (JSONObject) -> Unit = {}
+        val attempts = AtomicInteger()
+        val posts = AtomicInteger()
+        val enabledBots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        fun row(bot: String): JSONObject {
+            val enabled = bot in enabledBots
+            return JSONObject(fields.toString())
+                .put("id", id)
+                .put("profile", bot)
+                .put("profile_name", bot)
+                .put("schedule_display", fields.getString("schedule"))
+                .put("schedule", JSONObject().put("kind", "cron").put("expr", fields.getString("schedule")))
+                .put("repeat", JSONObject().put("times", JSONObject.NULL).put("completed", 0))
+                .put("created_at", created)
+                .put("paused_at", if (enabled) JSONObject.NULL else created)
+                .put("state", if (enabled) "scheduled" else "paused")
+                .put("enabled", enabled)
+                .put("last_run_at", JSONObject.NULL)
+                .put("next_run_at", if (enabled) next else JSONObject.NULL)
+                .put("paused_draft", JSONObject().put("id", draft.toString()).put("digest", "1".repeat(64)))
+                .put("skills", JSONArray())
+                .put("no_agent", false)
+                .apply(changeRow)
+        }
+
+        private fun rpcRow(bot: String): JSONObject =
+            row(bot)
+                .put("job_id", id)
+                .put("prompt_preview", "🌏".repeat(100) + "...")
+                .put("schedule", fields.getString("schedule"))
+                .put("repeat", "forever")
+                .apply {
+                    for (name in listOf("paused_draft", "prompt", "profile", "profile_name", "id")) remove(name)
+                }
+
+        fun client(bot: String = "rose"): ScheduledTaskClient {
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val request = chain.request()
+                        val path = request.url.encodedPath
+                        check(request.url.queryParameter("profile") == bot)
+                        val body =
+                            when {
+                                request.method == "GET" && path == "/api/cron/jobs/paused/$draft" ->
+                                    JSONObject().put("profile", bot).put("install_id", dashboardInstall).toString()
+                                request.method == "GET" && path == "/api/cron/jobs" -> JSONArray().put(row(bot)).toString()
+                                request.method == "POST" && path == "/api/cron/jobs/paused/$draft" -> {
+                                    check(request.url.queryParameter("expected_profile") == bot)
+                                    check(request.url.queryParameter("expected_install") == install)
+                                    posts.incrementAndGet()
+                                    row(bot).toString()
+                                }
+                                else -> error("Unexpected HTTP write or read")
+                            }
+                        Response
+                            .Builder()
+                            .request(request)
+                            .protocol(Protocol.HTTP_1_1)
+                            .message("test")
+                            .code(200)
+                            .body(body.toResponseBody())
+                            .build()
+                    }.build()
+            return ScheduledTaskClient(
+                "https://test.invalid/".toHttpUrl(),
+                http,
+                bot,
+                writeGuard = NativeWriteGuard { check(authorized) },
+                activation = PausedCronActivation(prefs, this),
+            )
+        }
+
+        suspend fun save(client: ScheduledTaskClient): ScheduledTask = client.createPaused(fields, client.pausedTarget(draft))
+
+        override suspend fun use(
+            profile: String,
+            resumeId: String?,
+            block: suspend (PausedCronConnection) -> Unit,
+        ) {
+            val channel =
+                object : PausedCronConnection {
+                    override suspend fun profiles() =
+                        JSONObject()
+                            .put("install_id", gatewayInstall)
+                            .put("profiles", JSONArray().put(JSONObject().put("name", "rose")).put(JSONObject().put("name", "lily")))
+
+                    override suspend fun jobs() =
+                        JSONObject()
+                            .put("scoped", scoped)
+                            .put("success", true)
+                            .put("count", 1)
+                            .put("jobs", JSONArray().put(rpcRow(profile)))
+                            .apply(changeRpc)
+
+                    override suspend fun resume(beforeSend: () -> Unit): JSONObject {
+                        check(resumeId == id)
+                        beforeWrite()
+                        beforeSend()
+                        attempts.incrementAndGet()
+                        enabledBots.add(profile)
+                        return JSONObject().put("success", true).put("job", rpcRow(profile)).apply(changeReceipt)
+                    }
+                }
+            block(channel)
+        }
+    }
+
+    @Test
+    fun aServerListAloneDoesNotAuthorizeAnActivationAndOnlyTheReviewedBotCanEnableIt() =
+        runBlocking {
+            val lab = Lab()
+            val client = lab.client()
+            val paused = lab.save(client)
+            val other = lab.client("lily")
+            assertTrue(runCatching { other.reviewPausedTask(ScheduledTask.decode(lab.row("lily"))) }.isFailure)
+            val review = client.reviewPausedTask(paused)
+            assertTrue(runCatching { other.enablePausedTask(review) }.isFailure)
+            assertTrue(runCatching { lab.client().enablePausedTask(review) }.isFailure)
+            assertTrue(runCatching { client.act(id, TaskAction.RESUME) }.isFailure)
+            assertEquals(0, lab.attempts.get())
+            val enabled = client.enablePausedTask(review)
+            assertTrue(enabled.scheduleEnabled)
+            assertEquals(next, enabled.next)
+            assertEquals(setOf("rose"), lab.enabledBots)
+            assertFalse(lab.row("lily").getBoolean("enabled"))
+            assertEquals(1, lab.attempts.get())
+            assertEquals(1, lab.posts.get())
+            assertFalse(lab.prefs.all.toString().contains(prompt))
+        }
+
+    @Test
+    fun oldGatewayOrAnyReplacementBetweenReviewAndConfirmationBlocksTheOnlyWrite() =
+        runBlocking {
+            val cases: List<Lab.() -> Unit> =
+                listOf(
+                    { scoped = null },
+                    { scoped = "lily" },
+                    { gatewayInstall = "c".repeat(32) },
+                    { dashboardInstall = "b".repeat(32) },
+                    { changeRow = { it.put("profile", "lily") } },
+                    { changeRow = { it.put("id", "0123456789ab") } },
+                    { changeRow = { it.put("prompt", prompt + "changed") } },
+                    { changeRow = { it.put("script", "changed") } },
+                    { changeRow = { it.put("enabled_toolsets", JSONArray().put("modified")) } },
+                    { changeRow = { it.put("deliver", "room:other") } },
+                    { changeRow = { it.put("paused_at", "2027-01-01T01:02:03Z") } },
+                    { changeRow = { it.getJSONObject("paused_draft").put("digest", "b".repeat(64)) } },
+                    { changeRow = { it.getJSONObject("paused_draft").put("id", UUID.randomUUID().toString()) } },
+                    { changeRpc = { it.put("count", 0) } },
+                    { changeRpc = { it.getJSONArray("jobs").getJSONObject(0).put("job_id", "111111222222") } },
+                    { changeRpc = { it.getJSONArray("jobs").getJSONObject(0).put("prompt_preview", "wrong") } },
+                    {
+                        changeRpc = {
+                            it.put("count", 2)
+                            it.getJSONArray("jobs").put(JSONObject().put("job_id", "111111222222").put("name", id.uppercase()))
+                        }
+                    },
+                    { authorized = false },
+                    { beforeWrite = { authorized = false } },
+                )
+            for ((index, invalidate) in cases.withIndex()) {
+                val lab = Lab()
+                val client = lab.client()
+                val review = client.reviewPausedTask(lab.save(client))
+                lab.invalidate()
+                assertTrue("case $index", runCatching { client.enablePausedTask(review) }.isFailure)
+                assertEquals("case $index", 0, lab.attempts.get())
+                assertEquals(1, lab.posts.get())
+            }
+        }
+
+    @Test
+    fun duplicateConfirmationsEvenAcrossClientsSpendOnlyOneTicket() =
+        runBlocking {
+            val lab = Lab()
+            val one = lab.client()
+            val two = lab.client()
+            val paused = lab.save(one)
+            val reviews = listOf(one.reviewPausedTask(paused), two.reviewPausedTask(paused))
+            val results =
+                reviews
+                    .map { review -> async { runCatching { review.client.enablePausedTask(review) } } }
+                    .awaitAll()
+            assertEquals(1, results.count { it.isSuccess })
+            assertEquals(1, lab.attempts.get())
+            assertEquals(1, lab.posts.get())
+        }
+
+    @Test
+    fun anUnknownOrWrongReceiptBlocksReplayAcrossRecreationEvenIfTheJobLooksPausedAgain() =
+        runBlocking {
+            val failures: List<(JSONObject) -> Unit> =
+                listOf(
+                    { throw ApiException("lost") },
+                    { it.put("success", false) },
+                    { it.getJSONObject("job").put("job_id", "bbbbbbbbbbbb") },
+                    { it.getJSONObject("job").put("enabled", false) },
+                    { it.getJSONObject("job").put("profile", "lily") },
+                )
+            for (fail in failures) {
+                val lab = Lab()
+                val client = lab.client()
+                val paused = lab.save(client)
+                val review = client.reviewPausedTask(paused)
+                lab.changeReceipt = fail
+                val error = runCatching { client.enablePausedTask(review) }.exceptionOrNull()
+                assertTrue(error is ApiException && error.maybeAccepted)
+                lab.enabledBots.clear()
+                assertTrue(runCatching { lab.client().reviewPausedTask(paused) }.isFailure)
+                assertTrue(runCatching { client.enablePausedTask(review) }.isFailure)
+                assertEquals(1, lab.attempts.get())
+            }
+        }
+
+    @Test
+    fun failureToPersistTheAttemptDoesNotIssueTheResume() =
+        runBlocking {
+            var durable = true
+            val lab = Lab(ChatReadingPositionStoreTest.InMemoryReadingPrefs { durable })
+            val client = lab.client()
+            val review = client.reviewPausedTask(lab.save(client))
+            durable = false
+            assertTrue(runCatching { client.enablePausedTask(review) }.isFailure)
+            assertEquals(0, lab.attempts.get())
+        }
+
+    @Test
+    fun onlyTheDedicatedSocketLeaseCanSendTheReviewedNumericIdAndBoundProfile() =
+        runBlocking {
+            val f = AuthoritySocketFixture()
+            val chat = f.attach()
+            val read = NativeWorkspaceAccess.PausedCron("default", null)
+            val reviewed = NativeWorkspaceAccess.PausedCron("default", id)
+            val access = f.socket.acquire(false, workspace = reviewed)
+            val fields = JSONObject().put("action", "resume").put("name", id)
+            try {
+                assertFalse(read.allows("cron.manage", fields))
+                assertFalse(NativeWorkspaceAccess.Profile("default").allows("cron.manage", fields))
+                assertTrue(runCatching { chat.call("cron.manage", fields) }.isFailure)
+                for (invalid in listOf(
+                    JSONObject(fields.toString()).put("name", "111111222222"),
+                    JSONObject(fields.toString()).put("profile", "lily"),
+                    JSONObject(fields.toString()).put("action", "add"),
+                    JSONObject(fields.toString()).put("action", "pause"),
+                    JSONObject(fields.toString()).put("session_id", "sid"),
+                    JSONObject(fields.toString()).put("extra", true),
+                )) {
+                    assertTrue(runCatching { access.call("cron.manage", invalid) }.isFailure)
+                }
+                access.call("cron.manage", fields)
+                val sent = f.frames.single { it.getString("method") == "cron.manage" }.getJSONObject("params")
+                assertEquals(3, sent.length())
+                assertEquals("default", sent.getString("profile"))
+                assertEquals(id, sent.getString("name"))
+                assertEquals("resume", sent.getString("action"))
+            } finally {
+                access.close()
+                chat.close()
+            }
+        }
+}
