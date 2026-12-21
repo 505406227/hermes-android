@@ -158,8 +158,6 @@ data class ChatMsg(
     internal val inputFilesDigest: String? = null,
     internal val messageUid: String? = null,
     internal val replyTo: MessageReply? = null,
-    internal val writeCalls: Map<String, Pair<Long, String>> = emptyMap(),
-    internal val writeDigest: String? = null,
     internal val partialUserInput: Boolean = false,
 ) {
     /** 只取正文；旁白/思考/工具/错误/注记都不回传 */
@@ -293,6 +291,8 @@ data class SessionMessage(
     internal val inputFilesDigest: String? = null,
     internal val toolDevice: ToolDevice? = null,
     internal val toolDevices: Map<String, ToolRoute> = emptyMap(),
+    internal val writeCalls: Map<String, Pair<Long, String>> = emptyMap(),
+    internal val writeDigest: String? = null,
     internal val messageUid: String? = null,
     internal val replyTo: MessageReply? = null,
 ) {
