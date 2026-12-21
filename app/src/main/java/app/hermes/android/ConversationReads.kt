@@ -6,12 +6,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+/** Opaque notification handles, valid only for a single authorized entry.
+ * Do not refresh this snapshot while navigation or history loading waits. */
+internal class EntryNotices(
+    val profile: String,
+    val device: String,
+    val revision: Long,
+    val generation: Long,
+    val room: String?,
+    val sessions: Set<String>,
+    val remote: List<RelayItem>,
+    val local: List<ResultNoticeLink>,
+)
+
 /** Only the keys visible when the drag began are acknowledged on release. */
 internal data class UnreadSnapshot(
     val results: Set<String> = emptySet(),
     val notices: Set<String> = emptySet(),
     val marks: Set<String> = emptySet(),
     val count: Int = results.size + notices.size + marks.size,
+    val alerts: EntryNotices? = null,
 )
 
 internal fun MessageFeedRow.unreadSnapshot(marked: Boolean): UnreadSnapshot =
@@ -85,13 +99,37 @@ internal class ConversationReads(
                 markers::marked,
                 markers::hasRead,
             )
-        return visible
+        if (session?.previewUnavailable == true || session?.hostedRoomKey != null) return visible
+        if (directory != null && session != null && directory.findLocal(listOf(session)) !== session) return visible
+        val profile = session?.botProfile ?: directory?.sessionId?.sessionProfile() ?: return visible
+        val ids = session?.knownSessionKeys().orEmpty() + directory?.allKnownKeys().orEmpty()
+        return visible.withAlerts(profile, ids, null)
     }
 
     fun snapshot(
         room: HostedGroupRoom,
         history: HostedGroupHistory,
-    ): UnreadSnapshot = groupEntrySnapshot(room, history, store.state.value.entries, markers::marked, markers::hasRead)
+    ): UnreadSnapshot =
+        groupEntrySnapshot(room, history, store.state.value.entries, markers::marked, markers::hasRead)
+            .withAlerts(room.profile, emptySet(), room.key)
+
+    fun snapshot(row: MessageFeedRow): UnreadSnapshot {
+        val visible = row.unreadSnapshot(markers.marked(row.key))
+        val profile = row.room?.profile ?: row.profile ?: return visible
+        val ids = row.item.sessionIds.toSet() + row.local?.knownSessionKeys().orEmpty()
+        return visible.withAlerts(profile, ids, row.room?.key)
+    }
+
+    private fun UnreadSnapshot.withAlerts(
+        profile: String,
+        ids: Set<String>,
+        room: String?,
+    ): UnreadSnapshot {
+        if (!active()) return this
+        val scoped = if (room == null) ids.filterTo(mutableSetOf()) { it.sessionProfile() == profile } else emptySet()
+        val captured = store.captureEntryNotices(profile, scoped, room, results) ?: return this
+        return copy(alerts = captured)
+    }
 
     /** Capture before the navigation can fetch newer results. Consume only when the destination is visible. */
     fun entering(
@@ -114,8 +152,9 @@ internal class ConversationReads(
             SideEffect { if (entry === captured) entry = null }
         } else if (visible) {
             WhileReaderFocused(session, captured) {
-                if (entry === captured && captured.matches(session)) {
+                if (entry === captured && active() && captured.matches(session)) {
                     entry = null
+                    captured.snapshot.alerts?.let { store.dismissEntryNotices(session, it) }
                     store.readOnEntry(captured.snapshot.results)
                     markNotes(captured.snapshot)
                 }
