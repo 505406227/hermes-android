@@ -110,6 +110,10 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(reply["status"], "posted")
         self.assertEqual(self.sync(winner)["events"][0]["state"], "mine")
         self.assertEqual(self.sync(loser)["events"][0]["state"], "other")
+        self.assertEqual(
+            self.ledger.summary(),
+            {"active": 2, "wake_enabled": 0, "events": 1, "granted": 1, "posted": 1, "acknowledged": 0},
+        )
 
     def test_read_is_an_exact_snapshot_and_an_unseen_later_result_can_still_win(self):
         self.notify(envelope())
@@ -134,6 +138,29 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(self.claim(self.b, events[2], stamp=digest("4:1010")))
         self.assertTrue(self.claim(self.a, events[3]))
         self.assertFalse(self.claim(self.b, events[4]))
+        self.assertEqual(self.ledger.summary()["acknowledged"], 0)
+
+    def test_acknowledged_request_cannot_be_rearmed_by_fresh_encryption(self):
+        self.notify(envelope("approval", "first request"))
+        first, = self.sync(self.b)["events"]
+        self.send(self.b, "read", event=first["event"])
+        self.notify(envelope("approval", "first request"))
+        self.notify(envelope("approval", "new request"))
+        _, duplicate, later = self.sync(self.a)["events"]
+        self.assertFalse(self.claim(self.a, duplicate))
+        self.assertTrue(self.claim(self.a, later))
+        self.assertEqual(self.ledger.summary()["acknowledged"], 1)
+
+    def test_unregistered_installation_can_return_to_pull_without_reenrollment(self):
+        self.revise(self.a, fid="A" * 22)
+        self.notify()
+        old = self.ledger.next_wake()
+        self.ledger.wake_result(old, "invalid")
+        with self.assertRaisesRegex(Rejected, "invalid_fid"):
+            self.sync(self.a)
+        event, = self.revise(self.a, fid=None)["events"]
+        self.assertTrue(self.claim(self.a, event, stamp=digest("version")))
+        self.assertEqual(self.ledger.summary()["wake_enabled"], 0)
 
     def test_disabled_or_offline_phone_does_not_steal_first_delivery(self):
         self.revise(self.a, results=False, requests=False)

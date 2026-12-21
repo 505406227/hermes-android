@@ -1,0 +1,7 @@
+*.db
+*.db-*
+*.sqlite*
+*.json
+*.crt
+*.log
+.venv/
