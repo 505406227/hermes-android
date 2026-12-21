@@ -17,6 +17,20 @@ internal enum class WorkgroupStage(
     DEVELOPMENT("development", "开发联调", "开开发联调会"),
     VALIDATION("validation", "独立验收", "开独立验收会"),
     OPERATIONS("operations", "发布与运行", "开发布与运行会"),
+    ;
+
+    val next: WorkgroupStage?
+        get() =
+            when (this) {
+                SCREENING -> DILIGENCE
+                DILIGENCE -> DECISION
+                DECISION -> PORTFOLIO
+                REQUIREMENTS -> DESIGN
+                DESIGN -> DEVELOPMENT
+                DEVELOPMENT -> VALIDATION
+                VALIDATION -> OPERATIONS
+                PORTFOLIO, OPERATIONS -> null
+            }
 }
 
 internal data class WorkgroupRole(
