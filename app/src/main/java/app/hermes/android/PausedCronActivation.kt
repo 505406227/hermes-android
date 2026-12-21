@@ -91,6 +91,7 @@ internal class CronActivationReview(
     val client: ScheduledTaskClient,
     val ticket: CronActivationTicket,
     val task: ScheduledTask,
+    val schedulerRunning: Boolean? = null,
 ) {
     fun forDisplay(
         source: ScheduledTaskClient,
@@ -169,14 +170,14 @@ internal class PausedCronActivation(
         confirmed: CronActivationReview?,
         read: suspend (CronActivationTicket) -> ScheduledTask,
         guard: () -> Unit,
+        onScheduler: (Boolean?) -> Unit = {},
     ): ScheduledTask {
         guard()
         if (displayed.profile != client.profile || !jobIdPattern.matches(displayed.id) || !displayed.paused || displayed.enabled) changed()
         val ticket = ticket(client.profile, displayed.id)
         if (confirmed != null && (confirmed.ticket.value != ticket.value || !confirmed.forDisplay(client, displayed))) changed()
-        var attempted = false
-        try {
-            val task = read(ticket)
+
+        fun checkPlan(task: ScheduledTask) {
             val receipt = task.pausedDraft ?: changed()
             if (!ticket.matches(task) ||
                 !receipt.pristine ||
@@ -188,16 +189,28 @@ internal class PausedCronActivation(
             if (task.schedule.kind == "once" && taskInstant(task.schedule.value)?.isAfter(Instant.now()) != true) {
                 throw CronActivationProblem("单次计划的时间已过，请重新安排。")
             }
+        }
+        var attempted = false
+        try {
+            val task = confirmed?.task ?: read(ticket)
+            checkPlan(task)
             var result: ScheduledTask? = null
             gateway.use(client.profile, task.id.takeIf { confirmed != null }) { connection ->
                 guard()
                 ticket.verifyProfiles(connection.profiles())
                 guard()
-                ticket.verifyJobs(connection.jobs(), task, active = false)
+                val jobs = connection.jobs()
+                ticket.verifyJobs(jobs, task, active = false)
                 guard()
                 if (confirmed == null) {
+                    onScheduler(jobs.opt("gateway_running") as? Boolean)
                     result = task
                 } else {
+                    // cron.manage lists only 100 code points of the prompt.
+                    // Keep the installation-bracketed full HTTP read as the
+                    // last remote precondition, after opening this gateway.
+                    checkPlan(read(ticket))
+                    guard()
                     reserve(ticket)
                     val response =
                         connection.resume {
@@ -230,7 +243,7 @@ internal class PausedCronActivation(
                 is NativeGatewayRpcException ->
                     when (error.code) {
                         -32601 -> unavailable()
-                        4003, 4064 -> throw CronActivationProblem("原 Bot 或启用权限不可用。")
+                        4001, 4003, 4064 -> throw CronActivationProblem("原 Bot 或启用权限不可用。")
                         else -> throw CronActivationProblem("暂时无法核对网关，请重新检查。", retryCheck = true)
                     }
                 else -> throw CronActivationProblem("暂时无法核对原计划，请刷新。", retryCheck = true)
@@ -244,10 +257,11 @@ internal class PausedCronActivation(
         read: suspend (CronActivationTicket) -> ScheduledTask,
         guard: () -> Unit,
     ): CronActivationReview {
-        val task = check(client, displayed, null, read, guard)
+        var schedulerRunning: Boolean? = null
+        val task = check(client, displayed, null, read, guard) { schedulerRunning = it }
         val ticket = ticket(client.profile, task.id)
         if (!ticket.matches(task)) changed()
-        return CronActivationReview(client, ticket, task)
+        return CronActivationReview(client, ticket, task, schedulerRunning)
     }
 }
 

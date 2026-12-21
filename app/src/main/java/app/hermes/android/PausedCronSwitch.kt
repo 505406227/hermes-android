@@ -51,7 +51,12 @@ internal fun PausedCronSwitch(
             val checked = client.reviewPausedTask(job)
             currentCoroutineContext().ensureActive()
             review = checked
-            status = "已核对本机保存的暂停计划，确认后才会按时执行。"
+            status =
+                if (checked.schedulerRunning == false) {
+                    "服务器调度未运行。可以启用计划，启动调度后才会执行。"
+                } else {
+                    "已核对本机保存的暂停计划。确认后启用，执行时间由服务器调度决定。"
+                }
         } catch (error: ApiException) {
             currentCoroutineContext().ensureActive()
             if (error.httpCode == 401) onUnauthorized()
@@ -77,6 +82,7 @@ internal fun PausedCronSwitch(
         PausedCronConfirmation(
             task = checked.task,
             label = label,
+            schedulerRunning = checked.schedulerRunning,
             dismiss = { confirm = false },
             proceed = {
                 if (confirm && checked.forDisplay(client, job)) {
@@ -96,6 +102,7 @@ internal fun PausedCronConfirmation(
     task: ScheduledTask,
     label: String,
     dismiss: () -> Unit,
+    schedulerRunning: Boolean? = null,
     proceed: () -> Unit,
 ) {
     val owner = if (label == task.profile) label else "$label（${task.profile}）"
@@ -107,7 +114,9 @@ internal fun PausedCronConfirmation(
         title = { Text("启用定时任务？") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("$owner 将按计划执行「${task.name}」。")
+                Text("$owner · ${task.name}")
+                if (schedulerRunning == false) Text("服务器调度未运行，启用后仍需在服务器启动调度。")
+                Text("服务器无法锁定核对后的版本。请勿同时在其他设备编辑或启用这份计划。")
                 Text("${task.schedule.label()} · $repeat")
                 task.timezone?.let { Text("时区 · $it") }
                 task.model?.let { Text("模型 · $it") }
