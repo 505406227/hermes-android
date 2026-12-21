@@ -1,5 +1,33 @@
 package app.hermes.android
 
+/** Each provider rename has its own outcome. A cancelled or failed call may
+ * already have taken effect, even before the provider returns a URI. */
+internal class PhoneRenameAttempt {
+    var dispatched = false
+        private set
+    var verified = false
+        private set
+    val unconfirmed: Boolean get() = dispatched && !verified
+
+    fun <T : Any> dispatch(change: () -> T): T {
+        check(!dispatched)
+        dispatched = true
+        return change()
+    }
+
+    fun <T : Any> verify(checkResult: () -> T): T {
+        check(unconfirmed)
+        val result = checkResult()
+        verified = true
+        return result
+    }
+
+    fun backupResolved(
+        restoration: PhoneRenameAttempt,
+        namesMatch: () -> Boolean,
+    ): Boolean = !dispatched || restoration.verified && namesMatch()
+}
+
 /** A single, narrow listing of the already verified parent. The provider must
  * return exactly one matching source and no candidate for the requested name. */
 internal class PhoneRenameNames(

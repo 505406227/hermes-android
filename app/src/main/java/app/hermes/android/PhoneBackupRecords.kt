@@ -30,18 +30,34 @@ internal class PhoneBackupRecords(
         prefs.all.entries.firstOrNull { (id, value) -> value == hash && id !in active }?.key
     }
 
-    // Attach the reason to the existing recovery prompt if a backup or scratch
-    // file remains. No document name, path or URI is persisted.
-    fun noteNameIssue(
+    // Retire the scratch record and record an interrupted installation in
+    // one edit. Do not put any persistence work between the last grant check
+    // and the provider call. Only the installation can require a separate notice.
+    fun finishStage(
         owner: String,
         key: String,
-        issue: PhoneNameIssue,
+        removed: Boolean,
+        installation: PhoneRenameAttempt,
+        issue: PhoneNameIssue?,
     ) {
         synchronized(active) {
+            val stage = "stage:$key"
             val hash = phoneTextDigest(owner)
-            val id = listOf(key, "stage:$key").firstOrNull { prefs.getString(it, null) == hash } ?: "rename:$key"
-            prefs.edit().putString(id, hash).putString("reason:$id", issue.name).apply()
-            changes.intValue++
+            val reason = if (installation.unconfirmed) PhoneNameIssue.Unconfirmed else issue
+            val id =
+                when {
+                    reason == null -> null
+                    prefs.getString(key, null) == hash -> key
+                    !removed -> stage
+                    installation.unconfirmed -> "rename:$key"
+                    else -> null
+                }
+            val edit = prefs.edit()
+            if (removed) edit.remove(stage)
+            if (id != null && reason != null) edit.putString(id, hash).putString("reason:$id", reason.name)
+            edit.apply()
+            active.remove(stage)
+            if (!removed || id != null) changes.intValue++
         }
     }
 
