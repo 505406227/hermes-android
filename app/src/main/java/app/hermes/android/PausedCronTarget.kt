@@ -131,8 +131,10 @@ private val otherCronFields =
 internal fun JSONObject.isPlainCronPlan(): Boolean =
     otherCronFields.all { key ->
         isNull(key) ||
-            key == "no_agent" && opt(key) == false ||
-            (key == "skills" || key == "context_from") && optJSONArray(key)?.length() == 0
+            key == "no_agent" &&
+            opt(key) == false ||
+            (key == "skills" || key == "context_from") &&
+            optJSONArray(key)?.length() == 0
     }
 
 internal class ScheduledTargetChanged : ApiException("目标服务器或执行 Bot 已变化。草稿已保留，请重新核对目标。", 409)

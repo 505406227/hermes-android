@@ -120,8 +120,7 @@ internal class PromptNotifications(
 private fun Context.promptNoticePrefs(account: DashboardAccount) =
     applicationContext.accountPreferences("private_prompt_notices", account.storage.key)
 
-internal fun Context.promptNoticesEnabled(account: DashboardAccount): Boolean =
-    promptNoticePrefs(account).getBoolean(ENABLED, false)
+internal fun Context.promptNoticesEnabled(account: DashboardAccount): Boolean = promptNoticePrefs(account).getBoolean(ENABLED, false)
 
 @Composable
 private fun rememberPromptNoticesEnabled(prefs: SharedPreferences): Boolean {

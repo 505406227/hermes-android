@@ -76,13 +76,20 @@ class PushRelayProtocolTest {
                         object : Dns {
                             override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
                         },
-                    )
-                    .build(),
+                    ).build(),
             )
         MockWebServer().use { server ->
             server.useHttps(serverKeys.sslSocketFactory(), false)
             server.start(loopback, 0)
-            val target = RelayTarget(install, server.url("/push/").newBuilder().host("localhost").build())
+            val target =
+                RelayTarget(
+                    install,
+                    server
+                        .url("/push/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build(),
+                )
             val registration = RelayRegistration(relayNonce(), "rose", scope, target, RelayFlags(true, true))
             try {
                 block(server, registration, client)
@@ -145,7 +152,11 @@ class PushRelayProtocolTest {
                 server.enqueue(response(envelope(withdrawn, "retire").put("status", "retired")))
                 PushRelay(pending, secret, {}, http).enroll(invitation)
                 val relay = PushRelay(entry, secret, {}, http)
-                val item = relay.sync().events.keys.single()
+                val item =
+                    relay
+                        .sync()
+                        .events.keys
+                        .single()
                 assertTrue(relay.claim(item, attempt, SessionInfo(session)))
                 relay.posted(item, attempt)
                 relay.read(item)

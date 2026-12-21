@@ -35,8 +35,7 @@ private fun changed(): Nothing = throw CronActivationProblem("原计划、执行
 
 private fun unavailable(): Nothing = throw CronActivationProblem("服务未提供按 Bot 核对并启用的能力，请在管理端核对。")
 
-private fun uncertain(): Nothing =
-    throw CronActivationProblem("已尝试启用，暂时无法核实结果。请先刷新或在管理端核对，手机不会再提交。", maybeAccepted = true)
+private fun uncertain(): Nothing = throw CronActivationProblem("已尝试启用，暂时无法核实结果。请先刷新或在管理端核对，手机不会再提交。", maybeAccepted = true)
 
 /** Opaque proof of the original, user-authored plan. Do not store the task
  * text, account, server address or its delivery destination a second time. */
@@ -67,8 +66,23 @@ private fun ScheduledTask.activationFingerprint(): String? {
     if (!receipt.plain || taskInstant(receipt.created) == null || schedule.preserveOriginal || reasoningEffort != null) return null
     val fields =
         listOf(
-            profile, id, receipt.id.toString(), receipt.digest, receipt.created, name, prompt, schedule.kind, schedule.value,
-            schedule.display, timezone, model, provider, repeat, catchUp, graceMinutes, deliver,
+            profile,
+            id,
+            receipt.id.toString(),
+            receipt.digest,
+            receipt.created,
+            name,
+            prompt,
+            schedule.kind,
+            schedule.value,
+            schedule.display,
+            timezone,
+            model,
+            provider,
+            repeat,
+            catchUp,
+            graceMinutes,
+            deliver,
         )
     return phoneTextDigest(JSONArray(fields).toString())
 }
@@ -277,7 +291,14 @@ private fun CronActivationTicket.verifyJob(
     active: Boolean,
 ) {
     val prompt = task.prompt
-    val preview = if (prompt.codePointCount(0, prompt.length) <= 100) prompt else prompt.substring(0, prompt.offsetByCodePoints(0, 100)) + "..."
+    val preview =
+        if (prompt.codePointCount(0, prompt.length) <=
+            100
+        ) {
+            prompt
+        } else {
+            prompt.substring(0, prompt.offsetByCodePoints(0, 100)) + "..."
+        }
     val repeat =
         when (task.repeat) {
             null -> "forever"
@@ -293,8 +314,10 @@ private fun CronActivationTicket.verifyJob(
         row.nativeText("timezone") != task.timezone.orEmpty() ||
         row.nativeText("model") != task.model.orEmpty() ||
         row.nativeText("provider") != task.provider.orEmpty() ||
-        row.has("profile") && row.opt("profile") != profile ||
-        row.has("install_id") && row.opt("install_id") != install ||
+        row.has("profile") &&
+        row.opt("profile") != profile ||
+        row.has("install_id") &&
+        row.opt("install_id") != install ||
         row.has("error") ||
         row.opt("enabled") != active ||
         !row.has("next_run_at") ||
