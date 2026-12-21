@@ -73,7 +73,7 @@ internal fun PausedCronSwitch(
         onCheckedChange = { if (it && allowed) confirm = true },
     )
     if (retry) TextButton(onClick = { revision++ }, enabled = enabled) { Text("重新核对") }
-    if (confirm && allowed && checked != null) {
+    if (confirm && allowed) {
         PausedCronConfirmation(
             task = checked.task,
             label = label,
