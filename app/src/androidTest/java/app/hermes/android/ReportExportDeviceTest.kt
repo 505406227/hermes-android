@@ -40,7 +40,11 @@ class ReportExportDeviceTest {
         text: String,
         timeout: Long = 15000L,
     ) {
-        ui.waitUntil(timeout) { ui.onAllNodesWithText(text).fetchSemanticsNodes().size == 1 }
+        // ACTION_CREATE_DOCUMENT temporarily replaces the app with DocumentsUI.
+        // Wait for the app to return before requiring a visible Compose root.
+        ui.waitUntil(timeout) {
+            ui.onAllNodesWithText(text).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
         ui.onNodeWithText(text).performScrollTo().assertIsDisplayed()
     }
 
