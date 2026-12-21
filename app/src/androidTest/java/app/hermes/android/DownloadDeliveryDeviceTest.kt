@@ -3,6 +3,9 @@ package app.hermes.android
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
 import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -13,17 +16,29 @@ import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.ByteString.Companion.toByteString
+import okio.buffer
+import okio.source
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** Disposable Android 14+ test device. Only this test's random filenames in
  * our own Downloads subfolder may be opened or removed by the fixture. */
@@ -40,6 +55,218 @@ class DownloadDeliveryDeviceTest {
     private val owner = "synthetic-owner"
 
     private fun uri(item: PendingDownloadRow) = MediaStore.Downloads.getContentUri(volume, item.id)
+
+    private fun InputStream.fingerprint(): String =
+        use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val block = ByteArray(32768)
+            while (true) {
+                val count = input.read(block)
+                if (count == -1) break
+                digest.update(block, 0, count)
+            }
+            digest.digest().toByteString().hex()
+        }
+
+    /** This fixture exercises Android with an already confirmed server report.
+     * A supplied native file is read only from the app cache and must match
+     * its separately supplied digest. No file is uploaded or opened externally. */
+    private suspend fun saveReport(format: ReportFormat, generate: (File) -> Unit) {
+        val ext = format.extension
+        val expected = InstrumentationRegistry.getArguments().getString("report_sha256_$ext")
+        val fixture =
+            if (expected == null) {
+                File.createTempFile(prefix, ".$ext", app.cacheDir)
+            } else {
+                File(app.cacheDir.canonicalFile, "verified-report.$ext").also {
+                    check(it.canonicalFile == it && it.isFile && it.inputStream().fingerprint() == expected)
+                }
+            }
+        val privateCache = File(app.cacheDir, "$prefix-cache")
+        check(privateCache.mkdir())
+        val store = app.getSharedPreferences("reports-$prefix", Context.MODE_PRIVATE)
+        try {
+            if (expected == null) generate(fixture)
+            assertTrue(fixture.length() > MAX_COMPOSER_ATTACHMENT_BYTES)
+            val input = "/reports/$prefix.md"
+            val text = "# test"
+            val tool =
+                SessionMessage(
+                    "tool",
+                    """{"resolved_path":"$input","bytes_written":${text.length},"files_modified":["$input"]}""",
+                    toolName = "write_file",
+                    serverId = 4L,
+                )
+            val original = requireNotNull(ServerDelivery.from(tool))
+            val item = requireNotNull(original.artifact("rose", "s1", "report", 1L))
+            val grants = DeliveryRevocations()
+            val capture = grants.capture(item.profile, setOf(item.sessionId))
+            val preview = ReportPreview(item, DeliveryLease(capture), text, phoneTextDigest(text), emptyMap())
+            val ledger = ReportLedger(store)
+            val key = ledger.key(preview, format)
+            ledger.persist(key, "v2::0:" + UUID.randomUUID().toString().replace("-", ""))
+            val restored = ReportLedger(store)
+            val published = requireNotNull(PublishedReport.restore(item, format, restored.state(preview, format)))
+            val path = published.resolve(original)
+            val json = "application/json".toMediaType()
+            var downloads = 0
+            val http =
+                OkHttpClient.Builder().addInterceptor { chain ->
+                    val request = chain.request()
+                    verifyNativeWriteGuard(request)
+                    val url = request.url
+                    check(request.method == "GET" && url.queryParameter("profile") == item.profile)
+                    if (url.encodedPath != "/api/files") {
+                        check(url.queryParameter("session_id") == item.sessionId && url.queryParameter("path") == path)
+                    }
+                    val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    val body =
+                        when (url.encodedPath) {
+                            "/api/files" ->
+                                """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
+                                    .toResponseBody(json)
+                            "/api/fs/stat" -> """{"path":"$path","stamp":"once","size":${fixture.length()} }""".toResponseBody(json)
+                            "/api/fs/download" -> {
+                                downloads++
+                                response.header("Content-Disposition", "attachment; filename=\"${published.name}\"")
+                                fixture.source().buffer().asResponseBody(published.mime.toMediaType(), fixture.length())
+                            }
+                            else -> error("unexpected route")
+                        }
+                    response.body(body).build()
+                }.build()
+            val client =
+                ServerDeliveryClient(
+                    "https://fixture.invalid/".toHttpUrl(),
+                    http,
+                    expand = { _, _, _, verify ->
+                        verify()
+                        ExpandedMessageResult.Loaded(tool)
+                    },
+                    permission = { bot, session -> grants.capture(bot, setOf(session)) },
+                    versions = DeliveryVersions(store),
+                )
+            val exports = ReportExports(client, restored, privateCache)
+            val managed = exports.prepareSave(preview, published, capture)
+            assertEquals(0, downloads)
+            var anonymous = false
+            val pending =
+                PendingDelivery(owner, managed, capture) { phase, count ->
+                    if (phase == "下载" && count > 0L && !anonymous) {
+                        assertTrue(privateCache.list().orEmpty().isEmpty())
+                        anonymous = true
+                    }
+                }
+            val destination = DownloadDestination(app, published.name, published.mime)
+            val status = pending.saveVerified({ owner }, destination) { assertTrue(rows().single().pending) }
+            assertTrue(anonymous)
+            assertEquals(1, downloads)
+            val saved = rows().single()
+            assertFalse(saved.pending)
+            assertEquals(uri(saved), destination.uri)
+            assertTrue(status.endsWith(saved.name))
+            val digest = checkNotNull(resolver.openInputStream(uri(saved))).fingerprint()
+            assertEquals(fixture.inputStream().fingerprint(), digest)
+            assertTrue(store.all.values.contains(digest))
+            assertTrue(privateCache.list().orEmpty().isEmpty())
+            val view = SavedDelivery(destination.uri, published.mime) { pending.allowed(owner) }
+            val intent = requireNotNull(view.viewIntent())
+            assertEquals(Intent.ACTION_VIEW, intent.action)
+            assertEquals(uri(saved), intent.data)
+            assertEquals(published.mime, intent.type)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags)
+            if (format == ReportFormat.Pdf) {
+                PdfRenderer(checkNotNull(resolver.openFileDescriptor(uri(saved), "r"))).use { pdf ->
+                    assertTrue(pdf.pageCount > 0)
+                    val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+                    try {
+                        for (page in setOf(0, pdf.pageCount - 1)) {
+                            pdf.openPage(page).use { it.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            } else {
+                assertTrue(checkNotNull(resolver.openInputStream(uri(saved))).matchesOffice(ext, 384 * 1024 * 1024) {})
+            }
+            grants.revoke(item.profile, item.sessionId)
+            assertNull(view.viewIntent())
+            assertEquals(digest, checkNotNull(resolver.openInputStream(uri(saved))).fingerprint())
+        } finally {
+            if (expected == null) fixture.delete()
+            privateCache.delete()
+            app.deleteSharedPreferences("reports-$prefix")
+        }
+    }
+
+    @LargeTest
+    @Test
+    fun exportedWordReopensFromDownloadsWithTheExactServerBytes() =
+        runBlocking(Dispatchers.IO) {
+            saveReport(ReportFormat.Word) { file ->
+                ZipOutputStream(file.outputStream()).use { zip ->
+                    zip.setLevel(0)
+                    fun entry(name: String, content: String) {
+                        zip.putNextEntry(ZipEntry(name))
+                        zip.write(content.encodeToByteArray())
+                        zip.closeEntry()
+                    }
+                    entry(
+                        "[Content_Types].xml",
+                        """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                           <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                           <Override PartName="/word/document.xml"
+                           ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>""",
+                    )
+                    entry(
+                        "_rels/.rels",
+                        """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                           <Relationship Id="rId1" Target="word/document.xml"
+                           Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/></Relationships>""",
+                    )
+                    zip.putNextEntry(ZipEntry("word/document.xml"))
+                    zip.write(
+                        """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"""
+                            .encodeToByteArray(),
+                    )
+                    zip.write("<w:p><w:r><w:t>Test report</w:t></w:r></w:p>".encodeToByteArray())
+                    val spaces = ByteArray(32768) { 32 }
+                    repeat(MAX_COMPOSER_ATTACHMENT_BYTES / spaces.size + 2) { zip.write(spaces) }
+                    zip.write("</w:body></w:document>".encodeToByteArray())
+                    zip.closeEntry()
+                }
+            }
+        }
+
+    @LargeTest
+    @Test
+    fun exportedPdfReopensAndRendersFromDownloadsWithTheExactServerBytes() =
+        runBlocking(Dispatchers.IO) {
+            saveReport(ReportFormat.Pdf) { file ->
+                file.outputStream().use { out ->
+                    val offsets = mutableListOf<Long>()
+                    fun line(text: String) = out.write("$text\n".encodeToByteArray())
+                    fun obj(body: String) {
+                        offsets.add(out.channel.position())
+                        line("${offsets.size} 0 obj\n$body\nendobj")
+                    }
+                    line("%PDF-1.4")
+                    obj("<< /Type /Catalog /Pages 2 0 R >>")
+                    obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+                    repeat(2) { obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 5 0 R >>") }
+                    val draw = "10 10 60 60 re f"
+                    obj("<< /Length ${draw.length} >>\nstream\n$draw\nendstream")
+                    val padding = ByteArray(32768) { 32 }
+                    repeat(MAX_COMPOSER_ATTACHMENT_BYTES / padding.size + 2) { out.write(padding) }
+                    line("")
+                    val xref = out.channel.position()
+                    line("xref\n0 6\n0000000000 65535 f ")
+                    for (offset in offsets) line(offset.toString().padStart(10, '0') + " 00000 n ")
+                    line("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF")
+                }
+            }
+        }
 
     private fun rows(): List<PendingDownloadRow> {
         val options =
