@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import org.json.JSONObject
 
 internal fun normalizeServiceTierForUi(raw: String?): String? =
@@ -163,6 +165,14 @@ internal fun buildSlashCommandCapabilities(
     )
 }
 
+@Composable
+internal fun rememberToolFullOutputMap(
+    messages: List<ChatMsg>,
+    live: LiveTurn?,
+    loaded: Map<String, ToolFullOutputUiState>,
+): Map<String, ToolFullOutputUiState> =
+    remember(messages, live?.toolParts, loaded) { buildToolFullOutputMap(messages, live, loaded) }
+
 internal fun buildToolFullOutputMap(
     messages: List<ChatMsg>,
     live: LiveTurn?,
@@ -176,8 +186,8 @@ internal fun buildToolFullOutputMap(
             }
         }
     }
-    live?.parts?.forEach { part ->
-        if (part is Part.Tool && part.callId.isNotBlank() && (part.truncated || part.callId in loaded)) {
+    live?.toolParts?.forEach { part ->
+        if (part.callId.isNotBlank() && (part.truncated || part.callId in loaded)) {
             out[part.callId] = loaded[part.callId] ?: ToolFullOutputUiState(truncated = part.truncated)
         }
     }

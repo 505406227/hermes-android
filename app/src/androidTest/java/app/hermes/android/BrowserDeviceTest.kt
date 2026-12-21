@@ -82,7 +82,8 @@ class BrowserDeviceTest {
         val body = mutableStateOf(start)
         val live = mutableStateOf(true)
         val attached = mutableStateOf(true)
-        val message = mutableStateOf(PreviewMessage("new", fresh = true, latest = true))
+        val typing = mutableStateOf(false)
+        val message = mutableStateOf(PreviewMessage("new", fresh = true, latest = true, typing = typing))
         val owner = java.util.UUID.randomUUID().toString()
         ui.setContent {
             HermesTheme {
@@ -116,15 +117,15 @@ class BrowserDeviceTest {
         seeColor("second visit reads a real saved value", 19, 117, 94)
         ui.onNodeWithContentDescription("收起预览").performClick()
         waitFor("document-still")
-        ui.runOnIdle { message.value = PreviewMessage("history") }
+        ui.runOnIdle { message.value = PreviewMessage("history", typing = typing) }
         waitFor("document-still")
         seeColor("history does not execute scripts", 35, 91, 165)
         ui.onNodeWithTag("document-running").assertDoesNotExist()
         ui.onNodeWithContentDescription("播放预览").performClick()
         seeColor("another message starts with its own storage", 168, 60, 67)
-        ui.runOnIdle { message.value = message.value.copy(typing = true) }
+        ui.runOnIdle { typing.value = true }
         waitFor("document-still")
-        ui.runOnIdle { message.value = message.value.copy(typing = false) }
+        ui.runOnIdle { typing.value = false }
         ui.onNodeWithTag("document-running").assertDoesNotExist()
         ui.onNodeWithContentDescription("查看源码").performClick()
         ui.onNodeWithContentDescription("显示预览").performClick()

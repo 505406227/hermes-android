@@ -127,8 +127,6 @@ internal fun ChatComposer(
     editorFocus: FocusRequester = remember { FocusRequester() },
     slashCapabilities: SlashCommandCapabilities? = null,
     onSlashCommand: ((SlashCommandSpec) -> Unit)? = null,
-    btwModeActive: Boolean = false,
-    onCancelBtwMode: (() -> Unit)? = null,
     pendingRewindRecovery: PendingRewindRecovery? = null,
     onRestorePendingRewind: (() -> Unit)? = null,
     onCheckPendingRewindProgress: (() -> Unit)? = null,
@@ -160,8 +158,8 @@ internal fun ChatComposer(
     val live = session.live
     val native = live?.native
     val running = live != null && !live.finished
-    val pendingApproval = live?.parts?.any { it is Part.Approval && it.resolved == null } == true
-    val pendingClarify = live?.parts?.any { it is Part.Clarify && it.resolved == null } == true
+    val pendingApproval = live?.hasOpenApproval == true
+    val pendingClarify = live?.hasOpenClarification == true
     val needsAnswer = pendingApproval || pendingClarify
     val writable = allowSend && !session.directoryViewOnly && (!needsAnswer || native != null)
     val haptic = LocalHapticFeedback.current
@@ -195,7 +193,12 @@ internal fun ChatComposer(
     var reviewImages by remember(session, nativeActions) { mutableStateOf<ImageSteerRequest?>(null) }
     var reviewCommand by remember(session, nativeActions) { mutableStateOf<WorkflowReview?>(null) }
     var sideDraft by remember(session, nativeActions) { mutableStateOf<SideAttachmentDraft?>(null) }
-    val sideInput = if (locationSharingRoom == null && (hasText || hasAttachments)) SideDestination.parse(input, btwModeActive) else null
+    // The prefix stays in the original persisted draft. Only this editor observes every keystroke.
+    val sideInput = if (locationSharingRoom == null && (hasText || hasAttachments)) SideDestination.parse(input) else null
+    val btwModeActive =
+        nativeActions != null &&
+            sideInput == SideDestination.Question &&
+            input.trimStart().length > SideDestination.Question.prefix.length
     val sideCommand = sideInput?.takeIf { hasAttachments }
     val typedWorkflow =
         locationSharingRoom == null &&
@@ -479,8 +482,15 @@ internal fun ChatComposer(
                 )
             }
 
-            if (btwModeActive && onCancelBtwMode != null) {
-                BtwModeComposerBanner(onCancel = onCancelBtwMode)
+            if (btwModeActive) {
+                BtwModeComposerBanner(
+                    onCancel = {
+                        val draft = session.input.trimStart()
+                        if (SideDestination.parse(draft) == SideDestination.Question) {
+                            session.input = draft.drop(SideDestination.Question.prefix.length).trimStart()
+                        }
+                    },
+                )
             }
 
             clearQueue?.let { captured ->

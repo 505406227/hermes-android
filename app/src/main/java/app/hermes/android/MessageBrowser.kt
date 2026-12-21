@@ -210,7 +210,8 @@ private fun DocumentCard(
         if (wasLatest && !latest) play = InlinePlayback.Still
         wasLatest = latest
     }
-    val typing = message?.typing == true
+    // Old pages can be playing manually. Only a mounted player needs to observe the draft.
+    val typing = message?.typing?.value == true
     val inline = play.update(visible, foreground, latest, typing || (wasLatest && !latest), reduced)
     val shown = foreground && !showSource && (visible == true || expanded)
     val playing = expanded || inline != InlinePlayback.Still

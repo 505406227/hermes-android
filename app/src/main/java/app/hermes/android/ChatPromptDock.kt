@@ -62,7 +62,7 @@ internal fun ChatWithPrompts(
             }
         }
         if (live == null || live.finished) return@Column
-        val requests = live.parts.filter(Part::pendingQuestionOrApproval)
+        val requests = live.promptParts.filter(Part::pendingQuestionOrApproval)
         if (requests.isEmpty()) return@Column
         val index = requests.indexOfFirst { it.promptSection() == selected }.coerceAtLeast(0)
         val part = requests[index]

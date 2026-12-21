@@ -75,7 +75,7 @@ internal fun privateInboxItems(
         for (session in sessions) {
             val turn = session.pendingInboxTurn(isSessionDenied, allowed) ?: continue
             val source = listOfNotNull(session.botProfile, session.displayTitle).joinToString(" · ")
-            for (part in turn.parts.filter(Part::pendingQuestionOrApproval)) {
+            for (part in turn.promptParts.filter(Part::pendingQuestionOrApproval)) {
                 val target = InboxTarget.Prompt(session.key, turn.startedAt, part.promptSection())
                 when (part) {
                     is Part.Approval -> add(InboxItem(source, "私聊待审批", part.safeSummary(), target))
@@ -108,7 +108,7 @@ internal fun privateInboxItems(
             }
             val turn = local?.live
             // The live card carries the settlement before the next directory activity update arrives.
-            if (turn != null && (turn.finished || turn.parts.any { it.promptSection() != null })) continue
+            if (turn != null && (turn.finished || turn.promptParts.isNotEmpty())) continue
             val source = listOfNotNull(profile, entry.title).joinToString(" · ")
             add(InboxItem(source, "私聊待输入", "", InboxTarget.Directory(entry)))
         }
