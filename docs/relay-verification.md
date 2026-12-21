@@ -13,7 +13,12 @@ python -B relay/verify_connector.py "$CONNECTOR_ZIP"
 
 - 连接器来源见 [2.0.3 固定提交](https://github.com/NousResearch/hermes-official-plugins/tree/b9edfe2e231aa896917703dc7c968cf51a7ac322/hermes-mobile-app-connector) 和 [2.0.4 固定提交](https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector)。使用 GitHub 源码 ZIP，避免另存文本改变换行。预期列出六类事件，`wire` 为 `loopback`，重复投递与发现私密字段均为 false。覆盖原版 `protect` 至中继 HTTP 的互通，未启动真实网关、Android 或 FCM。
 - JVM 运行 `PushRelayProtocolTest`、`PushRelayStoreTest`、`MobilePushCheckTest`、`PromptNoticeQueueTest`、`ResultNoticeTest` 和 `ConversationAccessTest`。分别核对证书校验、错误安装号、错误账号范围、重复字段、过期事件、旧回执、撤权和存储失败。对照正常构建流程使用本仓的运行时校验。
-- 在干净模拟器运行 `RelayDeviceTest`、`PrivatePromptReminderDeviceTest`。核对合并后的清单禁用自动注册和数据收集、一次性登记码、Android Keystore、匿名点击和不显示正文的通知。这些测试无需云端凭据，不向系统发出通知。
+- JVM 的 `RelaySubjectsTest` 与 `RelayResultOrderTest` 另查压缩续聊混页、跨页候选、同文多轮、延迟合批、重封、物理行缺失和旧中继回退。`RelayRequestLookupTest` 和 `RelayGroupLookupTest` 分别查待办身份与群组来源。
+- 在干净模拟器运行 `RelayDeviceTest`、`PrivatePromptReminderDeviceTest`。核对合并后的清单禁用自动注册和数据收集、一次性登记码、Android Keystore、匿名点击和不显示正文的通知。默认无需云端凭据或系统通知权限。要验证真实通知栏，请在已经允许调试包发通知的隔离模拟器运行下列命令。用例只投递两个本机合成提醒，重开本机存储，检查进入时只撤回较早的一条，另一条仍可见，最后清理这两条。这一步没有启动真实网关，也没有杀死应用进程。
+
+```sh
+adb -s "$SERIAL" shell am instrument -w -e class app.hermes.android.RelayDeviceTest -e relayNotifications true app.hermes.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 ## 将独立中继接入隔离实例
 
@@ -44,6 +49,8 @@ python -B relay/verify_connector.py "$CONNECTOR_ZIP"
 | 同一事件并发 | 两台手机都在后台，隔离网关结束一个允许推送的私聊回合；两台同时同步 | `summary` 中 events、granted、posted 各新增 1，只有一台有通用通知，不能含账号、Bot 或正文。重复同步不增加授权数 |
 | 离线和禁用 | A 断网或关闭系统通知，B 在线。先解决同会话的第一条审批，再产生第二条，最后让 A 恢复同步 | 仅当前有效编号能发布，waiting 不能复活旧请求。A 不重发 B 已投递的事件。关闭再开启不重放关闭期间的事件 |
 | 已读与新到达 | A 进入原会话后产生新结果，先保持屏幕停在早先消息，再滚动至新答复或审批卡，B 分别同步 | 仅进入会话不全量清除。可见且有焦点后读掉对应条目，B 撤下通知。重封同一答案、再追加无关历史，也不重发已读条目 |
+| 在旧位置重开 | A 先收到同会话和其他会话的提醒，再进入原会话并恢复早先阅读位置。进入期间再发新回复 | A 收起入场前的原会话提醒，保留其他会话提醒。新到回复不能被旧快照清掉。B 同步前后检查，尚未实际看到且原端未明确标记已读的条目不会因入场变为已读 |
+| 续聊与延迟 | 在隔离实例压缩续聊，使历史页同时有父段旧回复和子段新回复。让两次回复相隔约五秒并暂缓上报，随后按原顺序同秒送达 | 只核准目标物理段的回复。两个不同事件绑定不同原始行，任一行缺失时不凭冲突核销。再令另一会话的测试历史响应损坏，不影响正常会话与群组核查 |
 | 同文两轮 | 让两台手机离线，产生两轮内容相同但原消息行不同的答复，再同时同步 | 两个真实行可各自领取一次，同一行不能领取两次 |
 | 追问与输入 | 另一台原版客户端保持待回答，测试手机退出进程后同步。再关闭原请求、撤销权限或提供断档回放 | 只查询当前请求和可核准的追问，不能仅凭 waiting 发出旧问题提醒。后台没有 session.resume、代答、ack 或输入。中继无提示正文或私密字段 |
 | 群聊与失败 | A 退出进程后产生新的群成员发言及失败事件。B 正常在线。测试 A 定期补查，另在受权私聊中模拟已知任务失败 | 原群事件在两机最多一个通知，离线补查只保存元数据。明确收到的私聊失败仍能协调投递。群聊没有独立远程唤醒来源 |
