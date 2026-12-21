@@ -130,6 +130,12 @@
                 android:resource="@xml/workspace_widget_info" />
         </receiver>
 
+        <!-- A visible Custom Tab may bind to this inert service. There is no login IPC. -->
+        <service
+            android:name=".LoginTabService"
+            android:permission="android.permission.INTERNET"
+            android:exported="true" />
+
         <service
             android:name=".ListeningService"
             android:exported="false"

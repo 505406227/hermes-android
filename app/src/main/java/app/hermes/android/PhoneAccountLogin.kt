@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,9 +39,11 @@ import androidx.compose.ui.unit.dp
 import app.hermes.android.gateway.AccountChallenge
 import app.hermes.android.gateway.AccountProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
@@ -85,6 +88,8 @@ internal fun PhoneAccountLogin(
     val context = LocalContext.current
     var challenge by remember(provider) { mutableStateOf<AccountChallenge?>(null) }
     var browserError by remember(provider) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var opening by remember(provider) { mutableStateOf<Job?>(null) }
     var window by remember(provider) { mutableStateOf<LoginWindow?>(null) }
     var stopped by remember(provider) { mutableStateOf(false) }
     var polling by remember(provider) { mutableStateOf<Job?>(null) }
@@ -94,6 +99,7 @@ internal fun PhoneAccountLogin(
     fun stop() {
         if (stopped) return
         stopped = true
+        opening?.cancel()
         polling?.cancel()
         window?.close()
         window = null
@@ -101,23 +107,33 @@ internal fun PhoneAccountLogin(
     }
 
     fun open(challenge: AccountChallenge) {
-        if (stopped || window?.inApp == true) return
+        if (stopped || opening != null || window?.inApp == true) return
         window?.close()
         window = null
         browserError = null
-        try {
-            val url = requireNotNull(provider.verifyLink(challenge.link)?.toHttpUrlOrNull())
-            window = requireNotNull(browser).open(url, ::stop)
-        } catch (failure: NativeSignInException) {
-            browserError = failure.message
-        } catch (_: Exception) {
-            browserError = "无法打开授权页，请重试。"
-        }
+        val launchJob =
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val url = requireNotNull(provider.verifyLink(challenge.link)?.toHttpUrlOrNull())
+                    window = requireNotNull(browser).open(url, ::stop)
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: NativeSignInException) {
+                    browserError = failure.message
+                } catch (_: Exception) {
+                    browserError = "无法打开授权页，请重试。"
+                } finally {
+                    opening = null
+                }
+            }
+        opening = launchJob
+        launchJob.start()
     }
 
     DisposableEffect(provider) {
         onDispose {
             stopped = true
+            opening?.cancel()
             window?.close()
         }
     }
@@ -135,6 +151,7 @@ internal fun PhoneAccountLogin(
                     if (provider == AccountProvider.Nous || url?.queryParameter("user_code") == pending.code) open(pending)
                 }
             ensureActive()
+            opening?.cancel()
             if (!stopped) approved(id)
         } catch (e: CancellationException) {
             throw e
@@ -144,6 +161,7 @@ internal fun PhoneAccountLogin(
             if (!stopped) failed("login")
         } finally {
             polling = null
+            opening?.cancel()
             window?.close()
             window = null
         }
@@ -176,7 +194,7 @@ internal fun PhoneAccountLogin(
             }
             Button(
                 onClick = { open(pending) },
-                enabled = window?.inApp != true,
+                enabled = opening == null && window?.inApp != true,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("account-open"),
             ) { Text("打开授权页") }
             browserError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
