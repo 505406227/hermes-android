@@ -117,8 +117,7 @@ internal fun PausedCronConfirmation(
                 Text("$owner · ${task.name}")
                 if (schedulerRunning == false) Text("服务器调度未运行，启用后仍需在服务器启动调度。")
                 Text("服务器无法锁定核对后的版本。请勿同时在其他设备编辑或启用这份计划。")
-                Text("${task.schedule.label()} · $repeat")
-                task.timezone?.let { Text("时区 · $it") }
+                Text("${task.schedule.label(timezone = task.timezone)} · $repeat")
                 task.model?.let { Text("模型 · $it") }
                 task.provider?.let { Text("服务商 · $it") }
                 Text("发送到 · $delivery")

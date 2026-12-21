@@ -14,9 +14,21 @@ import org.junit.Test
 import java.net.InetAddress
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.util.UUID
 
 class PausedCronTest {
+    @Test
+    fun confirmationUsesTheExplicitScheduleTimezone() {
+        val daily = TaskSchedule("cron", "5 9 * * *", "")
+        val utc = ZoneId.of("UTC")
+        assertEquals("每日 09:05 · 服务端时区", daily.label(utc))
+        assertEquals("每日 09:05 · Asia/Shanghai", daily.label(utc, "Asia/Shanghai"))
+        assertEquals("每周一 09:05 · Europe/Paris", daily.copy(value = "5 9 * * 1").label(utc, "Europe/Paris"))
+        val once = TaskSchedule("once", "2034-12-30T09:00:00+08:00", "")
+        assertEquals("一次 · 2034-12-30 09:00 +08:00", once.label(utc, "Asia/Shanghai"))
+    }
+
     private val install = "a".repeat(32)
     private val draftId = UUID.fromString("13c91ebe-c99a-4a48-b161-8a2ade158280")
     private val id = "1234567890ab"

@@ -478,7 +478,7 @@ internal fun ScheduledTaskEditor(
                     onClick = {},
                 )
                 Text(
-                    text = original.schedule.label(deviceZone),
+                    text = original.schedule.label(deviceZone, original.timezone),
                     color = scheme.onSurfaceVariant,
                     style = typography.bodyMedium,
                 )
