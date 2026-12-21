@@ -77,6 +77,12 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def subject(row, stamp):
+    """Only scoped digests cross this boundary, never a row id, request or text."""
+    kind = "result" if row["kind"] in RESULTS else row["kind"]
+    return digest("subject:" + kind + "\0" + row["session"] + "\0" + stamp)
+
+
 def matches(pattern, text):
     return isinstance(text, str) and pattern.fullmatch(text) is not None
 
@@ -290,6 +296,57 @@ class Ledger:
             })
         return {"events": events, "after": rows[PAGE - 1]["seq"] if len(rows) > PAGE else 0, "expires": now + LEASE}
 
+    @staticmethod
+    def bind(db, row, old, candidates):
+        """One connector hint identifies at most one verified current subject.
+
+        Phones resolve each hint newest first. A second device always gets
+        the original subject or a refusal. The connector omits turn ids and
+        seals request ids. Its ciphertext and preview key are never retained.
+        """
+        require(type(candidates) is list and len(candidates) <= 48)
+        require(all(matches(ID, stamp) for stamp in candidates))
+        require(len(candidates) == len(set(candidates)))
+        install, event = row["install"], row["event"]
+        reply = {"event": event, "stamp": None}
+        if row["consumed"]:
+            return {**reply, "status": "retired"}
+        if old:
+            for stamp in candidates:
+                if old["stamp"] == subject(row, stamp):
+                    return {"event": event, "stamp": stamp, "status": "bound"}
+            # A missing history row is not proof of a read or deletion.
+            if row["kind"] in RESULTS:
+                return {**reply, "status": "deferred"}
+            # A complete authoritative current request set excluded this
+            # original request. Do not substitute the next request.
+        elif row["winner"]:
+            # A v1 grant without identity must never be rebound.
+            return {**reply, "status": "deferred"}
+        elif not candidates and row["kind"] in RESULTS:
+            return {**reply, "status": "deferred"}
+        else:
+            legacy = digest("remote:" + row["logical"])
+            if not db.execute(
+                "SELECT 1 FROM local_claims WHERE install=? AND event=?", (install, legacy)
+            ).fetchone():
+                for stamp in candidates:
+                    key = subject(row, stamp)
+                    if db.execute(
+                        """SELECT 1 FROM bindings WHERE install=? AND stamp=?
+                           UNION ALL SELECT 1 FROM local_claims WHERE install=? AND event=? LIMIT 1""",
+                        (install, key, install, key),
+                    ).fetchone():
+                        continue
+                    db.execute("INSERT INTO bindings VALUES(?,?,?)", (install, event, key))
+                    if row["kind"] in REQUESTS:
+                        # A repeated hook for the old id must not claim a
+                        # different newly pending request.
+                        db.execute("INSERT OR IGNORE INTO local_claims VALUES(?,?)", (install, legacy))
+                    return {"event": event, "stamp": stamp, "status": "bound"}
+        db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
+        return {**reply, "status": "retired"}
+
     def event_op(self, db, op, device, p):
         event = p["event"]
         require(matches(ID, event))
@@ -308,6 +365,8 @@ class Ledger:
         bound = db.execute(
             "SELECT stamp FROM bindings WHERE install=? AND event=?", (device["install"], event)
         ).fetchone()
+        if op == "bind":
+            return self.bind(db, row, bound, p["candidates"])
         if op == "read":
             db.execute("UPDATE events SET consumed=1 WHERE seq=? AND consumed=0", (row["seq"],))
             # Legacy reads before a binding have no row evidence. Keep the
@@ -324,7 +383,7 @@ class Ledger:
             stamp = p["stamp"]
             require(matches(ID, stamp) or (row["kind"] in REQUESTS and stamp is None))
             legacy = digest("remote:" + row["logical"])
-            key = digest("subject:" + stamp) if stamp else legacy
+            key = subject(row, stamp) if stamp else legacy
             if row["winner"] or row["consumed"]:
                 resume = (
                     not row["consumed"] and not row["posted"]
@@ -332,7 +391,9 @@ class Ledger:
                     and bound is not None and bound["stamp"] == key
                 )
                 return {**result, "granted": resume}
-            if stamp and db.execute(
+            if bound and bound["stamp"] != key:
+                return {**result, "granted": False}
+            if not bound and stamp and db.execute(
                 "SELECT 1 FROM local_claims WHERE install=? AND event=?", (device["install"], legacy)
             ).fetchone():
                 db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
@@ -343,7 +404,8 @@ class Ledger:
             if not fresh:
                 db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
                 return {**result, "granted": False}
-            db.execute("INSERT INTO bindings VALUES(?,?,?)", (device["install"], event, key))
+            if not bound:
+                db.execute("INSERT INTO bindings VALUES(?,?,?)", (device["install"], event, key))
             granted = db.execute(
                 "UPDATE events SET winner=?,attempt=? WHERE seq=? AND winner IS NULL AND consumed=0",
                 (device["device"], attempt, row["seq"]),
@@ -360,6 +422,7 @@ class Ledger:
         fields = {
             "enroll": {"proof", "results", "requests"},
             "sync": {"results", "requests", "fid", "after"},
+            "bind": {"event", "candidates"},
             "claim": {"event", "attempt", "stamp"},
             "posted": {"event", "attempt"},
             "read": {"event"},
