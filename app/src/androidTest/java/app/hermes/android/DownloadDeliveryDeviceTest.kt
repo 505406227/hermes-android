@@ -53,10 +53,11 @@ private fun InputStream.fingerprint(): String =
     }
 
 internal fun Context.nativeReportFixture(ext: String): File? {
-    require(ext == "docx" || ext == "pdf")
+    require(ext == "docx" || ext == "pdf" || ext == "md")
     val expected = InstrumentationRegistry.getArguments().getString("report_sha256_$ext") ?: return null
     return File(cacheDir.canonicalFile, "verified-report.$ext").also {
         check(it.canonicalFile == it && it.isFile && it.inputStream().fingerprint() == expected)
+        if (ext == "md") check(it.length() in 1L..65536L)
     }
 }
 
@@ -404,6 +405,62 @@ class DownloadDeliveryDeviceTest {
             assertEquals(size, count)
             assertEquals("97176bdc189cd0d9546be75102ce6cf0d32349224b4fee009a8eb9cb78bbdefe", digest)
             assertEquals(digest, check.digest().toByteString().hex())
+        }
+
+    @Test
+    fun pagedTextReceiptsRequireExactNativeBytesBeforePublishing() =
+        runBlocking(Dispatchers.IO) {
+            val call = "write"
+            val raw = "a\nb\n"
+            val proof = HistoryWriteProof.compute(3L, raw)
+            val earlier = SessionMessage("assistant", "", serverId = 3L, writeCalls = mapOf(call to proof))
+            val variants = listOf(raw, "a\r\nb\r\n", "\ufeffa\nb\n", "\ufeffa\r\nb\r\n")
+            for ((index, text) in variants.withIndex()) {
+                val bytes = text.encodeToByteArray()
+                val name = "$prefix-$index.txt"
+                val path = "/reports/$name"
+                val later =
+                    SessionMessage(
+                        "tool",
+                        """{"resolved_path":"$path","bytes_written":${bytes.size},"files_modified":["$path"]}""",
+                        toolCallId = call,
+                        toolName = "write_file",
+                        serverId = 4L,
+                    )
+                val page = mapHistory(listOf(later))
+                val part = page.bindEarlierTools(listOf(earlier), 4L).single().parts.single() as Part.Tool
+                assertEquals(proof, part.writeProof)
+                val item = requireNotNull(ServerDelivery.from(part)?.artifact("rose", "s1", "report", 1L))
+                val pins = mutableMapOf<String, String>()
+                val versions = DeliveryVersions(pins::get) { key, value ->
+                    pins[key] = value
+                    true
+                }
+                val lease = DeliveryLease { true }
+                suspend fun save(data: ByteArray) {
+                    val plan =
+                        ManagedSave(
+                            app.cacheDir,
+                            data.size.toLong(),
+                            name,
+                            mime,
+                            lease,
+                            recheck = {},
+                            fetch = { it(data.inputStream()) },
+                            pin = { versions.verifyDigest(item, "source", it, lease) },
+                        )
+                    val pending = PendingDelivery(owner, plan, { true }) { _, _ -> }
+                    pending.saveVerified({ owner }, DownloadDestination(app, name, mime))
+                }
+                val changed = text.replace('a', 'x').encodeToByteArray()
+                assertTrue(runCatching { save(changed) }.exceptionOrNull() is ApiException)
+                assertFalse(rows().any { it.name == name })
+                assertTrue(pins.isEmpty())
+                save(bytes)
+                val published = rows().single { it.name == name }
+                assertFalse(published.pending)
+                assertArrayEquals(bytes, checkNotNull(resolver.openInputStream(uri(published))).use { it.readBytes() })
+            }
         }
 
     @Test
