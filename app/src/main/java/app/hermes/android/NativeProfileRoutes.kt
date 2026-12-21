@@ -257,6 +257,11 @@ internal sealed interface NativeWorkspaceAccess {
         val sessionId: String,
     ) : NativeWorkspaceAccess
 
+    data class RequestLookup(
+        val profile: String,
+        val sessionId: String,
+    ) : NativeWorkspaceAccess
+
     data class GroupLookup(
         val profile: String,
     ) : NativeWorkspaceAccess
@@ -276,6 +281,20 @@ internal fun NativeWorkspaceAccess.allows(
             method == "approval.pending" &&
             params.length() == 1 &&
             params.opt("session_id") == sessionId
+    }
+    if (this is NativeWorkspaceAccess.RequestLookup) {
+        if (!nativeProfileName.matches(profile) || profile in setOf("all", "current") || !relaySession.matches(sessionId)) return false
+        if (method == "session.active_list") return params.length() == 0
+        if (params.opt("session_id") != sessionId) return false
+        if (method == "approval.pending") return params.length() == 1
+        return method == "session.events.since" &&
+            params.keysAre("session_id", "last_sequence", "replay_epoch") &&
+            params.strictNonNegInt("last_sequence") &&
+            if (params.has("replay_epoch")) {
+                params.nativeText("replay_epoch").matches(Regex("[a-f0-9]{32}"))
+            } else {
+                params.nativeInteger("last_sequence") == 0L
+            }
     }
     // All other workspace leases must never carry session_id.
     if (params.has("session_id")) return false

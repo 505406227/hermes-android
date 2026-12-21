@@ -27,8 +27,7 @@ internal class RelayOffer(
             account.permitsNotice(context, profile)
 }
 
-/** A waiting session alone is never proof of an open question. The local
- * authenticated viewer must independently identify the actual request. */
+/** A waiting session alone is never proof of an open question. */
 internal fun relayWaiting(
     snapshot: JSONObject,
     session: String,
@@ -81,23 +80,14 @@ internal suspend fun RelayOffer.review(
             }
         return RelaySubjects(info, ids.map { stamp("approval:$it") }).takeIf { allowed() }
     }
-    if (event.kind == "clarify") {
-        val sections = RelayQuestions.open(account, profile, event.session) ?: return null
-        if (!allowed() || sections.size > 48) return null
-        val handle = api.nativeGateway.withProfile(profile).open(auth, receivePrompts = false)
-        try {
-            if (!allowed() || handle.contract != NativeChatContract.SessionAuthority) return null
-            val waiting = relayWaiting(handle.call("session.active_list", JSONObject()) { check(allowed()) }, event.session)
-            if (!allowed()) return null
-            val live = RelayQuestions.open(account, profile, event.session) ?: return null
-            if (live != sections || !allowed()) return null
-            return RelaySubjects(info, if (waiting) live.map(::stamp) else emptyList())
-        } finally {
-            handle.close()
-        }
+    if (event.kind == "clarify" || event.kind == "input") {
+        val viewer = RelayQuestions.open(account, profile, event.session)
+        if (!allowed() || (viewer?.size ?: 0) > 48) return null
+        val sections = api.nativeGateway.pendingRequestSections(profile, event, auth, viewer) { check(allowed()) } ?: return null
+        if (!allowed() || viewer != RelayQuestions.open(account, profile, event.session) || !allowed()) return null
+        return RelaySubjects(info, sections.map(::stamp))
     }
-    // Input includes vault requests. No generic waiting status can identify
-    // one. Failures use the separate verified local turn-result path.
+    // Failures use the separate verified local turn-result path.
     if (event.kind != "reply" && event.kind != "delivery") return null
     val rows = event.nearestAnswers(api.relayRows(event, profile) { check(allowed()) })
     if (!allowed() || rows.isEmpty()) return null

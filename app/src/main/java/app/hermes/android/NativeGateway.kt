@@ -124,6 +124,7 @@ internal class NativeGateway private constructor(
             modelConnection.value = value?.connection?.connectionGeneration ?: 0L
         }
     private val liveAudio = mutableSetOf<NativeVoiceSocket>()
+    private val requestLookups = mutableSetOf<NativeGatewaySocket>()
     private var reverseRequests = NativeGatewayReverseRequests()
     private var replayEpochs = NativeGatewayReplayEpochs()
     private val mutableDirectoryChanges =
@@ -213,6 +214,7 @@ internal class NativeGateway private constructor(
 
     fun invalidateAuthentication() {
         val audio = mutableListOf<NativeVoiceSocket>()
+        val lookups = mutableListOf<NativeGatewaySocket>()
         val revoked =
             synchronized(poolLock) {
                 family.generation++
@@ -225,12 +227,15 @@ internal class NativeGateway private constructor(
                 (listOf(family.primary) + family.routes.values).mapNotNull { gateway ->
                     audio.addAll(gateway.liveAudio)
                     gateway.liveAudio.clear()
+                    lookups.addAll(gateway.requestLookups)
+                    gateway.requestLookups.clear()
                     gateway.reverseRequests = NativeGatewayReverseRequests()
                     gateway.replayEpochs = NativeGatewayReplayEpochs()
                     gateway.pooled.also { gateway.pooled = null }
                 }
             }
         audio.forEach { it.revoke() }
+        lookups.forEach { it.revoke() }
         revoked.forEach { slot ->
             slot.connection.revoke()
             slot.dial.cancel()
@@ -455,6 +460,7 @@ internal class NativeGateway private constructor(
     ) {
         val allowed = names.toSet()
         val audio = mutableListOf<NativeVoiceSocket>()
+        val lookups = mutableListOf<NativeGatewaySocket>()
         val refresh = mutableListOf<NativeGatewaySocket>()
         val revoked =
             synchronized(poolLock) {
@@ -475,12 +481,15 @@ internal class NativeGateway private constructor(
                 family.routes.values.filter { it.routeProfile !in allowed }.mapNotNull { route ->
                     audio.addAll(route.liveAudio)
                     route.liveAudio.clear()
+                    lookups.addAll(route.requestLookups)
+                    route.requestLookups.clear()
                     route.reverseRequests = NativeGatewayReverseRequests()
                     route.replayEpochs = NativeGatewayReplayEpochs()
                     route.pooled.also { route.pooled = null }
                 }
             }
         audio.forEach { it.revoke() }
+        lookups.forEach { it.revoke() }
         revoked.forEach { slot ->
             slot.connection.revoke()
             slot.dial.cancel()
@@ -632,6 +641,50 @@ internal class NativeGateway private constructor(
             handle.call("approval.pending", params, beforeSend).verifiedApprovalIds(profile, sessionId)
         } finally {
             handle.close()
+        }
+    }
+
+    /** events.since changes the reading connection's replay cursor and reconnect
+     * bookkeeping. Never share that socket with chat, or attach to a session. */
+    internal suspend fun pendingRequestSections(
+        profile: String,
+        event: RelayEvent,
+        expectedAuthentication: Long,
+        viewer: List<String>?,
+        beforeSend: () -> Unit,
+    ): List<String>? {
+        val access = NativeWorkspaceAccess.RequestLookup(profile, event.session)
+        check(access.allows("session.active_list", JSONObject()))
+        val route = withProfile(profile)
+        val account = family.accountIdentity() ?: throw nativeAuthenticationChanged()
+
+        fun guard() {
+            beforeSend()
+            if (family.accountIdentity() != account) throw nativeAuthenticationChanged()
+            synchronized(poolLock) { route.requireAuthentication(expectedAuthentication) }
+        }
+        guard()
+        val socket = NativeGatewaySocket(rpcTimeoutMillis, profile = profile, accountIdentity = account)
+        synchronized(poolLock) {
+            route.requireAuthentication(expectedAuthentication)
+            route.requestLookups.add(socket)
+        }
+        try {
+            route.dial(socket)
+            guard()
+            val handle = socket.acquire(receivePrompts = false, workspace = access)
+            try {
+                check(handle.contract == NativeChatContract.SessionAuthority)
+                return lookupRequestSections(profile, event, viewer) { method, params ->
+                    guard()
+                    handle.call(method, params, ::guard).also { guard() }
+                }
+            } finally {
+                handle.close()
+            }
+        } finally {
+            socket.close()
+            synchronized(poolLock) { route.requestLookups.remove(socket) }
         }
     }
 
