@@ -106,15 +106,25 @@ internal object PhonePermissions {
         val backup = remember(owner, records.revision) { records.unresolved(owner) }
         if (backup != null) {
             val scratch = backup.removePrefix("stage:").takeIf { backup.startsWith("stage:") }
+            val issue = records.nameIssue(backup) ?: PhoneNameIssue.Unconfirmed.takeIf { backup.startsWith("rename:") }
+            val title =
+                when {
+                    issue != null -> "请核对手机上的保存位置"
+                    scratch != null -> "请核对可能残留的临时副本"
+                    else -> "请核对手机上的原文件"
+                }
             AlertDialog(
                 onDismissRequest = {},
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-                title = { Text(if (scratch == null) "请核对手机上的原文件" else "请核对可能残留的临时副本") },
+                title = { Text(title) },
                 text = {
-                    if (scratch == null) {
-                        Text("上次保存可能中断了。请在原文件夹查找以「Hermes-original-${backup.take(8)}」开头的备份，核对内容后再改名。")
-                    } else {
-                        Text("保存已中断。请用系统文件管理器在原文件夹查找 Hermes-$scratch.tmp。文件可能只写了一部分，或已被其他文件替换。请先核对原件和副本，无法确认时请保留。")
+                    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                        if (issue != null) Text(issue.message)
+                        if (scratch != null) {
+                            Text("请在原文件夹查找 Hermes-$scratch.tmp。文件可能只写了一部分，或已被其他文件替换。请先核对原件和副本，无法确认时请保留。")
+                        } else if (!backup.startsWith("rename:")) {
+                            Text("请在原文件夹查找以「Hermes-original-${backup.take(8)}」开头的备份。请同时核对目标文件和备份，避免覆盖新内容。")
+                        }
                     }
                 },
                 confirmButton = { TextButton(onClick = { records.dismiss(backup) }) { Text("知道了") } },
