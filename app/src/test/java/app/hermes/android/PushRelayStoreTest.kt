@@ -258,6 +258,44 @@ class PushRelayStoreTest {
     }
 
     @Test
+    fun entryWithdrawsOnlyPreviouslyPostedHandlesWithoutClaimingARead() {
+        val rose = activate()
+        val lily = activate(registration("lily"))
+
+        fun send(
+            entry: RelayRegistration,
+            event: RelayEvent,
+        ): RelayItem {
+            val item = store.merge(entry, ready(event), 1000).single()
+            val stamp = relayStamp(entry.scope, event.session, "row:${event.sequence}")
+            val bound = requireNotNull(store.bind(entry, item, stamp, 1000))
+            return requireNotNull(store.publish(entry, requireNotNull(store.beginClaim(entry, bound))) { true })
+        }
+
+        val old = send(rose, event(1))
+        val prompt = send(rose, event(2, prompt = true))
+        val otherBot = send(lily, event(1))
+        val otherSession = send(rose, event(3).copy(session = "other"))
+        val before = cold().publishedForEntry(rose, setOf("session"))
+        val later = send(rose, event(4))
+        cold().posted(old)
+        assertTrue(cold().dismissOnEntry(rose, before))
+        assertEquals(setOf(old.token, prompt.token), cancelled.toSet())
+        assertTrue(cold().dismissOnEntry(rose, before))
+        assertEquals(2, cancelled.size)
+        assertTrue(cold().visible(rose, later))
+        assertTrue(cold().visible(rose, otherSession))
+        assertTrue(cold().visible(lily, otherBot))
+        val saved = cold().items(rose.device).single { it.key == old.key }
+        assertTrue(saved.posted && saved.confirmed)
+        assertFalse(saved.read)
+        assertNull(saved.token)
+        assertNull(cold().take(rose, requireNotNull(old.token)))
+        assertTrue(cold().seen(rose, false, setOf(requireNotNull(saved.stamp)), 1001))
+        assertTrue(cold().items(rose.device).single { it.key == old.key }.read)
+    }
+
+    @Test
     fun failedCheckpointRestoresThePreviousLongCursorAndRegistration() {
         val entry = activate()
         val first = Int.MAX_VALUE.toLong() + 5L

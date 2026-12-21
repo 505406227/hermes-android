@@ -54,6 +54,27 @@ class ResultNoticeTest {
         assertTrue(prefs.getBoolean("opted-in", false))
     }
 
+    @Test fun capturedLinkCannotWithdrawAReissuedOrReplacedGroupOrFailureNotice() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val links = ResultNoticeLinks(prefs)
+        for (kind in listOf(ResultKind.Native, ResultKind.Group)) {
+            val result = entry.copy(source = source.copy(kind = kind), failed = true)
+            val old = requireNotNull(result.noticeFor(owner))
+            val first = requireNotNull(links.issue(old))
+            val snapshot = requireNotNull(ResultNoticeLinks(prefs).snapshot(old))
+            assertEquals(first, snapshot)
+            assertTrue(links.matches(snapshot))
+            val updated = requireNotNull(links.issue(old))
+            assertFalse(links.matches(snapshot))
+            assertTrue(links.matches(updated))
+            val replacement = requireNotNull(result.copy(source = result.source.copy(task = "second")).noticeFor(owner))
+            val next = requireNotNull(links.issue(replacement))
+            assertFalse(links.matches(updated))
+            assertTrue(links.matches(next))
+            assertNull(links.snapshot(old))
+        }
+    }
+
     @Test fun aColdStartPrunesMissingBotLinksWithoutTouchingAnotherConversation() {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val firstProcess = ResultNoticeLinks(prefs)

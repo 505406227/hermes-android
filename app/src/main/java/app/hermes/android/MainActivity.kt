@@ -7184,7 +7184,7 @@ internal fun Root(
                 ) {
                     return
                 }
-                val snapshot = row.unreadSnapshot(markers.marked(row.key))
+                val snapshot = reads.snapshot(row)
                 target.onSelect()
                 if (navigation.page != HomePage.Chat || !row.namesDestination(state.current)) return
                 reads.entering(state.current, snapshot)

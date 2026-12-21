@@ -64,6 +64,13 @@ internal class ResultNoticeLinks(
 
     fun pending(notice: ResultNotice): Boolean = saved(notice) != null
 
+    fun snapshot(notice: ResultNotice): ResultNoticeLink? {
+        val token = saved(notice)?.removePrefix(notice.key + "/") ?: return null
+        return ResultNoticeLink(notice, token)
+    }
+
+    fun matches(link: ResultNoticeLink): Boolean = saved(link.notice) == value(link)
+
     fun take(link: ResultNoticeLink): ResultNoticeTap? {
         if (saved(link.notice) != value(link) ||
             !prefs.commitOrRestore(mapOf(name(link.notice) to null))

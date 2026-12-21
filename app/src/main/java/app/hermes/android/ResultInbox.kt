@@ -543,6 +543,67 @@ internal class ResultInboxStore private constructor(
     fun read(key: String) = readAll(setOf(key))
 
     @Synchronized
+    fun captureEntryNotices(
+        profile: String,
+        sessions: Set<String>,
+        room: String?,
+        keys: Set<String>,
+    ): EntryNotices? {
+        val account = activeAccount ?: return null
+        if (detached || !account.permitsNotice(context, profile)) return null
+        val relay = PushRelayStore(context)
+        val entry = relay.enabled(account, profile) ?: return null
+        val allowed =
+            sessions
+                .asSequence()
+                .filter { room == null && it.sessionProfile() == profile }
+                .map { it.rawSessionId() }
+                .filter { permitsRelay(account, profile, it) }
+                .toSet()
+        val remote = relay.publishedForEntry(entry, allowed)
+        val local =
+            data.value.entries.mapNotNull { result ->
+                val source = result.source
+                if (result.key !in keys || source.profile != profile || !result.hasLocalRelaySource || !canPresent(source)) {
+                    return@mapNotNull null
+                }
+                if (room != null) {
+                    if (source.kind != ResultKind.Group || source.owner != room) return@mapNotNull null
+                } else if (source.kind != ResultKind.Native || source.owner !in allowed && source.storedId !in allowed) {
+                    return@mapNotNull null
+                }
+                result.noticeFor(account.reminderOwner)?.let(links::snapshot)
+            }
+        if (remote.isEmpty() && local.isEmpty()) return null
+        return EntryNotices(profile, entry.device, entry.revision, generation, room, allowed, remote, local)
+    }
+
+    @Synchronized
+    fun dismissEntryNotices(
+        session: SessionState,
+        captured: EntryNotices,
+    ) {
+        val account = activeAccount ?: return
+        val profile = captured.profile
+        if (detached || captured.generation != generation || session.previewUnavailable) return
+        if (session.botProfile != profile || session.hostedRoomKey != captured.room || !account.permitsNotice(context, profile)) return
+        if (captured.room == null &&
+            session.knownSessionKeys().none { it.sessionProfile() == profile && it.rawSessionId() in captured.sessions }
+        ) {
+            return
+        }
+        val relay = PushRelayStore(context)
+        val entry = relay.enabled(account, profile) ?: return
+        if (entry.device != captured.device || entry.revision != captured.revision) return
+        val current = captured.remote.filter { it.event.session in captured.sessions && permitsRelay(account, profile, it.event.session) }
+        recordLinkChange(relay.dismissOnEntry(entry, current))
+        val local = captured.local.filter(links::matches).mapTo(mutableSetOf()) { it.notice }
+        cancelNotifications(
+            data.value.entries.filter { canPresent(it.source) && it.noticeFor(account.reminderOwner)?.let(local::contains) == true },
+        )
+    }
+
+    @Synchronized
     fun readOnEntry(keys: Set<String>) {
         val account = activeAccount ?: return
         val relay = PushRelayStore(context)

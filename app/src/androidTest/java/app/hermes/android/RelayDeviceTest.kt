@@ -103,6 +103,54 @@ class RelayDeviceTest {
     }
 
     @Test
+    fun openingAfterColdStartClearsOnlyCapturedHandlesAndNotTheOtherPhonesReadState() {
+        val pending = RelayRegistration(relayNonce(), "rose", scope, target, RelayFlags(true, true))
+        val name = "relay-entry-" + pending.device
+        val prefs = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val removed = mutableListOf<String>()
+        val tokens = mutableSetOf<String>()
+        val system = InstrumentationRegistry.getArguments().getString("relayNotifications") == "true"
+
+        fun restored() =
+            PushRelayStore(prefs, cancel = { token ->
+                removed.add(token)
+                if (system) RelayNotifications.cancel(app, token)
+            })
+
+        try {
+            val store = restored()
+            assertTrue(store.reserve(pending))
+            val entry = store.activate(pending)
+            val now = System.currentTimeMillis() / 1000L
+
+            fun publish(seq: Long): String {
+                val event = RelayEvent(phoneTextDigest(seq.toString()), "s1", "reply", seq, now, now + 120)
+                val item = store.merge(entry, RelayPage(now, 0, mapOf(event to RelayDisposition.Ready)), now).single()
+                val reserved = requireNotNull(store.beginClaim(entry, item))
+                val posted =
+                    store.publish(entry, reserved) { notice ->
+                        tokens.add(requireNotNull(notice.token))
+                        !system || RelayNotifications.post(app, notice)
+                    }
+                return requireNotNull(posted?.token)
+            }
+
+            val old = publish(1)
+            val capture = restored().publishedForEntry(entry, setOf("s1"))
+            val fresh = publish(2)
+            if (system) ui.waitUntil(5000) { tokens.all { RelayNotifications.active(app, it) } }
+            assertTrue(restored().dismissOnEntry(entry, capture))
+            assertEquals(listOf(old), removed)
+            assertTrue(restored().items(entry.device).none { it.read })
+            assertEquals(fresh, restored().publishedForEntry(entry, setOf("s1")).single().token)
+            if (system) ui.waitUntil(5000) { !RelayNotifications.active(app, old) && RelayNotifications.active(app, fresh) }
+        } finally {
+            if (system) tokens.forEach { RelayNotifications.cancel(app, it) }
+            app.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
     fun oneShotLinksNeverCarryAnAccountSessionOrCommandAndOnlyRevealAGenericReminder() {
         val token = relayNonce()
         val intent = RelayNotifications.intent(app, token)

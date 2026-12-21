@@ -512,6 +512,38 @@ internal class PushRelayStore(
             consumed
         }
 
+    /** Capture only already-posted handles. Opening a chat is local dismissal,
+     * never a read receipt, and must not consume a newer delivery. */
+    fun publishedForEntry(
+        entry: RelayRegistration,
+        sessions: Set<String>,
+    ): List<RelayItem> =
+        synchronized(prefs) {
+            if (sessions.isEmpty() || !current(entry)) return@synchronized emptyList()
+            items(entry.device).filter {
+                it.event.session in sessions && it.posted && it.token != null && visible(entry, it)
+            }
+        }
+
+    fun dismissOnEntry(
+        entry: RelayRegistration,
+        captured: List<RelayItem>,
+    ): Boolean =
+        synchronized(prefs) {
+            val matching = captured.filter { it.posted && it.token != null && visible(entry, it) }
+            if (matching.isEmpty()) return@synchronized true
+            val saved =
+                prefs.commitRevocation {
+                    for (item in matching) {
+                        // A concurrent server receipt may have set confirmed.
+                        val current = requireNotNull(getItem(item.key))
+                        putString(current.key, current.copy(token = null).encode())
+                    }
+                }
+            for (item in matching) cancel(requireNotNull(item.token))
+            saved
+        }
+
     fun discard(item: RelayItem) =
         synchronized(prefs) {
             if (getItem(item.key) == item) {
