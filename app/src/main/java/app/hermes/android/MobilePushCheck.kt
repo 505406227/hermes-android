@@ -95,7 +95,8 @@ internal fun MobilePushCheck(
             lifecycle.removeObserver(observer)
         }
     }
-    MobilePushStatus(enabled, checking != null, server) {
+    val registered = rememberRelayRegistrations(account).any { it.profile == profile && it.stage == RelayStage.Active }
+    MobilePushStatus(enabled, checking != null, server, registered) {
         if (checking != null || !enabled || lifecycle.currentState != Lifecycle.State.RESUMED) {
             return@MobilePushStatus
         }
@@ -129,6 +130,7 @@ internal fun MobilePushStatus(
     enabled: Boolean,
     checking: Boolean,
     server: String?,
+    registered: Boolean = false,
     read: () -> Unit,
 ) {
     SettingsSectionHeader("远程推送")
@@ -141,11 +143,15 @@ internal fun MobilePushStatus(
     Text("服务器 · $info")
     OutlinedButton(enabled = enabled && !checking, onClick = read) { Text("只读核对服务器推送设置") }
     Text(
-        "这台手机 · 本应用尚未接入独立推送服务。服务器配对不能证明本机能收到推送。",
+        if (registered) {
+            "这台手机 · 已有本机登记，请到「消息与会话」核对投递和解绑。"
+        } else {
+            "这台手机 · 尚未登记这个 Bot 的远程提醒。可到「消息与会话」单独登记。"
+        },
         style = MaterialTheme.typography.bodySmall,
     )
     Text(
-        "本地通知 · 应用仍在运行并收到消息时，可按通知设置提醒。连接中断或进程退出后可能收不到。",
+        "本地通知 · 应用仍在运行并收到消息时，可按通知设置提醒。仅有服务器配对不会开启本机推送。",
         style = MaterialTheme.typography.bodySmall,
     )
 }

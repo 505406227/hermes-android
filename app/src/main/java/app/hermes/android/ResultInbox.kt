@@ -271,6 +271,7 @@ internal class ResultInboxStore private constructor(
         if (!links.saveSetting(NOTIFICATIONS, enabled)) return false
         data.value = data.value.copy(notificationsEnabled = enabled, noticeWriteFailed = false)
         if (!enabled) cancelNotifications()
+        activeAccount?.let { PushRelayCoordinator.refreshFlags(context, it) }
         return true
     }
 
@@ -306,17 +307,91 @@ internal class ResultInboxStore private constructor(
             ) {
                 continue
             }
-            val link = links.issue(notice)
-            if (link == null) {
-                recordLinkChange(false)
+            val relay = PushRelayStore(context)
+            val registration = item.source.profile?.let { relay.enabled(account, it) }
+            if (registration != null) {
+                if (item.source.kind == ResultKind.Group) recordLinkChange(relay.enqueueGroup(registration, item.key))
+                RelayJobs.request(context)
                 continue
             }
-            if (ResultReminders.notify(context, link)) {
-                notices.published(notice)
-            } else {
-                recordLinkChange(links.remove(listOf(notice)))
-                ResultReminders.cancel(context, listOf(notice.tag))
+            present(notice)
+        }
+    }
+
+    private fun present(notice: ResultNotice) {
+        val link = links.issue(notice)
+        if (link == null) {
+            recordLinkChange(false)
+        } else if (ResultReminders.notify(context, link)) {
+            notices.published(notice)
+        } else {
+            recordLinkChange(links.remove(listOf(notice)))
+            ResultReminders.cancel(context, listOf(notice.tag))
+        }
+    }
+
+    @Synchronized
+    fun groupReady(
+        account: DashboardAccount,
+        profile: String,
+        key: String,
+    ): Boolean {
+        if (detached || account !== activeAccount || !data.value.notificationsEnabled) return false
+        val item = data.value.entries.singleOrNull { it.key == key && it.unread } ?: return false
+        return item.source.kind == ResultKind.Group &&
+            item.source.profile == profile &&
+            account.permitsNotice(context, profile) &&
+            notificationAvailable(context, ResultReminders.CHANNEL) &&
+            canPresent(item.source)
+    }
+
+    @Synchronized
+    fun presentGroup(
+        account: DashboardAccount,
+        profile: String,
+        key: String,
+    ) {
+        if (!groupReady(account, profile, key)) return
+        data.value.entries.singleOrNull { it.key == key }?.noticeFor(account.reminderOwner)?.let(::present)
+    }
+
+    @Synchronized
+    fun permitsRelay(
+        account: DashboardAccount,
+        profile: String,
+        session: String,
+    ): Boolean =
+        account === activeAccount &&
+            !detached &&
+            canPresent(ResultSource(ResultKind.Native, profile, session, "", ""))
+
+    @Synchronized
+    fun relaySnapshot(ids: Set<String>): Set<String> {
+        val account = activeAccount ?: return emptySet()
+        if (detached || ids.isEmpty()) return emptySet()
+        val store = PushRelayStore(context)
+        return buildSet {
+            for (profile in ids.mapNotNull { it.sessionProfile() }.distinct()) {
+                val registration = store.enabled(account, profile) ?: continue
+                for (item in store.items(registration.device)) {
+                    if (!item.read &&
+                        profileSessionKey(profile, item.event.session) in ids &&
+                        permitsRelay(account, profile, item.event.session)
+                    ) {
+                        add(item.key)
+                    }
+                }
             }
+        }
+    }
+
+    @Synchronized
+    fun readRelay(keys: Set<String>) {
+        val account = activeAccount ?: return
+        if (detached || keys.isEmpty()) return
+        val store = PushRelayStore(context)
+        for (entry in store.all()) {
+            if (entry.belongsTo(account) && store.read(entry, keys)) RelayJobs.request(context)
         }
     }
 

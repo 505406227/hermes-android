@@ -480,7 +480,12 @@ internal fun ProfileSettingsScreen(
             ProfileSettingsLayout("消息与会话", { page = "" }) {
                 SettingsSectionHeader("回复时发送新消息")
                 SettingsChoiceLine(RunningInput.entries, preferences.runningInput(), { it.label }, select = preferences::setRunningInput)
-                ResultReminderSettings()
+                ResultReminderSettings(
+                    activeProfile,
+                    store.directory?.profiles.orEmpty().filter {
+                        canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied)
+                    },
+                )
                 val actions = listOfNotNull(
                     onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { Triple("收听队列", R.drawable.ic_listening, it) },
                     onStartMultiSelectDelete?.let { Triple("多选批量删除", R.drawable.ic_delete, it) },

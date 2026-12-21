@@ -1,0 +1,377 @@
+package app.hermes.android
+
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Authenticator
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+internal val relayDigest = Regex("[0-9a-f]{64}")
+internal val relayId = Regex("[0-9a-f]{32}")
+internal val relayCode = Regex("[a-zA-Z0-9_-]{43}")
+internal val relayFid = Regex("[a-zA-Z0-9_-]{22}")
+internal val relaySession = Regex("[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,255}")
+
+internal fun relayNonce(): String = UUID.randomUUID().toString().replace("-", "")
+
+internal data class RelayTarget(
+    val install: String,
+    val url: HttpUrl,
+) {
+    init {
+        require(relayDigest.matches(install) && url.isHttps)
+        require(url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null)
+        require(url.encodedPath.matches(Regex("/[a-zA-Z0-9_./-]*")) && url.encodedPath.length <= 1024)
+    }
+
+    override fun toString() = "RelayTarget(redacted)"
+
+    companion object {
+        fun fromPairing(info: JSONObject): RelayTarget {
+            val configuration = parseServerPushConfiguration(info)
+            require(configuration != ServerPushConfiguration.Incomplete && configuration != ServerPushConfiguration.Missing)
+            val raw = info.getString("relay_url")
+            require('\\' !in raw)
+            return RelayTarget(info.getString("install_id"), raw.toHttpUrl())
+        }
+    }
+}
+
+internal data class RelayFirebase(
+    val project: String,
+    val application: String,
+    val key: String,
+    val packageName: String,
+) {
+    init {
+        require(Regex("[a-z][a-z0-9-]{4,28}[a-z0-9]").matches(project))
+        require(Regex("1:[0-9]{4,24}:android:[0-9a-f]{12,64}").matches(application))
+        require(Regex("AIza[A-Za-z0-9_-]{35}").matches(key))
+        require(packageName in setOf("app.hermes.android", "app.hermes.android.debug", "app.hermes.android.preview"))
+    }
+
+    override fun toString() = "RelayFirebase(redacted)"
+
+    fun json(): JSONObject =
+        JSONObject()
+            .put("project", project)
+            .put("application", application)
+            .put("key", key)
+            .put("package", packageName)
+
+    companion object {
+        fun read(value: JSONObject): RelayFirebase {
+            require(value.length() == 4)
+            return RelayFirebase(
+                value.nativeText("project"),
+                value.nativeText("application"),
+                value.nativeText("key"),
+                value.nativeText("package"),
+            )
+        }
+    }
+}
+
+internal enum class RelayStage { Enrolling, Active, Retiring }
+
+internal data class RelayFlags(
+    val results: Boolean,
+    val requests: Boolean,
+) {
+    val any get() = results || requests
+
+    fun allows(event: RelayEvent) = if (event.prompt) requests else results
+}
+
+/** The scope is specific to a login provider, origin, user, Bot and connector
+ * installation. The relay does not need any of the underlying account fields. */
+internal fun relayScope(
+    identity: String,
+    profile: String,
+    install: String,
+) = phoneTextDigest("hermes-notices-v1\u0000$identity\u0000$profile\u0000$install")
+
+internal data class RelayRegistration(
+    val device: String,
+    val profile: String,
+    val scope: String,
+    val target: RelayTarget,
+    val flags: RelayFlags,
+    val stage: RelayStage = RelayStage.Enrolling,
+    val revision: Long = 1,
+    val synced: Long = 0,
+    val firebase: RelayFirebase? = null,
+    val fid: String? = null,
+    val lastCheck: Long = 0,
+    val lastPost: Long = 0,
+) {
+    init {
+        require(relayId.matches(device) && relayDigest.matches(scope))
+        require(nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
+        require(revision in 1..9_007_199_254_740_991L && synced in 0..revision)
+        require(fid == null || firebase != null && relayFid.matches(fid))
+    }
+
+    fun belongsTo(account: DashboardAccount) = scope == relayScope(account.storage.identity, profile, target.install)
+
+    override fun toString() = "RelayRegistration(redacted)"
+}
+
+internal enum class RelayDisposition { Ready, Mine, Other, Read }
+
+internal data class RelayEvent(
+    val id: String,
+    val session: String,
+    val kind: String,
+    val sequence: Long,
+    val created: Long,
+    val expires: Long,
+) {
+    val prompt get() = kind in setOf("approval", "clarify", "input")
+
+    init {
+        require(relayDigest.matches(id) && relaySession.matches(session))
+        require(prompt || kind in setOf("reply", "turn_error", "delivery"))
+        require(sequence > 0 && created > 0 && expires > created)
+        require(expires - created <= if (prompt) 1800L else 86400L)
+    }
+
+    override fun toString() = "RelayEvent(redacted)"
+
+    companion object {
+        fun read(row: JSONObject): RelayEvent =
+            RelayEvent(
+                row.nativeText("event"),
+                row.nativeText("session"),
+                row.nativeText("kind"),
+                requireNotNull(row.nativeInteger("seq")),
+                requireNotNull(row.nativeInteger("at")),
+                requireNotNull(row.nativeInteger("expires")),
+            )
+    }
+}
+
+internal class RelayPage(
+    val serverTime: Long,
+    val after: Long,
+    val events: Map<RelayEvent, RelayDisposition>,
+)
+
+internal class RelayProblem(
+    val status: Int,
+    val reason: String,
+) : IOException("Notification relay refused a request")
+
+internal class PushRelay(
+    private val registration: RelayRegistration,
+    private val credential: String,
+    private val guard: () -> Unit,
+    private val http: OkHttpClient = isolatedHttp,
+) {
+    private fun identity(): JSONObject =
+        JSONObject()
+            .put("v", 1)
+            .put("install", registration.target.install)
+            .put("scope", registration.scope)
+            .put("device", registration.device)
+            .put("revision", registration.revision)
+
+    private fun JSONObject.withFlags(): JSONObject =
+        put("results", registration.flags.results).put("requests", registration.flags.requests)
+
+    private suspend fun call(
+        operation: String,
+        expected: Int,
+        token: String = credential,
+        fields: JSONObject.() -> Unit = {},
+    ): JSONObject {
+        guard()
+        require(relayCode.matches(token))
+        val request = identity().apply(fields)
+        val payload = request.toString().encodeToByteArray()
+        val url = registration.target.url.newBuilder().addPathSegment("v1").addPathSegment(operation).build()
+        val response =
+            suspendCancellableCoroutine<JSONObject> { continuation ->
+                val permission =
+                    NativeWriteGuard {
+                        continuation.context.ensureActive()
+                        guard()
+                    }
+                val outbound =
+                    Request
+                        .Builder()
+                        .url(url)
+                        .header("Authorization", "Bearer $token")
+                        .post(OneShotRequestBody(payload, "application/json".toMediaType()))
+                        .tag(NativeWriteGuard::class.java, permission)
+                        .build()
+                val task = http.newCall(outbound)
+                continuation.invokeOnCancellation { task.cancel() }
+                task.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) = continuation.resumeWith(Result.failure(e))
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            continuation.resumeWith(
+                                runCatching {
+                                    response.use {
+                                        permission.verify()
+                                        require(it.request.url == url)
+                                        val result = it.readCapabilityJson() as JSONObject
+                                        if (it.code != 200) {
+                                            require(result.length() == 1)
+                                            throw RelayProblem(it.code, result.nativeText("error"))
+                                        }
+                                        result
+                                    }
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        guard()
+        require(response.length() == 7 + expected && response.nativeText("op") == operation)
+        require(response.nativeInteger("v") == 1L && response.nativeInteger("revision") == registration.revision)
+        require(response.opt("install") == registration.target.install && response.opt("scope") == registration.scope)
+        require(response.opt("device") == registration.device && requireNotNull(response.nativeInteger("now")) > 0)
+        return response
+    }
+
+    suspend fun enroll(code: String) {
+        require(registration.stage == RelayStage.Enrolling && registration.flags.any)
+        val response =
+            call("enroll", 1, code) {
+                withFlags()
+                put("proof", phoneTextDigest(credential))
+            }
+        require(response.opt("status") == "registered")
+    }
+
+    suspend fun sync(after: Long = 0): RelayPage {
+        val response =
+            call("sync", 3) {
+                withFlags()
+                put("fid", registration.fid ?: JSONObject.NULL)
+                put("after", after)
+            }
+        val now = requireNotNull(response.nativeInteger("now"))
+        require(requireNotNull(response.nativeInteger("expires")) - now in 1..2_592_000L)
+        val next = requireNotNull(response.nativeInteger("after"))
+        require(next == 0L || next > after)
+        val rows = response.getJSONArray("events")
+        require(rows.length() <= 48)
+        val identities = mutableSetOf<String>()
+        val events = linkedMapOf<RelayEvent, RelayDisposition>()
+        var previous = after
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            require(row.length() == 7)
+            val event = RelayEvent.read(row)
+            require(event.sequence > previous && (next == 0L || event.sequence <= next))
+            require(event.created <= now && event.expires > now)
+            require(identities.add(event.id) && registration.flags.allows(event))
+            previous = event.sequence
+            events[event] = RelayDisposition.entries.single { it.name.lowercase() == row.opt("state") }
+        }
+        return RelayPage(now, next, events)
+    }
+
+    suspend fun firebase(packageName: String): RelayFirebase {
+        val response = call("firebase", 1) { put("package", packageName) }
+        val config = RelayFirebase.read(response.getJSONObject("firebase"))
+        require(config.packageName == packageName)
+        return config
+    }
+
+    suspend fun claim(
+        event: RelayEvent,
+        attempt: String,
+        info: SessionInfo,
+    ): Boolean {
+        require(relayId.matches(attempt) && info.id == event.session)
+        require(info.messageCount >= 0 && info.lastActive.isFinite() && info.lastActive >= 0)
+        val stamp = if (event.prompt) null else phoneTextDigest("${info.messageCount}:${info.lastActive}")
+        val response =
+            call("claim", 3) {
+                put("event", event.id)
+                put("attempt", attempt)
+                put("stamp", stamp ?: JSONObject.NULL)
+            }
+        require(response.opt("event") == event.id && response.opt("attempt") == attempt)
+        return response.get("granted") as Boolean
+    }
+
+    suspend fun local(key: String): Boolean {
+        val event = phoneTextDigest("local-result:$key")
+        val response = call("local", 2) { put("event", event) }
+        require(response.opt("event") == event)
+        return response.get("granted") as Boolean
+    }
+
+    suspend fun posted(
+        event: RelayEvent,
+        attempt: String,
+    ) {
+        val response =
+            call("posted", 3) {
+                put("event", event.id)
+                put("attempt", attempt)
+            }
+        require(response.opt("event") == event.id && response.opt("attempt") == attempt && response.opt("status") == "posted")
+    }
+
+    suspend fun read(event: RelayEvent) {
+        val response = call("read", 2) { put("event", event.id) }
+        require(response.opt("event") == event.id && response.opt("status") == "read")
+    }
+
+    suspend fun retire() {
+        require(registration.stage == RelayStage.Retiring)
+        require(call("retire", 1).opt("status") == "retired")
+    }
+
+    companion object {
+        // No Dashboard cookies, auth interceptors, redirects, shared pool, or automatic POST retries.
+        private val isolatedHttp by lazy { isolatedClient(OkHttpClient()) }
+
+        internal fun isolatedClient(base: OkHttpClient): OkHttpClient =
+            base
+                .newBuilder()
+                .authenticator(Authenticator.NONE)
+                .proxyAuthenticator(Authenticator.NONE)
+                .cookieJar(CookieJar.NO_COOKIES)
+                .cache(null)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                .callTimeout(10, TimeUnit.SECONDS)
+                .addNetworkInterceptor { chain ->
+                    val request = chain.request()
+                    try {
+                        require(request.url.isHttps && request.header("Cookie") == null && request.method == "POST")
+                        requireNotNull(request.tag(NativeWriteGuard::class.java)).verify()
+                    } catch (_: Exception) {
+                        throw IOException("Notification authorization changed")
+                    }
+                    chain.proceed(request)
+                }.build()
+    }
+}

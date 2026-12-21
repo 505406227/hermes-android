@@ -260,6 +260,9 @@ dependencies {
     implementation(libs.commonmark.task.list)
     implementation(libs.androidsvg)
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // Configured programmatically only after the owner opts in to a specific relay project.
+    implementation("com.google.firebase:firebase-messaging:26.0.0")
+    implementation("com.google.android.gms:play-services-tasks:18.4.0")
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

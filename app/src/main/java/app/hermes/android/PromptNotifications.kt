@@ -28,7 +28,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-private const val PROMPT_NOTICE_CHANNEL = "hermes_private_prompts"
+internal const val PROMPT_NOTICE_CHANNEL = "hermes_private_prompts"
 private const val PROMPT_NOTICE_ID = 710282
 private const val PROMPT_NOTICE_ACTION = "app.hermes.android.OPEN_PRIVATE_PROMPT"
 private const val ENABLED = "enabled"
@@ -120,6 +120,9 @@ internal class PromptNotifications(
 private fun Context.promptNoticePrefs(account: DashboardAccount) =
     applicationContext.accountPreferences("private_prompt_notices", account.storage.key)
 
+internal fun Context.promptNoticesEnabled(account: DashboardAccount): Boolean =
+    promptNoticePrefs(account).getBoolean(ENABLED, false)
+
 @Composable
 private fun rememberPromptNoticesEnabled(prefs: SharedPreferences): Boolean {
     var enabled by remember(prefs) { mutableStateOf(prefs.getBoolean(ENABLED, false)) }
@@ -150,7 +153,10 @@ internal fun PromptReminderSettings(account: DashboardAccount) {
         if (DashboardSessions.get(context).account !== account || !account.api.hasSession()) return
         if (value && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)) return
         failed = !prefs.commitOrRestore(mapOf(ENABLED to value))
-        if (!failed && !value) PromptNotifications(context).clearOrphans()
+        if (!failed) {
+            if (!value) PromptNotifications(context).clearOrphans()
+            PushRelayCoordinator.refreshFlags(context, account)
+        }
     }
     val request = rememberNotificationRequest(PROMPT_NOTICE_CHANNEL) { if (it) save(true) }
     SettingsControlSection("待处理通知") {
@@ -162,7 +168,7 @@ internal fun PromptReminderSettings(account: DashboardAccount) {
                 when {
                     failed -> "未能保存，请重试。"
                     blocked -> "系统已关闭通知"
-                    else -> "应用在后台且仍在线时，收到新请求才提醒。通知不显示正文，不会自动批准。"
+                    else -> "默认在应用仍在线时提醒，可另行登记后台补收。通知不显示正文，不会自动批准。"
                 },
             accessory =
                 if (blocked) {
@@ -220,7 +226,14 @@ internal fun BindPromptNotifications(
         }
         val queue =
             PromptNoticeQueue({ token, request ->
-                valid() && account.permitsNotice(activity, request.profile) && system.publish(token)
+                if (!valid() || !account.permitsNotice(activity, request.profile)) {
+                    false
+                } else if (PushRelayStore(activity).enabled(account, request.profile) != null) {
+                    RelayJobs.request(activity, urgent = true)
+                    false
+                } else {
+                    system.publish(token)
+                }
             }, system::cancel)
         val observe =
             scope.launch {

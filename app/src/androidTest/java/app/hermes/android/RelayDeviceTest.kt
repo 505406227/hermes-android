@@ -1,0 +1,125 @@
+package app.hermes.android
+
+import android.app.Notification
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.platform.app.InstrumentationRegistry
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class RelayDeviceTest {
+    @get:Rule
+    val ui = createComposeRule()
+
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext
+    private val target = RelayTarget("a".repeat(64), "https://relay.invalid/push".toHttpUrl())
+    private val scope = relayScope("synthetic", "rose", target.install)
+
+    @Test
+    fun onlyAnExplicitValidCodeCanConfirmRegistration() {
+        val attempts = mutableListOf<String>()
+        ui.setContent {
+            HermesTheme {
+                RelayEnrollmentDialog("rose", target, scope, {}, attempts::add)
+            }
+        }
+        ui.onNodeWithText("Bot · rose").assertExists()
+        ui.onNodeWithText("中继 · https://relay.invalid/push").assertExists()
+        ui.onNodeWithText(target.install).assertExists()
+        ui.onNodeWithText(scope).assertExists()
+        ui.onNodeWithText("确认登记").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextInput("a".repeat(42))
+        ui.onNodeWithText("确认登记").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextInput("b")
+        ui.runOnIdle { assertTrue(attempts.isEmpty()) }
+        ui.onNodeWithText("确认登记").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(listOf("a".repeat(42) + "b"), attempts) }
+    }
+
+    @Test
+    fun theMergedManifestDoesNotOptInToFirebaseOrAutomaticCollection() {
+        val flags = PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+        val data = requireNotNull(app.packageManager.getApplicationInfo(app.packageName, flags).metaData)
+        for (name in listOf(
+            "firebase_analytics_collection_enabled",
+            "firebase_messaging_auto_init_enabled",
+            "firebase_data_collection_default_enabled",
+            "firebase_messaging_notification_delegation_enabled",
+        )) {
+            assertTrue(data.containsKey(name))
+            assertFalse(data.getBoolean(name, true))
+        }
+        assertTrue(data.getBoolean("firebase_messaging_installation_id_enabled"))
+        val packageFlags = PackageManager.PackageInfoFlags.of(PackageManager.GET_PROVIDERS.toLong())
+        val providers = app.packageManager.getPackageInfo(app.packageName, packageFlags).providers.orEmpty()
+        assertFalse(providers.any { it.name == "com.google.firebase.provider.FirebaseInitProvider" })
+    }
+
+    @Test
+    fun localRegistrationSurvivesReopeningButNeverRegeneratesADeletedKey() {
+        val pending = RelayRegistration(relayNonce(), "rose", scope, target, RelayFlags(true, true))
+        val name = "relay-fixture-" + pending.device
+        val memory = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val evidence = DeliveryEvidence(app, pending.device, "relay-test")
+        val store = PushRelayStore(memory, evidence)
+        try {
+            assertTrue(store.reserve(pending))
+            assertTrue(runCatching { RelayKeys.token(pending) }.isFailure)
+            val secret = RelayKeys.token(pending, create = true)
+            store.activate(pending)
+            val reopened = PushRelayStore(memory, evidence)
+            val active = reopened.all().single()
+            assertTrue(reopened.current(active))
+            assertEquals(secret, RelayKeys.token(active))
+            assertFalse(memory.all.toString().contains(secret))
+            val withdrawing = requireNotNull(reopened.retire(active.device))
+            assertFalse(store.current(active))
+            assertEquals(secret, RelayKeys.token(withdrawing))
+            RelayKeys.forget(withdrawing)
+            assertTrue(runCatching { RelayKeys.token(withdrawing) }.isFailure)
+            assertTrue(store.forget(withdrawing))
+        } finally {
+            evidence.revoke(pending.device)
+            RelayKeys.forget(pending)
+            app.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
+    fun oneShotLinksNeverCarryAnAccountSessionOrCommandAndOnlyRevealAGenericReminder() {
+        val token = relayNonce()
+        val intent = RelayNotifications.intent(app, token)
+        assertNull(intent.extras)
+        assertEquals(Uri.parse("hermes-relay://open/$token"), intent.data)
+        assertEquals(token, RelayNotifications.consume(intent))
+        assertNull(RelayNotifications.consume(intent))
+        val bad = RelayNotifications.intent(app, token)
+        bad.data = requireNotNull(bad.data).buildUpon().appendQueryParameter("command", "approved").build()
+        assertNull(RelayNotifications.consume(bad))
+        try {
+            for (prompt in listOf(false, true)) {
+                val reminder = RelayNotifications.notification(app, token, prompt, 30_000)
+                val expected = if (prompt) "有新的私聊请求待处理" else "有新的任务结果"
+                assertEquals(expected, reminder.extras.getString(Notification.EXTRA_TEXT))
+                assertTrue(reminder.actions.isNullOrEmpty())
+                assertEquals(Notification.VISIBILITY_SECRET, reminder.visibility)
+                assertEquals(30_000L, reminder.timeoutAfter)
+            }
+        } finally {
+            RelayNotifications.cancel(app, token)
+        }
+    }
+}
