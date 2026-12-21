@@ -57,7 +57,11 @@ private fun ResultInboxStore.captureGroupResult(
     val source = ResultSource(ResultKind.Group, room.profile, room.key, event.id, "${room.name} · ${event.author}")
     val body = listOf(event.text, event.files.joinToString("\n") { it.name }).filter(String::isNotBlank).joinToString("\n\n")
     // A scheduled post is a new message, but does not mean a group member finished a turn.
-    publish(TaskResult(source, System.currentTimeMillis(), label, body, eventId = event.id), expected, completedTurn = !event.scheduled)
+    publish(
+        TaskResult(source, System.currentTimeMillis(), label, body, eventId = event.id, scheduledGroupDelivery = event.scheduled),
+        expected,
+        completedTurn = !event.scheduled,
+    )
 }
 
 internal fun resultTime(at: Long): String = taskTimestamp(Instant.ofEpochMilli(at).toString())

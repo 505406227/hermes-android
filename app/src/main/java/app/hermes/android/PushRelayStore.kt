@@ -209,7 +209,9 @@ internal class PushRelayStore(
             check(pending.stage == RelayStage.Enrolling && current(pending))
             val next = pending.copy(stage = RelayStage.Active, synced = pending.revision)
             check(evidence?.grant(next.device, next.scope) != false)
-            check(prefs.commitOrRestore(mapOf(deviceKey(next.device) to next.encode())))
+            val activation = mutableMapOf<String, Any?>(deviceKey(next.device) to next.encode())
+            if (next.flags.results) activation[since(next.device)] = System.currentTimeMillis()
+            check(prefs.commitOrRestore(activation))
             next
         }
 
@@ -232,11 +234,13 @@ internal class PushRelayStore(
                 )
             if (nextFlags == current.flags && current.firebase == firebase && current.fid == fid) return@synchronized current
             val next = current.copy(flags = nextFlags, firebase = firebase, fid = fid, revision = current.revision + 1)
-            check(prefs.commitOrRestore(mapOf(deviceKey(next.device) to next.encode())))
+            val changes = mutableMapOf<String, Any?>(deviceKey(next.device) to next.encode())
+            if (!current.flags.results && next.flags.results) changes[since(next.device)] = System.currentTimeMillis()
+            check(prefs.commitOrRestore(changes))
             clearItems(next.device) { !next.flags.allows(it.event) }
             if (!next.flags.requests) clearSeen(next.device, true)
             if (!next.flags.results) clearSeen(next.device, false)
-            if (!next.flags.results) clearGroups(next.device)
+            if (!next.flags.results) clearLocal(next.device)
             next
         }
 
@@ -274,7 +278,7 @@ internal class PushRelayStore(
             clearItems(device)
             clearSeen(device, true)
             clearSeen(device, false)
-            clearGroups(device)
+            clearLocal(device)
             next
         }
 
@@ -512,28 +516,92 @@ internal class PushRelayStore(
             }
         }
 
-    fun enqueueGroup(
-        entry: RelayRegistration,
-        key: String,
-    ) = synchronized(prefs) {
-        current(entry) && entry.flags.results && prefs.commitOrRestore(mapOf("group:${entry.device}:$key" to true))
-    }
+    private fun since(device: String) = "local-start:$device"
 
-    fun groups(device: String): List<String> =
+    private fun cursor(
+        device: String,
+        room: String,
+    ) = "cursor:$device:" + phoneTextDigest(room)
+
+    fun resultsSince(entry: RelayRegistration): Long =
         synchronized(prefs) {
-            val start = "group:$device:"
-            prefs.all.keys
-                .filter { it.startsWith(start) }
-                .map { it.removePrefix(start) }
+            check(entry.stage == RelayStage.Active && entry.flags.results && current(entry))
+            val key = since(entry.device)
+            val initial = prefs.getLong(key, 0L)
+            if (initial > 0) return@synchronized initial
+            val now = System.currentTimeMillis()
+            check(prefs.commitOrRestore(mapOf(key to now)))
+            now
         }
 
-    fun finishGroup(
-        device: String,
-        key: String,
-    ) = synchronized(prefs) { prefs.commitRevocation { remove("group:$device:$key") } }
+    fun groupCursor(
+        entry: RelayRegistration,
+        room: String,
+    ): Long? =
+        synchronized(prefs) {
+            check(entry.stage == RelayStage.Active && entry.flags.results && current(entry))
+            prefs.getLong(cursor(entry.device, room), -1L).takeIf { it >= 0 }
+        }
 
-    private fun clearGroups(device: String) {
-        val pending = groups(device)
-        if (pending.isNotEmpty()) prefs.commitRevocation { pending.forEach { remove("group:$device:$it") } }
+    fun advanceGroup(
+        entry: RelayRegistration,
+        room: String,
+        through: Long,
+    ) = synchronized(prefs) {
+        val old = groupCursor(entry, room) ?: -1
+        check(through >= 0 && through >= old)
+        if (through > old) check(prefs.commitOrRestore(mapOf(cursor(entry.device, room) to through)))
+    }
+
+    fun enqueueLocal(
+        entry: RelayRegistration,
+        key: String,
+        read: Boolean = false,
+        now: Long = System.currentTimeMillis() / 1000L,
+    ): Boolean =
+        synchronized(prefs) {
+            if (!current(entry) || entry.stage != RelayStage.Active || !entry.flags.results) return@synchronized false
+            val next = RelayLocalResult(entry.device, key, now + 86400)
+            val old = (prefs.all[next.slot] as? String)?.let { RelayLocalResult.decode(entry.device, key, it) }
+            val kept = old ?: next
+            val item = if (read) kept.copy(phase = LocalPhase.Read) else kept
+            item == old || prefs.commitOrRestore(mapOf(item.slot to item.encode()))
+        }
+
+    fun local(
+        entry: RelayRegistration,
+        now: Long,
+    ): List<RelayLocalResult> =
+        synchronized(prefs) {
+            if (!current(entry) || entry.stage != RelayStage.Active || !entry.flags.results) return@synchronized emptyList()
+            val start = "group:${entry.device}:"
+            prefs.all.keys.filter { it.startsWith(start) }.mapNotNull { slot ->
+                val key = slot.removePrefix(start)
+                if (prefs.all[slot] == true) check(enqueueLocal(entry, key, now = now))
+                val row = RelayLocalResult.decode(entry.device, key, requireNotNull(prefs.getString(slot, null)))
+                if (row.until > now) {
+                    row
+                } else {
+                    transition(entry, row, null)
+                    null
+                }
+            }
+        }
+
+    fun transition(
+        entry: RelayRegistration,
+        item: RelayLocalResult,
+        to: LocalPhase?,
+    ): Boolean =
+        synchronized(prefs) {
+            if (!current(entry) || item.device != entry.device || !entry.flags.results) return@synchronized false
+            if (prefs.getString(item.slot, null) != item.encode()) return@synchronized false
+            val value = to?.let { item.copy(phase = it).encode() }
+            to == item.phase || prefs.commitOrRestore(mapOf(item.slot to value))
+        }
+
+    private fun clearLocal(device: String) {
+        val keys = prefs.all.keys.filter { it.startsWith("group:$device:") || it.startsWith("cursor:$device:") || it == since(device) }
+        if (keys.isNotEmpty()) prefs.commitRevocation { keys.forEach { remove(it) } }
     }
 }

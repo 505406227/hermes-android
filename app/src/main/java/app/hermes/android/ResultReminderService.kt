@@ -155,18 +155,35 @@ internal object ResultReminders {
     fun notify(
         context: Context,
         link: ResultNoticeLink,
+    ): Boolean = runCatching { submit(context, link) { true } }.getOrDefault(false)
+
+    fun submit(
+        context: Context,
+        link: ResultNoticeLink,
+        beforeNotify: () -> Boolean,
     ): Boolean {
         if (!notificationAvailable(context, CHANNEL)) return false
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-        return runCatching {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "任务完成通知", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    lockscreenVisibility = Notification.VISIBILITY_SECRET
-                },
-            )
-            manager.notify(link.notice.tag, ID, notification(context, link))
-        }.isSuccess
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, "任务完成通知", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            },
+        )
+        val content = notification(context, link)
+        if (!beforeNotify()) return false
+        manager.notify(link.notice.tag, ID, content)
+        return true
     }
+
+    fun active(
+        context: Context,
+        notice: ResultNotice,
+    ): Boolean =
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any {
+                it.id == ID && it.tag == notice.tag && it.notification.extras?.getString(RESULT_KEY) == notice.key
+            } == true
+        }.getOrDefault(false)
 
     fun cancel(context: Context, tags: Collection<String>) {
         if (tags.isEmpty()) return

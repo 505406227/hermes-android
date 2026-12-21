@@ -677,6 +677,22 @@ internal class NativeGateway private constructor(
         params: JSONObject = JSONObject(),
     ): JSONObject = withGroupConnection { call -> call(method, params) }
 
+    internal suspend fun <T> withGroupLookup(
+        profile: String,
+        expectedAuthentication: Long,
+        beforeSend: () -> Unit,
+        block: suspend (GroupRpc) -> T,
+    ): T {
+        val access = NativeWorkspaceAccess.GroupLookup(profile)
+        val handle = withProfile(profile).openScoped(expectedAuthentication, false, false, access)
+        return try {
+            if (handle.contract != NativeChatContract.SessionAuthority) throw NativeGatewayRpcException(-32601, "method_not_found")
+            block { method, params -> handle.call(method, params, beforeSend) }
+        } finally {
+            handle.close()
+        }
+    }
+
     suspend fun <T> withGroupConnection(block: suspend (suspend (String, JSONObject) -> JSONObject) -> T): T =
         withGroupConnection(beforeSend = {}, block = block)
 

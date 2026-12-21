@@ -452,7 +452,7 @@ internal object PushRelayCoordinator {
                 if (error.httpCode in setOf(403, 404)) store.discard(item)
             }
         }
-        syncGroups(context, store, account, entry, relay)
+        syncLocalResults(context, store, offer, entry, relay)
         val done = store.markSynced(entry)
         val desired = relayFlags(context, account)
         if (done.flags != desired) {
@@ -545,22 +545,6 @@ internal object PushRelayCoordinator {
             } ?: return
         relay.posted(posted.event, attempt)
         store.posted(posted)
-    }
-
-    private suspend fun syncGroups(
-        context: Context,
-        store: PushRelayStore,
-        account: DashboardAccount,
-        entry: RelayRegistration,
-        relay: PushRelay,
-    ) {
-        val inbox = ResultInboxStore.get(context, account.storage.key)
-        for (key in store.groups(entry.device)) {
-            if (inbox.groupReady(account, entry.profile, key) && relay.local(key)) {
-                if (store.current(entry)) inbox.presentGroup(account, entry.profile, key)
-            }
-            store.finishGroup(entry.device, key)
-        }
     }
 
     private fun now() = System.currentTimeMillis() / 1_000L

@@ -287,7 +287,7 @@ internal fun RelayEnrollmentDialog(
                         Text(scope, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Text("手机会在后台读取此 Bot 已获授权的消息页和待审批列表，核对消息与请求编号。核对只在内存中进行，提醒库不保存正文或审批命令。")
+                Text("手机会在后台读取此 Bot 已获授权的消息页、群聊新增记录和待审批列表，核对消息与请求编号。提醒库不保存正文或审批命令。")
                 Text("中继会收到匿名范围、设备标识、编号摘要和已读回执，多台手机共用投递记录。中继离线时可查看本机消息，切换账号或退出会解绑。")
                 OutlinedSecureTextField(
                     state = code,

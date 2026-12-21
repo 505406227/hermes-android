@@ -574,6 +574,10 @@ internal class NativeGatewaySocket(
                         workspace.profile == profile &&
                             handle.contract == NativeChatContract.SessionAuthority &&
                             workspace.allows(method, params)
+                    is NativeWorkspaceAccess.GroupLookup ->
+                        workspace.profile == profile &&
+                            handle.contract == NativeChatContract.SessionAuthority &&
+                            workspace.allows(method, params)
                     is NativeWorkspaceAccess.PausedCron ->
                         workspace.profile == profile &&
                             handle.contract == NativeChatContract.SessionAuthority &&
