@@ -40,7 +40,11 @@
 4. 执行[自托管隔离联验](relay-verification.md)，分别核对无 Google 的定期补收、用户明确启用的 Firebase 唤醒、双设备竞争、阅读与新事件竞态、解绑、错误回执和进程退出。真实 Firebase 投递另需本应用对应项目和授权，不能复用官方应用或其他设备的凭据。
 5. 验收记录分别列出服务器状态、当前手机注册与远程送达状态、本地提醒是否启用、当时应用前后台与连接状态、通知到达和点击结果。仅记录合成账号标识，避免附带密钥、安装号、命令或问题正文。
 
-## U17　逐次确认日程与提醒
+## U17　日程与提醒
+
+**验收目标**　按[核心产品哲学](product-philosophy.md)和[真实任务验收模板](mobile-task-acceptance.md)，分别验证持续自动执行、逐次确认、拒绝及撤权。验证已授权任务时从正常聊天的一句自然语言开始，记录实际交互次数与设备变化。
+
+**候选基线**　以下记录构建 47 早期候选的临时授权路径与回归条件。前台私聊、单一范围、5 分钟接收、25 秒窗口、切页或锁屏即停止和逐次确认均须逐项查明来源。不得将这些条件作为完整接入的固定要求。下述回归通过仅能说明所测路径的结果。
 
 在已登录账号的当前 Bot 设置中，打开「自动化」下的「日历、位置与提醒」。这里先读取连接器能力，并与当前账号能访问的 Bot 目录交叉核对。没有连接器、无共享权限、暂时离线分别说明。Hermes 1.0.0 目录里的连接器 2.0.2 保留原有忙闲、定位与撤销，新增操作可见但禁用。原版协议 2 且已确认的 2.0.3、2.0.4 才开放新操作。
 
@@ -64,7 +68,7 @@
 
 原版接口来自 [2.0.4 连接器说明](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/README.md) 和 [原版请求队列](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/device/bridge.py)。前台轮询无需外部推送服务。
 
-### 验收路径
+### 基线回归路径
 
 1. 本地 JVM 运行 `MobileConnectorClientTest`、`MobileActionFlowTest`、`MobileReminderHistoryTest` 和 `MobileReadingGuideTest`。覆盖只读探测、同址升级降级、最小登记、版本限制、变更或已撤销请求、失权、回执未知、时区切换、重复执行、提醒归属和设置预览与首轮文本一致。
 2. 干净 Android 14 及以上模拟器上安装同构建的应用与测试 APK，运行 `app.hermes.android.MobileActionDeviceTest`。无需接入真实账号、设置系统日历或授予系统权限。检查旧版禁用、逐条拒绝与中断、临时登记和防重复记录重开后生效。
