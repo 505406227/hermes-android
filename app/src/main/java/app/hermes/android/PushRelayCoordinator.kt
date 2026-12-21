@@ -259,6 +259,15 @@ internal object PushRelayCoordinator {
         RelayJobs.request(context)
     }
 
+    private fun retireAfterProbe(
+        context: Context,
+        store: PushRelayStore,
+        entry: RelayRegistration,
+    ) {
+        if (store.retire(entry) != null) RelayFirebaseClient.releaseIfUnused(context, entry.firebase)
+        RelayJobs.request(context)
+    }
+
     /** Session retirement and narrowing apply immediately even if the user
      * restores the original Bot before the next normal refresh. */
     fun bind(
@@ -288,7 +297,7 @@ internal object PushRelayCoordinator {
                 records
                     .filter { it.belongsTo(account) && it.stage == RelayStage.Active && store.current(it) }
                     .flatMap { store.items(it.device) }
-                    .filter { !it.read && it.posted && it.until > now() }
+                    .filter { !it.read && it.attempt != null && it.until > now() }
                     .mapNotNullTo(mutableSetOf()) { it.token }
             RelayNotifications.retain(app, tokens)
             RelayJobs.arm(app)
@@ -328,8 +337,11 @@ internal object PushRelayCoordinator {
             val store = PushRelayStore(app)
             val sessions = withContext(Dispatchers.Main.immediate) { DashboardSessions.get(app) }
             var complete = true
-            for (registration in store.all()) {
+            for (device in store.all().map { it.device }) {
                 currentCoroutineContext().ensureActive()
+                // A flag change or token rotation while another Bot's HTTP
+                // call was suspended is a new grant, not a revocation.
+                val registration = store.latest(device) ?: continue
                 val active = sessions.account
                 try {
                     if (registration.stage == RelayStage.Retiring) {
@@ -339,9 +351,12 @@ internal object PushRelayCoordinator {
                         !registration.belongsTo(active) ||
                         !store.current(registration)
                     ) {
-                        store.retire(registration.device)?.let { closing ->
+                        val closing = store.retire(registration)
+                        if (closing != null) {
                             RelayFirebaseClient.releaseIfUnused(app, registration.firebase)
                             withdraw(store, closing)
+                        } else {
+                            complete = false
                         }
                     } else {
                         syncDevice(app, store, registration, active)
@@ -350,10 +365,12 @@ internal object PushRelayCoordinator {
                     throw cancelled
                 } catch (failure: RelayProblem) {
                     if (failure.status == 403 && failure.reason == "revoked") {
-                        val retired = store.retire(registration.device)
+                        val retired = store.retire(registration)
                         if (retired != null && store.forget(retired)) {
                             runCatching { RelayKeys.forget(retired) }
                             RelayFirebaseClient.releaseIfUnused(app, registration.firebase)
+                        } else {
+                            complete = false
                         }
                     } else if (failure.status == 409 && failure.reason == "firebase_unavailable" && store.current(registration)) {
                         disableFirebase(app, registration)
@@ -362,7 +379,7 @@ internal object PushRelayCoordinator {
                         complete = false
                     }
                 } catch (failure: ApiException) {
-                    if (failure.httpCode == 401 || failure.httpCode == 403) retire(app, registration)
+                    if (failure.httpCode == 401 || failure.httpCode == 403) retireAfterProbe(app, store, registration)
                     complete = false
                 } catch (_: Exception) {
                     complete = false
@@ -383,13 +400,13 @@ internal object PushRelayCoordinator {
         val entry = store.update(original, flags)
         val offer = probe(context, account, original.profile)
         if (entry.target != offer.target) {
-            retire(context, entry)
+            retireAfterProbe(context, store, entry)
             return
         }
         val relay = client(context, store, entry, offer)
         var page =
             try {
-                syncFirst(store, relay, entry)
+                syncFirst(store, relay, entry) { RelayNotifications.active(context, it) }
             } catch (failure: RelayProblem) {
                 if (failure.status != 409 || failure.reason != "invalid_fid" || entry.fid == null) throw failure
                 store.update(entry, fid = null)
@@ -432,12 +449,19 @@ internal object PushRelayCoordinator {
         store: PushRelayStore,
         relay: PushRelay,
         entry: RelayRegistration,
+        activeNotification: (String) -> Boolean = { false },
     ): RelayPage {
         // A changed device revision must reach the server before queued
         // receipts. Otherwise every receipt would be rejected as stale.
         val first = relay.sync()
-        for (item in store.items(entry.device)) {
+        for (saved in store.items(entry.device)) {
             try {
+                val item =
+                    if (!saved.read && !saved.posted && saved.token != null && activeNotification(saved.token)) {
+                        store.confirmPublished(entry, saved) ?: continue
+                    } else {
+                        saved
+                    }
                 if (item.posted && !item.confirmed) {
                     relay.posted(item.event, requireNotNull(item.attempt))
                     store.posted(item)
@@ -464,10 +488,11 @@ internal object PushRelayCoordinator {
         val info = offer.review(context, item, ::valid) ?: return
         if (!valid()) return
         if (RelayReading.visible(entry, item.event.session)) return
-        val attempt = relayNonce()
-        if (!relay.claim(item.event, attempt, info) || !valid()) return
+        val claiming = store.beginClaim(entry, item) ?: return
+        val attempt = requireNotNull(claiming.attempt)
+        if (!relay.claim(item.event, attempt, info) || !offer.valid(context)) return
         val posted =
-            store.publish(entry, item, attempt) { reserved ->
+            store.publish(entry, claiming) { reserved ->
                 offer.valid(context) &&
                     relayFlags(context, offer.account).allows(item.event) &&
                     !RelayReading.visible(entry, item.event.session) &&

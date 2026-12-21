@@ -88,18 +88,33 @@ internal object RelayNotifications {
         val channel = if (prompt) PROMPT_NOTICE_CHANNEL else ResultReminders.CHANNEL
         val seconds = item.until - System.currentTimeMillis() / 1000L
         if (seconds !in 1..86400L || !notificationAvailable(context, channel)) return false
-        return runCatching {
-            val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    channel,
-                    if (prompt) "私聊审批与追问" else "任务完成通知",
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET },
-            )
-            manager.notify(token, ID, notification(context, token, prompt, seconds * 1000L))
-        }.isSuccess
+        val notification = notification(context, token, prompt, seconds * 1000L)
+        val manager =
+            runCatching {
+                requireNotNull(context.getSystemService(NotificationManager::class.java)).apply {
+                    createNotificationChannel(
+                        NotificationChannel(
+                            channel,
+                            if (prompt) "私聊审批与追问" else "任务完成通知",
+                            NotificationManager.IMPORTANCE_DEFAULT,
+                        ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET },
+                    )
+                }
+            }.getOrNull() ?: return false
+        // An exception once we entered notify() may be a lost Binder reply.
+        manager.notify(token, ID, notification)
+        return true
     }
+
+    fun active(
+        context: Context,
+        token: String,
+    ): Boolean =
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any {
+                it.id == ID && it.tag == token
+            } == true
+        }.getOrDefault(false)
 
     fun cancel(
         context: Context,

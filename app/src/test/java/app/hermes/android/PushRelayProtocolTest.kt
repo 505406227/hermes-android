@@ -191,7 +191,7 @@ class PushRelayProtocolTest {
                 val old = store.activate(pending)
                 val event = RelayEvent.read(event())
                 val stale = store.merge(old, RelayPage(1000, 0, mapOf(event to RelayDisposition.Ready)), 1000).single()
-                requireNotNull(store.publish(old, stale, attempt) { true })
+                requireNotNull(store.publish(old, requireNotNull(store.beginClaim(old, stale))) { true })
                 val fresh = store.update(old, RelayFlags(false, true))
                 server.enqueue(response(page(fresh)))
                 server.enqueue(response(JSONObject().put("error", "mismatch")).setResponseCode(409))
