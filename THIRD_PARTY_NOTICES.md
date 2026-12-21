@@ -54,6 +54,7 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 | [OkHttp 5.5.1](https://github.com/lysine-dev/okhttp/tree/parent-5.5.1) 和 [Okio 3.18.1](https://github.com/lysine-dev/okio/tree/parent-3.18.1) | HTTP、WebSocket 和数据流 | Square 及项目贡献者，Apache 2.0 |
 | [Public Suffix List](https://publicsuffix.org/list/) | OkHttp 的域名后缀表 | MPL 2.0，详见下文 |
 | [AndroidX](https://developer.android.com/jetpack/androidx) 和 [Jetpack Compose](https://developer.android.com/develop/ui/compose/bom/bom-mapping) | Core 1.19.1、Activity Compose 1.13.0、Compose BOM 2026.11.01、UI 1.13.0、Material 3 1.5.0 等 | Android Open Source Project 及贡献者，Apache 2.0 |
+| [AndroidX Browser 1.10.0](https://developer.android.com/jetpack/androidx/releases/browser#1.10.0) | 使用系统浏览器的 Custom Tabs 登录和授权 | Android Open Source Project 及贡献者，Apache 2.0 |
 | [Kotlin 2.4.21](https://github.com/JetBrains/kotlin/tree/v2.4.21) 和[协程 1.11.0](https://github.com/Kotlin/kotlinx.coroutines/tree/1.11.0) | Kotlin 运行环境、异步任务 | JetBrains 及贡献者，Apache 2.0 |
 
 OkHttp 的 [Android 域名后缀数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/androidMain/assets/PublicSuffixDatabase.list)随包原样提供。对应的[可读数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat)及[来源声明](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE)可在同一版本查阅。见[随包 MPL 2.0 全文](./app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt)。

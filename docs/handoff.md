@@ -6,6 +6,14 @@
 
 **接手顺序**　先读[核心产品哲学](product-philosophy.md)和 [AGENTS.md](../AGENTS.md)，再看[六项复核](#六项复核)，按[产品要求](#产品要求)和[上游整合](#上游整合)的原编号定位改动。操作细节见[移动界面](mobile-interface.md)和[服务兼容性](compatibility.md)。
 
+## 登录与返回
+
+构建 47 候选的远端首次登录、设置中的另一服务器登录和本机模型账号共用 [AndroidX Custom Tabs](https://developer.chrome.com/docs/android/custom-tabs)。优先选择支持标签页的默认浏览器，沿用浏览器会话。客户端不读取浏览器 Cookie，不向系统注册能接收授权材料的公共深链。没有标签页提供方时才使用普通浏览器，无法替用户关闭已有浏览任务。详见[远端登录](compatibility.md)与[本机账号](local-gateway.md)。
+
+- [Hermes 1.0.8 原生 PKCE](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/dashboard_auth/routes.py#L337-L410)只允许 HTTP 回环地址。[Auth Tab](https://developer.chrome.com/docs/android/custom-tabs/guide-auth-tab)需要自定义协议或完成域名归属验证的 HTTPS 回调。保留原版临时回环端口和 [600 秒待授权期](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/dashboard_auth/native_flow.py#L28-L29)，仅在本机接收一次性授权码，远端访问仍用 HTTPS。回环校验通过后用 [finishActivity](https://developer.android.com/reference/android/app/Activity#finishActivity(int)) 定向收起本次标签，原站换票并核对身份。浏览器 Activity 的返回数据不能触发登录。进程回收后不恢复未完成授权，不保存 PKCE 校验值或短码。
+- 本机 [Nous 设备授权](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/anon_sign_in.py#L344)使用服务提供的完整验证地址。需要用户输入短码时保留显码与主动复制。由原生网关轮询、判定是否授权和保存模型账号。
+- **待验**　已加入 NousBrowserLoginTest、PhoneAccountDeviceTest 和 LoginTabsDeviceTest。最后一项仅在已初始化浏览器的隔离模拟器显式传入 `-e loginTabsIsolated true` 执行，使用合成回环检查真实标签出现、自动关闭和返回取消。另用受信 HTTPS 隔离站点核对真实网页重定向、已有会话、拒绝、超时、旧回执、后台与进程重建，记录点击次数、登录后的实际目标页及缺少支持浏览器的降级。以上测试源码和旧版测试数字均不能证明真实账号、真机或正式包已通过。
+
 ## 手机连接器的长期目标
 
 研发和评审遵守[主动设计与研发验收](product-philosophy.md#主动设计与研发验收)八条规则。系统授权须提供直达入口，返回后自动核验。文件访问须由用户选择不允许、指定一个或多个文件夹，或主动授予系统级所有文件访问。逐项按[系统授权入口与文件范围](product-philosophy.md#系统授权入口与文件范围)及[真实任务验收模板](mobile-task-acceptance.md)验证。这些要求尚需功能与设备证据，不能据此判定通过。

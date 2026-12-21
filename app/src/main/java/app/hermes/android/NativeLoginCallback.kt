@@ -13,9 +13,20 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Only the external browser contacts this listener. It never receives a session or refresh token. */
+/** Only a loopback redirect with this attempt's state can provide a single-use PKCE code. */
 internal class NativeLoginCallback : Closeable {
+    private class Reply(
+        val code: String?,
+    )
+
+    private val waiting = AtomicBoolean(true)
+
+    fun dismiss() {
+        waiting.set(false)
+    }
+
     private val server =
         ServerSocket(0, 4, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).apply {
             soTimeout = 350
@@ -29,9 +40,13 @@ internal class NativeLoginCallback : Closeable {
             .addPathSegment("cb")
             .build()
 
-    suspend fun receive(state: String): String {
+    suspend fun receive(
+        state: String,
+        inApp: Boolean,
+    ): String {
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (!waiting.get()) throw NativeSignInException("已关闭授权页，登录已取消。")
             val peer =
                 try {
                     server.accept()
@@ -40,28 +55,28 @@ internal class NativeLoginCallback : Closeable {
                 }
             val result =
                 peer.use { socket ->
-                    val code =
+                    val response =
                         try {
-                            readCode(socket, state)
+                            readResponse(socket, state)?.takeIf { waiting.compareAndSet(true, false) }
                         } catch (_: IOException) {
                             null
                         }
                     // A browser closing the tab after submitting the callback must not lose a valid authorization.
                     try {
-                        reply(socket, code != null)
+                        reply(socket, response, inApp)
                     } catch (_: IOException) {
                         // The browser has already disconnected.
                     }
-                    code
+                    response
                 }
-            if (result != null) return result
+            if (result != null) return result.code ?: throw NativeSignInException("Nous 授权未通过，请重新登录。")
         }
     }
 
-    private fun readCode(
+    private fun readResponse(
         peer: Socket,
         state: String,
-    ): String? {
+    ): Reply? {
         if (!peer.inetAddress.isLoopbackAddress) return null
         val input = peer.source().buffer()
         input.timeout().deadline(2, TimeUnit.SECONDS)
@@ -84,15 +99,24 @@ internal class NativeLoginCallback : Closeable {
         val callback = url.resolve(target) ?: return null
         val echo = callback.queryParameterValues("state").singleOrNull() ?: return null
         if (!MessageDigest.isEqual(state.encodeToByteArray(), echo.encodeToByteArray())) return null
-        return callback.queryParameterValues("code").singleOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,512}")) }
+        if (callback.queryParameterNames.any { it.equals("error", ignoreCase = true) }) return Reply(null)
+        val code = callback.queryParameterValues("code").singleOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,512}")) }
+        return code?.let(::Reply)
     }
 
     private fun reply(
         socket: Socket,
-        accepted: Boolean,
+        response: Reply?,
+        inApp: Boolean,
     ) {
-        val status = if (accepted) "200 OK" else "400 Bad Request"
-        val text = if (accepted) "Hermes 已收到授权，请返回应用继续。" else "这个链接与当前登录不匹配。"
+        val status = if (response != null) "200 OK" else "400 Bad Request"
+        val text =
+            when {
+                response == null -> "这个链接与当前登录不匹配。"
+                response.code == null -> "授权未通过。"
+                inApp -> "Hermes 正在核对账号…"
+                else -> "Hermes 正在核对账号，请返回应用。"
+            }
         val body =
             "<!doctype html><html lang='zh-CN'><meta charset='utf-8'>" +
                 "<meta name='viewport' content='width=device-width'><title>Hermes</title><p>$text</p></html>"

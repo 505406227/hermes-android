@@ -251,6 +251,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.reorderable)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.browser)
     implementation(libs.androidx.core.ktx)
     implementation(libs.okhttp)
     implementation("org.mozilla.geckoview:geckoview-$abi:162.0.20261214154921")

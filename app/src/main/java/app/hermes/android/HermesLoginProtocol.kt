@@ -2,6 +2,7 @@ package app.hermes.android
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -96,6 +97,8 @@ internal fun JSONObject.matchesNativeAccount(
 internal class HermesLoginProtocol(
     private val origin: HttpUrl,
     transport: OkHttpClient,
+    // Mirrors the original Dashboard broker's pending PKCE lifetime.
+    private val loginTimeoutMillis: Long = 10 * 60_000L,
 ) {
     private val http =
         transport
@@ -285,7 +288,7 @@ internal class HermesLoginProtocol(
         }
     }
 
-    suspend fun signIn(openBrowser: (HttpUrl) -> Unit): NativeCredentials {
+    suspend fun signIn(browser: LoginBrowser): NativeCredentials {
         val caller = currentCoroutineContext().minusKey(Job)
         try {
             if (!supportsNativeLogin()) {
@@ -307,9 +310,14 @@ internal class HermesLoginProtocol(
                                 .addQueryParameter("code_challenge", challenge)
                                 .addQueryParameter("state", state)
                                 .build()
-                        withContext(caller) { openBrowser(authorize) }
-                        withTimeoutOrNull(10 * 60_000L) { callback.receive(state) }
-                            ?: throw NativeSignInException("本次登录已超时，请重新登录")
+                        var window: LoginWindow? = null
+                        try {
+                            withContext(caller) { window = browser.open(authorize, callback::dismiss) }
+                            withTimeoutOrNull(loginTimeoutMillis) { callback.receive(state, window?.inApp == true) }
+                                ?: throw NativeSignInException("本次登录已超时，请重新登录")
+                        } finally {
+                            withContext(caller + NonCancellable) { window?.close() }
+                        }
                     }
                 }
             val body = JSONObject().put("code", code).put("code_verifier", verifier)

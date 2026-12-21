@@ -25,6 +25,8 @@ class PhoneAccountDeviceTest {
         var saved: String? = null
         var started = 0
         var finished = 0
+        var tabs = 0
+        var closed = 0
         ui.setContent {
             HermesTheme {
                 val current = active.value
@@ -46,6 +48,12 @@ class PhoneAccountDeviceTest {
                         approved = { saved = it; active.value = null },
                         failed = { error(it) },
                         cancel = { active.value = null },
+                        browser =
+                            LoginBrowser { url, _ ->
+                                assertEquals("https://auth.openai.com/codex/device", url.toString())
+                                tabs++
+                                LoginWindow(true) { closed++ }
+                            },
                     )
                 }
             }
@@ -56,14 +64,62 @@ class PhoneAccountDeviceTest {
         ui.onNodeWithText("TEST-1234").assertIsDisplayed()
         ui.onNodeWithTag("account-open").assertIsDisplayed()
         ui.onNodeWithContentDescription("复制授权码").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, tabs) }
+        ui.onNodeWithTag("account-open").performClick()
+        ui.runOnIdle { assertEquals(1, tabs) }
         ui.onNodeWithTag("account-cancel").performClick()
         ui.onNodeWithTag("account-challenge").assertDoesNotExist()
         ui.runOnIdle { assertTrue(saved == null && finished == 1 && started == 1) }
+        ui.runOnIdle { assertEquals(1, closed) }
         ui.onNodeWithTag("account-menu").performClick()
         ui.onNodeWithTag("account-openai-codex").performClick()
         ui.onNodeWithText("TEST-1234").assertIsDisplayed()
         ui.runOnIdle { result.complete("saved") }
         ui.onNodeWithTag("account-menu").assertIsDisplayed()
         ui.runOnIdle { assertTrue(saved == "saved" && finished == 2 && started == 2) }
+    }
+
+    @Test
+    fun nousOpensTheSuppliedLinkOnceAndOnlyGatewayApprovalCompletesLogin() {
+        val active = mutableStateOf(true)
+        val result = CompletableDeferred<String>()
+        val supplied = "https://portal.nousresearch.com/device?user_code=LAB-1234"
+        var saved: String? = null
+        var opened = 0
+        var closed = 0
+        ui.setContent {
+            if (active.value) {
+                HermesTheme {
+                    PhoneAccountLogin(
+                        provider = AccountProvider.Nous,
+                        signIn = { _, show ->
+                            val challenge = AccountChallenge("LAB-1234", supplied)
+                            show(challenge)
+                            show(challenge)
+                            result.await()
+                        },
+                        approved = { saved = it; active.value = false },
+                        failed = { error(it) },
+                        cancel = { active.value = false },
+                        browser =
+                            LoginBrowser { url, _ ->
+                                assertEquals(supplied, url.toString())
+                                opened++
+                                LoginWindow(true) { closed++ }
+                            },
+                    )
+                }
+            }
+        }
+        ui.runOnIdle {
+            assertEquals(1, opened)
+            assertTrue(saved == null && closed == 0)
+            result.complete("approved-by-lab")
+        }
+        ui.onNodeWithTag("account-challenge").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals("approved-by-lab", saved)
+            assertEquals(1, closed)
+        }
     }
 }

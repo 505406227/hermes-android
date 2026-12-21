@@ -2,10 +2,9 @@ package app.hermes.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
-import android.net.Uri
 import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,11 +22,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,10 @@ import androidx.compose.ui.unit.dp
 import app.hermes.android.gateway.AccountChallenge
 import app.hermes.android.gateway.AccountProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 internal fun PhoneAccountMenu(
@@ -75,21 +80,72 @@ internal fun PhoneAccountLogin(
     approved: suspend (String) -> Unit,
     failed: (String) -> Unit,
     cancel: () -> Unit,
+    browser: LoginBrowser? = (LocalActivity.current as? MainActivity)?.loginTabs,
 ) {
     val context = LocalContext.current
     var challenge by remember(provider) { mutableStateOf<AccountChallenge?>(null) }
-    var browserMissing by remember(provider) { mutableStateOf(false) }
+    var browserError by remember(provider) { mutableStateOf<String?>(null) }
+    var window by remember(provider) { mutableStateOf<LoginWindow?>(null) }
+    var stopped by remember(provider) { mutableStateOf(false) }
+    var polling by remember(provider) { mutableStateOf<Job?>(null) }
+    val cancelLogin by rememberUpdatedState(cancel)
     var copied by remember(provider) { mutableIntStateOf(0) }
-    BackHandler(onBack = cancel)
-    LaunchedEffect(provider) {
+
+    fun stop() {
+        if (stopped) return
+        stopped = true
+        polling?.cancel()
+        window?.close()
+        window = null
+        cancelLogin()
+    }
+
+    fun open(challenge: AccountChallenge) {
+        if (stopped || window?.inApp == true) return
+        window?.close()
+        window = null
+        browserError = null
         try {
-            approved(signIn(provider) { challenge = it })
+            val url = requireNotNull(provider.verifyLink(challenge.link)?.toHttpUrlOrNull())
+            window = requireNotNull(browser).open(url, ::stop)
+        } catch (failure: NativeSignInException) {
+            browserError = failure.message
+        } catch (_: Exception) {
+            browserError = "无法打开授权页，请重试。"
+        }
+    }
+
+    DisposableEffect(provider) {
+        onDispose {
+            stopped = true
+            window?.close()
+        }
+    }
+    BackHandler(onBack = ::stop)
+    LaunchedEffect(provider) {
+        polling = coroutineContext.job
+        try {
+            val id =
+                signIn(provider) { pending ->
+                    if (stopped || challenge != null) return@signIn
+                    challenge = pending
+                    // Hermes 1.0.8 supplies verification_uri_complete for Nous. Other providers
+                    // can require a short code, which the owner must see before opening the tab.
+                    val url = provider.verifyLink(pending.link)?.toHttpUrlOrNull()
+                    if (provider == AccountProvider.Nous || url?.queryParameter("user_code") == pending.code) open(pending)
+                }
+            ensureActive()
+            if (!stopped) approved(id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: GatewayIssue) {
-            failed(e.reason)
+            if (!stopped) failed(e.reason)
         } catch (_: Exception) {
-            failed("login")
+            if (!stopped) failed("login")
+        } finally {
+            polling = null
+            window?.close()
+            window = null
         }
     }
     Column(
@@ -119,16 +175,12 @@ internal fun PhoneAccountLogin(
                 }
             }
             Button(
-                onClick = {
-                    browserMissing = runCatching {
-                        val url = checkNotNull(provider.verifyLink(pending.link))
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
-                    }.isFailure
-                },
+                onClick = { open(pending) },
+                enabled = window?.inApp != true,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("account-open"),
             ) { Text("打开授权页") }
-            if (browserMissing) Text("请先设置手机浏览器。", color = MaterialTheme.colorScheme.error)
+            browserError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-        TextButton(onClick = cancel, modifier = Modifier.testTag("account-cancel")) { Text("取消") }
+        TextButton(onClick = ::stop, modifier = Modifier.testTag("account-cancel")) { Text("取消") }
     }
 }

@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.content.Context
-import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -299,8 +298,8 @@ internal class DashboardSessions(
 
     suspend fun signInSecondaryWithNous(
         server: DashboardServer,
-        openBrowser: (Uri) -> Unit,
-    ): String? = signInSecondary(server) { it.signInWithNous(openBrowser) }
+        browser: LoginBrowser,
+    ): String? = signInSecondary(server) { it.signInWithNous(browser) }
 
     private suspend fun signInSecondary(
         server: DashboardServer,
@@ -361,10 +360,10 @@ internal class DashboardSessions(
 
     suspend fun signIn(
         server: DashboardServer,
-        openBrowser: (Uri) -> Unit,
+        browser: LoginBrowser,
     ): String? {
         val target = connect(server) ?: return error
-        if (!target.hasSession()) target.signInWithNous(openBrowser)?.let { return it }
+        if (!target.hasSession()) target.signInWithNous(browser)?.let { return it }
         if (target !== api) return "服务器已切换，请重新选择。"
         return null
     }
