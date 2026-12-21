@@ -56,14 +56,14 @@ class PausedCronDeviceTest {
         ui.setContent {
             HermesTheme {
                 if (show.value) {
-                    PausedCronConfirmation(task, "小玫", { show.value = false }) {
+                    PausedCronConfirmation(task, "小玫", { show.value = false }, schedulerRunning = false) {
                         started++
                         show.value = false
                     }
                 }
             }
         }
-        for (line in listOf("小玫（rose）", "共 4 次", "Asia/Shanghai", "仅保存到服务器", task.prompt)) {
+        for (line in listOf("小玫（rose）", "服务器调度未运行", "请勿同时", "共 4 次", "Asia/Shanghai", "仅保存到服务器", task.prompt)) {
             ui.onNodeWithText(line, substring = true).performScrollTo().assertIsDisplayed()
         }
         ui.onNodeWithText("取消").performClick()

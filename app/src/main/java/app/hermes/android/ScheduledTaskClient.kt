@@ -330,18 +330,23 @@ internal class ScheduledTaskClient(
         return PausedDraftLookup.Matched(row)
     }
 
-    private suspend fun readActivation(ticket: CronActivationTicket): ScheduledTask {
+    private suspend fun readActivation(
+        ticket: CronActivationTicket,
+        expected: ScheduledTask,
+    ): ScheduledTask {
         checkRequestOwner()
         if (profile != ticket.profile || pausedTarget(ticket.draft).installId != ticket.install) throw ScheduledTargetChanged()
-        val rows = listForOwner(guarded = true)
-        val job = rows.singleOrNull { it.pausedDraft?.id == ticket.draft } ?: throw ScheduledTargetChanged()
-        if (job.id != ticket.jobId || rows.any { it.id != job.id && it.name.equals(job.id, ignoreCase = true) }) {
-            throw ScheduledTargetChanged()
-        }
-        val deliver = job.deliver
+        // Resolve optional destination permissions before the final full
+        // listing. No slow target discovery should follow that snapshot.
+        val deliver = expected.deliver
         if (!isLocalCronDeliver(deliver) && deliver != null) {
             if (!deliver.startsWith("room:", ignoreCase = true)) deliveryTargets()
             ensureDeliverTargetAllowed(deliver)
+        }
+        val rows = listForOwner(guarded = true)
+        val job = rows.singleOrNull { it.pausedDraft?.id == ticket.draft } ?: throw ScheduledTargetChanged()
+        if (job.id != ticket.jobId || job.deliver != deliver || rows.any { it.id != job.id && it.name.equals(job.id, ignoreCase = true) }) {
+            throw ScheduledTargetChanged()
         }
         if (pausedTarget(ticket.draft).installId != ticket.install) throw ScheduledTargetChanged()
         checkRequestOwner()
@@ -350,12 +355,12 @@ internal class ScheduledTaskClient(
 
     suspend fun reviewPausedTask(task: ScheduledTask): CronActivationReview {
         if (activation == null || writeGuard == null) throw CronActivationProblem(CRON_ITEM_WRITE_RESTRICTED_NOTICE)
-        return activation.review(this, task, ::readActivation, ::checkRequestOwner)
+        return activation.review(this, task, { readActivation(it, task) }, ::checkRequestOwner)
     }
 
     suspend fun enablePausedTask(review: CronActivationReview): ScheduledTask {
         if (activation == null || writeGuard == null || review.client !== this) throw taskOwnerChanged()
-        return activation.check(this, review.task, review, ::readActivation, ::checkRequestOwner)
+        return activation.check(this, review.task, review, { readActivation(it, review.task) }, ::checkRequestOwner)
     }
 
     private suspend fun submitCreation(

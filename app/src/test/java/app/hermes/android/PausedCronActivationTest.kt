@@ -239,6 +239,50 @@ class PausedCronActivationTest {
         }
 
     @Test
+    fun aTailEditMadeWhileOpeningTheGatewayIsCaughtByTheFinalFullRead() =
+        runBlocking {
+            val lab = Lab()
+            val client = lab.client()
+            val review = client.reviewPausedTask(lab.save(client))
+            lab.changeRpc = {
+                // The preview and creation digest remain identical.
+                lab.changeRow = { it.put("prompt", "🌏".repeat(100) + "X") }
+            }
+            val failure = runCatching { client.enablePausedTask(review) }.exceptionOrNull()
+            assertTrue(failure is ApiException && !failure.maybeAccepted)
+            assertEquals(0, lab.attempts.get())
+        }
+
+    @Test
+    fun aTailEditAfterTheLastReadCannotShowSuccessOrTriggerCompensation() =
+        runBlocking {
+            val lab = Lab()
+            val client = lab.client()
+            val paused = lab.save(client)
+            val review = client.reviewPausedTask(paused)
+            lab.beforeWrite = { lab.changeRow = { it.put("prompt", "🌏".repeat(100) + "X") } }
+            val failure = runCatching { client.enablePausedTask(review) }.exceptionOrNull()
+            assertTrue(failure is ApiException && failure.maybeAccepted)
+            assertEquals(setOf("rose"), lab.enabledBots)
+            assertTrue(runCatching { lab.client().reviewPausedTask(paused) }.isFailure)
+            assertEquals(1, lab.attempts.get())
+        }
+
+    @Test
+    fun offlineSchedulerAndProfileRejectionAreReportedSeparately() =
+        runBlocking {
+            val lab = Lab()
+            val client = lab.client()
+            val paused = lab.save(client)
+            lab.changeRpc = { it.put("gateway_running", false) }
+            assertEquals(false, client.reviewPausedTask(paused).schedulerRunning)
+            lab.changeRpc = { throw NativeGatewayRpcException(4001, "profile_mismatch") }
+            val failure = runCatching { client.reviewPausedTask(paused) }.exceptionOrNull()
+            assertTrue(failure is CronActivationProblem && !failure.retryCheck && failure.message.orEmpty().contains("原 Bot"))
+            assertEquals(0, lab.attempts.get())
+        }
+
+    @Test
     fun anUnknownOrWrongReceiptBlocksReplayAcrossRecreationEvenIfTheJobLooksPausedAgain() =
         runBlocking {
             val failures: List<(JSONObject) -> Unit> =
