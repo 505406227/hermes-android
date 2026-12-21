@@ -20,7 +20,7 @@
 
 在标准私聊里点「⋯ → [悬浮气泡](docs/android.md#让助手使用手机)」，切到其他应用后也能继续原会话。允许 Bot 查看或操作手机需要单独授权。更新提醒在设置里，可在「关于 Hermes → 应用更新」开启自动更新。
 
-[连接帮助](docs/compatibility.md) · [头像设置](docs/avatars.md) · [数据与权限](docs/android.md#数据与权限) · [从源码构建](docs/local-gateway.md#从源码构建) · [反馈问题](https://github.com/505406227/hermes-android/issues)
+[连接帮助](docs/compatibility.md) · [头像设置](docs/avatars.md) · [数据与权限](docs/android.md#数据与权限) · [从源码构建](docs/local-gateway.md#从源码构建) · [开发交接](docs/handoff.md) · [反馈问题](https://github.com/505406227/hermes-android/issues)
 
 <details>
 <summary>远端部署核对清单</summary>
