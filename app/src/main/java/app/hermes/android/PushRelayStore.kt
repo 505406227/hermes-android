@@ -286,7 +286,9 @@ internal class PushRelayStore(
         synchronized(prefs) {
             if (expected.stage != RelayStage.Retiring || !current(expected)) return@synchronized false
             clearItems(expected.device)
-            clearGroups(expected.device)
+            clearSeen(expected.device, true)
+            clearSeen(expected.device, false)
+            clearLocal(expected.device)
             prefs.commitRevocation { remove(deviceKey(expected.device)) }
         }
 

@@ -467,13 +467,13 @@ internal object PushRelayCoordinator {
         // receipts. Otherwise every receipt would be rejected as stale.
         val first = relay.sync()
         for (saved in store.items(entry.device)) {
+            val item =
+                if (!saved.read && !saved.posted && saved.token != null && activeNotification(saved.token)) {
+                    store.confirmPublished(entry, saved) ?: continue
+                } else {
+                    saved
+                }
             try {
-                val item =
-                    if (!saved.read && !saved.posted && saved.token != null && activeNotification(saved.token)) {
-                        store.confirmPublished(entry, saved) ?: continue
-                    } else {
-                        saved
-                    }
                 if (item.posted && !item.confirmed) {
                     relay.posted(item.event, requireNotNull(item.attempt))
                     store.posted(item)
