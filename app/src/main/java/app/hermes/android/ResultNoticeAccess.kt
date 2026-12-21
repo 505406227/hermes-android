@@ -155,11 +155,13 @@ internal suspend fun reviewResultNotice(
             valid()
 
     var preview = item
+    var invalidRoom = false
     val access =
-        reviewResultPermission(::current) {
+        reviewResultPermission({ !invalidRoom && current() }) {
             if (profile !in gateway.profileDirectory().profiles || !current()) return@reviewResultPermission false
             if (source.kind == ResultKind.Group) {
-                preview = groups.verifyNoticeRoom(item, ::current) ?: return@reviewResultPermission false
+                // A timeout checking visibility after invalid_params must not turn the refused tap into an offline preview.
+                preview = groups.verifyNoticeRoom(item, ::current) { invalidRoom = true } ?: return@reviewResultPermission false
                 true
             } else {
                 account.api.verifyNoticeSession(source, ::current, onDenied)

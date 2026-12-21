@@ -553,7 +553,9 @@ internal fun GroupMessageList(
     val original = rememberLazyListState()
     val list = if (before == null) original else rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
-    if (canMarkRead && before == null && groups.canReadRoom(room)) GroupResultReading(groups.resultInbox, room, messages, list)
+    if (canMarkRead && before == null && groups.canReadRoom(room)) {
+        GroupResultReading(groups.resultInbox, room, messages, list, groups.captureRoomRead(room))
+    }
     val latestRequestedEvent by rememberUpdatedState(requestedEvent)
     val cancelLocation by rememberUpdatedState(onCancelLocation)
     LaunchedEffect(list) {

@@ -6739,7 +6739,23 @@ internal fun Root(
             onDismiss = { showResults = false },
             results = resultEntries,
             onResult = {
-                noticeOpenings.begin()
+                if (it.source.kind == ResultKind.Group) {
+                    val granted = noticeOpenings.begin(groups.captureNoticeRoom(it.source))
+                    val room = groups.noticeRoom(it.source) ?: return@ActionInboxDialog
+                    val generation = state.authGeneration
+                    scope.launch {
+                        if (!granted() || !state.logged || state.authGeneration != generation) return@launch
+                        try {
+                            groups.refreshRooms(room.profile, setOf(room.id))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            if (failure is ApiException && failure.httpCode == 401) handle401(generation)
+                        }
+                    }
+                } else {
+                    noticeOpenings.begin()
+                }
                 openResult = it
             },
         )
@@ -8532,6 +8548,7 @@ internal fun Root(
                                                 } else {
                                                     canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom)
                                                 },
+                                            currentRoom?.let(groups::captureRoomRead),
                                         )
                                         ReadingPresence(
                                             activity,

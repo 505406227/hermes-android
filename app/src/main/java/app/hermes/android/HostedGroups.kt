@@ -11,7 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -312,6 +314,12 @@ internal class HostedGroups(
 
     fun canReadRoom(room: HostedGroupRoom) = allowed(room.profile) && !missing(room)
 
+    fun captureRoomRead(room: HostedGroupRoom): DeliveryPermission {
+        if (!canReadRoom(room)) return { false }
+        val version = roomVersions[room.key]
+        return { canReadRoom(room) && roomVersions[room.key] == version }
+    }
+
     data class AttachmentScope(
         val groups: HostedGroups,
         val slot: String,
@@ -373,6 +381,7 @@ internal class HostedGroups(
     suspend fun verifyNoticeRoom(
         item: TaskResult,
         current: () -> Boolean,
+        onInvalidState: () -> Unit,
     ): TaskResult? =
         directoryLock.withLock {
             val source = item.source
@@ -386,7 +395,8 @@ internal class HostedGroups(
             val gateway = gatewayFor(profile)
             val verified =
                 gateway.withGroupLookup(profile, gateway.authenticationGeneration, { check(sameRoom()) }) { call ->
-                    readGroupNotice(item, cached, grant, ::sameRoom, ::forgetRoom, call)
+                    val read = if (cached == null) call else checkedRoomRead(cached, call, ::sameRoom, onInvalidState)
+                    readGroupNotice(item, cached, grant, ::sameRoom, ::forgetRoom, read)
                 } ?: return@withLock null
             if (!sameRoom()) return@withLock null
             if (cached == null) {
@@ -694,7 +704,14 @@ internal class HostedGroups(
     }
 
     private fun forgetRoom(room: HostedGroupRoom) {
-        forgetHistory(room)
+        removeVisibleRoom(room, GroupRemoval.Confirmed)
+    }
+
+    private fun removeVisibleRoom(
+        room: HostedGroupRoom,
+        removal: GroupRemoval,
+    ) {
+        if (removal == GroupRemoval.Confirmed) forgetHistory(room) else suspendHistory(room)
         clearBoundRoomContexts { it.key == room.key }
         val remaining = directory[room.profile].orEmpty().filterNot { it.key == room.key }
         rememberDirectory(room.profile, remaining, changedKey = room.key)
@@ -872,7 +889,7 @@ internal class HostedGroups(
         }
     }
 
-    private suspend fun refreshDirectory(
+    internal suspend fun refreshDirectory(
         profile: String,
         version: Long?,
         call: GroupRpc,
@@ -917,7 +934,8 @@ internal class HostedGroups(
                         val initial = directory[profile]?.find { it.key == row.key } ?: return@launch
                         val rowVersion = roomVersions[row.key]
                         try {
-                            val state = call("groups.state", JSONObject().put("room_id", row.id))
+                            val read = checkedRoomRead(initial, call)
+                            val state = read("groups.state", JSONObject().put("room_id", row.id))
                             if (closed ||
                                 roomVersions[row.key] != rowVersion ||
                                 directory[profile]?.find { it.key == row.key } != initial
@@ -980,6 +998,49 @@ internal class HostedGroups(
         }
     }
 
+    /** Recheck only a previously visible room on the same connection. Do not acquire directoryLock recursively. */
+    private fun checkedRoomRead(
+        room: HostedGroupRoom,
+        call: GroupRpc,
+        valid: () -> Boolean = { true },
+        onInvalidNotice: (() -> Unit)? = null,
+    ): GroupRpc {
+        val known = directory[room.profile]?.find { it.key == room.key && it.created } ?: return call
+        val profileVersion = profileVersions[room.profile]
+        val version = roomVersions[room.key]
+        val directoryVersion = directoryRoomVersions[room.key]
+        val historyVersion = historyVersions[room.key]
+        val follower = following[room.key]
+        val request = historyRequests[room.key]
+
+        fun current() =
+            allowed(room.profile) &&
+                profileVersions[room.profile] == profileVersion &&
+                roomVersions[room.key] == version &&
+                directoryRoomVersions[room.key] == directoryVersion &&
+                historyVersions[room.key] == historyVersion &&
+                following[room.key] === follower &&
+                historyRequests[room.key] === request &&
+                valid()
+
+        return { method, params ->
+            try {
+                call(method, params)
+            } catch (failure: NativeGatewayRpcException) {
+                if (failure.reason == "invalid_params" && method == "groups.state" && params.opt("room_id") == room.id) {
+                    onInvalidNotice?.invoke()
+                    if (current()) {
+                        val revision = authoritativeRoomSnapshot(known).effectiveRevision
+                        val removal = confirmGroupRemoval(known.copy(revision = revision), onInvalidNotice == null, ::current, call)
+                        currentCoroutineContext().ensureActive()
+                        if (removal != null && current()) removeVisibleRoom(known, removal)
+                    }
+                }
+                throw failure
+            }
+        }
+    }
+
     internal suspend fun refreshHistory(
         room: HostedGroupRoom,
         call: GroupRpc,
@@ -998,7 +1059,7 @@ internal class HostedGroups(
                 previous ?: HostedGroupHistory(),
                 if (warm) 1 else Int.MAX_VALUE,
                 onReplies = if (warm) null else ({ replies = it }),
-                call = call,
+                call = checkedRoomRead(room, call, valid = { !warm || room.key !in following }),
             )
         val hadPendingBoundedClear = room.key in pendingClearedBoundedPersist
         val encoded =
@@ -1126,8 +1187,8 @@ internal class HostedGroups(
                     if (!closed && allowed(room.profile) && !missing(room) && roomVersions[room.key] != version) {
                         continue
                     }
-                    if (!closed && failure.groupAccessLost(roomQuery = true)) {
-                        if (roomVersions[room.key] == version) forgetRoom(room)
+                    if (!closed && (missing(room) || failure.groupAccessLost(roomQuery = true))) {
+                        if (!missing(room) && roomVersions[room.key] == version) forgetRoom(room)
                         report(GROUP_ACCESS_LOST)
                         return
                     }
