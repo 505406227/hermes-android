@@ -71,4 +71,4 @@ OkHttp 的 [Android 域名后缀数据](https://github.com/lysine-dev/okhttp/blo
 
 ## 构建与测试
 
-工程包含 [Gradle Wrapper 9.9.2](https://github.com/gradle/gradle/tree/v9.9.2) 的启动脚本和 JAR。脚本保留原始声明，发行包地址与 SHA-256 见 [Wrapper 配置](./gradle/wrapper/gradle-wrapper.properties)。Gradle 使用 [Apache 2.0](./app/src/main/assets/licenses/apache-2.0.txt)。构建插件、JUnit、AndroidX Test 和测试辅助库的声明见[版本目录](./gradle/libs.versions.toml)，测试使用合成数据。
+工程包含 [Gradle Wrapper 9.9.4](https://github.com/gradle/gradle/tree/v9.9.4) 的启动脚本和 JAR。脚本保留原始声明，发行包地址与 SHA-256 见 [Wrapper 配置](./gradle/wrapper/gradle-wrapper.properties)。Gradle 使用 [Apache 2.0](./app/src/main/assets/licenses/apache-2.0.txt)。构建插件、JUnit、AndroidX Test 和测试辅助库的声明见[版本目录](./gradle/libs.versions.toml)，测试使用合成数据。
