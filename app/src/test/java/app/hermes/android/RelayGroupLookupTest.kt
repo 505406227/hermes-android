@@ -93,6 +93,7 @@ class RelayGroupLookupTest {
             assertEquals(setOf(room.key), confirmed)
             assertEquals(4L, position)
             assertEquals(listOf("e2", "e4"), results.map { it.eventId })
+            assertEquals(listOf(2L, 4L), results.map { TaskResult.decode(it.json()).groupSequence })
             assertTrue(results.all { it.body.isEmpty() && it.hasLocalRelaySource })
             assertFalse(results.joinToString { it.json() }.contains("private"))
             val foreground = ResultSource(ResultKind.Group, room.profile, room.key, "e2", "user-facing title")

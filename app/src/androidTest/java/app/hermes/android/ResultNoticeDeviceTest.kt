@@ -2,7 +2,9 @@ package app.hermes.android
 
 import android.app.Notification
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasText
@@ -18,6 +20,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 class ResultNoticeDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -25,6 +28,64 @@ class ResultNoticeDeviceTest {
     private val owner = ResultReminderOwner("private-account", "https://example.invalid", "private-user")
     private val source = ResultSource(ResultKind.Group, "alpha", "private-room", "event-id", "private-title")
     private val item = ResultNoticeLink(requireNotNull(TaskResult(source, 30L, "成员任务已完成", "private-body").noticeFor(owner)))
+
+    @Test fun initialApplyAndAnIntentReplacingAnOlderOneReviewOnlyTheNewTap() {
+        val pending = mutableStateOf<ResultNoticeTap?>(null)
+        val delivered = mutableStateOf(ResultNoticeTap(item.notice))
+        val captures = mutableListOf<ResultNoticeTap>()
+        ui.setContent {
+            val current = pending.value
+            val incoming = delivered.value
+            // This is the order used by MainActivity when the launching intent is available.
+            DisposableEffect(incoming) {
+                pending.value = incoming
+                onDispose {}
+            }
+            ResultNoticeEffect(current, { pending.value }) { tap ->
+                assertTrue(current === tap)
+                captures.add(tap)
+                pending.value = null
+            }
+        }
+        ui.runOnIdle {
+            assertEquals(listOf(delivered.value), captures)
+            pending.value = ResultNoticeTap(ResultNotice("stale", "old"))
+            delivered.value = ResultNoticeTap(ResultNotice("fresh", "new"))
+        }
+        ui.runOnIdle {
+            assertEquals(listOf(item.notice.key, "new"), captures.map { it.key })
+            assertNull(pending.value)
+        }
+    }
+
+    @Test fun metadataAndProgressNeverReadAGroupUntilTheRealReplyIsVisible() {
+        val receipt = TaskResult(source, 30L, "成员任务已完成", "", eventId = source.task)
+        val stage = mutableStateOf(0)
+        val reads = AtomicInteger()
+        ui.setContent {
+            HermesTheme {
+                if (stage.value < 1) {
+                    GroupNoticeProgress(true, onRetry = { stage.value = 1 }, onDismiss = {})
+                } else {
+                    ResultDialog(
+                        if (stage.value == 1) receipt else receipt.copy(body = "真实群回复"),
+                        listOf("alpha"),
+                        onRead = { reads.incrementAndGet() },
+                        onSource = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        ui.onNodeWithText("重试").performClick()
+        ui.onNodeWithText("尚未取回正文，请查看原讨论。").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(0, reads.get())
+            stage.value = 2
+        }
+        ui.onNodeWithText("真实群回复").assertIsDisplayed()
+        ui.waitUntil(5_000) { reads.get() == 1 }
+    }
 
     @Test fun permissionIsRequestedOnlyByTheSwitchAndCanBeRevokedEvenIfAndroidBlocksIt() {
         val enabled = mutableStateOf(false)

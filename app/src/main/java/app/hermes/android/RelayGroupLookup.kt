@@ -50,7 +50,8 @@ internal fun JSONObject.relayGroupPage(
             }
         if (member.isBlank() || room.members.singleOrNull { it.id == member } == null) continue
         val source = ResultSource(ResultKind.Group, room.profile, room.key, id, "群聊")
-        results.add(TaskResult(source, occurred, if (failed) "成员任务失败" else "成员任务已完成", "", eventId = id, failed = failed))
+        val label = if (failed) "成员任务失败" else "成员任务已完成"
+        results.add(TaskResult(source, occurred, label, "", eventId = id, failed = failed, groupSequence = cursor))
     }
     require(cursor == through && (!more || cursor > after))
     return RelayGroupPage(results, cursor, more)

@@ -84,6 +84,37 @@ internal fun ResultBody(
 }
 
 @Composable
+internal fun ResultNoticeEffect(
+    tap: ResultNoticeTap?,
+    pending: () -> ResultNoticeTap?,
+    vararg keys: Any?,
+    review: suspend (ResultNoticeTap) -> Unit,
+) {
+    // The intent listener can set a tap during the initial apply, after this composition saw null.
+    // A launch must consume only its own snapshot, never a newer tap from the listener.
+    if (tap == null) return
+    LaunchedEffect(tap, *keys) {
+        if (pending() === tap) review(tap)
+    }
+}
+
+@Composable
+internal fun GroupNoticeProgress(
+    retry: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = { Text(if (retry) "暂时无法核对这条结果，请联网后重试。" else "正在核对这条结果…") },
+        confirmButton = {
+            if (retry) TextButton(onClick = onRetry) { Text("重试") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
 internal fun ResultDialog(
     item: TaskResult,
     profiles: Collection<String>?,
@@ -143,7 +174,11 @@ internal fun ResultDialog(
                             .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ResultBody(item.body.ifBlank { "本次任务没有正文" }, onRead)
+                    if (item.body.isBlank() && item.source.kind == ResultKind.Group) {
+                        Text("尚未取回正文，请查看原讨论。")
+                    } else {
+                        ResultBody(item.body.ifBlank { "本次任务没有正文" }, onRead)
+                    }
                 }
             }
         },
