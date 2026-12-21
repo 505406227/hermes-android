@@ -1,48 +1,103 @@
 # 自托管手机通知中继
 
-按需部署。客户端不要求公共中继或 Firebase 项目，默认只使用本机在线提醒。管理者需要控制独立中继、HTTPS 入口和所接入的测试安装。先在隔离环境试用，使用合成账号。不要把生产连接器改指测试服务。
+只需要应用在线时的提醒，可以跳过部署。想在离开应用后补收提醒，需要管理员接好官方连接器和独立的 HTTPS 中继，再为每台手机登记。默认由 Android 定期补收，Firebase 唤醒可选。
 
-中继只接收 [Hermes Mobile Connector 2.0.3](https://github.com/NousResearch/hermes-official-plugins/tree/b9edfe2e231aa896917703dc7c968cf51a7ac322/hermes-mobile-app-connector) 和 [2.0.4](https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector) 的 `POST /notify`。不提供 Live Activity、设备工具唤醒、正文预览和服务器配对管理。不要替换依赖这些功能的已有中继。私聊推送依赖连接器实际产生通知，原版不为静默任务或原生消息平台的所有会话发推送。
+## 在手机上登记
+
+1. 用目标账号登录，进入「设置 → 消息与会话」，允许 Android 通知，打开「任务完成时提醒」或需要的待处理提醒。
+2. 在「离开应用后的提醒」选择 Bot，点「核对中继并登记」。先看清 Bot 和 HTTPS 地址，再请管理员核对「安装摘要」和「范围摘要」，为本机[生成一次性登记码](#为手机发码)。只向可信管理员提供摘要，只在本机输入登记码。
+3. 看到「已登记」后，和管理员一起[验证一条新回复](#验证一条新回复)。服务器显示已配对只表示能读到配置，不能说明这台手机已登记或后台已上报。
+
+手机对官方连接器的配对只做 `GET /pair` 核对，不写入或删除配对，也不需要安装密钥、预览密钥或手机工具授权。详见[服务器配对和手机提醒的区别](../docs/mobile-actions-and-push.md)。
 
 ## 安装
 
-1. 准备 Python 3.11 或以上版本和专用服务账号。进入本目录，选择只允许服务账号读写的本地持久目录保存 SQLite。中继与手机通过两套不同的凭据通信。首次启动和无 Google 模式无需第三方 Python 包。
+管理员先在自己控制的隔离实例上用合成账号试验。不要把生产连接器改指测试服务。本中继只接收官方移动连接器的 `POST /notify`，不提供 Live Activity、设备工具唤醒、正文预览或服务器配对管理。不要替换依赖这些功能的已有中继。
+
+### 启动中继
+
+1. 准备 Python 3.11 或以上版本和专用服务账号。进入本目录，在各终端把 `DB` 设为同一 SQLite 文件的绝对路径，所在的本地持久目录仅允许服务账号读写。未启用 Firebase 时无需第三方 Python 包。
 
    ```sh
    umask 077
-   python server.py --db /srv/hermes-push/ledger.sqlite serve --port 8719
+   python server.py --db "$DB" serve --port 8719
    ```
 
-2. 用受信任的 HTTPS 反向代理将专用域名或独立前缀转发到 `http://127.0.0.1:8719/`。代理剥掉外部前缀，只允许 POST 到 `/notify` 和 `/v1/` 下的手机接口。保留 Authorization 和 Content-Type，限制正文为 16 KiB，限制速率、并发和超时，关闭请求体与请求头日志。不要对外开放回环端口。小型单用户服务只需一个进程，共享磁盘、独立副本或回滚数据库会破坏去重保证。
-3. 在隔离实例按[连接器配置说明](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/README.md#L65-L87)配置目标 Bot 的 `platforms.push.relay_url` 与 `platforms.push.install_key`。每个 Bot 和登录主体组合使用独立的安装密钥，至少 32 位高熵 URL 安全字符。不要给多 Bot 复用全局环境密钥。原版公开信封隐藏了 Bot 资料，共享密钥时无法安全地区分来源。连接器自己维护预览密钥，手机和中继均不需要它。
-4. 在手机为目标 Bot 提前打开需要的完成或待处理通知，核对连接器版本、HTTPS 主机、安装摘要和本账号的范围摘要。手机只读 `GET /pair`。管理者应独立核对安装摘要和接收者身份，针对每台手机分别生成一次性登记码。新设备只收登记后的事件。
+2. 用两端都信任的 HTTPS 反向代理将专用域名或独立前缀转发到 `http://127.0.0.1:8719/`。代理剥掉外部前缀，只允许 POST 到 `/notify` 和 `/v1/` 下的手机接口。保留 Authorization、Content-Type 和原始 JSON 错误响应，限制正文为 16 KiB，限制速率、并发和超时，关闭请求体与请求头日志。不要对外开放回环端口。只运行一个中继进程，共享磁盘、独立副本或回滚数据库会破坏去重保证。
 
-   ```sh
-   python server.py --db /srv/hermes-push/ledger.sqlite invite --install "$INSTALL_DIGEST" --scope "$SCOPE_DIGEST"
-   ```
+### 配置官方插件
 
-   这里的两个值均为手机显示的 64 位十六进制摘要，不能输入原始安装密钥。登记码有效 10 分钟，只能用于一台设备。通过可信私密渠道交给接收者，手机输入后确认。不要将密钥、登记码、完整诊断、数据库或服务账号配置提交版本库。
+在运行目标 Bot 的 Hermes 配置下执行 `hermes plugins list`。手机登记支持 [Hermes Mobile Connector 2.0.3](https://github.com/NousResearch/hermes-official-plugins/tree/b9edfe2e231aa896917703dc7c968cf51a7ac322/hermes-mobile-app-connector) 和 [2.0.4](https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector)。
 
-5. 解绑时使用本机的解除登记操作。手机遗失时，管理员可用登记详情中的 32 位设备编号单独停用该设备。无需删除服务器配对，也不影响其他手机。
+- 缺少插件时，按[官方目录安装方式](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/README.md#L3-L19)运行 `hermes plugins install hermes-mobile-app-connector`，核对目录版本和依赖后按提示启用。
+- 已安装但未启用时，用 `hermes plugins enable hermes-mobile-app-connector`。目录版本可能变化，请核对实际加载的版本。无需修改 Hermes 源码。
 
-   ```sh
-   python server.py --db /srv/hermes-push/ledger.sqlite retire --device "$DEVICE_ID"
-   ```
+**请给实际处理对话的进程提供两项配置。** 在单一账号、单一 Bot 的隔离进程中，两版插件的回复回调都已用以下环境变量验证。Dashboard 和网关分开运行时，分别核对配对查询和后台发送能读到同一组值。只在管理员终端临时设置不会改变已启动的服务。
 
-   离线时本机先停用，并保留远端撤销待办。停用标识不会因迟到的续期请求复活。即使手机卸载或本机密钥丢失，管理员仍可撤销。30 天未续期会失效。
+| 进程配置 | 应提供的值 |
+| --- | --- |
+| `HERMES_MOBILE_PUSH_RELAY_URL` | 中继的 HTTPS 根地址，可带代理前缀，末尾不加 `/notify`。不含账号、密码、查询参数或片段。 |
+| `HERMES_MOBILE_PUSH_INSTALL_KEY` | 本安装独有的高熵随机密钥，32 至 256 个英文字母、数字、下划线或短横线。由管理员通过受控配置提供。 |
+
+每个账号和 Bot 组合使用独立的安装密钥。公开信封不能区分共用密钥的来源。多账号或多 Bot 请隔离进程或使用各自的 Hermes 配置作用域，不要在共享进程设置全局安装密钥。变更后按部署方式让对应服务重新加载配置。
+
+若已有 `platforms.push.relay_url` 和 `platforms.push.install_key`，确认它们与后台使用的是同一中继和安装。官方连接器[逐项解析配置](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/push/pairing.py#L327-L345)，优先使用调用方传入的平台字段，再查当前作用域的密钥或环境，最后查插件已有配对。[配对查询](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/push/pairing.py#L430-L442)可带平台字段，[后台发送](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/push/adapter.py#L1986-L1994)未指定目标时会自行解析。使用已有配置也应验证实际轮次，勿为排障重置配对。
+
+### 为手机发码
+
+在中继终端核对接收者、目标 Bot 和中继地址。安装摘要应与该安装密钥的 SHA-256 一致。将手机显示并核实过的两个 64 位小写十六进制摘要分别填入 `INSTALL_DIGEST` 和 `SCOPE_DIGEST`，使用运行中中继的同一数据库。
+
+```sh
+python server.py --db "$DB" invite --install "$INSTALL_DIGEST" --scope "$SCOPE_DIGEST"
+```
+
+每台手机单独发码，通过私密渠道交给接收者，须在 10 分钟内使用。新设备只收登记并启用相应提醒后产生的事件。遇到 `owner_conflict` 先核对账号和 Bot，勿更换数据库绕过绑定。命令中不要填原始密钥。切勿公开密钥、登记码、完整诊断、数据库或服务账号配置。
+
+## 验证一条新回复
+
+在测试账号独占的安静时段开启「任务完成时提醒」，让所有设备离开目标会话。登记后、回复后、手机同步后和阅读后，在中继终端分别运行同一条命令。
+
+```sh
+python server.py --db "$DB" summary
+```
+
+| 检查点 | 看什么 |
+| --- | --- |
+| 本机登记 | `active` 随有效登记增加。`wake_enabled` 只统计其中带 Firebase 安装标识的登记。 |
+| 后台上报 | 通过正常聊天入口完成一次非静默、未中断的测试私聊，检查 `events` 是否增加。直接请求 `/notify` 无法验证插件回调。 |
+| 投递与显示 | 等系统补收，或回到登记页点「立即核对」。`granted` 表示已分配投递权，`posted` 表示中继已收到应用的提交回执。另查实际系统通知栏。 |
+| 已读同步 | 让新回复出现在有焦点的会话可视区，等同步后查 `acknowledged` 和另一端通知是否收起。仅打开会话可能已收起本机通知，不能据此认定跨端已读。 |
+
+这些数字汇总同一库的有效登记和未过期事件。并发流量或记录过期时，不能把差值归给单条消息。只记录必要的计数变化，勿复制原始数据库或日志。
+
+若 `events` 没增加，先查实际处理轮次的进程是否加载了目标插件、是否仍由旧推送插件发送、安装与地址是否一致，以及 HTTPS 证书链。再查静默、平台过滤和活跃设备抑制条件。HTTP 成功也可能表示已过滤或已去重。若已有事件，检查手机网络、账号与 Bot 权限、提醒开关、系统通知权限和「上次核对」时间。多端测试见[隔离联验](../docs/relay-verification.md)。
 
 ## 可选的 Firebase 唤醒
 
 Android 的系统任务在有网络时补收，间隔至少约 15 分钟，省电模式下可能更久。要更及时唤醒已退出进程的客户端，可以为本应用单独准备有权操作的 Google 项目。只把[Firebase Android 公开选项](https://firebase.google.com/docs/projects/multiprojects)写入服务账号可读的独立文件，字段为 `project`（项目 ID）、`application`（Firebase Android app ID）、`key`（限制到该 Android 应用的客户端 API key）和 `package`（本版为 `app.hermes.android`，调试版带 `.debug`）。仅信任自己管理的项目，切勿复用 Hermes 官方客户端凭据。
 
-仅在中继服务器按 [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/auth-server) 配置 Application Default Credentials 并启用 Cloud Messaging API，限定发送权限。服务账号密钥不在上述文件，也不下发手机。服务端需在单独的虚拟环境中安装带 requests 的 google-auth。
+仅在中继服务器按 [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/auth-server) 配置 Application Default Credentials 并启用 Cloud Messaging API，限定发送权限。服务账号密钥不在上述文件，也不下发手机。服务端需在单独的虚拟环境中安装带 requests 的 google-auth。把 `CLIENT_OPTIONS` 设为上述公开选项文件的路径，停止原中继进程后用同一数据库启动。
 
 ```sh
 python -m pip install "google-auth[requests]>=2.29,<3"
-python server.py --db /srv/hermes-push/ledger.sqlite serve --firebase /srv/hermes-push/client-options.json
+python server.py --db "$DB" serve --port 8719 --firebase "$CLIENT_OPTIONS"
 ```
 
-手机单独确认启用对应项目，按[官方 Android 注册流程](https://firebase.google.com/docs/cloud-messaging/android/get-started)登记 Firebase Installation ID。中继只发 `hermes_sync=1` 数据唤醒，不提供通知正文或跳转目标。系统可能延迟或合并唤醒，FCM 受理不代表已通知用户。Android 再向中继和原 Dashboard 核对，不自动执行审批、发送或工具。
+手机需要可用的 Google Play 服务和网络。在登记页点「检查可选的 Firebase 唤醒」，核对项目再选「启用唤醒」，按[官方 Android 注册流程](https://firebase.google.com/docs/cloud-messaging/android/get-started)登记 Firebase Installation ID。同一应用实例只用一个项目。中继只发 `hermes_sync=1` 数据唤醒，不提供通知正文或跳转目标。Android 再向中继和原 Dashboard 核对，不自动执行审批、发送或工具。
+
+真实送达需在获授权的项目和匹配包名的设备上单独验证。让应用进程自然退出后产生测试事件，分别核对云端受理、手机唤醒、同步和通知栏。模拟回执、登记成功或手动触发系统任务都不能证明云端送达。系统可能延迟或合并唤醒，省电、断网和强行停止应用会影响投递。短时请求可能在补收前过期。
+
+## 停用和回退
+
+若要**只停 Firebase**，手机点「仅保留定期补收」并联网核对。管理员确认 `wake_enabled` 随之下降、`active` 保持后，若其他设备都不再需要唤醒，可用同一库去掉 `--firebase` 重启。若先停服务端唤醒，已带安装标识的手机收到中继的 `409 firebase_unavailable` 后会关闭该登记的唤醒，下一次同步再补送回执和核对事件。此时可点「立即核对」。
+
+若要**解绑一台手机**，点「停用并解绑本机」，本机恢复在线提醒。离线时先停用，联网后重试远端解绑。手机遗失或已卸载时，管理员可用此前保留的 32 位设备编号执行下方命令。核对 `active` 的变化，其他手机仍可接收。已停用登记不会被迟到的续期请求恢复，未续期的登记 30 天后失效。
+
+```sh
+python server.py --db "$DB" retire --device "$DEVICE_ID"
+```
+
+**结束隔离试用**时，先解绑本次测试设备，确认撤销已同步。恢复本次改动的连接器配置和进程环境，按部署方式重载对应服务。仅当插件是本次专用且不再被使用时才运行 `hermes plugins disable hermes-mobile-app-connector`。停止测试中继和临时入口，不删除其他设备的原生配对，不回滚旧数据库。
 
 ## 隐私和投递边界
 

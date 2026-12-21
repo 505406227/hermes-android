@@ -30,7 +30,9 @@ adb -s "$SERIAL" shell am instrument -w -e class app.hermes.android.RelayDeviceT
 
    仅回环 HTTP。测试 HTTPS 前端须将通知与手机路径原样转给此服务，证书必须由测试设备信任。不要放宽发布版证书策略或把凭据放进 URL。将环境变量中的 DB 设为两个终端内相同的绝对路径。PowerShell 中可用 `$DB`、`$INSTALL`、`$SCOPE` 普通变量。使用已有测试环境的专用 TLS 入口，不要覆盖已有中继。
 
-2. 在隔离 Dashboard 里启用原版连接器。为两个测试 Bot 分别使用不同的 `platforms.push.install_key` 和上述中继的 HTTPS 根地址。按[原版文档](https://github.com/NousResearch/hermes-official-plugins/blob/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector/README.md#L63-L87)配置。预期服务端 `/api/auth/me`、`/api/profiles`、`/api/profiles/active` 可核实当前范围，连接器 `setup` 返回协议 2 和正确的 Bot 清单，`GET /pair?profile=…` 返回安装摘要和 HTTPS 地址。不要调用配对写入或删除。
+2. 按[官方插件配置步骤](../relay/README.md#配置官方插件)为两个测试 Bot 分别启用隔离的连接器配置，每个 Bot 使用独立安装密钥。用独立进程测试时，让实际处理轮次的进程同时读到 `HERMES_MOBILE_PUSH_RELAY_URL` 和 `HERMES_MOBILE_PUSH_INSTALL_KEY`。若另有 `platforms.push.relay_url` 与 `platforms.push.install_key`，逐项核对它们与后台解析的目标一致。不要让多 Bot 共用全局密钥，诊断时只记录是否匹配。
+
+   预期服务端 `/api/auth/me`、`/api/profiles`、`/api/profiles/active` 可核实当前范围。连接器 `setup` 应返回协议 2、就绪状态、受支持的版本和正确的 Bot 清单，`GET /pair?profile=…` 返回安装摘要和 HTTPS 地址。不要调用配对写入或删除。配对查询和后台发送可能在不同进程中运行，需分别验收。
 
 3. 测试手机 A、B 在同一 HTTPS 地址用同一合成账号登录。进入「设置 → 消息与会话」，先允许系统通知并打开完成与待处理提醒。展开「离开应用后的提醒」，选择同一个 Bot，点「核对中继并登记」。将界面上核实过的安装摘要和范围摘要作为 INSTALL、SCOPE，分别运行一次以下命令。每个新码仅在对应手机上输入一次，不写进日志。
 
@@ -40,6 +42,8 @@ adb -s "$SERIAL" shell am instrument -w -e class app.hermes.android.RelayDeviceT
    ```
 
    首台完成后 `active` 应为 1，第二台为 2。未配置 FCM 时 `wake_enabled` 为 0。打开另一 Bot 不能复用登记码、已投递链接或原提醒，另配这一 Bot 时使用自己的安装及范围摘要。只把每项计数差记录到报告，勿贴完整摘要、标识、命令正文或通知转储。
+
+4. 先按[一条新回复的检查步骤](../relay/README.md#验证一条新回复)核对完整链路。两台手机离开目标会话，另一个测试客户端通过正常聊天入口提交一次非静默私聊，提交后离开该会话。安静时段内对比回复前后的 `summary`，确认 `events` 随完成回复增加。再核对手机同步、领取、系统提交、通知栏和已读。手工请求 `/notify`、用合成参数直接调用插件回调和运行真实轮次要分开记录。前两项都不足以证明实际处理轮次的服务已接通。
 
 ## 两台手机和进程退出
 
@@ -75,4 +79,4 @@ adb -s "$SERIAL" shell cmd jobscheduler run -f app.hermes.android.debug 710284
 
 真实 FCM 另需授权的本应用专用项目和有 Google Play 服务的独立测试手机。按[部署说明](../relay/README.md)配置，手机单独核对项目并选择启用。只在两端都已获授权时，用隔离连接器产生事件。手机进程退出时不要手工触发系统任务，分别记录 FCM 是否受理、手机是否被唤醒、是否获得投递权、系统通知和点击结果。SDK [注册回调](https://firebase.google.com/docs/cloud-messaging/android/get-started)与远程送达是不同证据。未提供实际项目时写明未实测，不能把模拟回执当作云端送达。
 
-停止时先在测试手机逐项解绑，联网核实 `active` 和 `wake_enabled` 已归零。遗失测试设备时可在中继终端另行执行 `python relay/server.py --db "$DB" retire --device "$DEVICE"`。在运行 `serve` 的终端用 Ctrl+C 结束该服务。只关闭本次的测试实例与临时入口，按隔离环境约定处置本轮临时凭据和存储。不要删除其他设备的服务器配对。
+按[停用和回退](../relay/README.md#停用和回退)先在测试手机切换为「仅保留定期补收」。若曾启用 FCM，联网核实 `wake_enabled` 随之下降而 `active` 保持，再测一次普通补收。随后逐项解绑，确认本次专用库的两项登记计数归零。遗失测试设备时可在中继终端另行执行 `python relay/server.py --db "$DB" retire --device "$DEVICE_ID"`。恢复隔离服务先前的配置，在运行 `serve` 的终端用 Ctrl+C 结束该服务。只关闭本次的测试实例与临时入口，按隔离环境约定处置本轮临时凭据和存储。不要删除其他设备的服务器配对。
