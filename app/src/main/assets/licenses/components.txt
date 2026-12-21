@@ -1,6 +1,6 @@
 Hermes Android
 个人自用 · AI 辅助创作 · 非官方 Android 客户端
-https://github.com/505406227/hermes-android/blob/v1.0.8-46/THIRD_PARTY_NOTICES.md
+https://github.com/505406227/hermes-android/blob/v1.0.8-47/THIRD_PARTY_NOTICES.md
 
 以下声明只适用于相应第三方组件。Hermes Agent 由 Nous Research 开发。
 本客户端独立维护，与 Nous Research 及 Hermes Agent 团队没有隶属关系，未获官方背书。
@@ -34,6 +34,23 @@ https://github.com/Calvin-LL/Reorderable/tree/v3.1.0
 Guava ListenableFuture 与 JSpecify
 https://github.com/google/guava
 https://github.com/jspecify/jspecify
+
+离开应用后的远程提醒
+
+Firebase Cloud Messaging 26.0.0 与 Firebase Installations 20.0.0 · Google 与项目贡献者
+Android 客户端库采用 Apache License 2.0，许可全文见 apache-2.0。
+https://github.com/firebase/firebase-android-sdk
+https://firebase.google.com/support/release-notes/android
+
+Google Play services Tasks 18.4.0 · Google
+该 Android 库的发布声明指定 Android Software Development Kit License。
+https://developers.google.com/android/guides/tasks
+https://developer.android.com/studio/terms.html
+
+以上组件及相关 Google 库附带的第三方声明见 google-mobile-01 至 google-mobile-10。
+其中与随包 apache-2.0 相同的许可共用该全文，涉及 Dagger、Error Prone、Firebase、
+Guava JDK5、Guava JDK7、J2ObjC、JSR 250、JSpecify、Jakarta Inject、
+Kotlin coroutines、SafeParcelable library、gsfclient 和 kotlinx_atomicfu。
 
 CommonMark Java 0.33.0 及其扩展（BSD-2-Clause）
 保留所用 JAR 与上游源码中的两份声明，见 commonmark 和 commonmark-source。
