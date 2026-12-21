@@ -95,8 +95,11 @@ internal fun Modifier.hermesEnter(
     rise: Dp = HermesMotion.enterRise,
 ): Modifier =
     composed {
+        // Read once even if a local message is acknowledged before the entrance finishes.
+        // Preserve the drawing layer for completed history without starting an idle animation.
+        if (!remember { enabled }) return@composed graphicsLayer {}
         val reducedMotion = rememberReducedMotion()
-        val progress = remember { Animatable(if (enabled && !reducedMotion) 0f else 1f) }
+        val progress = remember { Animatable(if (reducedMotion) 1f else 0f) }
         val spec =
             if (durationMs <= HermesMotion.REVEAL_MS) {
                 HermesMotion.spatialFastSpec<Float>()

@@ -45,7 +45,11 @@ private class MessagePart(
     val document: MessageDocument?,
 )
 
-private fun messageParts(source: String): List<MessagePart> {
+private fun messageParts(
+    source: String,
+    stream: StreamingMarkdown?,
+): List<MessagePart> {
+    stream?.append(source)?.let { return listOf(MessagePart(0, source, it, emptyList(), null)) }
     val parsed = assistantMarkdownParser.parse(source)
     val docs = messageDocuments(source, parsed)
     val parts = mutableListOf<MessagePart>()
@@ -54,7 +58,9 @@ private fun messageParts(source: String): List<MessagePart> {
         val text = source.substring(start, end)
         if (text.isBlank()) return
         val tree = if (docs.isEmpty()) parsed else assistantMarkdownParser.parse(text)
-        parts += MessagePart(start, text, assistantRichBlocks(text, tree), assistantCodeFences(text, tree), null)
+        val blocks = assistantRichBlocks(text, tree)
+        if (docs.isEmpty()) stream?.record(source, tree, blocks)
+        parts += MessagePart(start, text, blocks, assistantCodeFences(text, tree), null)
     }
     for (doc in docs) {
         addMarkdown(doc.start)
@@ -78,16 +84,16 @@ internal fun AssistantMessageBody(
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
-    val localZone = ZoneId.systemDefault()
-    val bareCalendar = remember(source, localZone) {
-        if (source.startsWithCalendar()) parseReplyCalendar(source, localZone) else null
+    if (visibleCharacters >= source.length && remember(source) { source.startsWithCalendar() }) {
+        val localZone = ZoneId.systemDefault()
+        val bareCalendar = remember(source, localZone) { parseReplyCalendar(source, localZone) }
+        if (bareCalendar != null) {
+            ReplyCalendarCard(p, bareCalendar, source, localZone, calendarActions)
+            return
+        }
     }
-    if (bareCalendar != null && visibleCharacters >= source.length) {
-        ReplyCalendarCard(p, bareCalendar, source, localZone, calendarActions)
-        return
-    }
-    // Parse incoming text, not the substring shown on each frame of the typing animation.
-    val parts = remember(source) { messageParts(source) }
+    val stream = if (generating) remember { StreamingMarkdown() } else null
+    val parts = remember(source, stream) { messageParts(source, stream) }
     // Enforce single-message cap of 6 unique external preview refs across all prose blocks.
     val allowedExternalRefKeys =
         remember(parts) {
@@ -108,8 +114,15 @@ internal fun AssistantMessageBody(
                 val doc = part.document
                 if (doc == null) {
                     AssistantMarkdownBody(
-                        p, part, visibleCharacters - part.start, animateReveal, allowTableExport,
-                        externalPreviews, onRequestExternalPreview, allowedExternalRefKeys, calendarActions, localZone,
+                        p,
+                        part,
+                        visibleCharacters - part.start,
+                        animateReveal,
+                        allowTableExport,
+                        externalPreviews,
+                        onRequestExternalPreview,
+                        allowedExternalRefKeys,
+                        calendarActions,
                     )
                 } else {
                     if (generating || doc.end > visibleCharacters) {
@@ -137,7 +150,6 @@ private fun AssistantMarkdownBody(
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)?,
     allowedExternalRefKeys: Set<String>,
     calendarActions: Boolean,
-    localZone: ZoneId,
 ) {
     val source = part.text
     val blocks = part.blocks
@@ -155,12 +167,8 @@ private fun AssistantMarkdownBody(
             if (fence != null && (block == null || fence.start < block.start)) {
                 if (fence.bodyStart > visibleEnd) break
                 key(fence.start) {
-                    if (animateReveal && fence.start >= initialEnd) {
-                        Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) {
-                            FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone, part.start)
-                        }
-                    } else {
-                        FenceOrCard(p, fence, source, visibleEnd, calendarActions, localZone, part.start)
+                    RevealedBlock(animateReveal && fence.start >= initialEnd) {
+                        FenceOrCard(p, fence, source, visibleEnd, calendarActions, part.start)
                     }
                 }
                 fenceIndex++
@@ -177,7 +185,10 @@ private fun AssistantMarkdownBody(
                         visibleEnd == source.length &&
                             parsed.runs.any { it.style.url != null || "://" in it.text }
                     val hasRefs = parsed.externalRefs.isNotEmpty()
-                    val render: @Composable () -> Unit = {
+                    val previews = if (hasRefs) externalPreviews else emptyMap()
+                    val request = onRequestExternalPreview.takeIf { hasRefs }
+                    val allowed = allowedExternalRefKeys.takeIf { hasRefs }
+                    RevealedBlock(animateReveal && block.start >= initialEnd) {
                         AssistantProseBlock(
                             p = p,
                             block = parsed,
@@ -186,20 +197,28 @@ private fun AssistantMarkdownBody(
                             visible = cutoff,
                             linksReady = linksReady,
                             allowTableExport = allowTableExport,
-                            externalPreviews = if (hasRefs) externalPreviews else emptyMap(),
-                            onRequestExternalPreview = onRequestExternalPreview.takeIf { hasRefs },
-                            allowedExternalRefKeys = allowedExternalRefKeys.takeIf { hasRefs },
+                            externalPreviews = previews,
+                            onRequestExternalPreview = request,
+                            allowedExternalRefKeys = allowed,
                         )
-                    }
-                    if (animateReveal && block.start >= initialEnd) {
-                        Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) { render() }
-                    } else {
-                        render()
                     }
                 }
                 blockIndex++
             }
         }
+    }
+}
+
+/** Keep each unchanged block's entrance modifier out of subsequent reveal frames. */
+@Composable
+private fun RevealedBlock(
+    enter: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (enter) {
+        Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) { content() }
+    } else {
+        content()
     }
 }
 
@@ -211,19 +230,19 @@ private fun FenceOrCard(
     source: String,
     visibleEnd: Int,
     calendarActions: Boolean,
-    localZone: ZoneId,
     sourceOffset: Int,
 ) {
     val complete = fence.closed && fence.endExclusive <= visibleEnd
     val raw = remember(source, fence, minOf(visibleEnd, fence.endExclusive)) {
         fence.visibleCode(source, visibleEnd)
     }
-    val calendar = remember(complete, fence.language, raw, localZone) {
-        if (complete) calendarFence(fence.language, raw, localZone) else null
-    }
-    if (calendar != null) {
-        ReplyCalendarCard(p, calendar, raw, localZone, calendarActions)
-        return
+    if (complete) {
+        val localZone = ZoneId.systemDefault()
+        val calendar = remember(fence.language, raw, localZone) { calendarFence(fence.language, raw, localZone) }
+        if (calendar != null) {
+            ReplyCalendarCard(p, calendar, raw, localZone, calendarActions)
+            return
+        }
     }
     val card = remember(complete, fence.language, raw) {
         if (complete) parseAssistantCard(fence.language, raw) else null
