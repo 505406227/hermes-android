@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -228,6 +229,81 @@ class GroupResultNoticeTest {
                 }
             assertEquals("答复150", ahead?.result?.body)
             assertTrue(denied.isEmpty())
+        }
+
+    @Test
+    fun onlyACurrentTombstoneForThisBotAndRoomCanEraseData() =
+        runBlocking {
+            val known = room.copy(revision = 3)
+            val ended = known.copy(updatedAt = 2000, revision = 4).saved().put("disbanded_at", 2.0)
+            suspend fun checkReply(
+                row: JSONObject,
+                bot: String = room.profile,
+            ) = confirmGroupRemoval(known, true, { true }) { method, params ->
+                assertEquals("groups.state", method)
+                assertEquals(known.id, params.getString("room_id"))
+                assertTrue(params.getBoolean("include_disbanded"))
+                assertTrue(NativeWorkspaceAccess.Groups.allows(method, params))
+                JSONObject().put("room", row).put("profile", bot)
+            }
+            assertEquals(GroupRemoval.Confirmed, checkReply(ended))
+            assertNull(checkReply(ended, "other"))
+            for ((key, value) in
+                listOf(
+                    "room_id" to "other",
+                    "profile" to "other",
+                    "revision" to 2,
+                    "updated_at" to 0.9,
+                    "disbanded_at" to 0.8,
+                    "disbanded_at" to 0,
+                    "disbanded_at" to "2",
+                )
+            ) {
+                assertNull(checkReply(JSONObject(ended.toString()).put(key, value)))
+            }
+            for (failure in listOf(IOException(), NativeGatewayRpcException(4003, "profile_mismatch"))) {
+                assertNull(confirmGroupRemoval(known, true, { true }) { _, _ -> throw failure })
+            }
+            val cancelled = CancellationException("stopped")
+            val caught = runCatching { confirmGroupRemoval(known, true, { true }) { _, _ -> throw cancelled } }.exceptionOrNull()
+            assertTrue(caught === cancelled)
+        }
+
+    @Test
+    fun onlyACompleteSameBotDirectoryCanHideARoomWithoutATombstone() =
+        runBlocking {
+            suspend fun checkPages(
+                includeDisbanded: Boolean,
+                last: () -> JSONObject,
+            ) = confirmGroupRemoval(room, includeDisbanded, { true }) { method, params ->
+                if (!includeDisbanded) assertTrue(NativeWorkspaceAccess.GroupLookup(room.profile).allows(method, params))
+                if (method == "groups.state") throw NativeGatewayRpcException(-32602, "invalid_params")
+                assertEquals("groups.list", method)
+                if (params.getInt("offset") == 0) {
+                    JSONObject().put("rooms", JSONArray().put(room.copy(id = "another").saved())).put("next_offset", 7)
+                } else {
+                    assertEquals(7, params.getInt("offset"))
+                    last()
+                }
+            }
+
+            fun page() = JSONObject().put("rooms", JSONArray()).put("next_offset", JSONObject.NULL)
+            for (disbanded in listOf(true, false)) {
+                assertEquals(GroupRemoval.Hidden, checkPages(disbanded, ::page))
+                assertNull(checkPages(disbanded) { page().put("rooms", JSONArray().put(room.saved())) })
+                assertNull(checkPages(disbanded) { page().put("profile", "other") })
+                assertNull(checkPages(disbanded) { page().put("rooms", JSONArray().put(room.copy(profile = "other").saved())) })
+                assertNull(checkPages(disbanded) { page().put("next_offset", 7) })
+                assertNull(checkPages(disbanded) { page().put("has_more", true) })
+                assertNull(checkPages(disbanded) { throw IOException() })
+            }
+            var current = true
+            val expired =
+                confirmGroupRemoval(room, false, { current }) { _, _ ->
+                    current = false
+                    page()
+                }
+            assertNull(expired)
         }
 
     @Test

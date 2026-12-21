@@ -124,13 +124,7 @@ private suspend fun lookupNoticeRoom(
     val rooms =
         listGroupRooms(profile, ::listed) { method, params ->
             check(current())
-            call(method, params).also { page ->
-                check(current())
-                require(!page.has("profile") || page.opt("profile") == profile)
-                for (row in groupObjects(page.getJSONArray("rooms"))) {
-                    require(!row.has("profile") || row.opt("profile") == profile)
-                }
-            }
+            call(method, params).also { check(current()) }
         }
     return rooms.singleOrNull { it.key == grant.key }
 }

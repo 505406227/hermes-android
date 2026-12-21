@@ -145,6 +145,7 @@ internal fun GroupResultReading(
     room: HostedGroupRoom,
     messages: List<HostedGroupEvent>,
     list: LazyListState,
+    permitted: DeliveryPermission = { true },
 ) {
     val state by store.state.collectAsState()
     val keys =
@@ -159,6 +160,6 @@ internal fun GroupResultReading(
             list.layoutInfo.visibleItemsInfo
                 .mapNotNull { bySequence[it.key as? Long] }
                 .toSet()
-        }.collect { store.readAll(it) }
+        }.collect { if (permitted()) store.readAll(it) }
     }
 }

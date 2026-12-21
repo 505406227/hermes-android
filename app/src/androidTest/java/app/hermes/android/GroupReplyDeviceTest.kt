@@ -8,7 +8,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,6 +66,149 @@ class GroupReplyDeviceTest {
                 inbox.clear()
                 inbox.deactivate()
                 snapshots.clear()
+            }
+        }
+
+    private suspend fun withVisibleRoom(
+        test: suspend (HostedGroups, HostedGroupSnapshots, HostedGroupRoom, TaskResult) -> Unit,
+    ) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = "group-removal-${UUID.randomUUID()}"
+        val room = HostedGroupRoom("host", "target", "群", listOf(HostedGroupMember("alpha")), true, 1000, revision = 1)
+        val other = room.copy(profile = "other")
+        val event = HostedGroupEvent(1, "e1", "alpha", "alpha", "合成正文", false, "thread", emptyList(), memberReply = true)
+        val snapshots = HostedGroupSnapshots(app, owner)
+        snapshots.initialize(emptyList())
+        snapshots.saveRooms(room.profile, listOf(room, room.copy(id = "sibling")))
+        snapshots.saveRooms(other.profile, listOf(other))
+        snapshots.saveHistory(room, groupHistorySnapshot(room, HostedGroupHistory(cursor = 1, events = listOf(event))))
+        val groups = HostedGroups(app, owner) { error("Unexpected gateway") }
+        val inbox = groups.resultInbox
+        try {
+            val source = ResultSource(ResultKind.Group, room.profile, room.key, event.id, room.name)
+            val receipt = TaskResult(source, 1000, "已完成", event.text, eventId = event.id, groupSequence = event.seq)
+            inbox.publish(receipt)
+            test(groups, snapshots, room, receipt)
+        } finally {
+            groups.close()
+            inbox.clear()
+            inbox.deactivate()
+            snapshots.clear()
+        }
+    }
+
+    private fun tombstone(room: HostedGroupRoom) =
+        JSONObject().put("room", room.copy(updatedAt = 2000, revision = 2).saved().put("disbanded_at", 2.0))
+
+    private fun activeRoom(room: HostedGroupRoom): GroupRpc =
+        { method, params ->
+            when (method) {
+                "groups.state" -> JSONObject().put("room", room.copy(id = params.getString("room_id")).saved())
+                "groups.log" -> JSONObject().put("events", JSONArray()).put("cursor", params.getLong("since_seq")).put("has_more", false)
+                else -> error("Unexpected method")
+            }
+        }
+
+    @Test
+    fun aDisbandedRoomInvalidatesItsDialogAndLateFullListingWithoutTouchingOtherRooms() =
+        runBlocking {
+            withVisibleRoom { groups, snapshots, room, receipt ->
+                val others = groups.rooms.map { it.key }.toSet() - room.key
+                val read = groups.captureRoomRead(room)
+                val dialog = NoticeOpenings {}
+                dialog.begin(groups.captureNoticeRoom(receipt.source))
+                val pending = CompletableDeferred<JSONObject>()
+                val page = JSONArray(groups.rooms.filter { it.profile == room.profile }.map { it.saved() })
+                val full =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        groups.refreshDirectory(room.profile, null) { method, params ->
+                            if (method == "groups.list") pending.await() else activeRoom(room)(method, params)
+                        }
+                    }
+                val invalid = NativeGatewayRpcException(-32602, "invalid_params")
+                val readState: GroupRpc = { method, params ->
+                    assertEquals("groups.state", method)
+                    if (!params.optBoolean("include_disbanded")) throw invalid
+                    tombstone(room)
+                }
+                val caught = runCatching { groups.refreshHistory(room, readState, warm = false) }.exceptionOrNull()
+                assertTrue(caught === invalid)
+                assertFalse(dialog.permitted())
+                assertFalse(read())
+                pending.complete(JSONObject().put("rooms", page).put("next_offset", JSONObject.NULL))
+                full.await()
+                assertEquals(others, groups.rooms.map { it.key }.toSet())
+                assertFalse(groups.canReadRoom(room))
+                assertNull(snapshots.history(room))
+                assertTrue(groups.resultInbox.state.value.entries.isEmpty())
+            }
+        }
+
+    @Test
+    fun aMissingRoomOnlySuspendsAccessAndCannotMarkTheRetainedReceiptRead() =
+        runBlocking {
+            withVisibleRoom { groups, snapshots, room, receipt ->
+                val read = groups.captureRoomRead(room)
+                val granted = groups.captureNoticeRoom(receipt.source)
+                val invalid = NativeGatewayRpcException(-32602, "invalid_params")
+                val absent: GroupRpc = { method, _ ->
+                    if (method == "groups.state") throw invalid
+                    assertEquals("groups.list", method)
+                    JSONObject().put("rooms", JSONArray()).put("next_offset", JSONObject.NULL)
+                }
+                assertTrue(runCatching { groups.refreshHistory(room, absent, warm = true) }.exceptionOrNull() === invalid)
+                assertFalse(granted())
+                assertFalse(read())
+                assertFalse(groups.canReadRoom(room))
+                assertEquals(2, groups.rooms.size)
+                assertTrue(snapshots.history(room) != null)
+                assertEquals(receipt, groups.resultInbox.state.value.entries.single())
+                val page = JSONArray().put(room.saved()).put(room.copy(id = "sibling").saved())
+                groups.refreshDirectory(room.profile, null) { method, params ->
+                    if (method == "groups.list") {
+                        JSONObject().put("rooms", page).put("next_offset", JSONObject.NULL)
+                    } else {
+                        activeRoom(room)(method, params)
+                    }
+                }
+                assertTrue(groups.canReadRoom(room))
+                assertFalse(granted())
+                assertFalse(read())
+                assertTrue(groups.resultInbox.state.value.entries.single().unread)
+            }
+        }
+
+    @Test
+    fun anOlderOrCancelledRecheckCannotRemoveANewerVisibleRoom() =
+        runBlocking {
+            withVisibleRoom { groups, snapshots, room, receipt ->
+                val granted = groups.captureNoticeRoom(receipt.source)
+                for (cancel in listOf(true, false)) {
+                    val delayed = CompletableDeferred<JSONObject>()
+                    val invalid = NativeGatewayRpcException(-32602, "invalid_params")
+                    val slow: GroupRpc = { _, params ->
+                        if (!params.optBoolean("include_disbanded")) throw invalid
+                        delayed.await()
+                    }
+                    val refresh =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            runCatching { groups.refreshHistory(room, slow, warm = false) }.exceptionOrNull()
+                        }
+                    assertFalse(refresh.isCompleted)
+                    if (cancel) {
+                        refresh.cancel()
+                        refresh.join()
+                    } else {
+                        val newer = room.copy(updatedAt = 3000, revision = 3)
+                        assertTrue(groups.refreshHistory(room, activeRoom(newer), warm = false) != null)
+                    }
+                    delayed.complete(tombstone(room))
+                    if (!cancel) assertTrue(refresh.await() === invalid)
+                    assertTrue(granted())
+                    assertTrue(groups.canReadRoom(room))
+                    assertTrue(snapshots.history(room) != null)
+                    assertEquals(receipt, groups.resultInbox.state.value.entries.single())
+                }
             }
         }
 

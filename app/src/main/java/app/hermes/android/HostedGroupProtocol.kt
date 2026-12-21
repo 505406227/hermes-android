@@ -3,6 +3,8 @@ package app.hermes.android
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import org.json.JSONArray
@@ -19,7 +21,10 @@ internal suspend fun listGroupRooms(
     var offset = 0
     while (true) {
         val page = call("groups.list", JSONObject().put("offset", offset).put("limit", 100))
+        require(!page.has("profile") || page.opt("profile") == profile)
+        require(!page.has("has_more") || page.opt("has_more") == !page.isNull("next_offset"))
         for (row in groupObjects(page.getJSONArray("rooms"))) {
+            require(!row.has("profile") || row.opt("profile") == profile)
             val room = readGroupRoom(profile, row)
             onRoom(room)
             rooms[room.id] = room
@@ -50,6 +55,62 @@ internal fun Exception.groupAccessLost(roomQuery: Boolean = false): Boolean =
         is ApiException -> httpCode == 403
         else -> false
     }
+
+internal enum class GroupRemoval { Hidden, Confirmed }
+
+/** Hermes 1.0.8 reports invalid_params for a disbanded room. The error alone proves nothing. */
+internal suspend fun confirmGroupRemoval(
+    room: HostedGroupRoom,
+    includeDisbanded: Boolean,
+    current: () -> Boolean,
+    call: GroupRpc,
+): GroupRemoval? {
+    suspend fun query(
+        method: String,
+        params: JSONObject,
+    ): JSONObject {
+        currentCoroutineContext().ensureActive()
+        check(current())
+        val reply = call(method, params)
+        currentCoroutineContext().ensureActive()
+        check(current())
+        return reply
+    }
+
+    try {
+        if (includeDisbanded) {
+            val state =
+                try {
+                    query("groups.state", JSONObject().put("room_id", room.id).put("include_disbanded", true))
+                } catch (failure: NativeGatewayRpcException) {
+                    if (failure.reason !in setOf("invalid_params", "not_found", "permission_denied")) throw failure
+                    null
+                }
+            if (state != null) {
+                val row = state.getJSONObject("room")
+                if (row.opt("room_id") != room.id || listOf(state, row).any { it.has("profile") && it.opt("profile") != room.profile }) {
+                    return null
+                }
+                val updated = (row.opt("updated_at") as? Number)?.toDouble() ?: return null
+                val revision = row.nativeInteger("revision") ?: return null
+                if (!updated.isFinite() || (updated * 1000).toLong() < room.updatedAt || revision < (room.revision ?: 0L)) return null
+                if (!row.isNull("disbanded_at")) {
+                    val ended = (row.opt("disbanded_at") as? Number)?.toDouble() ?: return null
+                    if (!ended.isFinite() || ended <= 0 || (ended * 1000).toLong() < room.updatedAt || ended > updated) return null
+                    return GroupRemoval.Confirmed
+                }
+            }
+        }
+        // A complete active listing may hide this one room. Its absence cannot justify erasing saved data.
+        val visible = listGroupRooms(room.profile, call = ::query)
+        return GroupRemoval.Hidden.takeIf { visible.none { it.key == room.key } }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        if (failure is ApiException && failure.httpCode == 401) throw failure
+        return null
+    }
+}
 
 internal data class GroupCapabilitiesSnapshot(
     val driver: Boolean,

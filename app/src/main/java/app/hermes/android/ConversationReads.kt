@@ -146,13 +146,14 @@ internal class ConversationReads(
         session: SessionState,
         visible: Boolean,
         allowed: Boolean,
+        roomPermission: DeliveryPermission? = null,
     ) {
         val captured = entry ?: return
         if (!allowed || !captured.matches(session)) {
             SideEffect { if (entry === captured) entry = null }
         } else if (visible) {
             WhileReaderFocused(session, captured) {
-                if (entry === captured && active() && captured.matches(session)) {
+                if (entry === captured && active() && captured.matches(session) && roomPermission?.invoke() != false) {
                     entry = null
                     captured.snapshot.alerts?.let { store.dismissEntryNotices(session, it) }
                     store.readOnEntry(captured.snapshot.results)
