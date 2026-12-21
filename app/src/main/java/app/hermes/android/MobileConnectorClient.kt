@@ -120,7 +120,9 @@ internal class MobileConnectorClient(
     suspend fun pushConfiguration(): ServerPushConfiguration = parseServerPushConfiguration(send("pair"))
 
     suspend fun pushTarget(): RelayTarget {
-        check(setup() in setOf("2.0.3", "2.0.4"))
+        if (setup() !in setOf("2.0.3", "2.0.4")) {
+            throw MobileSetupProblem("此连接器版本仅支持查看配置。登记提醒需 2.0.3 或 2.0.4。", SharingAvailability.UnverifiedVersion)
+        }
         return RelayTarget.fromPairing(send("pair"))
     }
 
