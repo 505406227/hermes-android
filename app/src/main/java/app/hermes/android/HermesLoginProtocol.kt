@@ -292,7 +292,7 @@ internal class HermesLoginProtocol(
     suspend fun signIn(browser: LoginBrowser): NativeCredentials {
         val caller = currentCoroutineContext().minusKey(Job)
         try {
-            if (!supportsNativeLogin()) {
+            if (!withLoginConnection { supportsNativeLogin(it) }) {
                 throw NativeSignInException("此服务器未启用 Nous 登录")
             }
             val verifier = randomString()
@@ -324,14 +324,10 @@ internal class HermesLoginProtocol(
             val body = JSONObject().put("code", code).put("code_verifier", verifier)
             // The status connection can expire while the user authorizes in a browser.
             // Open a new connection for this one-shot code. Never resend a failed exchange.
-            val pool = ConnectionPool()
-            try {
-                val exchange = http.newBuilder().connectionPool(pool).build()
+            return withLoginConnection { exchange ->
                 val issued = credentials(post("/auth/native/token", body, exchange).awaitJson(), expectedProvider = "nous")
                 verifyIdentity(issued, exchange)
-                return issued
-            } finally {
-                pool.evictAll()
+                issued
             }
         } catch (error: AuthHttpFailure) {
             throw NativeSignInException(
@@ -368,11 +364,22 @@ internal class HermesLoginProtocol(
         }
     }
 
-    private suspend fun supportsNativeLogin(): Boolean {
+    // Keep preflight, interactive exchange and unrelated Dashboard traffic independent.
+    // TLS close can write a final record, including when the caller is the Android UI thread.
+    private suspend fun <T> withLoginConnection(block: suspend (OkHttpClient) -> T): T {
+        val pool = ConnectionPool()
+        try {
+            return block(http.newBuilder().connectionPool(pool).build())
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { pool.evictAll() }
+        }
+    }
+
+    private suspend fun supportsNativeLogin(client: OkHttpClient = http): Boolean {
         val status =
             try {
                 val request = Request.Builder().url(origin.resolve("/api/status")!!).header("Cache-Control", "no-store").build()
-                http.newCall(request).awaitJson()
+                client.newCall(request).awaitJson()
             } catch (error: AuthHttpFailure) {
                 if (error.status in 300..399) return false
                 throw error
