@@ -436,6 +436,18 @@ class Ledger:
             "SELECT stamp FROM bindings WHERE install=? AND event=?", (device["install"], event)
         ).fetchone()
         if op == "bind":
+            if "through" in p:
+                require(row["kind"] in ("reply", "delivery") and valid_number(p["through"]))
+                require(p["through"] >= row["seq"])
+                if not bound:
+                    # Same write transaction as creation of the binding. A
+                    # new signal after the page read invalidates this choice
+                    # but cannot revoke an existing, immutable row identity.
+                    latest = db.execute(
+                        "SELECT max(seq) FROM events WHERE install=? AND session=? AND kind=?",
+                        (device["install"], row["session"], row["kind"]),
+                    ).fetchone()[0]
+                    require(latest == p["through"], 409, "result_changed")
             return self.bind(db, row, bound, p["candidates"])
         if op == "read":
             db.execute("UPDATE events SET consumed=1 WHERE seq=? AND consumed=0", (row["seq"],))
@@ -505,6 +517,8 @@ class Ledger:
         if op == "sync" and "associations" in p:
             require(p["associations"] is True)
             fields[op].add("associations")
+        if op == "bind" and "through" in p:
+            fields[op].add("through")
         base = {"v", "install", "scope", "device", "revision"}
         require(set(p) == base | fields[op])
         require(type(p["v"]) is int and p["v"] == VERSION)

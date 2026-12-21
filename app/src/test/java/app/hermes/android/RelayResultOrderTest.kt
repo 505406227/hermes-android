@@ -3,6 +3,7 @@ package app.hermes.android
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -134,8 +135,11 @@ class RelayResultOrderTest {
                 }
             val earlier = order.answers(one.event) { error("Must reuse the same physical snapshot") }
             val now = latest.associateBy { stamp(it.id) }
+            assertEquals(2L, order.through(one.event))
+            assertEquals(2L, order.through(later.event))
             assertEquals(listOf(stamp(32)), order.candidates(later, now))
             order.assigned(later.event, stamp(32))
+            assertNull(order.through(later.event))
             assertEquals(listOf(stamp(31)), order.candidates(one, earlier.associateBy { stamp(it.id) }))
             val backlog = page(one, a, 0, 2000)
             assertEquals(listOf(backlog), settledRelayPages(backlog) { error("Old backlog needs no wait") })
