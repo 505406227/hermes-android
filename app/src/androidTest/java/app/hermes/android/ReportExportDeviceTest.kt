@@ -41,25 +41,28 @@ class ReportExportDeviceTest {
         ui.onNodeWithText(text).performScrollTo().assertIsDisplayed()
     }
 
-    /** By default no chooser opens. The optional picker leg is for a disposable
-     * emulator, with a real native output and an operator choosing a new file. */
+    /** By default no chooser opens. Optional transfers are for a disposable
+     * emulator with a real native output and an operator choosing a new file. */
     @Test
     fun previewAndReopenKeepsTheOriginalWordReceipt() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val args = InstrumentationRegistry.getArguments()
-        val fixture = if (args.getString("report_picker") == "docx") requireNotNull(app.nativeReportFixture("docx")) else null
+        val pick = args.getString("report_picker") == "docx"
+        val download = args.getString("report_download") == "docx"
+        val fixture = if (pick || download) requireNotNull(app.nativeReportFixture("docx")) else null
         val id = "hermes-test-" + UUID.randomUUID()
         val store = app.getSharedPreferences(id, Context.MODE_PRIVATE)
         val visible = mutableStateOf(true)
         val input = "/reports/$id.md"
         val folder = "/reports/$id-export"
         val output = "$folder/$id.docx"
-        val text = "# Report\n\n" + "abc".repeat(1500) + "\nTail"
+        val text = app.nativeReportFixture("md")?.readText() ?: ("# Report\n\n" + "abc".repeat(1500) + "\nTail")
+        val size = text.encodeToByteArray().size
         val hash = phoneTextDigest(text)
         val tool =
             SessionMessage(
                 "tool",
-                """{"resolved_path":"$input","bytes_written":${text.length},"files_modified":["$input"]}""",
+                """{"resolved_path":"$input","bytes_written":$size,"files_modified":["$input"]}""",
                 toolName = "write_file",
                 serverId = 4L,
             )
@@ -81,8 +84,8 @@ class ReportExportDeviceTest {
                             """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
                                 .toResponseBody(json)
                         "/api/fs/stat" -> {
-                            val size = if (path == input) text.length.toLong() else requireNotNull(fixture).length()
-                            """{"path":"$path","stamp":"one","size":$size}""".toResponseBody(json)
+                            val bytes = if (path == input) size.toLong() else requireNotNull(fixture).length()
+                            """{"path":"$path","stamp":"one","size":$bytes}""".toResponseBody(json)
                         }
                         "/api/fs/download" -> {
                             response.header("Content-Disposition", "attachment; filename=\"${path?.substringAfterLast('/')}\"")
@@ -153,6 +156,12 @@ class ReportExportDeviceTest {
             ui.onNodeWithTag("report-export-pdf").assertIsNotEnabled()
             ui.onNodeWithText("导出 Word").performScrollTo().performClick()
             awaitText("保存 Word 到下载")
+            if (download) {
+                ui.onNodeWithText("保存 Word 到下载").performClick()
+                awaitText("打开已保存的文件", 90000L)
+                ui.onNodeWithText("已保存并核对 · 下载/Hermes/$id.docx").assertExists()
+                assertEquals(1, downloads.get())
+            }
             ui.runOnIdle { visible.value = false }
             ui.onNodeWithTag("report-preview").assertDoesNotExist()
             ui.runOnIdle {
@@ -164,11 +173,13 @@ class ReportExportDeviceTest {
             awaitText("已核对，再次导出 Word")
             ui.onNodeWithText("取消").performScrollTo().performClick()
             assertEquals(1, posts.get())
-            assertEquals(0, downloads.get())
-            if (fixture != null) {
+            val completed = if (download) 1 else 0
+            assertEquals(completed, downloads.get())
+            ui.onNodeWithText("打开已保存的文件").assertDoesNotExist()
+            if (pick) {
                 ui.onNodeWithText("另存 Word 到其他位置").performScrollTo().performClick()
                 awaitText("打开已保存的文件", 90000L)
-                assertEquals(1, downloads.get())
+                assertEquals(completed + 1, downloads.get())
                 assertEquals(1, posts.get())
             }
             ui.runOnIdle {

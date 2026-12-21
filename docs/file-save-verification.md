@@ -41,7 +41,7 @@ adb -s "$SERIAL" shell am instrument -w -r -e class app.hermes.android.ReportExp
 
 默认报告测试使用隔离的合成回执和文件。可在空白调试模拟器的应用私有缓存中预先放入本次原版导出的 `verified-report.docx` 和 `verified-report.pdf`，每份须超过普通预览预算。运行 `DownloadDeliveryDeviceTest` 时附加 `-e report_sha256_docx "$DOCX_SHA256" -e report_sha256_pdf "$PDF_SHA256"`，摘要用小写十六进制。测试先独立核对指定摘要，再通过本地替代传输将该原件送入真实的下载、回读与打开路径。PDF 另用系统渲染器绘制首页和末页。该步骤不代表模拟器直连原版服务，也不会自动启动外部阅读器。
 
-另在 `ReportExportDeviceTest` 附加 `-e report_picker docx -e report_sha256_docx "$DOCX_SHA256"` 可打开真实系统另存选择器。只在专用模拟器的新目录中选取随机测试名，保存后核对摘要，随后清理本次测试的文件。默认不开启这一步。
+另在 `ReportExportDeviceTest` 附加 `-e report_download docx -e report_picker docx -e report_sha256_docx "$DOCX_SHA256"` 可点按保存到下载，重开后再打开真实系统另存选择器。可同时在私有缓存放入原版导出时的合成 `verified-report.md` 小样本，限 64 KiB，并附加 `-e report_sha256_md "$MD_SHA256"`。只在专用模拟器的新目录中选取随机测试名，保存后核对两处文件的摘要，随后清理本次测试的文件。默认不开启这一步。
 
 ## 原版与平台边界
 
