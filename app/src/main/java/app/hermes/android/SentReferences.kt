@@ -6,7 +6,8 @@ internal class SentReferences(
     val evidence: ReferenceReads,
 ) {
     fun matches(message: ChatMsg): Boolean =
-        message.role == "user" && evidence.selection.valid &&
+        message.role == "user" &&
+            evidence.selection.valid &&
             message.plainText == evidence.selection.message(question, evidence.legacyInputFormat)
 }
 

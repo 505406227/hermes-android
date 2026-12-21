@@ -9,20 +9,21 @@ import org.junit.Test
 
 class GroupRepliesTest {
     @Test
-    fun everyStageSendsOnlyItsProjectAndTopicUntilRolesAreSelected() = runBlocking {
-        for (stage in WorkgroupStage.entries) {
-            val plan = WorkgroupProposal("示例", stage, "核对日程", listOf("one", "two"))
-            val intent = HostedGroupIntent.prepare("room", plan.openingForDraft("", null), emptyList())
-            val payload = JSONObject(prepareGroupPayload(intent, { _, _ -> error("no upload") }, { error("no files") }))
-            assertEquals(setOf("thread_id", "text"), payload.keys().asSequence().toSet())
-            assertEquals("示例 · ${stage.label}\n\n核对日程", payload.getString("text"))
-            assertEquals(intent.threadId, payload.getString("thread_id"))
-            for (option in workgroupStageRoles(stage)) {
-                assertEquals("", option.description)
-                assertEquals("", option.soul)
+    fun everyStageSendsOnlyItsProjectAndTopicUntilRolesAreSelected() =
+        runBlocking {
+            for (stage in WorkgroupStage.entries) {
+                val plan = WorkgroupProposal("示例", stage, "核对日程", listOf("one", "two"))
+                val intent = HostedGroupIntent.prepare("room", plan.openingForDraft("", null), emptyList())
+                val payload = JSONObject(prepareGroupPayload(intent, { _, _ -> error("no upload") }, { error("no files") }))
+                assertEquals(setOf("thread_id", "text"), payload.keys().asSequence().toSet())
+                assertEquals("示例 · ${stage.label}\n\n核对日程", payload.getString("text"))
+                assertEquals(intent.threadId, payload.getString("thread_id"))
+                for (option in workgroupStageRoles(stage)) {
+                    assertEquals("", option.description)
+                    assertEquals("", option.soul)
+                }
             }
         }
-    }
 
     @Test
     fun savedAssignmentsAndHandwrittenOpeningsSurviveStageChanges() {

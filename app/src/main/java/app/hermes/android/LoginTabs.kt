@@ -65,7 +65,10 @@ internal class LoginTabs(
             // recipient to a browser, not another app that handles links for a specific site.
             val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/")).addCategory(Intent.CATEGORY_BROWSABLE)
             val manager = activity.packageManager
-            val flags = PackageManager.ResolveInfoFlags.of((PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER).toLong())
+            val flags =
+                PackageManager.ResolveInfoFlags.of(
+                    (PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER).toLong(),
+                )
             val browsers =
                 manager
                     .queryIntentActivities(probe, flags)
@@ -105,7 +108,11 @@ internal class LoginTabs(
                     if (choices.size == 1 || ordered.first() == preferred) {
                         choices.first()
                     } else {
-                        Intent.createChooser(choices.first(), "选择浏览器").putExtra(Intent.EXTRA_INITIAL_INTENTS, choices.drop(1).toTypedArray())
+                        Intent
+                            .createChooser(
+                                choices.first(),
+                                "选择浏览器",
+                            ).putExtra(Intent.EXTRA_INITIAL_INTENTS, choices.drop(1).toTypedArray())
                     }
                 activity.startActivity(intent)
                 Toast.makeText(activity, "浏览器不支持应用内标签页。授权后请返回 Hermes。", Toast.LENGTH_LONG).show()

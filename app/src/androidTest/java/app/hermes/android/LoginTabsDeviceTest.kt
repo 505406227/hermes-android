@@ -53,7 +53,14 @@ class LoginTabsDeviceTest {
                         "/api/auth/me" -> """{"authenticated":true,"provider":"nous","user_id":"lab"}"""
                         else -> error("Unexpected request")
                     }
-                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("").body(reply.toResponseBody()).build()
+                Response
+                    .Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("")
+                    .body(reply.toResponseBody())
+                    .build()
             }.build()
 
     private suspend fun awaitFocus(
@@ -67,7 +74,10 @@ class LoginTabsDeviceTest {
                     withContext(Dispatchers.Main) {
                         host.hasWindowFocus() && host.lifecycle.currentState == Lifecycle.State.RESUMED
                     }
-                val owner = instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()
+                val owner =
+                    instrumentation.uiAutomation.rootInActiveWindow
+                        ?.packageName
+                        ?.toString()
                 val expectedOwner = if (inHermes) owner == context.packageName else owner != null && owner in browsers
                 if (foreground == inHermes && expectedOwner) return@withTimeout
                 delay(80)
@@ -115,7 +125,13 @@ class LoginTabsDeviceTest {
                         socket.soTimeout = 4000
                         val request = "GET /cb?state=$state&code=lab HTTP/1.1\r\nHost: ${callback.host}:${callback.port}\r\n\r\n"
                         socket.getOutputStream().write(request.encodeToByteArray())
-                        assertTrue(socket.getInputStream().bufferedReader().readText().startsWith("HTTP/1.1 200"))
+                        assertTrue(
+                            socket
+                                .getInputStream()
+                                .bufferedReader()
+                                .readText()
+                                .startsWith("HTTP/1.1 200"),
+                        )
                     }
                     assertEquals("lab", login.await().userId)
                     awaitFocus(host, true)

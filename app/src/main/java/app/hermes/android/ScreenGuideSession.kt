@@ -95,9 +95,13 @@ internal class ScreenGuideSession(
     }
 
     private fun unavailable() = computerFailure("no_window", "No permitted foreground window is available.")
+
     private fun stale() = computerFailure("stale_element", "This view is no longer current.")
+
     private fun restricted() = computerFailure("not_allowed", "Unavailable in this app or screen.")
+
     private fun unknown() = computerFailure("outcome_unknown", "Input may have arrived. The outcome is unknown.")
+
     private fun accepted() = JSONObject().put("ok", true).put("message", "Action accepted by Android.")
     private fun pid(pkg: String) = appIds.getOrPut(pkg) { appIds.size + 1 }
     private fun title(pkg: String) = apps?.firstOrNull { it.pkg == pkg }?.label?.take(96) ?: "Android"

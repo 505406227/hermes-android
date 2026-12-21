@@ -55,7 +55,14 @@ class NousBrowserLoginTest {
                         }
                         else -> error("Unexpected request")
                     }
-                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("").body(reply.toResponseBody()).build()
+                Response
+                    .Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("")
+                    .body(reply.toResponseBody())
+                    .build()
             }.build()
 
     private fun send(
