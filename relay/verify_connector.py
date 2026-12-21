@@ -23,6 +23,14 @@ from server import App, Quiet
 
 PRIVACY_SHA256 = "081ebda6479464025e39a772d79dc4c80d884db3f5a0278cd5b801d31094839b"
 MODULE = "hermes-mobile-app-connector/push/privacy.py"
+RELEASES = {
+    "b9edfe2e231aa896917703dc7c968cf51a7ac322": (
+        "2.0.3", "eb4fb967ba92a7d56b3f8470efaba291371614f572ea0b8ed2698223c7a83c72",
+    ),
+    "104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060": (
+        "2.0.4", "b09d8f3e3580fc771122c1fee697a0f2be0078ddbb74a52611da3ba5ec01e381",
+    ),
+}
 
 
 def checked(condition):
@@ -32,14 +40,22 @@ def checked(condition):
 
 def load_privacy(archive):
     with zipfile.ZipFile(archive) as source:
+        # Several versions shipped identical privacy.py. A digest of that
+        # file alone cannot establish the release that supplied the module.
+        commit = source.comment.decode("ascii")
+        checked(commit in RELEASES)
+        version, expected = RELEASES[commit]
+        manifest = f"hermes-official-plugins-{commit}/hermes-mobile-app-connector/plugin.yaml"
+        checked(source.namelist().count(manifest) == 1 and source.getinfo(manifest).file_size <= 65536)
+        checked(hashlib.sha256(source.read(manifest)).hexdigest() == expected)
         matches = [key for key in source.namelist() if key == MODULE or key.endswith("/" + MODULE)]
-        checked(len(matches) == 1)
+        checked(matches == [f"hermes-official-plugins-{commit}/{MODULE}"])
         checked(source.getinfo(matches[0]).file_size <= 32768)
         module = source.read(matches[0])
     checked(hashlib.sha256(module).hexdigest() == PRIVACY_SHA256)
     privacy = ModuleType("isolated_mobile_connector_privacy")
     exec(compile(module, MODULE, "exec"), privacy.__dict__)
-    return privacy
+    return privacy, {"connector": version, "commit": commit, "privacy_sha256": PRIVACY_SHA256}
 
 
 def check_endpoint(origin, ledger, protect):
@@ -102,7 +118,7 @@ def verify(archive):
         constants = ModuleType("hermes_constants")
         constants.get_hermes_home = lambda: home
         with patch.dict(sys.modules, {"hermes_constants": constants}):
-            privacy = load_privacy(archive)
+            privacy, source = load_privacy(archive)
             checked(privacy._home() == home)
             privacy.load_key(create=True)
             ledger = Ledger(home / "fixture.sqlite")
@@ -110,7 +126,7 @@ def verify(archive):
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
             try:
-                return check_endpoint(f"http://127.0.0.1:{server.server_port}", ledger, privacy.protect)
+                return {**source, **check_endpoint(f"http://127.0.0.1:{server.server_port}", ledger, privacy.protect)}
             finally:
                 server.shutdown()
                 server.server_close()
