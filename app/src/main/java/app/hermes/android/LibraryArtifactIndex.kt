@@ -590,12 +590,24 @@ internal class LibraryArtifactIndex internal constructor(
         if (delivery.payloadText.startsWith("delivery:") && delivery.kind == LibraryArtifactKind.ATTACHMENT) {
             val ref = delivery.deliveryReference() ?: return false
             val row = requireNotNull(delivery.messageId)
+            // A partial refresh without the originating tool call must
+            // never erase the stronger evidence stored for the same row.
+            if (previous?.writeDigest != null && previous.writeDigest != delivery.writeDigest) return false
             if (row < latestKnown(ref.pathKey)) return false
             val advanced = rememberReceipt(ref.pathKey, row)
             if (delivery.id in dismissed || ref.pathKey in dismissed) return advanced
             val latest = latestReceipt(delivery, ref.pathKey)
             if (latest != null && latest.id != delivery.id) {
-                if (requireNotNull(latest.messageId) >= requireNotNull(delivery.messageId)) return false
+                if (latest.messageId == row) {
+                    // A legacy path-only id can be upgraded in place. Keep
+                    // its timestamp, star, dismissals and historical byte pin.
+                    if (latest.payloadText != delivery.payloadText || latest.writeDigest != null || delivery.writeDigest == null) {
+                        return false
+                    }
+                    items[latest.id] = latest.copy(writeDigest = delivery.writeDigest)
+                    return true
+                }
+                if (requireNotNull(latest.messageId) > row) return false
                 // Preserve the old pinned receipt. A new write at the same path must not inherit its star.
                 if (!latest.kept) items.remove(latest.id)
             }
@@ -622,7 +634,8 @@ internal class LibraryArtifactIndex internal constructor(
     fun currentReceipt(item: SafeLibraryArtifact): Boolean =
         synchronized(lock) {
             val ref = item.deliveryReference() ?: return false
-            latestKnown(ref.pathKey) <= requireNotNull(item.messageId)
+            val recorded = (items[item.id] ?: latestReceipt(item, ref.pathKey)?.takeIf { it.messageId == item.messageId })?.writeDigest
+            latestKnown(ref.pathKey) <= requireNotNull(item.messageId) && (recorded == null || item.writeDigest == recorded)
         }
 
     init {
@@ -895,6 +908,7 @@ internal class LibraryArtifactIndex internal constructor(
                     }.put("title", item.title)
                     .put("subtitle", item.subtitle)
                     .put("payload_text", item.payloadText)
+                    .apply { item.writeDigest?.let { put("write_digest", it) } }
                     .apply { item.safeHttpsUrl?.let { put("safe_https_url", it) } }
                     .put("session_id", item.sessionId)
                     .put("profile", item.profile)
@@ -990,6 +1004,7 @@ internal class LibraryArtifactIndex internal constructor(
                     title = sanitizeLibraryTextPayload((row.opt("title") as? String).orEmpty()).take(160),
                     subtitle = sanitizeLibraryTextPayload((row.opt("subtitle") as? String).orEmpty()).take(160),
                     payloadText = safePayload,
+                    writeDigest = (row.opt("write_digest") as? String)?.takeIf { safePayload.startsWith("delivery:file:") },
                     safeHttpsUrl = safeUrl,
                     sessionId = sessionId,
                     profile = profile,

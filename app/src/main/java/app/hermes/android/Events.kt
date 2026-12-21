@@ -58,6 +58,8 @@ sealed interface Part {
         internal val awaitsDevice: Boolean = false,
         /** Derived from an active native admission. Never accepted from history or a tool payload. */
         internal val deviceTurn: String? = null,
+        /** SHA-256 of the unique preceding visible write_file call's UTF-8 content. */
+        internal val writeDigest: String? = null,
     ) : Part
 
     data class Subagent(
@@ -156,6 +158,8 @@ data class ChatMsg(
     internal val inputFilesDigest: String? = null,
     internal val messageUid: String? = null,
     internal val replyTo: MessageReply? = null,
+    internal val writeCalls: Map<String, Pair<Long, String>> = emptyMap(),
+    internal val writeDigest: String? = null,
     internal val partialUserInput: Boolean = false,
 ) {
     /** 只取正文；旁白/思考/工具/错误/注记都不回传 */

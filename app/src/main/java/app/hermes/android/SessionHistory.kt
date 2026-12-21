@@ -48,6 +48,7 @@ internal fun mapHistory(list: List<SessionMessage>): List<ChatMsg> {
 /** Flat history splits a request and its results into rows. Only a steer may interrupt a batch. */
 internal class HistoryToolRoutes {
     private val pending = mutableMapOf<String, ToolRoute>()
+    private val writes = mutableMapOf<String, Pair<Long, String>>()
     val hasPending: Boolean get() = pending.isNotEmpty()
     var leading = true
         private set
@@ -57,17 +58,34 @@ internal class HistoryToolRoutes {
         return route.takeIf { name.isNullOrBlank() || name == "工具" || name == it.wireName }
     }
 
+    fun consumeWrite(
+        id: String?,
+        name: String?,
+        result: Long?,
+    ): String? {
+        val proof = id?.let(writes::remove) ?: return null
+        return proof.second.takeIf { name == "write_file" && result != null && result > proof.first }
+    }
+
     fun accept(row: SessionMessage): SessionMessage {
         when {
             row.role == "tool" -> {
-                val route = consume(row.toolCallId, row.toolName) ?: return row
-                if (row.toolDevice == null) return row.copy(toolDevice = route.device, toolName = route.wireName)
+                val route = consume(row.toolCallId, row.toolName)
+                val digest = consumeWrite(row.toolCallId, row.toolName, row.serverId)
+                if (row.toolDevice == null) {
+                    if (route != null) return row.copy(toolDevice = route.device, toolName = route.wireName)
+                    if (digest != null) return row.copy(writeDigest = digest)
+                }
             }
             row.role == "user" && row.displayKind == "steer" -> Unit
             else -> {
                 leading = false
                 pending.clear()
-                if (row.role == "assistant") pending.putAll(row.toolDevices)
+                writes.clear()
+                if (row.role == "assistant") {
+                    pending.putAll(row.toolDevices)
+                    writes.putAll(row.writeCalls)
+                }
             }
         }
         return row
@@ -90,10 +108,12 @@ internal fun List<ChatMsg>.bindEarlierTools(older: List<SessionMessage>, anchor:
         val tool = message.parts.singleOrNull() as? Part.Tool ?: break
         if (!tool.awaitsDevice) break
         val route = routes.consume(tool.callId, tool.name)?.takeIf { tool.device == null }
+        val digest = routes.consumeWrite(tool.callId, tool.name, tool.serverMessageId)
         val resolved = tool.copy(
             name = route?.wireName ?: tool.name,
             device = route?.device ?: tool.device,
             awaitsDevice = false,
+            writeDigest = digest.takeIf { route == null && tool.device == null },
         )
         copy[index] = message.copy(parts = listOf(resolved))
     }
@@ -117,8 +137,14 @@ internal fun List<ChatMsg>.retainToolOrigins(previous: List<ChatMsg>): List<Chat
         val source = old.parts.singleOrNull() as? Part.Tool ?: continue
         val target = this[index].parts.single() as Part.Tool
         if (source.callId != target.callId || (target.name != "工具" && source.name != target.name)) continue
-        val route = ToolRoute.verified(source.name, source.device) ?: continue
-        val restored = target.copy(device = route.device, name = route.wireName)
+        val route = ToolRoute.verified(source.name, source.device)
+        val restored =
+            when {
+                route != null -> target.copy(device = route.device, name = route.wireName)
+                source.writeDigest != null && !source.awaitsDevice && source.result == target.result ->
+                    target.copy(writeDigest = source.writeDigest, awaitsDevice = false)
+                else -> continue
+            }
         if (result == null) result = toMutableList()
         result[index] = this[index].copy(parts = listOf(restored))
         if (awaiting.isEmpty()) break
@@ -221,6 +247,7 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                         truncated = m.truncated,
                         device = m.toolDevice,
                         awaitsDevice = awaitsDevice,
+                        writeDigest = m.writeDigest,
                     ),
                 ),
                 serverId = m.serverId,
