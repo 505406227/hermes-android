@@ -48,7 +48,7 @@ internal fun mapHistory(list: List<SessionMessage>): List<ChatMsg> {
 /** Flat history splits a request and its results into rows. Only a steer may interrupt a batch. */
 internal class HistoryToolRoutes {
     private val pending = mutableMapOf<String, ToolRoute>()
-    private val writes = mutableMapOf<String, Pair<Long, String>>()
+    private val writes = mutableMapOf<String, HistoryWriteProof>()
     val hasPending: Boolean get() = pending.isNotEmpty()
     var leading = true
         private set
@@ -62,19 +62,19 @@ internal class HistoryToolRoutes {
         id: String?,
         name: String?,
         result: Long?,
-    ): String? {
+    ): HistoryWriteProof? {
         val proof = id?.let(writes::remove) ?: return null
-        return proof.second.takeIf { name == "write_file" && result != null && result > proof.first }
+        return proof.takeIf { name == "write_file" && result != null && result > proof.row }
     }
 
     fun accept(row: SessionMessage): SessionMessage {
         when {
             row.role == "tool" -> {
                 val route = consume(row.toolCallId, row.toolName)
-                val digest = consumeWrite(row.toolCallId, row.toolName, row.serverId)
+                val proof = consumeWrite(row.toolCallId, row.toolName, row.serverId)
                 if (row.toolDevice == null) {
                     if (route != null) return row.copy(toolDevice = route.device, toolName = route.wireName)
-                    if (digest != null) return row.copy(writeDigest = digest)
+                    if (proof != null) return row.copy(writeProof = proof)
                 }
             }
             row.role == "user" && row.displayKind == "steer" -> Unit
@@ -108,12 +108,12 @@ internal fun List<ChatMsg>.bindEarlierTools(older: List<SessionMessage>, anchor:
         val tool = message.parts.singleOrNull() as? Part.Tool ?: break
         if (!tool.awaitsDevice) break
         val route = routes.consume(tool.callId, tool.name)?.takeIf { tool.device == null }
-        val digest = routes.consumeWrite(tool.callId, tool.name, tool.serverMessageId)
+        val proof = routes.consumeWrite(tool.callId, tool.name, tool.serverMessageId)
         val resolved = tool.copy(
             name = route?.wireName ?: tool.name,
             device = route?.device ?: tool.device,
             awaitsDevice = false,
-            writeDigest = digest.takeIf { route == null && tool.device == null },
+            writeProof = proof.takeIf { route == null && tool.device == null },
         )
         copy[index] = message.copy(parts = listOf(resolved))
     }
@@ -141,8 +141,8 @@ internal fun List<ChatMsg>.retainToolOrigins(previous: List<ChatMsg>): List<Chat
         val restored =
             when {
                 route != null -> target.copy(device = route.device, name = route.wireName)
-                source.writeDigest != null && !source.awaitsDevice && source.result == target.result ->
-                    target.copy(writeDigest = source.writeDigest, awaitsDevice = false)
+                source.writeProof != null && !source.awaitsDevice && source.result == target.result ->
+                    target.copy(writeProof = source.writeProof, awaitsDevice = false)
                 else -> continue
             }
         if (result == null) result = toMutableList()
@@ -247,7 +247,7 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                         truncated = m.truncated,
                         device = m.toolDevice,
                         awaitsDevice = awaitsDevice,
-                        writeDigest = m.writeDigest,
+                        writeProof = m.writeProof,
                     ),
                 ),
                 serverId = m.serverId,

@@ -38,7 +38,7 @@ internal class DeliveryVersions(
         lease: DeliveryLease,
     ) {
         lease.verify()
-        if (variant == "source" && item.writeDigest != null && item.writeDigest != fingerprint) {
+        if (variant == "source" && item.writeDigest != null && fingerprint !in item.writeDigest.writeFingerprints().orEmpty()) {
             throw ApiException("文件内容与原始写入记录不符，请回到原会话核对")
         }
         val key =

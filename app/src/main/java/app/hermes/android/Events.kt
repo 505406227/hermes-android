@@ -58,8 +58,8 @@ sealed interface Part {
         internal val awaitsDevice: Boolean = false,
         /** Derived from an active native admission. Never accepted from history or a tool payload. */
         internal val deviceTurn: String? = null,
-        /** SHA-256 of the unique preceding visible write_file call's UTF-8 content. */
-        internal val writeDigest: String? = null,
+        /** Fingerprints of the unique preceding visible native write_file call. */
+        internal val writeProof: HistoryWriteProof? = null,
     ) : Part
 
     data class Subagent(
@@ -291,8 +291,8 @@ data class SessionMessage(
     internal val inputFilesDigest: String? = null,
     internal val toolDevice: ToolDevice? = null,
     internal val toolDevices: Map<String, ToolRoute> = emptyMap(),
-    internal val writeCalls: Map<String, Pair<Long, String>> = emptyMap(),
-    internal val writeDigest: String? = null,
+    internal val writeCalls: Map<String, HistoryWriteProof> = emptyMap(),
+    internal val writeProof: HistoryWriteProof? = null,
     internal val messageUid: String? = null,
     internal val replyTo: MessageReply? = null,
 ) {

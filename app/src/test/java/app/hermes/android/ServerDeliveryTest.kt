@@ -298,6 +298,133 @@ class ServerDeliveryTest {
 
     private fun List<ChatMsg>.lastTool() = last().parts.single() as Part.Tool
 
+    private fun pairedWrite(text: String, bytesWritten: Int): Part.Tool {
+        val args = JSONObject().put("path", path).put("content", text)
+        val earlier = readHistoryRows(JSONArray().put(requestRow(args.toString())))
+        val later = readHistoryRows(JSONArray().put(resultRow().put("content", write(size = bytesWritten))))
+        val page = mapHistory(later)
+        assertTrue(page.lastTool().awaitsDevice)
+        val paired = page.bindEarlierTools(earlier, 21L)
+        assertEquals(mapHistory(earlier + later).lastTool(), paired.lastTool())
+        assertEquals(paired.lastTool(), page.retainToolOrigins(paired).lastTool())
+        return paired.lastTool()
+    }
+
+    @Test fun nativeLineEndingsAndBomSurvivePageBoundariesAndRejectSameSizeChangesBeforeFirstRead() =
+        runBlocking {
+            val lf = "甲\nb\n"
+            val crlf = "甲\r\nb\r\n"
+            val cases =
+                listOf(
+                    lf to lf,
+                    lf to crlf,
+                    lf to "\ufeff$lf",
+                    lf to "\ufeff$crlf",
+                    "\ufeff$crlf" to "\ufeff$crlf",
+                    "甲\rb\r\n" to crlf,
+                    "\ufeff甲\rb\n" to "\ufeff$crlf",
+                )
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                for ((request, written) in cases) {
+                    versionRecords.clear()
+                    val size = written.encodeToByteArray().size
+                    val part = pairedWrite(request, size)
+                    val delivered = item(part)
+                    val fingerprints = requireNotNull(delivered.writeDigest?.writeFingerprints())
+                    assertEquals(listOf(phoneTextDigest(written)), fingerprints)
+                    val api = client(server, message(part))
+                    val stamp = """{"path":"$path","size":$size,"stamp":"same","mtimeMs":1800000000000}"""
+                    fun enqueue(text: String) {
+                        server.enqueue(root())
+                        server.enqueue(json(stamp))
+                        server.enqueue(content().setBody(text))
+                        server.enqueue(json(stamp))
+                    }
+                    enqueue(written.replace('b', 'x'))
+                    val rejected = runCatching { api.download(delivered) { true } }.exceptionOrNull()
+                    assertTrue(rejected is ApiException && rejected.message.orEmpty().contains("原始写入"))
+                    assertTrue(versionRecords.isEmpty())
+                    enqueue(written)
+                    assertEquals(written, api.download(delivered) { true }.decodeToString())
+                    assertEquals(phoneTextDigest(written), versionRecords.values.single())
+                }
+            }
+        }
+
+    @Test fun onlyTheTwoNativePossibilitiesForTheSameLengthCanBePinnedAndOldStarsUpgradeInPlace() {
+        val raw = "1\n2\n3\n"
+        val windows = "1\r\n2\r\n3\r\n"
+        val bom = "\ufeff$raw"
+        val size = windows.encodeToByteArray().size
+        val current = item(pairedWrite(raw, size))
+        val digest = requireNotNull(current.writeDigest)
+        assertEquals(setOf(phoneTextDigest(bom), phoneTextDigest(windows)), digest.writeFingerprints()?.toSet())
+        assertNull(ServerDelivery.from(pairedWrite(raw, size + 1)))
+        assertNull(ServerDelivery.from(pairedWrite("\ufeff$windows", size + 6)))
+        assertNull(ServerDelivery.from(pairedWrite("\r\n", 1)))
+        for (invalid in listOf("$digest:", "$digest:bad", "v2:$digest", "v2:" + phoneTextDigest(raw))) {
+            assertNull(current.copy(writeDigest = invalid).deliveryReference())
+        }
+        val versions = DeliveryVersions(versionRecords::get) { key, value ->
+            versionRecords[key] = value
+            true
+        }
+        val lease = DeliveryLease { true }
+        fun verify(text: String) = versions.verifyDigest(current, "source", phoneTextDigest(text), lease)
+        assertTrue(runCatching { verify(raw) }.isFailure)
+        assertTrue(runCatching { verify("1\r\n2\r\n3\n!") }.isFailure)
+        assertTrue(versionRecords.isEmpty())
+        verify(windows)
+        assertTrue(runCatching { verify(bom) }.isFailure)
+        verify(windows)
+        for (id in listOf(current.id, requireNotNull(current.deliveryReference()).pathKey)) {
+            val old = current.copy(id = id, writeDigest = phoneTextDigest(raw), kept = true)
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val index = LibraryArtifactIndex(prefs, "account")
+            assertTrue(index.recordDeliveries(listOf(old)))
+            assertTrue(index.recordDeliveries(listOf(current)))
+            val restored = LibraryArtifactIndex(prefs, "account")
+            assertEquals(old.copy(writeDigest = digest), restored.all().single())
+            assertTrue(restored.currentReceipt(current))
+            assertFalse(restored.currentReceipt(old))
+            assertFalse(restored.recordDeliveries(listOf(old, current.copy(writeDigest = null))))
+            assertFalse(restored.recordDeliveries(listOf(item(pairedWrite(raw.replace('1', '8'), size)))))
+            assertEquals(digest, restored.all().single().writeDigest)
+        }
+    }
+
+    @Test fun nativeNormalizationDoesNotSplitCrLfOrAstralCharactersOrRetainInvalidText() {
+        for (middle in listOf("\r\n", "🦋", "\r", "\n", "\ufeff")) {
+            val text = "a".repeat(8191) + middle + "\n🐱\r\n\r"
+            val expected = "\ufeff" + text.replace("\r\n", "\n").replace('\r', '\n').replace("\n", "\r\n")
+            val proof = HistoryWriteProof.compute(7, text)
+            val marker = requireNotNull(proof.forSize(expected.encodeToByteArray().size.toLong()))
+            assertEquals(listOf(phoneTextDigest(expected)), marker.writeFingerprints())
+            assertFalse(proof.toString().contains("🐱"))
+        }
+        assertNull(HistoryWriteProof.compute(7, "\ud800").forSize(1))
+    }
+
+    @Test fun expandedWriteReceiptSelectsCandidatesOnlyAfterItsFullSizeIsKnown() =
+        runBlocking {
+            val complete = pairedWrite("a\nb\n", 9)
+            val brief = complete.copy(truncated = true, result = "…")
+            val resolver = ConfirmedDeliveries()
+            val files = mutableListOf<SafeLibraryArtifact>()
+            resolver.resolve(
+                listOf(ChatMsg("assistant", listOf(brief), serverId = 21L)),
+                "rose",
+                "s1",
+                "周会",
+                {},
+                latest = { error("not a streamed call") },
+                expand = { message(complete) },
+                add = { files.addAll(it) },
+            )
+            assertEquals(listOf(phoneTextDigest("\ufeffa\r\nb\r\n")), files.single().writeDigest?.writeFingerprints())
+        }
+
     @Test fun originalWriteSurvivesPaginationAndColdReloadWithoutItsArguments() {
         val older = readHistoryRows(JSONArray().put(requestRow()))
         val results = readHistoryRows(JSONArray().put(resultRow()))
@@ -305,11 +432,11 @@ class ServerDeliveryTest {
         val committed = mapHistory(older + results)
         val current = mapHistory(results)
         assertTrue(current.lastTool().awaitsDevice)
-        assertEquals(digest, committed.lastTool().writeDigest)
-        assertEquals(digest, current.bindEarlierTools(older, 21L).lastTool().writeDigest)
-        assertEquals(digest, current.retainToolOrigins(committed).lastTool().writeDigest)
+        assertEquals(digest, committed.lastTool().writeProof?.original)
+        assertEquals(digest, current.bindEarlierTools(older, 21L).lastTool().writeProof?.original)
+        assertEquals(digest, current.retainToolOrigins(committed).lastTool().writeProof?.original)
         val different = mapHistory(listOf(results.single().copy(content = write(size = 8))))
-        assertNull(different.retainToolOrigins(committed).lastTool().writeDigest)
+        assertNull(different.retainToolOrigins(committed).lastTool().writeProof?.original)
         val expected = item(committed.lastTool())
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val index = LibraryArtifactIndex(prefs, "account")
@@ -349,19 +476,19 @@ class ServerDeliveryTest {
             requestRow("""{"path":"x","content":"a","cross_profile":true}"""),
         )) {
             val rows = readHistoryRows(JSONArray().put(request).put(resultRow()))
-            assertNull(mapHistory(rows).lastTool().writeDigest)
+            assertNull(mapHistory(rows).lastTool().writeProof?.original)
         }
         val pair = JSONArray().put(requestRow()).put(resultRow())
-        assertNull(mapHistory(readHistoryRows(pair, fromPreview = true)).lastTool().writeDigest)
+        assertNull(mapHistory(readHistoryRows(pair, fromPreview = true)).lastTool().writeProof?.original)
         val (call, result) = readHistoryRows(pair)
         val user = SessionMessage("user", "next")
-        assertNull(mapHistory(listOf(call, user, result)).lastTool().writeDigest)
-        assertNull(mapHistory(listOf(call, result, result.copy(serverId = 22L))).lastTool().writeDigest)
-        assertNull(mapHistory(listOf(call, result.copy(toolCallId = "other"))).lastTool().writeDigest)
-        assertNull(mapHistory(listOf(call, result.copy(toolDevice = ToolDevice.User))).lastTool().writeDigest)
+        assertNull(mapHistory(listOf(call, user, result)).lastTool().writeProof?.original)
+        assertNull(mapHistory(listOf(call, result, result.copy(serverId = 22L))).lastTool().writeProof?.original)
+        assertNull(mapHistory(listOf(call, result.copy(toolCallId = "other"))).lastTool().writeProof?.original)
+        assertNull(mapHistory(listOf(call, result.copy(toolDevice = ToolDevice.User))).lastTool().writeProof?.original)
         assertEquals(
             phoneTextDigest("report"),
-            mapHistory(listOf(call, user.copy(displayKind = "steer"), result)).lastTool().writeDigest,
+            mapHistory(listOf(call, user.copy(displayKind = "steer"), result)).lastTool().writeProof?.original,
         )
     }
 
