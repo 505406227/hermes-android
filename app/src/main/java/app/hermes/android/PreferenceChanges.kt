@@ -33,6 +33,7 @@ internal class PreferenceChanges {
                 null -> editor.remove(key)
                 is Boolean -> editor.putBoolean(key, value)
                 is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
                 is String -> editor.putString(key, value)
                 else -> error("不支持的设置类型")
             }
@@ -46,7 +47,7 @@ internal class PreferenceChanges {
             for ((file, fields) in changes) {
                 val all = file.all
                 val previous = fields.keys.associateWith { all[it] }
-                require(previous.values.all { it == null || it is String || it is Int || it is Boolean })
+                require(previous.values.all { it == null || it is String || it is Int || it is Long || it is Boolean })
                 rollback.add { write(file, previous) }
                 check(write(file, fields))
             }

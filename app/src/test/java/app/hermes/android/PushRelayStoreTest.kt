@@ -258,6 +258,22 @@ class PushRelayStoreTest {
     }
 
     @Test
+    fun failedCheckpointRestoresThePreviousLongCursorAndRegistration() {
+        val entry = activate()
+        val first = Int.MAX_VALUE.toLong() + 5L
+        val since = store.resultsSince(entry)
+        assertTrue(since > first)
+        store.advanceGroup(entry, "room", first)
+        durable = false
+        assertTrue(runCatching { store.advanceGroup(entry, "room", first + 1L) }.isFailure)
+        durable = true
+        assertEquals(first, cold().groupCursor(entry, "room"))
+        assertEquals(since, cold().resultsSince(entry))
+        store.advanceGroup(entry, "room", first + 2L)
+        assertEquals(first + 2L, cold().groupCursor(entry, "room"))
+    }
+
+    @Test
     fun localGroupAndFailurePhasesAreResumableAndGuardedAcrossGrantChanges() {
         val a = activate()
         val b = activate(registration("lily"))
