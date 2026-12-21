@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -70,7 +72,7 @@ class StoppedPhoneWorkTest {
         }
 
     @Test
-    fun offlineCheckpointRestoresOnlyACompleteMatchingRecordBeforeAttachment() =
+    fun offlineCheckpointRestoresOnlyMatchingRecordBeforeAttachment() =
         runBlocking {
             val current =
                 SessionState("slot").apply {
@@ -86,21 +88,93 @@ class StoppedPhoneWorkTest {
                 stop.copy(profile = "lily"),
                 stop.copy(sid = "other"),
                 stop.copy(epoch = ""),
-                stop.copy(admission = ""),
-                stop.copy(generation = null),
+                stop.copy(admission = "", submission = ""),
+                stop.copy(generation = null, submission = ""),
                 stop.copy(generation = -1),
             )) {
                 bind(ignored)
                 assertNull(current.pendingPhoneStop())
             }
             bind(stop)
-            assertEquals(target, current.pendingPhoneStop())
+            assertEquals(stop, current.pendingPhoneStop())
             assertTrue(stops.block(account.accountKey, requireNotNull(current.pendingPhoneStop())))
             val wire = AuthoritySocketFixture(stops = StoppedPhoneWork { prefs }, owner = account)
             val connection = wire.attach()
             assertNull(wire.socket.executionScope(target.sessionId))
             assertEquals(listOf("session.resume"), wire.methods)
             connection.close()
+        }
+
+    private fun snapshot(input: String): JSONObject {
+        val row =
+            JSONObject()
+                .put("ref", JSONObject().put("session_id", "a").put("profile_id", "default"))
+                .put("input_id", input)
+                .put("admission_id", "turn")
+                .put("execution_generation", 4)
+                .put("status", "started")
+        return JSONObject()
+            .put("session_id", "a")
+            .put("replay_epoch", "epoch")
+            .put("last_sequence", 0)
+            .put("running", true)
+            .put("execution_generation", 4)
+            .put("pending", JSONArray().put(row))
+    }
+
+    @Test
+    fun lostSubmitReceiptIsBoundBeforeTheFirstDeviceActionOnResume() =
+        runBlocking {
+            val record = StopRecord("default", "a", "epoch", "", null, "lost-input")
+            assertTrue(stops.block(account.accountKey, record))
+            val duplicateInput = snapshot("lost-input")
+            duplicateInput.getJSONArray("pending").put(JSONObject().put("input_id", "lost-input"))
+            val foreignProfile = snapshot("lost-input")
+            foreignProfile.getJSONArray("pending").getJSONObject(0).getJSONObject("ref").put("profile_id", "lily")
+            val matched = snapshot("lost-input")
+            for (data in listOf(duplicateInput, foreignProfile, snapshot("different"), matched)) {
+                val wire = AuthoritySocketFixture(stops = StoppedPhoneWork { prefs }, owner = account)
+                wire.resumeSnapshot = data
+                val handle = wire.attach()
+                try {
+                    assertTrue(handle.ownsExecution(target))
+                    assertEquals(data === matched, wire.socket.executionScope("a") == null)
+                    assertEquals(listOf("session.resume"), wire.methods)
+                } finally {
+                    handle.close()
+                }
+            }
+            assertTrue(StoppedPhoneWork { prefs }.blocks(account.accountKey, target))
+            assertFalse(prefs.all.toString().contains("lost-input"))
+        }
+
+    @Test
+    fun aStopAfterTheSnapshotStillMatchesOnlyItsOwnInput() =
+        runBlocking {
+            val record = StopRecord("default", "a", "epoch", "", null, "lost-input")
+            val wire = AuthoritySocketFixture(stops = stops, owner = account)
+            wire.resumeSnapshot = snapshot("lost-input")
+            val handle = wire.attach()
+            try {
+                for (foreign in listOf(
+                    record.copy(profile = "lily"),
+                    record.copy(epoch = "another"),
+                    record.copy(admission = "other"),
+                    record.copy(generation = 3),
+                    record.copy(submission = "other"),
+                )) {
+                    stops.block(account.accountKey, foreign)
+                    wire.socket.cancelStoppedPhoneWork(foreign)
+                    assertNotNull(wire.socket.executionScope("a"))
+                }
+                stops.block(account.accountKey, record)
+                wire.socket.cancelStoppedPhoneWork(record)
+                assertNull(wire.socket.executionScope("a"))
+                wire.event("message.start", JSONObject(), source = target.copy(admission = NativeAdmission("new", 5)))
+                assertNotNull(wire.socket.executionScope("a"))
+            } finally {
+                handle.close()
+            }
         }
 
     @Test

@@ -69,6 +69,11 @@ internal data class StopRecord(
         return RunningTarget(profile, sid, epoch, NativeAdmission(admission, generation))
     }
 
+    fun canRevokePhone(): Boolean =
+        phoneTarget() != null ||
+            profile.isNotBlank() && sid.isNotBlank() && epoch.isNotBlank() &&
+            submission.isNotBlank() && (generation == null || generation >= 0)
+
     fun verifiedExecution(
         s: SessionState,
         turn: LiveTurn,
@@ -137,9 +142,9 @@ internal data class StopRecord(
     }
 }
 
-internal fun SessionState.pendingPhoneStop(): RunningTarget? {
+internal fun SessionState.pendingPhoneStop(): StopRecord? {
     val stored = feedback.pendingStop()?.operation?.let(StopRecord::read) ?: return null
-    return stored.phoneTarget()?.takeIf { it.profile == botProfile && it.sessionId == sessionId }
+    return stored.takeIf { it.profile == botProfile && it.sid == sessionId && it.canRevokePhone() }
 }
 
 internal fun SessionState.stopAction(turn: LiveTurn): String? {

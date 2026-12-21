@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 internal const val STOPPED_PHONE_WORK = "stopped_phone_executions"
@@ -27,8 +28,23 @@ internal class StoppedPhoneWork(
     fun block(
         identity: String?,
         target: RunningTarget,
+    ): Boolean = store(key(identity, target))
+
+    private fun submissionKey(
+        identity: String?,
+        record: StopRecord,
+    ): String = phoneTextDigest(JSONArray(listOf("submission", identity.orEmpty(), record.key())).toString())
+
+    fun block(
+        identity: String?,
+        record: StopRecord,
     ): Boolean {
-        val id = key(identity, target)
+        record.phoneTarget()?.let { return block(identity, it) }
+        if (!record.canRevokePhone()) return false
+        return store(submissionKey(identity, record))
+    }
+
+    private fun store(id: String): Boolean {
         stopped.add(id)
         if (id in durable || storage == null) return true
         // Mark in memory before any disk work. A failed commit must never
@@ -41,8 +57,9 @@ internal class StoppedPhoneWork(
     fun blocks(
         identity: String?,
         target: RunningTarget,
-    ): Boolean {
-        val id = key(identity, target)
+    ): Boolean = contains(key(identity, target))
+
+    private fun contains(id: String): Boolean {
         if (id in stopped) return true
         val read = storage ?: return false
         // The check runs before accepting a device frame, not after the
@@ -51,5 +68,47 @@ internal class StoppedPhoneWork(
         val blocked = runCatching { read()?.getBoolean(id, false) }.getOrNull() ?: return true
         if (blocked) stopped.add(id)
         return blocked || id in stopped
+    }
+
+    /** Only an authenticated, unambiguous pending row can bind a lost submit
+     * receipt. This never authorizes a server interrupt or mutates the notice. */
+    fun bind(
+        identity: String?,
+        target: RunningTarget,
+        submission: String?,
+    ): Boolean {
+        if (submission.isNullOrBlank()) return false
+        val record = StopRecord(target.profile, target.sessionId, target.epoch, "", null, submission)
+        val stoppedInput =
+            listOf(
+                record,
+                record.copy(admission = target.admission.id),
+                record.copy(generation = target.admission.generation),
+            ).any { contains(submissionKey(identity, it)) }
+        if (stoppedInput) block(identity, target)
+        return stoppedInput
+    }
+}
+
+internal fun JSONObject.activePhoneSubmission(target: RunningTarget): String? {
+    if (!matchesActionOwner(target.profile, target.sessionId) ||
+        has("replay_epoch") && opt("replay_epoch") != target.epoch ||
+        activeAdmission(target.sessionId) != target.admission
+    ) {
+        return null
+    }
+    val pending = optJSONArray("pending") ?: return null
+    val rows = (0 until pending.length()).mapNotNull { pending.optJSONObject(it) }
+    val row = rows.singleOrNull { it.nativeAdmission() == target.admission } ?: return null
+    val input = (row.opt("input_id") as? String)?.takeIf(String::isNotBlank) ?: return null
+    val ref = row.optJSONObject("ref") ?: return null
+    return input.takeIf {
+        row.matchesActionOwner(target.profile, target.sessionId) &&
+            ref.opt("session_id") == target.sessionId &&
+            (!ref.has("profile_id") || ref.opt("profile_id") == target.profile) &&
+            (!row.has("replay_epoch") || row.opt("replay_epoch") == target.epoch) &&
+            row.matchesExpectedSubmissionId("submission_id", input) &&
+            ref.matchesExpectedSubmissionId("input_id", input) &&
+            rows.count { it.opt("input_id") == input } == 1
     }
 }

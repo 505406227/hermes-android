@@ -3563,7 +3563,7 @@ internal fun Root(
 
     fun blockStoppedPhoneTurn(
         s: SessionState,
-        stopped: RunningTarget,
+        stopped: StopRecord,
     ) {
         val owner = dashboardAccount?.storage?.identity ?: accountKey
         if (!api.nativeGateway.stopPhoneWork(owner, stopped)) {
@@ -4897,7 +4897,7 @@ internal fun Root(
         // Revoke before any receipt review, including a stop in the offline
         // gap after the old transport closed. Do not infer a turn from a sid.
         if (target != null) connection?.stopPhoneWork(target)
-        record.phoneTarget()?.let { blockStoppedPhoneTurn(s, it) }
+        if (record.canRevokePhone()) blockStoppedPhoneTurn(s, record)
         s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, key)
         if (!confirmed ||
             connection == null ||
