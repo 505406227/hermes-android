@@ -217,6 +217,7 @@ class ManagedSaveTest {
     @Test fun aRealScratchFileLargerThanTheFormerLimitIsVerifiedAndCopiedWithoutAllocatingItsContents() =
         runBlocking {
             expected = oldLimit + 1L
+            content = 'X'.code
             actualSize = expected
             declared = expected
             prepare().write({}, {
@@ -225,6 +226,7 @@ class ManagedSaveTest {
                 destination()
             })
             assertEquals(expected, written)
+            assertEquals("97176bdc189cd0d9546be75102ce6cf0d32349224b4fee009a8eb9cb78bbdefe", versions.values.single())
             assertEquals(1, opened)
             clean()
         }

@@ -1,14 +1,17 @@
 package app.hermes.android
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -26,13 +29,28 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal typealias DeliverySaver = (String, String, suspend () -> ByteArray) -> Unit
-internal typealias DeliveryTarget = (String, String, suspend (String, DeliveryPermission) -> PendingDelivery) -> Unit
+internal typealias DeliveryTarget = (String, String, Boolean, suspend (String, DeliveryPermission) -> PendingDelivery) -> Unit
+
+internal class DeliverySaver(
+    private val start: (String, String, Boolean, suspend () -> ByteArray) -> Unit,
+) {
+    operator fun invoke(
+        name: String,
+        mime: String,
+        load: suspend () -> ByteArray,
+    ) = start(name, mime, false, load)
+
+    fun toDownloads(
+        name: String,
+        mime: String,
+        load: suspend () -> ByteArray,
+    ) = start(name, mime, true, load)
+}
 
 internal val LocalDeliveryActions = staticCompositionLocalOf<AccountLibrary?> { null }
 private val LocalDeliverySaver = staticCompositionLocalOf<DeliverySaver?> { null }
 private const val LOST_SOURCE = "文件来源已不可访问，请重新打开原消息"
-private const val PARTIAL = "保存已中断，请核对保存位置是否留下不完整文件"
+private const val PARTIAL = "上次另存未能确认，请在所选位置核对是否有空文件或不完整文件"
 
 /** Capture the original checks before loading data. Never borrow a later row's restored authorization. */
 @Composable
@@ -44,8 +62,8 @@ internal fun rememberDeliverySaver(
     onMessage: (String?) -> Unit,
 ): DeliverySaver {
     val target = rememberDeliveryTarget(owner, allowed, capture, onMessage = onMessage)
-    return { name, mime, load ->
-        target(name, mime) { original, permitted -> PendingDelivery(original, load(), permitted, recheck) }
+    return DeliverySaver { name, mime, downloads, load ->
+        target(name, mime, downloads) { original, permitted -> PendingDelivery(original, load(), permitted, recheck) }
     }
 }
 
@@ -54,7 +72,7 @@ internal fun rememberDeliveryTarget(
     owner: String,
     allowed: DeliveryPermission,
     capture: () -> DeliveryPermission?,
-    onJob: (Job?) -> Unit = {},
+    onJob: ((Job?) -> Unit)? = null,
     onMessage: (String?) -> Unit,
 ): DeliveryTarget {
     val context = LocalContext.current
@@ -63,14 +81,49 @@ internal fun rememberDeliveryTarget(
     val active by rememberUpdatedState(onJob)
     val currentOwner by rememberUpdatedState(owner)
     val currentAllowed by rememberUpdatedState(allowed)
+    val journal =
+        remember(context, owner) {
+            DocumentSaveJournal(context.getSharedPreferences(SELECTED_SAVES, Context.MODE_PRIVATE), owner)
+        }
     var staged by remember { mutableStateOf<PendingDelivery?>(null) }
-    var waiting by rememberSaveable { mutableStateOf(false) }
+    var waiting by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var review by remember(owner) { mutableStateOf<String?>(null) }
+    LaunchedEffect(journal) {
+        val prior = withContext(Dispatchers.IO) { journal.pending() }
+        if (prior != null && currentOwner == owner && currentAllowed() && capture()?.invoke() == true && !busy) report(PARTIAL)
+    }
+    val ticket = review
+    if (ticket != null && allowed()) {
+        AlertDialog(
+            onDismissRequest = { review = null },
+            title = { Text("上次另存未确认") },
+            text = { Text("请先检查所选位置。若有空文件或不完整文件，请勿打开。核对后可重新选择保存位置。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    review = null
+                    val grant = capture() ?: return@TextButton
+                    scope.launch {
+                        val cleared =
+                            withContext(Dispatchers.IO) {
+                                currentOwner == owner && currentAllowed() && grant() && journal.acknowledge(ticket)
+                            }
+                        if (currentOwner == owner && currentAllowed() && grant()) {
+                            report(if (cleared) "已完成核对。如需另存，请重新选择。" else PARTIAL)
+                        }
+                    }
+                }) { Text("我已核对") }
+            },
+            dismissButton = { TextButton(onClick = { review = null }) { Text("稍后核对") } },
+        )
+    }
     val save =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val original = staged
             staged = null
-            waiting = false
+            val same = waiting == journal.key
+            waiting = null
+            if (!same) return@rememberLauncherForActivityResult
             val destination = result.data?.data
             if (result.resultCode != Activity.RESULT_OK || destination == null) {
                 report("已取消保存")
@@ -81,42 +134,56 @@ internal fun rememberDeliveryTarget(
                 return@rememberLauncherForActivityResult
             }
             if (original == null || !original.allowed(currentOwner)) {
-                report(LOST_SOURCE)
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { journal.interruptedPicker() } }
+                    if (currentOwner == owner) report("$LOST_SOURCE。$PARTIAL")
+                }
                 return@rememberLauncherForActivityResult
             }
             busy = true
             scope.launch {
-                active(coroutineContext.job)
-                var opened = false
+                active?.invoke(coroutineContext.job)
+                var selected = false
                 try {
-                    original.revalidate(currentOwner)
-                    withContext(Dispatchers.IO) {
-                        original.write({ currentOwner }) {
-                            opened = true
-                            checkNotNull(context.contentResolver.openOutputStream(destination, "wt"))
+                    val result =
+                        withContext(Dispatchers.IO) {
+                            val action = journal.begin()
+                            selected = true
+                            var complete = false
+                            try {
+                                original.saveVerified({ currentOwner }, PickedDocument(context, destination)) {
+                                    if (onJob != null) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            if (original.allowed(currentOwner)) report("正在回读核对…")
+                                        }
+                                    }
+                                }.also { complete = true }
+                            } finally {
+                                if (!journal.finish(action, complete)) throw ApiException(PARTIAL)
+                            }
                         }
-                    }
-                    report(if (original.allowed(currentOwner)) "文件已保存" else PARTIAL)
+                    if (currentOwner == owner) report(if (original.allowed(currentOwner)) result else PARTIAL)
                 } catch (cancelled: CancellationException) {
-                    report(if (opened) PARTIAL else "已取消保存，请检查目标位置是否留下空文件")
+                    if (currentOwner == owner) report(PARTIAL)
                     throw cancelled
                 } catch (failure: Exception) {
-                    report(
-                        when {
-                            opened -> PARTIAL
-                            !original.allowed(currentOwner) -> LOST_SOURCE
-                            failure is ApiException -> failure.message ?: "无法核实文件来源"
-                            else -> "无法保存文件，请重新选择保存位置"
-                        },
-                    )
+                    if (currentOwner == owner) {
+                        val why =
+                            when {
+                                !original.allowed(currentOwner) -> LOST_SOURCE
+                                failure is ApiException -> failure.message ?: "无法核实文件来源"
+                                else -> "无法确认保存结果"
+                            }
+                        report(if (selected && why != PARTIAL) "$why。$PARTIAL" else why)
+                    }
                 } finally {
                     busy = false
-                    active(null)
+                    active?.invoke(null)
                 }
             }
         }
-    return save@{ name, mime, prepare ->
-        if (waiting || busy) return@save
+    return save@{ name, mime, downloads, prepare ->
+        if (waiting != null || busy) return@save
         val grant = capture()
         if (grant == null || !grant() || !allowed() || currentOwner != owner) {
             report(LOST_SOURCE)
@@ -124,14 +191,39 @@ internal fun rememberDeliveryTarget(
         }
         busy = true
         scope.launch {
-            active(coroutineContext.job)
+            active?.invoke(coroutineContext.job)
             try {
                 val permitted = { grant() && allowed() && currentAllowed() }
                 check(permitted() && currentOwner == owner) { LOST_SOURCE }
+                if (!downloads) {
+                    val prior = withContext(Dispatchers.IO) { journal.pending() }
+                    if (prior != null) {
+                        if (permitted() && currentOwner == owner) {
+                            report(PARTIAL)
+                            review = prior
+                        }
+                        return@launch
+                    }
+                }
+                check(permitted() && currentOwner == owner) { LOST_SOURCE }
                 val delivery = prepare(owner, permitted)
                 check(delivery.allowed(currentOwner)) { LOST_SOURCE }
+                if (downloads) {
+                    val result =
+                        withContext(Dispatchers.IO) {
+                            delivery.saveVerified({ currentOwner }, DownloadDestination(context, name, mime)) {
+                                if (onJob != null) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (delivery.allowed(currentOwner)) report("正在回读核对…")
+                                    }
+                                }
+                            }
+                        }
+                    if (delivery.allowed(currentOwner)) report(result)
+                    return@launch
+                }
                 staged = delivery
-                waiting = true
+                waiting = journal.key
                 save.launch(
                     Intent(Intent.ACTION_CREATE_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
@@ -140,15 +232,24 @@ internal fun rememberDeliveryTarget(
                 )
                 report(null)
             } catch (cancelled: CancellationException) {
-                report("已取消保存")
+                if (currentOwner == owner) report("已取消保存")
                 throw cancelled
             } catch (failure: Exception) {
                 staged = null
-                waiting = false
-                report(failure.message ?: "无法准备保存文件")
+                waiting = null
+                if (currentOwner == owner) {
+                    report(
+                        when {
+                            !grant() || !currentAllowed() -> LOST_SOURCE
+                            failure is ApiException -> failure.message ?: "无法核实文件来源"
+                            downloads -> "下载未确认，请检查下载目录和可用空间。"
+                            else -> "无法准备保存文件"
+                        },
+                    )
+                }
             } finally {
                 busy = false
-                active(null)
+                active?.invoke(null)
             }
         }
     }

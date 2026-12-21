@@ -193,7 +193,12 @@ internal fun GeneratedFileRow(
         ) { message ->
             if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
-    DocumentCard("${file.title} · 取回当前路径的文件", "generated-file", image = reference.mime.startsWith("image/")) {
+    DocumentCard(
+        "${file.title} · 取回当前路径的文件",
+        "generated-file",
+        image = reference.mime.startsWith("image/"),
+        download = { save.toDownloads(file.title, reference.mime) { client.download(file, ::allowed) } },
+    ) {
         save(file.title, reference.mime) { client.download(file, ::allowed) }
     }
 }
@@ -203,6 +208,7 @@ private fun DocumentCard(
     label: String,
     tag: String,
     image: Boolean = false,
+    download: (() -> Unit)? = null,
     save: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -217,6 +223,7 @@ private fun DocumentCard(
     ) {
         AppIcon(if (image) AppIconName.Photo else AppIconName.Doc, size = 24.dp, tint = scheme.primary)
         Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+        if (download != null) TextButton(onClick = download) { Text("保存到下载") }
         AppIcon(AppIconName.Download, size = 20.dp, tint = scheme.onSurfaceVariant)
     }
 }
