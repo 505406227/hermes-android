@@ -167,32 +167,34 @@ private fun AssistantMarkdownBody(
             } else if (block != null) {
                 if (block.start >= visibleEnd) break
                 key(block.start) {
-                    if (animateReveal && block.start >= initialEnd) {
-                        Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) {
-                            AssistantProseBlock(
-                                p = p,
-                                block = block,
-                                sourceOffset = part.start,
-                                source = source,
-                                visible = visibleEnd,
-                                allowTableExport = allowTableExport,
-                                externalPreviews = externalPreviews,
-                                onRequestExternalPreview = onRequestExternalPreview,
-                                allowedExternalRefKeys = allowedExternalRefKeys,
-                            )
-                        }
-                    } else {
+                    // A later definition can change even the first paragraph. Compare the freshly
+                    // parsed block, then keep the original runs if all their content still agrees.
+                    val parsed = remember(block) { block }
+                    val sourceOffset = part.start
+                    val cutoff = minOf(visibleEnd, parsed.end)
+                    val partialSource = source.takeIf { cutoff < parsed.end }
+                    val linksReady =
+                        visibleEnd == source.length &&
+                            parsed.runs.any { it.style.url != null || "://" in it.text }
+                    val hasRefs = parsed.externalRefs.isNotEmpty()
+                    val render: @Composable () -> Unit = {
                         AssistantProseBlock(
                             p = p,
-                            block = block,
-                            sourceOffset = part.start,
-                            source = source,
-                            visible = visibleEnd,
+                            block = parsed,
+                            sourceOffset = sourceOffset,
+                            partialSource = partialSource,
+                            visible = cutoff,
+                            linksReady = linksReady,
                             allowTableExport = allowTableExport,
-                            externalPreviews = externalPreviews,
-                            onRequestExternalPreview = onRequestExternalPreview,
-                            allowedExternalRefKeys = allowedExternalRefKeys,
+                            externalPreviews = if (hasRefs) externalPreviews else emptyMap(),
+                            onRequestExternalPreview = onRequestExternalPreview.takeIf { hasRefs },
+                            allowedExternalRefKeys = allowedExternalRefKeys.takeIf { hasRefs },
                         )
+                    }
+                    if (animateReveal && block.start >= initialEnd) {
+                        Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) { render() }
+                    } else {
+                        render()
                     }
                 }
                 blockIndex++
