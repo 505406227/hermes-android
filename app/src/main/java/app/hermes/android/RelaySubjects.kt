@@ -47,11 +47,39 @@ internal data class RelayRow(
     val id: Long,
     val at: Double,
     private val textMatch: String? = null,
+    private val previewMatch: String? = null,
 ) {
     /** Ephemeral comparison only. Never send or save a plaintext digest. */
-    fun sameAnswer(other: RelayRow): Boolean = textMatch != null && textMatch == other.textMatch
+    fun sameAnswer(other: RelayRow): Boolean =
+        textMatch != null && textMatch == other.textMatch || previewMatch != null && previewMatch == other.previewMatch
 
     override fun toString() = "RelayRow(redacted)"
+
+    companion object {
+        // A limited equivalence check for two *already authenticated* rows
+        // sharing one connector label. Never use this as a row identifier.
+        private val link = Regex("""!?\[([^\]\r\n]+)]\([^)\\\r\n]*\)""")
+
+        private fun prefix(
+            text: String,
+            limit: Int,
+        ): String {
+            if (text.length <= limit) return text
+            val count = text.codePointCount(0, minOf(text.length, limit * 2))
+            return text.substring(0, text.offsetByCodePoints(0, minOf(count, limit)))
+        }
+
+        fun fromText(
+            id: Long,
+            at: Double,
+            text: String,
+        ): RelayRow {
+            val body = text.trim()
+            val plain = link.replace(prefix(body, 1500)) { it.groupValues[1] }.trim()
+            val preview = prefix(plain, 600).takeIf { it.isNotBlank() }?.let(::phoneTextDigest)
+            return RelayRow(id, at, phoneTextDigest(body), preview)
+        }
+    }
 }
 
 internal class RelayRowPage(
@@ -136,8 +164,12 @@ internal fun JSONObject.verifiedRelayRows(
             }
         if (text.isNotBlank() && !silentRelayReply(text) && transcriptNotice(text, kind) == null) {
             require(ids.add(id))
-            val comparable = !row.has("content_refused") && row.opt("truncated") != true && row.opt("content_truncated") != true
-            answers.add(RelayRow(id, at, if (comparable) phoneTextDigest(text.trim()) else null))
+            val comparable =
+                !row.has("content_refused") &&
+                    row.opt("truncated") != true &&
+                    row.opt("content_truncated") != true &&
+                    row.optJSONObject("display_metadata")?.opt("truncated") != true
+            answers.add(if (comparable) RelayRow.fromText(id, at, text) else RelayRow(id, at))
         }
     }
     return RelayRowPage(answers, oldest, more, cursor)

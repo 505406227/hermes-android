@@ -463,7 +463,7 @@ internal object PushRelayCoordinator {
                 return false
             }
         val review = linkedMapOf<RelayItem, Boolean>()
-        val since = if (entry.flags.results) store.resultsSince(entry) / 1000L else 0L
+        val since = if (entry.flags.results) store.resultsSince(entry) / 1000.0 else 0.0
         val order = RelayResultOrder(since)
         for (page in settledRelayPages(first, relay::sync)) {
             order.add(page)
@@ -486,7 +486,7 @@ internal object PushRelayCoordinator {
                 store.markSynced(next)
             }
         }
-        return complete
+        return complete && !order.incomplete
     }
 
     internal suspend fun syncFirst(
