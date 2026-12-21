@@ -236,6 +236,7 @@ class GroupResultNoticeTest {
         runBlocking {
             val known = room.copy(revision = 3)
             val ended = known.copy(updatedAt = 2000, revision = 4).saved().put("disbanded_at", 2.0)
+
             suspend fun checkReply(
                 row: JSONObject,
                 bot: String = room.profile,
@@ -248,16 +249,17 @@ class GroupResultNoticeTest {
             }
             assertEquals(GroupRemoval.Confirmed, checkReply(ended))
             assertNull(checkReply(ended, "other"))
-            for ((key, value) in
-                listOf(
-                    "room_id" to "other",
-                    "profile" to "other",
-                    "revision" to 2,
-                    "updated_at" to 0.9,
-                    "disbanded_at" to 0.8,
-                    "disbanded_at" to 0,
-                    "disbanded_at" to "2",
-                )
+            for (
+            (key, value) in
+            listOf(
+                "room_id" to "other",
+                "profile" to "other",
+                "revision" to 2,
+                "updated_at" to 0.9,
+                "disbanded_at" to 0.8,
+                "disbanded_at" to 0,
+                "disbanded_at" to "2",
+            )
             ) {
                 assertNull(checkReply(JSONObject(ended.toString()).put(key, value)))
             }

@@ -69,9 +69,7 @@ class GroupReplyDeviceTest {
             }
         }
 
-    private suspend fun withVisibleRoom(
-        test: suspend (HostedGroups, HostedGroupSnapshots, HostedGroupRoom, TaskResult) -> Unit,
-    ) {
+    private suspend fun withVisibleRoom(test: suspend (HostedGroups, HostedGroupSnapshots, HostedGroupRoom, TaskResult) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val owner = "group-removal-${UUID.randomUUID()}"
         val room = HostedGroupRoom("host", "target", "群", listOf(HostedGroupMember("alpha")), true, 1000, revision = 1)
@@ -140,7 +138,10 @@ class GroupReplyDeviceTest {
                 assertEquals(others, groups.rooms.map { it.key }.toSet())
                 assertFalse(groups.canReadRoom(room))
                 assertNull(snapshots.history(room))
-                assertTrue(groups.resultInbox.state.value.entries.isEmpty())
+                assertTrue(
+                    groups.resultInbox.state.value.entries
+                        .isEmpty(),
+                )
             }
         }
 
@@ -162,7 +163,11 @@ class GroupReplyDeviceTest {
                 assertFalse(groups.canReadRoom(room))
                 assertEquals(2, groups.rooms.size)
                 assertTrue(snapshots.history(room) != null)
-                assertEquals(receipt, groups.resultInbox.state.value.entries.single())
+                assertEquals(
+                    receipt,
+                    groups.resultInbox.state.value.entries
+                        .single(),
+                )
                 val page = JSONArray().put(room.saved()).put(room.copy(id = "sibling").saved())
                 groups.refreshDirectory(room.profile, null) { method, params ->
                     if (method == "groups.list") {
@@ -174,7 +179,11 @@ class GroupReplyDeviceTest {
                 assertTrue(groups.canReadRoom(room))
                 assertFalse(granted())
                 assertFalse(read())
-                assertTrue(groups.resultInbox.state.value.entries.single().unread)
+                assertTrue(
+                    groups.resultInbox.state.value.entries
+                        .single()
+                        .unread,
+                )
             }
         }
 
@@ -207,7 +216,11 @@ class GroupReplyDeviceTest {
                     assertTrue(granted())
                     assertTrue(groups.canReadRoom(room))
                     assertTrue(snapshots.history(room) != null)
-                    assertEquals(receipt, groups.resultInbox.state.value.entries.single())
+                    assertEquals(
+                        receipt,
+                        groups.resultInbox.state.value.entries
+                            .single(),
+                    )
                 }
             }
         }
