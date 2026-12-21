@@ -14,8 +14,7 @@ private const val LARGE = "图片超过预览或转发限制，请选择分块�
 
 private fun malformed(): Nothing = throw ApiException(INVALID)
 
-private fun tooLarge(limit: Long): Nothing =
-    throw ApiException(if (limit < MAX_NATIVE_IMAGE_BYTES) LARGE else "图片超过服务端 25 MiB 限制")
+private fun tooLarge(limit: Long): Nothing = throw ApiException(if (limit < MAX_NATIVE_IMAGE_BYTES) LARGE else "图片超过服务端 25 MiB 限制")
 
 /** The media endpoint has one ASCII field. Parse exactly that shape, including
  * its closing quote, object and EOF. No string or byte array scales with size. */

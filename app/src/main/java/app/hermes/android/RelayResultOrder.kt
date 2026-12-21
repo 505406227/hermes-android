@@ -133,7 +133,11 @@ internal class RelayResultOrder(
         if (hint == null) {
             // Legacy relay: no proof about other deliveries. Keep the
             // original nearest-second behavior, never widen its search.
-            val second = eligible.values.first().at.toLong()
+            val second =
+                eligible.values
+                    .first()
+                    .at
+                    .toLong()
             return eligible.filterValues { it.at.toLong() == second }.keys.toList()
         }
         val subjects = answers.keys.associateWith { resultSubject(event.session, it) }
@@ -141,7 +145,8 @@ internal class RelayResultOrder(
         if (hint.closed) return emptyList()
         val peers =
             bySession.getValue(event.session).filter {
-                it.event.kind == event.kind && it !== hint &&
+                it.event.kind == event.kind &&
+                    it !== hint &&
                     it.event.created in event.created - RELAY_HISTORY_SECONDS..event.created + RELAY_HISTORY_SECONDS
             }
         val occupied = subjects.mapValues { owners[it.value] }
@@ -158,17 +163,19 @@ internal class RelayResultOrder(
         val prior =
             peers.filter { it.event.sequence < event.sequence && it.alias == hint.alias && it.subject == null && !it.closed }
         val context =
-            available.filter { id ->
-                val row = answers.getValue(id)
-                row.at < registeredAt && front.sameAnswer(row) && prior.any { row.at < it.event.created + 1 }
-            }.take(prior.size)
+            available
+                .filter { id ->
+                    val row = answers.getValue(id)
+                    row.at < registeredAt && front.sameAnswer(row) && prior.any { row.at < it.event.created + 1 }
+                }.take(prior.size)
         val positions = free + context
         // Count the still-unresolved signals which can refer to these rows,
         // even across receipt seconds. A late partial page must not cause a
         // read of the only visible row on behalf of a different result.
         val unresolved =
             peers.filter { peer ->
-                peer.subject == null && !peer.closed &&
+                peer.subject == null &&
+                    !peer.closed &&
                     positions.any { answers.getValue(it).at < peer.event.created + 1 }
             }
         // The Dashboard can already contain several completed turns when
@@ -213,7 +220,11 @@ internal class RelayResultOrder(
             val equivalent = peers.filter { it.alias == hint.alias }
             for (peer in equivalent) {
                 val binding = peer.subject ?: continue
-                val other = subjects.entries.singleOrNull { it.value == binding }?.key?.let(answers::getValue)
+                val other =
+                    subjects.entries
+                        .singleOrNull { it.value == binding }
+                        ?.key
+                        ?.let(answers::getValue)
                 // The connector strips formatting and truncates its preview.
                 // An independently stored new answer after the prior signal
                 // is a separate result even if their previews are identical.

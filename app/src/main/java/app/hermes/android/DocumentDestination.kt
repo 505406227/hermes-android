@@ -139,8 +139,7 @@ internal abstract class DescriptorDestination(
 
     override fun closeForRead() = checkNotNull(output).finish()
 
-    override fun read(): InputStream =
-        ParcelFileDescriptor.AutoCloseInputStream(checkNotNull(resolver.openFileDescriptor(uri, "r")))
+    override fun read(): InputStream = ParcelFileDescriptor.AutoCloseInputStream(checkNotNull(resolver.openFileDescriptor(uri, "r")))
 
     protected open fun stillNamed(held: StageVersion): Boolean = false
 

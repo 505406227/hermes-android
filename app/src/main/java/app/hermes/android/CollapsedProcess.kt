@@ -110,9 +110,10 @@ internal fun rememberProcessFolds(
         }
     }
     val source = current?.first
-    val cells = remember(stored, current) {
-        foldProcessRows(if (source == null) stored else stored + source, current?.second)
-    }
+    val cells =
+        remember(stored, current) {
+            foldProcessRows(if (source == null) stored else stored + source, current?.second)
+        }
     // A new segment may extend a disclosure in an earlier row. Only give those rows
     // new fold handles. Replacing all of them would invalidate every stored message.
     return cells.mapIndexed { index, parts ->

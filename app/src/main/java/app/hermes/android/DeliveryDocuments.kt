@@ -172,13 +172,14 @@ internal fun rememberDeliveryTarget(
                             selected = true
                             var complete = false
                             try {
-                                original.saveVerified({ currentOwner }, PickedDocument(context, destination)) {
-                                    if (onJob != null) {
-                                        withContext(Dispatchers.Main.immediate) {
-                                            if (original.allowed(currentOwner)) report("正在回读核对…")
+                                original
+                                    .saveVerified({ currentOwner }, PickedDocument(context, destination)) {
+                                        if (onJob != null) {
+                                            withContext(Dispatchers.Main.immediate) {
+                                                if (original.allowed(currentOwner)) report("正在回读核对…")
+                                            }
                                         }
-                                    }
-                                }.also { complete = true }
+                                    }.also { complete = true }
                             } finally {
                                 if (!journal.finish(action, complete)) throw ApiException(PARTIAL)
                             }

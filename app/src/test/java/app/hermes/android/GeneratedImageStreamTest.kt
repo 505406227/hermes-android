@@ -166,7 +166,12 @@ class GeneratedImageStreamTest {
             assertTrue(failure is ApiException && failure.message.orEmpty().contains("25 MiB"))
             assertFalse(opened)
             assertTrue(versions.isEmpty())
-            assertTrue(cache.root.list().orEmpty().isEmpty())
+            assertTrue(
+                cache.root
+                    .list()
+                    .orEmpty()
+                    .isEmpty(),
+            )
         }
 
     @Test
@@ -214,6 +219,11 @@ class GeneratedImageStreamTest {
             assertTrue(failure is ApiException && failure.httpCode == 403)
             assertFalse(opened)
             assertTrue(versions.isEmpty())
-            assertTrue(cache.root.list().orEmpty().isEmpty())
+            assertTrue(
+                cache.root
+                    .list()
+                    .orEmpty()
+                    .isEmpty(),
+            )
         }
 }

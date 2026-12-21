@@ -273,9 +273,17 @@ class RelayResultOrderTest {
         val done = "Build complete"
         val lines =
             listOf(
-                "**Build complete**", "`Build complete`", "# Build complete", "> Build complete", "~~Build complete~~",
-                "_Build complete_", "Build complete\n\nNO_REPLY", "Build complete\r\n[ 静默 ]", "Build complete\n---",
-                "```txt\nBuild complete\n```", "[Build complete](https://example.invalid/demo)",
+                "**Build complete**",
+                "`Build complete`",
+                "# Build complete",
+                "> Build complete",
+                "~~Build complete~~",
+                "_Build complete_",
+                "Build complete\n\nNO_REPLY",
+                "Build complete\r\n[ 静默 ]",
+                "Build complete\n---",
+                "```txt\nBuild complete\n```",
+                "[Build complete](https://example.invalid/demo)",
             )
         val old = one.copy(event = one.event.copy(created = 1001))
         val newer = two.copy(event = two.event.copy(created = 1006))

@@ -8532,8 +8532,11 @@ internal fun Root(
                                             resultInbox = resultInbox.takeIf { mayRead && currentRoom == null },
                                             readState =
                                                 markers.takeIf {
-                                                    mayRead && state.logged && state.authGeneration == uiAuth &&
-                                                        navigation.page == HomePage.Chat && state.current === session
+                                                    mayRead &&
+                                                        state.logged &&
+                                                        state.authGeneration == uiAuth &&
+                                                        navigation.page == HomePage.Chat &&
+                                                        state.current === session
                                                 },
                                             toolAccount =
                                                 dashboardAccount.takeIf {
