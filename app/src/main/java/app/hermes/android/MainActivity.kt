@@ -1809,6 +1809,7 @@ class MainActivity : ComponentActivity() {
     }
 
     internal val dashboard by lazy { DashboardSessions.get(this) }
+    internal val loginTabs = LoginTabs(this)
     internal val themePreferences by lazy { HermesThemePreferences.create(this) }
     private val unassigned by lazy {
         SharedContentInbox(this, getSharedPreferences(LocalDataMigration.SHARE_INBOX, MODE_PRIVATE), lifecycleScope)
@@ -1850,6 +1851,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (loginTabs.restore(savedInstanceState)) {
+            Toast.makeText(this, "上次授权已中断。如未登录，请重新发起授权。", Toast.LENGTH_LONG).show()
+        }
         lifecycleScope.launch(Dispatchers.IO) { runCatching { PendingDownloads(applicationContext).recover() } }
         // 窗口底色与系统栏跟主题偏好一致：键盘弹出 / 冷启动 / 转场都不会闪出错误底色
         applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), systemDark()))
@@ -1900,11 +1904,7 @@ class MainActivity : ComponentActivity() {
             servers = dashboard.servers,
             onSelectServer = dashboard::select,
             onRemoveServer = dashboard::remove,
-            signIn = { server ->
-                dashboard.signIn(server) { uri ->
-                    startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
-                }
-            },
+            signIn = { server -> dashboard.signIn(server, loginTabs) },
             onCancel = dashboard::cancelLogin,
             onSignedIn = dashboard::completeLogin,
             discoverProviders = dashboard::fetchAuthProviders,
@@ -1948,6 +1948,16 @@ class MainActivity : ComponentActivity() {
                     },
             )
         }
+    }
+
+    @Deprecated("Login tabs require the platform request code to close only the current authorization surface")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+        loginTabs.returned(requestCode)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1994,6 +2004,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        loginTabs.save(outState)
         shareDeliveryId?.let { outState.putString("mo.shareDelivery", it) }
         outState.putString("mo.shareRecipient", shareRecipient)
     }
@@ -9890,10 +9901,7 @@ internal fun Root(
                                 val target =
                                     activity.dashboard.servers.firstOrNull { it.originKey == originKey }
                                         ?: return@ProfileSettingsScreen Result.failure(ApiException("未找到该服务器"))
-                                val err =
-                                    activity.dashboard.signInSecondaryWithNous(target) { uri ->
-                                        activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
-                                    }
+                                val err = activity.dashboard.signInSecondaryWithNous(target, activity.loginTabs)
                                 if (err == null) {
                                     wave2.forgetServer(target.originKey)
                                     wave2.refreshServerHealth(listOf(target), pageAuth, force = true)

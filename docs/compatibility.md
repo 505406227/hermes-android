@@ -17,8 +17,10 @@
 ## 第一次连接
 
 1. 在自己有权使用的 Hermes 网关上确认 Webapp 已启用。可以先在手机浏览器打开站点。App 需要带有效证书的 HTTPS 根地址，例如 `https://hermes.example.com`。非默认端口也要填上。请勿把令牌、用户名、密码或浏览器的临时登录链接填进地址栏。
-2. 在「服务器地址」填写同一个站点。服务端提供 Nous 登录时，在系统浏览器完成授权并回到客户端。站点提供原生密码登录时，也可以选择账号密码。仅配置启动链接、会话令牌或通用 OIDC 的站点可能没有适用的手机登录入口。
+2. 在「服务器地址」填写同一个站点。点「使用 Nous 登录」后，支持应用内标签页的浏览器会在 Hermes 上方打开授权页，并可沿用该浏览器的登录状态。确认授权后，标签页自动关闭，Hermes 核对账号并进入应用。站点提供原生密码登录时，也可以选择账号密码。仅配置启动链接、会话令牌或通用 OIDC 的站点可能没有适用的手机登录入口。
 3. 登录后选择一个有会话权限且已配置模型的 Bot。聊天、群组、项目、移动设备和语音的可用范围可以不同。
+
+关闭未完成授权的标签页会取消本次登录。登录超时或应用进程被回收后，可重新点登录。没有浏览器支持应用内标签页时，Hermes 会打开普通系统浏览器，授权后需要手动返回。无浏览器时可安装或启用支持 Custom Tabs 的浏览器，或使用站点提供的密码登录。
 
 站点管理员可查看上游的[网关 Webapp 说明](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/apps/docs/content/en/user-guide/features/web-dashboard.md)与[远程登录配置](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/apps/docs/content/en/user-guide/features/webapp-auth.md)。按上游建议，单独使用密码认证的站点应限制在受信任的局域网或 VPN 内。本客户端仍要求 HTTPS。已有可用地址的用户无需为更新 App 重建站点。
 

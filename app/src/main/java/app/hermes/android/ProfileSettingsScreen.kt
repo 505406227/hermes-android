@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -877,6 +879,10 @@ private fun SettingsServerExpandableCard(
     var nousPhase by remember(entry.originKey, entry.signedIn) {
         mutableStateOf(if (entry.signedIn) InlineLoginButtonPhase.SIGNED_IN else InlineLoginButtonPhase.IDLE)
     }
+    var nousLogin by remember(entry.originKey) { mutableStateOf<Job?>(null) }
+    LaunchedEffect(entry.originKey, expanded) {
+        if (!expanded) nousLogin?.cancel()
+    }
     var passwordPhase by remember(entry.originKey, entry.signedIn) {
         mutableStateOf(if (entry.signedIn) InlineLoginButtonPhase.SIGNED_IN else InlineLoginButtonPhase.IDLE)
     }
@@ -979,6 +985,7 @@ private fun SettingsServerExpandableCard(
                         HermesSegmentedControl(
                             options = listOf("Nous 登录", "密码登录"),
                             selectedIndex = authSegmentIndex,
+                            enabled = nousLogin == null && passwordPhase != InlineLoginButtonPhase.SIGNING_IN,
                             onSelect = {
                                 authSegmentIndex = it
                                 passwordInput = ""
@@ -1065,24 +1072,44 @@ private fun SettingsServerExpandableCard(
                         HermesButton(
                             text = inlineLoginButtonLabel(nousPhase, "Nous 登录"),
                             onClick = {
+                                if (nousLogin != null) return@HermesButton
                                 nousPhase = InlineLoginButtonPhase.SIGNING_IN
                                 authError = null
-                                scope.launch {
-                                    val res = onStartNousLogin(entry.originKey)
-                                    res
-                                        .onSuccess {
-                                            nousPhase = InlineLoginButtonPhase.SIGNED_IN
-                                            if (stillChoosing) onSwitchToServer()
-                                        }.onFailure { err ->
-                                            nousPhase = InlineLoginButtonPhase.FAILED
-                                            authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
+                                val attempt =
+                                    scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                        try {
+                                            val res = onStartNousLogin(entry.originKey)
+                                            ensureActive()
+                                            res
+                                                .onSuccess {
+                                                    nousPhase = InlineLoginButtonPhase.SIGNED_IN
+                                                    if (stillChoosing) onSwitchToServer()
+                                                }.onFailure { err ->
+                                                    nousPhase = InlineLoginButtonPhase.FAILED
+                                                    authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
+                                                }
+                                        } finally {
+                                            if (nousLogin === coroutineContext[Job]) {
+                                                nousLogin = null
+                                                if (nousPhase == InlineLoginButtonPhase.SIGNING_IN) nousPhase = InlineLoginButtonPhase.IDLE
+                                            }
                                         }
-                                }
+                                    }
+                                nousLogin = attempt
+                                attempt.start()
                             },
                             style = HermesButtonStyle.Primary,
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (busy) {
+                            HermesButton(
+                                text = "取消登录",
+                                onClick = { nousLogin?.cancel() },
+                                style = HermesButtonStyle.Text,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     if (!authError.isNullOrBlank()) {
                         SettingsNoticeCard(text = authError.orEmpty(), tone = HermesBadgeTone.Danger)

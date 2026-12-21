@@ -124,7 +124,6 @@ internal fun NousLoginScreen(
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
-    val appName = appDisplayName()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var address by rememberSaveable { mutableStateOf(activeServer?.display.orEmpty()) }
@@ -282,7 +281,7 @@ internal fun NousLoginScreen(
                 providers == null -> SettingsProgress()
                 !modeState.supportsNous && !modeState.supportsPassword ->
                     Text("此服务器不支持手机登录", color = scheme.onSurfaceVariant)
-                pending && activeTab == LoginAuthTab.NOUS -> Text("在浏览器中登录后，返回 $appName。", color = scheme.onSurfaceVariant)
+                pending && activeTab == LoginAuthTab.NOUS -> Text("正在等待 Nous 授权，完成后将自动核对账号。", color = scheme.onSurfaceVariant)
             }
             if (sharedCount > 0) {
                 Spacer(Modifier.height(16.dp))

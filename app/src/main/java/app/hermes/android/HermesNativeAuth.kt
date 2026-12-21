@@ -96,7 +96,7 @@ internal class HermesNativeAuth(
         store.write(null)
     }
 
-    suspend fun signIn(openBrowser: (HttpUrl) -> Unit): Unit =
+    suspend fun signIn(browser: LoginBrowser): Unit =
         coroutineScope {
             val job = currentCoroutineContext().job
             val previous =
@@ -106,7 +106,7 @@ internal class HermesNativeAuth(
                 }
             previous?.cancel()
             try {
-                val credentials = protocol.signIn(openBrowser)
+                val credentials = protocol.signIn(browser)
                 withContext(Dispatchers.IO) {
                     val staleCalls =
                         synchronized(lock) {

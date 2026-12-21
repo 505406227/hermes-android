@@ -9,7 +9,7 @@
 - **本机**　登录账号或填写密钥，选好模型后点「启动 Hermes」。首次启动需要展开文件。进入消息后，点「＋」选 Bot。
 - **远端**　填入自己的 Hermes Webapp 地址，按站点提供的方式登录。
 
-**用账号登录**　选择 ChatGPT / Codex、Nous Portal、MiniMax 国际版或 Grok。点「打开授权页」，按服务商提示确认，必要时复制授权码。回到应用后选模型。可用模型取决于你的账号。
+**用账号登录**　选择 ChatGPT / Codex、Nous Portal、MiniMax 国际版或 Grok。Nous Portal 会自动打开授权页。需要手输短码的服务会先显示授权码，点「打开授权页」后按服务商提示确认。只有点复制时才会把短码放入剪贴板。网关确认授权后，应用内浏览器标签页自动关闭，回到原界面选择模型。可用模型取决于你的账号。普通浏览器的降级行为见[远端登录](compatibility.md)。
 
 **用 API 密钥**　例如，选择 Ollama，填入[自己的云端密钥](https://ollama.com/settings/keys)，搜索 `deepseek-v4.1-flash:1214`。也可以选择其他服务，或填写兼容 OpenAI 的 HTTPS 地址。如果服务没有提供模型列表，可直接输入模型名。
 

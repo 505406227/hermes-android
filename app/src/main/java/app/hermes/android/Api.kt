@@ -1,8 +1,6 @@
 package app.hermes.android
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -210,14 +208,12 @@ class Api internal constructor(
         if (phone != null) deactivate()
     }
 
-    suspend fun signInWithNous(openBrowser: (Uri) -> Unit): String? =
+    internal suspend fun signInWithNous(browser: LoginBrowser): String? =
         try {
-            requireNotNull(auth).signIn { openBrowser(Uri.parse(it.toString())) }
+            requireNotNull(auth).signIn(browser)
             null
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: ActivityNotFoundException) {
-            "未找到可用的系统浏览器，请安装浏览器后重试。"
         } catch (failure: NativeSignInException) {
             failure.message ?: "Nous 登录未完成，请重试。"
         } catch (_: IOException) {
