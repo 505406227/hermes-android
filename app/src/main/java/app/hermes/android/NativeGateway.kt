@@ -615,6 +615,26 @@ internal class NativeGateway private constructor(
         }
     }
 
+    /** Read-only session:read projection. No subscription, acknowledgment,
+     * approval reply, command text or prompt body leaves this adapter. */
+    internal suspend fun pendingApprovalIds(
+        profile: String,
+        sessionId: String,
+        expectedAuthentication: Long,
+        beforeSend: () -> Unit,
+    ): List<String> {
+        val params = JSONObject().put("session_id", sessionId)
+        val access = NativeWorkspaceAccess.ApprovalLookup(profile, sessionId)
+        check(access.allows("approval.pending", params))
+        val handle = withProfile(profile).openScoped(expectedAuthentication, false, false, access)
+        return try {
+            check(handle.contract == NativeChatContract.SessionAuthority)
+            handle.call("approval.pending", params, beforeSend).verifiedApprovalIds(profile, sessionId)
+        } finally {
+            handle.close()
+        }
+    }
+
     internal suspend fun callInboxRead(
         profile: String,
         sessionId: String,

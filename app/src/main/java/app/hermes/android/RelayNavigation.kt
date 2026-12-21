@@ -84,7 +84,7 @@ internal fun BindRelayNotifications(
                     if (!entry.belongsTo(account) || entry.stage != RelayStage.Active) continue
                     val item = store.take(entry, token) ?: continue
                     val before = snapshot(entry.profile, item.event.session)
-                    pending = RelayTap(entry, item, before.copy(relay = before.relay + item.key))
+                    pending = RelayTap(entry, item, before)
                     return@Consumer
                 }
                 state.hint = "这条提醒已处理或已失效"

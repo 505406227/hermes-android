@@ -61,11 +61,13 @@ internal data class RelayItem(
     val posted: Boolean = false,
     val confirmed: Boolean = false,
     val read: Boolean = false,
+    val stamp: String? = null,
 ) {
     init {
         require(relayId.matches(device))
         require(token == null || relayId.matches(token))
         require(attempt == null || relayId.matches(attempt))
+        require(stamp == null || relayDigest.matches(stamp))
         require(!posted || attempt != null)
         require(!confirmed || posted)
     }
@@ -126,6 +128,7 @@ private fun RelayItem.encode(): String =
         .put("posted", posted)
         .put("confirmed", confirmed)
         .put("read", read)
+        .put("stamp", stamp)
         .toString()
 
 private fun item(raw: String): RelayItem {
@@ -139,6 +142,7 @@ private fun item(raw: String): RelayItem {
         obj.get("posted") as Boolean,
         obj.get("confirmed") as Boolean,
         obj.get("read") as Boolean,
+        obj.opt("stamp") as? String,
     )
 }
 
@@ -230,6 +234,8 @@ internal class PushRelayStore(
             val next = current.copy(flags = nextFlags, firebase = firebase, fid = fid, revision = current.revision + 1)
             check(prefs.commitOrRestore(mapOf(deviceKey(next.device) to next.encode())))
             clearItems(next.device) { !next.flags.allows(it.event) }
+            if (!next.flags.requests) clearSeen(next.device, true)
+            if (!next.flags.results) clearSeen(next.device, false)
             if (!next.flags.results) clearGroups(next.device)
             next
         }
@@ -266,6 +272,8 @@ internal class PushRelayStore(
             evidence?.revoke(device)
             prefs.commitRevocation { putString(deviceKey(device), next.encode()) }
             clearItems(device)
+            clearSeen(device, true)
+            clearSeen(device, false)
             clearGroups(device)
             next
         }
@@ -300,10 +308,71 @@ internal class PushRelayStore(
         prefs.commitRevocation { expired.forEach { remove(it.key) } }
     }
 
+    private fun seenPrefix(
+        device: String,
+        prompt: Boolean,
+    ) = "seen:$device:$prompt:"
+
+    private fun clearSeen(
+        device: String,
+        prompt: Boolean,
+        now: Long = Long.MAX_VALUE,
+    ) {
+        val prefix = seenPrefix(device, prompt)
+        val keys = prefs.all.filter { (key, value) -> key.startsWith(prefix) && (value !is Long || value <= now) }.keys
+        if (keys.isNotEmpty()) prefs.commitRevocation { keys.forEach { remove(it) } }
+    }
+
     fun prune(
         device: String,
         now: Long,
-    ) = synchronized(prefs) { clearItems(device) { it.until <= now } }
+    ) = synchronized(prefs) {
+        clearItems(device) { it.until <= now }
+        clearSeen(device, true, now)
+        clearSeen(device, false, now)
+    }
+
+    /** A focused card or answer can be read before the encrypted hint
+     * arrives. Keep just its scoped digest for the hint's maximum lifetime. */
+    fun seen(
+        entry: RelayRegistration,
+        prompt: Boolean,
+        stamps: Set<String>,
+        now: Long,
+    ): Boolean =
+        synchronized(prefs) {
+            if (!current(entry) || entry.stage != RelayStage.Active || stamps.isEmpty()) return@synchronized false
+            if (if (prompt) !entry.flags.requests else !entry.flags.results) return@synchronized false
+            require(stamps.all(relayDigest::matches))
+            val prefix = seenPrefix(entry.device, prompt)
+            val fresh = stamps.filter { prefs.getLong(prefix + it, 0) <= now }
+            if (fresh.isEmpty()) return@synchronized false
+            val matched = items(entry.device).filter { it.event.prompt == prompt && !it.read && it.stamp != null && it.stamp in stamps }
+            matched.forEach { it.token?.let(cancel) }
+            val expiry = now + if (prompt) 1800 else 86400
+            prefs.commitRevocation {
+                fresh.forEach { putLong(prefix + it, expiry) }
+                matched.forEach { putString(it.key, it.copy(token = null, read = true).encode()) }
+            }
+            matched.isNotEmpty()
+        }
+
+    fun bind(
+        entry: RelayRegistration,
+        item: RelayItem,
+        stamp: String,
+        now: Long,
+        read: Boolean = false,
+    ): RelayItem? =
+        synchronized(prefs) {
+            if (!visible(entry, item) || item.until <= now) return@synchronized null
+            if (item.stamp != null && item.stamp != stamp) return@synchronized null
+            val seen = read || prefs.getLong(seenPrefix(entry.device, item.event.prompt) + stamp, 0) > now
+            val bound = item.copy(stamp = stamp, read = seen, token = item.token.takeUnless { seen })
+            if (seen) item.token?.let(cancel)
+            if (item != bound && !prefs.commitOrRestore(mapOf(bound.key to bound.encode()))) return@synchronized null
+            bound
+        }
 
     fun merge(
         expected: RelayRegistration,
@@ -336,6 +405,22 @@ internal class PushRelayStore(
             ready
         }
 
+    fun reviews(
+        expected: RelayRegistration,
+        page: RelayPage,
+        now: Long,
+    ): Map<RelayItem, Boolean> =
+        synchronized(prefs) {
+            val ready = merge(expected, page, now).toSet()
+            // The other device also needs the stable subject to record a
+            // visible row. Posted approvals must be withdrawn on settlement.
+            items(expected.device)
+                .filter { item ->
+                    item.event in page.events && !item.read && item.until > now &&
+                        (item in ready || item.event.prompt || item.stamp == null)
+                }.associateWith { it in ready }
+        }
+
     fun visible(
         registration: RelayRegistration,
         item: RelayItem,
@@ -348,6 +433,7 @@ internal class PushRelayStore(
             stored.event == item.event &&
             stored.token == item.token &&
             stored.attempt == item.attempt &&
+            stored.stamp == item.stamp &&
             stored.posted == item.posted &&
             !stored.read
     }
@@ -416,18 +502,6 @@ internal class PushRelayStore(
             if (!prefs.commitRevocation { putString(consumed.key, consumed.encode()) }) return@synchronized null
             cancel(token)
             consumed
-        }
-
-    fun read(
-        entry: RelayRegistration,
-        keys: Set<String>,
-    ): Boolean =
-        synchronized(prefs) {
-            if (!current(entry) || entry.stage != RelayStage.Active) return@synchronized false
-            val old = items(entry.device).filter { it.key in keys && !it.read }
-            if (old.isEmpty()) return@synchronized false
-            old.forEach { it.token?.let(cancel) }
-            prefs.commitRevocation { old.forEach { putString(it.key, it.copy(token = null, read = true).encode()) } }
         }
 
     fun discard(item: RelayItem) =

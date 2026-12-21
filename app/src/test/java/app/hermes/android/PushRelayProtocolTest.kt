@@ -27,6 +27,7 @@ class PushRelayProtocolTest {
     private val attempt = "3".repeat(32)
     private val scope = relayScope("synthetic", "rose", install)
     private val session = "20260401_123456_abcdefgh"
+    private val stamp = relayStamp(scope, session, "approval:synthetic-request")
 
     private fun response(value: Any) =
         MockResponse()
@@ -168,6 +169,7 @@ class PushRelayProtocolTest {
                 val withdrawn = entry.copy(stage = RelayStage.Retiring, revision = 2)
                 server.enqueue(response(envelope(pending, "enroll").put("status", "registered")))
                 server.enqueue(response(page(entry)))
+                server.enqueue(response(envelope(entry, "bind").put("status", "bound").put("event", eventId).put("stamp", stamp)))
                 server.enqueue(response(envelope(entry, "claim").put("attempt", attempt).put("event", eventId).put("granted", true)))
                 server.enqueue(response(envelope(entry, "posted").put("attempt", attempt).put("event", eventId).put("status", "posted")))
                 server.enqueue(response(envelope(entry, "read").put("event", eventId).put("status", "read")))
@@ -179,11 +181,12 @@ class PushRelayProtocolTest {
                         .sync()
                         .events.keys
                         .single()
-                assertTrue(relay.claim(item, attempt, SessionInfo(session)))
+                assertEquals(stamp, (relay.bind(item, listOf(stamp)) as RelayBinding.Bound).stamp)
+                assertTrue(relay.claim(item, attempt, stamp))
                 relay.posted(item, attempt)
                 relay.read(item)
                 PushRelay(withdrawn, secret, {}, http).retire()
-                for (method in listOf("enroll", "sync", "claim", "posted", "read", "retire")) {
+                for (method in listOf("enroll", "sync", "bind", "claim", "posted", "read", "retire")) {
                     val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
                     assertEquals("POST", request.method)
                     assertEquals("/push/v1/$method", request.path)
@@ -197,7 +200,8 @@ class PushRelayProtocolTest {
                     }
                     val json = JSONObject(body)
                     if (method == "enroll") assertEquals(phoneTextDigest(secret), json.getString("proof"))
-                    if (method == "claim") assertTrue(json.has("stamp") && json.isNull("stamp"))
+                    if (method == "claim") assertEquals(stamp, json.getString("stamp"))
+                    if (method == "bind") assertEquals(stamp, json.getJSONArray("candidates").getString(0))
                     if (method == "sync") assertTrue(json.has("fid") && json.isNull("fid"))
                 }
             }
@@ -262,8 +266,10 @@ class PushRelayProtocolTest {
                     envelope(entry, "claim").put("attempt", attempt).put("event", eventId).put("granted", "true"),
                 )) {
                     server.enqueue(response(receipt))
-                    assertTrue(runCatching { relay.claim(item, attempt, SessionInfo(session)) }.isFailure)
+                    assertTrue(runCatching { relay.claim(item, attempt, stamp) }.isFailure)
                 }
+                server.enqueue(response(envelope(entry, "bind").put("status", "bound").put("event", eventId).put("stamp", install)))
+                assertTrue(runCatching { relay.bind(item, listOf(stamp)) }.isFailure)
             }
         }
 

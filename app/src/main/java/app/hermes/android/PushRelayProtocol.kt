@@ -12,6 +12,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
@@ -305,19 +306,38 @@ internal class PushRelay(
         return config
     }
 
+    suspend fun bind(
+        event: RelayEvent,
+        candidates: List<String>,
+    ): RelayBinding {
+        require(candidates.size <= 48 && candidates.distinct().size == candidates.size)
+        require(candidates.all(relayDigest::matches))
+        val response =
+            call("bind", 3) {
+                put("event", event.id)
+                put("candidates", JSONArray(candidates))
+            }
+        require(response.opt("event") == event.id)
+        val stamp = response.get("stamp")
+        return when (response.get("status")) {
+            "bound" -> RelayBinding.Bound((stamp as String).also { require(it in candidates) })
+            "retired" -> RelayBinding.Retired.also { require(stamp === JSONObject.NULL) }
+            "deferred" -> RelayBinding.Deferred.also { require(stamp === JSONObject.NULL) }
+            else -> error("Unexpected binding")
+        }
+    }
+
     suspend fun claim(
         event: RelayEvent,
         attempt: String,
-        info: SessionInfo,
+        stamp: String,
     ): Boolean {
-        require(relayId.matches(attempt) && info.id == event.session)
-        require(info.messageCount >= 0 && info.lastActive.isFinite() && info.lastActive >= 0)
-        val stamp = if (event.prompt) null else phoneTextDigest("${info.messageCount}:${info.lastActive}")
+        require(relayId.matches(attempt) && relayDigest.matches(stamp))
         val response =
             call("claim", 3) {
                 put("event", event.id)
                 put("attempt", attempt)
-                put("stamp", stamp ?: JSONObject.NULL)
+                put("stamp", stamp)
             }
         require(response.opt("event") == event.id && response.opt("attempt") == attempt)
         return response.get("granted") as Boolean

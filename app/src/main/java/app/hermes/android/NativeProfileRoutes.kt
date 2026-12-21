@@ -251,6 +251,11 @@ internal sealed interface NativeWorkspaceAccess {
         val profile: String,
         val sessionId: String,
     ) : NativeWorkspaceAccess
+
+    data class ApprovalLookup(
+        val profile: String,
+        val sessionId: String,
+    ) : NativeWorkspaceAccess
 }
 
 internal fun NativeWorkspaceAccess.allows(
@@ -260,7 +265,15 @@ internal fun NativeWorkspaceAccess.allows(
     if (this is NativeWorkspaceAccess.InboxRead) {
         return inboxReadCallAllowed(sessionId, method, params)
     }
-    // Master gate: non-InboxRead workspace leases must never carry session_id.
+    if (this is NativeWorkspaceAccess.ApprovalLookup) {
+        return nativeProfileName.matches(profile) &&
+            profile !in setOf("current", "all") &&
+            relaySession.matches(sessionId) &&
+            method == "approval.pending" &&
+            params.length() == 1 &&
+            params.opt("session_id") == sessionId
+    }
+    // All other workspace leases must never carry session_id.
     if (params.has("session_id")) return false
     return when (this) {
         NativeWorkspaceAccess.PhoneTools ->

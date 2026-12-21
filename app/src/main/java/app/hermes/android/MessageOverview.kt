@@ -16,7 +16,11 @@ internal data class MessageRequest(
     val key: String,
     val section: String,
     val time: Long,
-)
+    val profile: String? = null,
+    val session: String? = null,
+) {
+    override fun toString(): String = "MessageRequest(redacted)"
+}
 
 private fun noticeKey(vararg fields: String): String {
     val identity = fields.joinToString("") { "${it.length}:$it" }
@@ -38,7 +42,7 @@ internal fun SessionState.messageRequests(): List<MessageRequest> {
             } else {
                 noticeKey("live", profile, owner, turn.createKey.ifBlank { turn.startedAt.toString() }, section)
             }
-        MessageRequest(key, section, turn.startedAt)
+        MessageRequest(key, section, turn.startedAt, profile, owner)
     }
 }
 

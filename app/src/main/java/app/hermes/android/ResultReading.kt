@@ -15,6 +15,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -44,14 +45,27 @@ internal fun ResultReading(
     rows: List<TaskResult>,
     reading: ChatReadingLayout,
     scroll: ScrollState,
+    session: SessionState,
 ) {
-    if (store == null || rows.isEmpty()) return
-    WhileReaderFocused(store, rows, reading, scroll) {
+    if (store == null) return
+    val profile = session.botProfile
+    val sid = session.historySessionId
+    val relay =
+        remember(store, session, profile, sid) {
+            profile != null && sid != null && store.tracksRelay(profile)
+        }
+    if (rows.isEmpty() && !relay) return
+    WhileReaderFocused(store, rows, reading, scroll, session, sid, profile, relay) {
         snapshotFlow {
             reading.revision
-            val visible = reading.capture(scroll.value, scroll.viewportSize)?.candidates.orEmpty()
-            rows
-                .filter { result ->
+            val visible =
+                reading
+                    .capture(scroll.value, scroll.viewportSize)
+                    ?.candidates
+                    .orEmpty()
+                    .filter { it.part?.startsWith("body:") == true || it.part?.startsWith("failure:") == true }
+            val matched =
+                rows.filter { result ->
                     val mark =
                         ReadingRow(
                             "assistant",
@@ -59,11 +73,27 @@ internal fun ResultReading(
                             result.source.task.takeIf { result.source.kind == ResultKind.Native },
                             result.source.started,
                         )
-                    visible.any {
-                        it.row.matches(mark) && (it.part?.startsWith("body:") == true || it.part?.startsWith("failure:") == true)
+                    visible.any { it.row.matches(mark) }
+                }
+            val ids =
+                if (relay) {
+                    buildSet {
+                        for (mark in visible) if (mark.row.role == "assistant") mark.row.server?.let(::add)
+                        for (result in matched) {
+                            if (result.source.profile == profile && result.source.storedId == sid) result.rowId?.let(::add)
+                        }
                     }
-                }.map { it.key }
-        }.collect { visible -> visible.forEach(store::read) }
+                } else {
+                    emptySet()
+                }
+            matched.map { it.key } to ids
+        }.collect { (keys, ids) ->
+            if (session.previewUnavailable || session.botProfile != profile || session.historySessionId != sid) return@collect
+            keys.forEach(store::read)
+            if (profile != null && sid != null && ids.isNotEmpty()) {
+                store.seeRelay(profile, sid, false, ids.map { "row:$it" })
+            }
+        }
     }
 }
 
@@ -75,8 +105,14 @@ internal fun VisibleRequestCard(
     content: @Composable () -> Unit,
 ) {
     var visible by remember { mutableStateOf(false) }
-    if (visible && store != null && request != null && !store.hasRead(request.key)) {
-        WhileReaderFocused(store, request.key) { store.read(listOf(request.key)) }
+    if (visible && store != null && request != null) {
+        val context = LocalContext.current
+        WhileReaderFocused(store, request.key) {
+            store.read(listOf(request.key))
+            if (request.profile != null && request.session != null) {
+                ResultInboxStore.get(context, store.owner).seeRelay(request.profile, request.session, true, listOf(request.section))
+            }
+        }
     }
     Box(
         Modifier.fillMaxWidth().onGloballyPositioned {

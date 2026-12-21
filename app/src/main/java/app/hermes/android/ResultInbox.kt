@@ -369,33 +369,25 @@ internal class ResultInboxStore private constructor(
             canPresent(ResultSource(ResultKind.Native, profile, session, "", ""))
 
     @Synchronized
-    fun relaySnapshot(ids: Set<String>): Set<String> {
-        val account = activeAccount ?: return emptySet()
-        if (detached || ids.isEmpty()) return emptySet()
-        val store = PushRelayStore(context)
-        return buildSet {
-            for (profile in ids.mapNotNull { it.sessionProfile() }.distinct()) {
-                val registration = store.enabled(account, profile) ?: continue
-                for (item in store.items(registration.device)) {
-                    if (!item.read &&
-                        profileSessionKey(profile, item.event.session) in ids &&
-                        permitsRelay(account, profile, item.event.session)
-                    ) {
-                        add(item.key)
-                    }
-                }
-            }
-        }
+    fun tracksRelay(profile: String): Boolean {
+        val account = activeAccount ?: return false
+        return !detached && PushRelayStore(context).enabled(account, profile)?.flags?.results == true
     }
 
     @Synchronized
-    fun readRelay(keys: Set<String>) {
+    fun seeRelay(
+        profile: String,
+        session: String,
+        prompt: Boolean,
+        subjects: Collection<String>,
+    ) {
         val account = activeAccount ?: return
-        if (detached || keys.isEmpty()) return
+        if (detached || subjects.isEmpty() || !relaySession.matches(session) || !permitsRelay(account, profile, session)) return
+        if (DashboardSessions.get(context).account !== account || !account.permitsNotice(context, profile)) return
         val store = PushRelayStore(context)
-        for (entry in store.all()) {
-            if (entry.belongsTo(account) && store.read(entry, keys)) RelayJobs.request(context)
-        }
+        val registration = store.enabled(account, profile) ?: return
+        val stamps = subjects.mapTo(mutableSetOf()) { relayStamp(registration.scope, session, it) }
+        if (store.seen(registration, prompt, stamps, System.currentTimeMillis() / 1000L)) RelayJobs.request(context)
     }
 
     @Synchronized

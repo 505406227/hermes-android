@@ -284,7 +284,7 @@ internal fun ChatScreen(
     val primaryScroll = rememberScrollState()
     val scrollState = if (editing?.message == null) primaryScroll else rememberScrollState(initial = Int.MAX_VALUE)
     val reading = remember(session) { ChatReadingLayout() }
-    if (editing == null) ResultReading(resultInbox, unreadResults, reading, scrollState)
+    if (editing == null && allowHistory) ResultReading(resultInbox, unreadResults, reading, scrollState, session)
     val switchFade = rememberSwitchFade(session.key)
     val requestedSource by rememberUpdatedState(sourceToReveal)
     val currentCachedMatch by rememberUpdatedState(visibleCachedMatch)
