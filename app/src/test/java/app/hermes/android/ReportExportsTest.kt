@@ -10,10 +10,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 
 class ReportExportsTest {
+    @get:Rule val cache = TemporaryFolder()
     private val source = "/opt/data/work/demo.md"
     private val folder = "/opt/data/work/demo-export-0123456789"
     private val markdown = "# Summary\n"
@@ -99,12 +103,29 @@ class ReportExportsTest {
         enqueue(json(stat))
         enqueue(
             MockResponse()
+                .setHeader("Content-Type", "text/markdown")
                 .setHeader(
                     "Content-Disposition",
                     "attachment; filename=\"demo.md\"",
                 ).setBody(content),
         )
         enqueue(json(stat))
+    }
+
+    private fun MockWebServer.exportedMarkdown() {
+        fun enqueueMetadata() {
+            enqueue(json("""{"root":"/opt/data","locked_root":"/opt/data","path":"/opt/data","can_change_path":false}"""))
+            enqueue(json("""{"path":"$folder/demo.md","stamp":"output","size":${markdown.length}}"""))
+        }
+        enqueueMetadata()
+        enqueueMetadata()
+        enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/markdown")
+                .setHeader("Content-Disposition", "attachment; filename=\"demo.md\"")
+                .setBody(markdown),
+        )
+        enqueueMetadata()
     }
 
     @Test fun serverFormatChecksFailClosedAndNeverPostOnLegacy() =
@@ -181,15 +202,17 @@ class ReportExportsTest {
                     reopened.export(preview, ReportFormat.Markdown, false).marker,
                 )
                 assertEquals(10, server.requestCount)
-                server.file("$folder/demo.md")
-                assertEquals(markdown, reopened.retrieve(preview, restored).decodeToString())
-                repeat(2) { server.takeRequest() }
+                server.exportedMarkdown()
+                val destination = ByteArrayOutputStream()
+                reopened.prepareSave(preview, restored, cache.root) { true }.write({}, { destination })
+                assertEquals(markdown, destination.toString("UTF-8"))
+                repeat(4) { server.takeRequest() }
                 val retrieved = requireNotNull(server.takeRequest().requestUrl)
                 assertEquals("/api/fs/download", retrieved.encodedPath)
                 assertEquals("$folder/demo.md", retrieved.queryParameter("path"))
                 authorized = false
-                assertTrue(runCatching { reopened.retrieve(preview, restored) }.isFailure)
-                assertEquals(14, server.requestCount)
+                assertTrue(runCatching { reopened.prepareSave(preview, restored, cache.root) { true } }.isFailure)
+                assertEquals(17, server.requestCount)
             }
         }
 
@@ -280,7 +303,7 @@ class ReportExportsTest {
                     ),
                 )
                 server.enqueue(MockResponse().setResponseCode(404))
-                assertTrue(runCatching { client.retrieve(original, saved) }.isFailure)
+                assertTrue(runCatching { client.prepareSave(original, saved, cache.root) { true } }.isFailure)
                 assertEquals(markdown, original.content)
                 assertEquals(saved.marker, client.export(original, format, false).marker)
                 assertEquals(12, server.requestCount)
@@ -288,7 +311,7 @@ class ReportExportsTest {
                 server.enqueue(json(result().toString().replace("0123456789", "1234567890")))
                 val next = client.export(original, format, true)
                 assertEquals("demo-export-1234567890", next.folder)
-                assertTrue(runCatching { client.retrieve(original, saved) }.isFailure)
+                assertTrue(runCatching { client.prepareSave(original, saved, cache.root) { true } }.isFailure)
                 assertEquals(17, server.requestCount)
             }
         }

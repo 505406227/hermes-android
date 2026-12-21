@@ -3,6 +3,7 @@ package app.hermes.android
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal typealias DeliveryTarget = (String, String, Boolean, suspend (String, DeliveryPermission) -> PendingDelivery) -> Unit
+
+/** Only the user can open a successfully published file. The URI and original
+ * authorization stay in this composition and are never restored from a picker. */
+internal class SavedDelivery(
+    private val uri: Uri,
+    private val mime: String,
+    private val permitted: DeliveryPermission,
+) {
+    fun viewIntent(): Intent? {
+        if (!permitted() || uri.scheme != "content" || uri.authority.isNullOrBlank()) return null
+        return Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}
 
 internal class DeliverySaver(
     private val start: (String, String, Boolean, suspend () -> ByteArray) -> Unit,
@@ -73,12 +89,14 @@ internal fun rememberDeliveryTarget(
     allowed: DeliveryPermission,
     capture: () -> DeliveryPermission?,
     onJob: ((Job?) -> Unit)? = null,
+    onSaved: ((SavedDelivery) -> Unit)? = null,
     onMessage: (String?) -> Unit,
 ): DeliveryTarget {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val report by rememberUpdatedState(onMessage)
     val active by rememberUpdatedState(onJob)
+    val saved by rememberUpdatedState(onSaved)
     val currentOwner by rememberUpdatedState(owner)
     val currentAllowed by rememberUpdatedState(allowed)
     val journal =
@@ -86,6 +104,7 @@ internal fun rememberDeliveryTarget(
             DocumentSaveJournal(context.getSharedPreferences(SELECTED_SAVES, Context.MODE_PRIVATE), owner)
         }
     var staged by remember { mutableStateOf<PendingDelivery?>(null) }
+    var stagedMime by remember { mutableStateOf<String?>(null) }
     var waiting by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var review by remember(owner) { mutableStateOf<String?>(null) }
@@ -121,6 +140,8 @@ internal fun rememberDeliveryTarget(
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val original = staged
             staged = null
+            val mime = stagedMime
+            stagedMime = null
             val same = waiting == journal.key
             waiting = null
             if (!same) return@rememberLauncherForActivityResult
@@ -162,7 +183,14 @@ internal fun rememberDeliveryTarget(
                                 if (!journal.finish(action, complete)) throw ApiException(PARTIAL)
                             }
                         }
-                    if (currentOwner == owner) report(if (original.allowed(currentOwner)) result else PARTIAL)
+                    if (currentOwner == owner) {
+                        if (original.allowed(currentOwner)) {
+                            report(result)
+                            if (mime != null) saved?.invoke(SavedDelivery(destination, mime) { original.allowed(currentOwner) })
+                        } else {
+                            report(PARTIAL)
+                        }
+                    }
                 } catch (cancelled: CancellationException) {
                     if (currentOwner == owner) report(PARTIAL)
                     throw cancelled
@@ -209,9 +237,10 @@ internal fun rememberDeliveryTarget(
                 val delivery = prepare(owner, permitted)
                 check(delivery.allowed(currentOwner)) { LOST_SOURCE }
                 if (downloads) {
+                    val destination = DownloadDestination(context, name, mime)
                     val result =
                         withContext(Dispatchers.IO) {
-                            delivery.saveVerified({ currentOwner }, DownloadDestination(context, name, mime)) {
+                            delivery.saveVerified({ currentOwner }, destination) {
                                 if (onJob != null) {
                                     withContext(Dispatchers.Main.immediate) {
                                         if (delivery.allowed(currentOwner)) report("正在回读核对…")
@@ -219,10 +248,14 @@ internal fun rememberDeliveryTarget(
                                 }
                             }
                         }
-                    if (delivery.allowed(currentOwner)) report(result)
+                    if (delivery.allowed(currentOwner)) {
+                        report(result)
+                        saved?.invoke(SavedDelivery(destination.uri, mime) { delivery.allowed(currentOwner) })
+                    }
                     return@launch
                 }
                 staged = delivery
+                stagedMime = mime
                 waiting = journal.key
                 save.launch(
                     Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -236,6 +269,7 @@ internal fun rememberDeliveryTarget(
                 throw cancelled
             } catch (failure: Exception) {
                 staged = null
+                stagedMime = null
                 waiting = null
                 if (currentOwner == owner) {
                     report(

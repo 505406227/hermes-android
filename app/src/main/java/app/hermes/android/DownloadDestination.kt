@@ -189,7 +189,7 @@ internal class DownloadDestination(
 ) : DescriptorDestination(context) {
     private val registry = PendingDownloads(context)
     private var initial: PendingDownloadRow? = null
-    override val uri: Uri
+    public override val uri: Uri
         get() = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, checkNotNull(initial).id)
 
     override fun open(verify: () -> Unit) {

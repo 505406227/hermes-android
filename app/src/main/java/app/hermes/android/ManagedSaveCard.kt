@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import java.io.File
 
 @Composable
 internal fun ManagedSaveCard(
@@ -30,18 +32,7 @@ internal fun ManagedSaveCard(
     if (!allowed()) return
     val owner = "${actions.owner}:delivery:${file.id}:${file.messageId}"
     key(owner) {
-        val context = LocalContext.current
         val client = actions.deliveries
-        var job by remember { mutableStateOf<Job?>(null) }
-        var status by remember { mutableStateOf<String?>(null) }
-        val target =
-            rememberDeliveryTarget(
-                owner,
-                allowed,
-                capture = { actions.capture(file.profile, file.sessionId) },
-                onJob = { job = it },
-                onMessage = { status = it },
-            )
         Column(
             Modifier
                 .fillMaxWidth()
@@ -60,49 +51,98 @@ internal fun ManagedSaveCard(
                     !reference.canStage -> "文件大小无法在手机上安全暂存，请在原会话核对文件。"
                     client == null -> "无法核对来源，请回到原会话检查连接。"
                     reference.media -> "通过图片接口保存原件，服务端最多返回 25 MiB。大图可直接保存，无需打开预览。"
-                    else -> "先在手机上核实完整文件，另需 32 MiB 可用空间，再写入所选位置。请保持此页打开。大文件不预览或转发。"
+                    else -> "先在手机上核实完整文件，另需 32 MiB 可用空间，再写入所选位置。请保持此页打开。"
                 }
             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            if (job != null) {
-                TextButton(onClick = { job?.cancel() }) { Text("取消保存") }
-            } else if (reference.canStage && client != null) {
-                fun save(downloads: Boolean) {
-                    if (!allowed()) return
-                    status = "正在核对来源…"
-                    target(file.title, reference.mime, downloads) { original, permitted ->
-                        val managed = client.prepareManagedSave(file, context.cacheDir, permitted)
-                        var previous = -1L
-                        var lastPhase = ""
-                        PendingDelivery(original, managed, permitted) { phase, bytes ->
-                            if (phase != lastPhase || bytes - previous >= 256 * 1024 || bytes == reference.size) {
-                                previous = bytes
-                                lastPhase = phase
-                                status =
-                                    when (phase) {
-                                        "写入", "下载" -> {
-                                            val total = if (reference.media) "" else " / " + formatArtifactSize(reference.size)
-                                            "$phase · ${formatArtifactSize(bytes)}$total"
-                                        }
-                                        else -> "正在$phase…"
-                                    }
-                            }
-                        }
-                    }
+            if (reference.canStage && client != null) {
+                ManagedSaveActions(file, actions, owner, allowed, file.title, reference.mime) { cache, permitted ->
+                    client.prepareManagedSave(file, cache, permitted)
                 }
-                Text(
-                    "保存到下载会在核对完整后显示文件。另选位置时，中断可能留下不完整文件。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HermesButton(
-                    text = "保存到下载",
-                    style = HermesButtonStyle.Primary,
-                    leadingIcon = AppIconName.Download,
-                    onClick = { save(true) },
-                )
-                TextButton(onClick = { save(false) }) { Text("分块另存") }
             }
         }
     }
+}
+
+@Composable
+internal fun ManagedSaveActions(
+    file: SafeLibraryArtifact,
+    actions: LibraryActions,
+    owner: String,
+    allowed: DeliveryPermission,
+    name: String,
+    mime: String,
+    report: ReportFormat? = null,
+    prepare: suspend (File, DeliveryPermission) -> ManagedSave,
+) {
+    val context = LocalContext.current
+    var job by remember(owner) { mutableStateOf<Job?>(null) }
+    var status by remember(owner) { mutableStateOf<String?>(null) }
+    var saved by remember(owner) { mutableStateOf<SavedDelivery?>(null) }
+    val target =
+        rememberDeliveryTarget(
+            owner,
+            allowed,
+            capture = { actions.capture(file.profile, file.sessionId) },
+            onJob = { job = it },
+            onSaved = { saved = it },
+            onMessage = { status = it },
+        )
+    fun save(downloads: Boolean) {
+        if (!allowed() || job != null) return
+        saved = null
+        status = "正在核对来源…"
+        target(name, mime, downloads) { original, permitted ->
+            val managed = prepare(context.cacheDir, permitted)
+            var previous = -1L
+            var lastPhase = ""
+            PendingDelivery(original, managed, permitted) { phase, bytes ->
+                if (phase != lastPhase || bytes - previous >= 256 * 1024 || bytes == managed.size) {
+                    previous = bytes
+                    lastPhase = phase
+                    status =
+                        when (phase) {
+                            "写入", "下载" -> {
+                                val total = if (managed.size == 0L) "" else " / " + formatArtifactSize(managed.size)
+                                "$phase · ${formatArtifactSize(bytes)}$total"
+                            }
+                            else -> "正在$phase…"
+                        }
+                }
+            }
+        }
+    }
+    status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    if (job != null) {
+        TextButton(onClick = { job?.cancel() }) { Text("取消保存") }
+        return
+    }
+    saved?.let { delivery ->
+        TextButton(onClick = {
+            val intent = delivery.viewIntent()
+            if (intent == null) {
+                status = "来源已失效，请从系统文件管理器查看已保存的文件"
+                saved = null
+            } else {
+                try {
+                    context.startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    status = "文件已保存。请安装支持此格式的阅读器后，从文件管理器打开。"
+                } catch (_: SecurityException) {
+                    status = "无法从此处打开，请在所选保存位置查看文件"
+                }
+            }
+        }) { Text("打开已保存的文件") }
+    }
+    Text(
+        "保存到下载会在核对完整后显示文件。另选位置时，中断可能留下不完整文件。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    HermesButton(
+        text = if (report == null) "保存到下载" else "保存 ${report.label} 到下载",
+        style = HermesButtonStyle.Primary,
+        leadingIcon = AppIconName.Download,
+        onClick = { save(true) },
+    )
+    TextButton(onClick = { save(false) }) { Text(if (report == null) "分块另存" else "另存 ${report.label} 到其他位置") }
 }
