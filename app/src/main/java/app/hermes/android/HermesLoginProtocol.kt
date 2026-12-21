@@ -10,6 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Authenticator
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.EventListener
@@ -321,9 +322,17 @@ internal class HermesLoginProtocol(
                     }
                 }
             val body = JSONObject().put("code", code).put("code_verifier", verifier)
-            val issued = credentials(post("/auth/native/token", body).awaitJson(), expectedProvider = "nous")
-            verifyIdentity(issued)
-            return issued
+            // The status connection can expire while the user authorizes in a browser.
+            // Open a new connection for this one-shot code. Never resend a failed exchange.
+            val pool = ConnectionPool()
+            try {
+                val exchange = http.newBuilder().connectionPool(pool).build()
+                val issued = credentials(post("/auth/native/token", body, exchange).awaitJson(), expectedProvider = "nous")
+                verifyIdentity(issued, exchange)
+                return issued
+            } finally {
+                pool.evictAll()
+            }
         } catch (error: AuthHttpFailure) {
             throw NativeSignInException(
                 when (error.status) {
@@ -336,7 +345,10 @@ internal class HermesLoginProtocol(
         }
     }
 
-    private suspend fun verifyIdentity(issued: NativeCredentials) {
+    private suspend fun verifyIdentity(
+        issued: NativeCredentials,
+        client: OkHttpClient = http,
+    ) {
         val request =
             Request
                 .Builder()
@@ -345,7 +357,7 @@ internal class HermesLoginProtocol(
                 .build()
         val account =
             try {
-                http.newCall(request).awaitJson()
+                client.newCall(request).awaitJson()
             } catch (error: AuthHttpFailure) {
                 // Older Dashboards can issue verified Nous tokens without exposing the profile endpoint.
                 if (issued.provider == "nous" && (error.status == 404 || error.status == 405)) return
@@ -389,8 +401,9 @@ internal class HermesLoginProtocol(
     private fun post(
         path: String,
         body: JSONObject,
+        client: OkHttpClient = http,
     ): Call =
-        http.newCall(
+        client.newCall(
             Request
                 .Builder()
                 .url(origin.resolve(path)!!)
