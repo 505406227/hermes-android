@@ -128,6 +128,7 @@ internal class NativeGatewaySocket(
         var replayGap: Boolean = false,
         val suggestions: SuggestionTrack = SuggestionTrack(),
         var inputSeen: Boolean = false,
+        var executionInput: String? = null,
     )
 
     private class Binding(
@@ -200,6 +201,30 @@ internal class NativeGatewaySocket(
                 bridge?.detach(target.sessionId)
             }
         }
+    }
+
+    internal fun cancelStoppedPhoneWork(record: StopRecord) {
+        record.phoneTarget()?.let { return cancelStoppedPhoneWork(it) }
+        synchronized(lock) {
+            val route = sessions[record.sid] ?: return
+            val target = RunningTarget(profile, record.sid, route.epoch, route.execution ?: return)
+            if (profile == record.profile && route.epoch == record.epoch && record.submission == route.executionInput &&
+                stoppedPhoneWork.bind(accountIdentity, target, route.executionInput)
+            ) {
+                bridge?.detach(target.sessionId)
+            }
+        }
+    }
+
+    private fun SessionRoute.bindPhoneSubmission(
+        sid: String,
+        snapshot: JSONObject,
+    ) {
+        val active = execution ?: return
+        val target = RunningTarget(profile, sid, epoch, active)
+        val input = snapshot.activePhoneSubmission(target) ?: return
+        executionInput = input
+        if (stoppedPhoneWork.bind(accountIdentity, target, input)) bridge?.detach(sid)
     }
 
     /** Consult the physical socket as well as the screen. A completion may already be waiting in the UI inbox. */
@@ -1264,6 +1289,8 @@ internal class NativeGatewaySocket(
         } else {
             route.suggestions.observeQueue(snapshot)
         }
+        if (previous?.epoch == epoch && previous.execution == route.execution) route.executionInput = previous.executionInput
+        route.bindPhoneSubmission(sessionId, snapshot)
         sessions[sessionId] = route
         if (binding.handle !in handles) {
             detachWhenUnused(sessionId)
@@ -1599,7 +1626,9 @@ internal class NativeGatewaySocket(
             reverseOwners.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
             deliveredReverse.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
         }
+        if (updated != previous) route.executionInput = null
         route.execution = updated
+        if (type == "session.info" && payload != null) route.bindPhoneSubmission(sessionId, payload)
         route.suggestions.observe(event, updated)
         if (type == "request.cancel" && payload?.opt("method") == "clarify") {
             val id = payload.string("id") ?: return

@@ -290,11 +290,11 @@ internal class NativeGateway private constructor(
         current?.revokePhoneAccess()
     }
 
-    /** Offline stops are valid even without a socket. The complete execution
-     * identity comes from this account's authenticated session checkpoint. */
+    /** Offline stops are valid even without a socket. The account checkpoint
+     * may still need a pending row to bind a lost submit receipt. */
     internal fun stopPhoneWork(
         identity: String,
-        target: RunningTarget,
+        target: StopRecord,
     ): Boolean {
         if (identity.isBlank() || family.accountIdentity() != identity || routeProfile != null && routeProfile != target.profile) {
             return false
