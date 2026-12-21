@@ -40,6 +40,26 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+private fun InputStream.fingerprint(): String =
+    use { input ->
+        val digest = MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(32768)
+        while (true) {
+            val count = input.read(block)
+            if (count == -1) break
+            digest.update(block, 0, count)
+        }
+        digest.digest().toByteString().hex()
+    }
+
+internal fun Context.nativeReportFixture(ext: String): File? {
+    require(ext == "docx" || ext == "pdf")
+    val expected = InstrumentationRegistry.getArguments().getString("report_sha256_$ext") ?: return null
+    return File(cacheDir.canonicalFile, "verified-report.$ext").also {
+        check(it.canonicalFile == it && it.isFile && it.inputStream().fingerprint() == expected)
+    }
+}
+
 /** Disposable Android 14+ test device. Only this test's random filenames in
  * our own Downloads subfolder may be opened or removed by the fixture. */
 class DownloadDeliveryDeviceTest {
@@ -56,37 +76,18 @@ class DownloadDeliveryDeviceTest {
 
     private fun uri(item: PendingDownloadRow) = MediaStore.Downloads.getContentUri(volume, item.id)
 
-    private fun InputStream.fingerprint(): String =
-        use { input ->
-            val digest = MessageDigest.getInstance("SHA-256")
-            val block = ByteArray(32768)
-            while (true) {
-                val count = input.read(block)
-                if (count == -1) break
-                digest.update(block, 0, count)
-            }
-            digest.digest().toByteString().hex()
-        }
-
     /** This fixture exercises Android with an already confirmed server report.
      * A supplied native file is read only from the app cache and must match
      * its separately supplied digest. No file is uploaded or opened externally. */
     private suspend fun saveReport(format: ReportFormat, generate: (File) -> Unit) {
         val ext = format.extension
-        val expected = InstrumentationRegistry.getArguments().getString("report_sha256_$ext")
-        val fixture =
-            if (expected == null) {
-                File.createTempFile(prefix, ".$ext", app.cacheDir)
-            } else {
-                File(app.cacheDir.canonicalFile, "verified-report.$ext").also {
-                    check(it.canonicalFile == it && it.isFile && it.inputStream().fingerprint() == expected)
-                }
-            }
+        val native = app.nativeReportFixture(ext)
+        val fixture = native ?: File.createTempFile(prefix, ".$ext", app.cacheDir)
         val privateCache = File(app.cacheDir, "$prefix-cache")
         check(privateCache.mkdir())
         val store = app.getSharedPreferences("reports-$prefix", Context.MODE_PRIVATE)
         try {
-            if (expected == null) generate(fixture)
+            if (native == null) generate(fixture)
             assertTrue(fixture.length() > MAX_COMPOSER_ATTACHMENT_BYTES)
             val input = "/reports/$prefix.md"
             val text = "# test"
@@ -194,7 +195,7 @@ class DownloadDeliveryDeviceTest {
             assertNull(view.viewIntent())
             assertEquals(digest, checkNotNull(resolver.openInputStream(uri(saved))).fingerprint())
         } finally {
-            if (expected == null) fixture.delete()
+            if (native == null) fixture.delete()
             privateCache.delete()
             app.deleteSharedPreferences("reports-$prefix")
         }
