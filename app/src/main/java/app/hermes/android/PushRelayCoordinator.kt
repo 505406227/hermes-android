@@ -91,9 +91,12 @@ internal suspend fun RelayOffer.review(
     }
     // Failures use the separate verified local turn-result path.
     if (event.kind != "reply" && event.kind != "delivery") return null
+    val ordering = order ?: RelayResultOrder()
     val rows =
-        (order ?: RelayResultOrder()).answers(event) { anchor ->
-            api.relayRows(anchor, profile) { check(allowed()) }
+        ordering.answers(event) { anchor ->
+            api.relayRows(anchor, profile, onComplete = { ordering.checkHistory(event.session, info.messageCount, it) }) {
+                check(allowed())
+            }
         }
     if (!allowed() || rows.isEmpty()) return null
     val subjects = rows.associateBy { stamp("row:${it.id}") }

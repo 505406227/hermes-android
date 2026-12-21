@@ -87,6 +87,7 @@ internal class RelayRowPage(
     val oldest: Double,
     val more: Boolean,
     val cursor: String?,
+    val physicalIds: Set<Long>,
 )
 
 // Hermes 1.0.8 persists intentional silence. Mirror the whole-response rule
@@ -141,6 +142,10 @@ internal fun JSONObject.verifiedRelayRows(
         val at = (row.opt("timestamp") as? Number)?.toDouble() ?: row.nativeText("timestamp").toDoubleOrNull()
         if (at == null || !at.isFinite() || at <= 0) continue
         oldest = minOf(oldest, at)
+        // The Dashboard's message_count counts physical rows in this
+        // segment, including users and tools but excluding ancestors.
+        val id = row.nativeInteger("id")?.takeIf { it > 0 } ?: continue
+        require(ids.add(id))
         val kind = displayKind(row)
         if (row.opt("role") != "assistant" ||
             kind in setOf("hidden", "internal_notification", "failed_turn", "content_refused") ||
@@ -152,7 +157,6 @@ internal fun JSONObject.verifiedRelayRows(
         ) {
             continue
         }
-        val id = row.nativeInteger("id")?.takeIf { it > 0 } ?: continue
         val body = row.opt("display_content")?.takeUnless { it == JSONObject.NULL } ?: row.opt("content")
         val text =
             if (body is String) {
@@ -163,7 +167,6 @@ internal fun JSONObject.verifiedRelayRows(
                 ""
             }
         if (text.isNotBlank() && !silentRelayReply(text) && transcriptNotice(text, kind) == null) {
-            require(ids.add(id))
             val comparable =
                 !row.has("content_refused") &&
                     row.opt("truncated") != true &&
@@ -172,7 +175,7 @@ internal fun JSONObject.verifiedRelayRows(
             answers.add(if (comparable) RelayRow.fromText(id, at, text) else RelayRow(id, at))
         }
     }
-    return RelayRowPage(answers, oldest, more, cursor)
+    return RelayRowPage(answers, oldest, more, cursor, ids)
 }
 
 /** A delayed connector queue can flush several turns in a single second.

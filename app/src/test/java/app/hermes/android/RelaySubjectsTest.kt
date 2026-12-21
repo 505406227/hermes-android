@@ -80,6 +80,7 @@ class RelaySubjectsTest {
         val raw = history().put("messages", messages)
         val parsed = raw.verifiedRelayRows("rose", "s1", 32, 0)
         assertEquals(listOf(5L), parsed.answers.map { it.id })
+        assertEquals(setOf(3L, 4L, 5L), parsed.physicalIds)
         assertEquals(993.0, parsed.oldest, 0.0)
         raw.put("session_id", "parent")
         assertTrue(runCatching { raw.verifiedRelayRows("rose", "s1", 32, 0) }.isFailure)
@@ -118,7 +119,9 @@ class RelaySubjectsTest {
                 last.getJSONObject("pagination").put("has_more", false)
                 server.enqueue(MockResponse().setBody(first.toString()))
                 server.enqueue(MockResponse().setBody(last.toString()))
-                val rows = api.relayRows(event, "rose") {}
+                val completions = mutableListOf<Int>()
+                val rows = api.relayRows(event, "rose", onComplete = { completions.add(it) }) {}
+                assertEquals(listOf(2), completions)
                 assertEquals(listOf(32L, 31L), rows.map { it.id })
                 assertNull(server.takeRequest().requestUrl?.queryParameter("before_cursor"))
                 val next = requireNotNull(server.takeRequest().requestUrl)
