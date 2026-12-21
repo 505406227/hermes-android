@@ -86,6 +86,29 @@ class RelaySubjectsTest {
     }
 
     @Test
+    fun silentAndHiddenRowsCannotDisplaceTheActualHookEvenWhenPersistedLater() {
+        val markers =
+            listOf(
+                "NO_REPLY", "[SILENT]", "[ 静默 ]", "[审核]", "*NO_REPLY*", "\u200b[silent]", "「沉默」", "No \t reply", "SILENT.",
+            )
+        for (marker in markers) {
+            val messages =
+                JSONArray()
+                    .put(answer(1, 991.2))
+                    .put(answer(2, 996.2).put("content", marker))
+                    .put(answer(3, 996.3).put("display_kind", "hidden"))
+                    .put(answer(4, 996.4).put("display_metadata", JSONObject().put("model_only", true)))
+                    .put(answer(5, 996.5).put("display_kind", "failed_turn"))
+                    .put(answer(6, 996.6).put("display_kind", "internal_notification"))
+            val page = history().put("messages", messages).verifiedRelayRows("rose", "s1", 32, 0)
+            assertEquals(marker, listOf(1L), event.answerHistory(page.answers).map { it.id })
+        }
+        for (text in listOf("NO_REPLY is a control token.", "[SILENT", "Done.\n\nNO_REPLY", "!".repeat(65) + "SILENT")) {
+            assertFalse(silentRelayReply(text))
+        }
+    }
+
+    @Test
     fun laterPagesUseDashboardCursorAndRetainEarlierEligibleAnswers() =
         runBlocking {
             withDashboardTestApi { server, api ->

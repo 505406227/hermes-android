@@ -61,6 +61,25 @@ internal class RelayRowPage(
     val cursor: String?,
 )
 
+// Hermes 1.0.8 persists intentional silence. Mirror the whole-response rule
+// in gateway/response_filters.py, including padded brackets and Unicode Cf.
+private val silenceMarkers = setOf("[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默", "[审核]", "审核")
+private val formatting = Regex("\\p{Cf}")
+private val whitespace = Regex("[\\s\\p{Z}\\u0085\\u001c-\\u001f]+")
+
+internal fun silentRelayReply(text: String): Boolean {
+    val core = text.trim()
+    if (core.isEmpty() || core.length > 128 || core.codePointCount(0, core.length) > 64) return false
+
+    fun matches(value: String): Boolean {
+        val joined = whitespace.replace(formatting.replace(value, ""), " ").trim().uppercase()
+        return joined.replace("[ ", "[").replace(" ]", "]") in silenceMarkers
+    }
+    if (matches(core)) return true
+    val unwrapped = core.trim { it != '[' && it != ']' && it.category.name.endsWith("_PUNCTUATION") }
+    return unwrapped != core && matches(unwrapped)
+}
+
 internal const val RELAY_HISTORY_SECONDS = 300L
 
 internal fun JSONObject.verifiedRelayRows(
@@ -94,8 +113,10 @@ internal fun JSONObject.verifiedRelayRows(
         val at = (row.opt("timestamp") as? Number)?.toDouble() ?: row.nativeText("timestamp").toDoubleOrNull()
         if (at == null || !at.isFinite() || at <= 0) continue
         oldest = minOf(oldest, at)
+        val kind = displayKind(row)
         if (row.opt("role") != "assistant" ||
-            row.opt("display_kind") == "internal_notification" ||
+            kind in setOf("hidden", "internal_notification", "failed_turn", "content_refused") ||
+            row.optJSONObject("display_metadata")?.opt("model_only") == true ||
             row.opt("mo_interim") == true ||
             !row.isNull("tool_calls") &&
             row.optJSONArray("tool_calls")?.length() != 0 ||
@@ -104,7 +125,7 @@ internal fun JSONObject.verifiedRelayRows(
             continue
         }
         val id = row.nativeInteger("id")?.takeIf { it > 0 } ?: continue
-        val body = row.opt("content")
+        val body = row.opt("display_content")?.takeUnless { it == JSONObject.NULL } ?: row.opt("content")
         val text =
             if (body is String) {
                 body
@@ -113,7 +134,7 @@ internal fun JSONObject.verifiedRelayRows(
             } else {
                 ""
             }
-        if (text.isNotBlank()) {
+        if (text.isNotBlank() && !silentRelayReply(text) && transcriptNotice(text, kind) == null) {
             require(ids.add(id))
             val comparable = !row.has("content_refused") && row.opt("truncated") != true && row.opt("content_truncated") != true
             answers.add(RelayRow(id, at, if (comparable) phoneTextDigest(text.trim()) else null))
