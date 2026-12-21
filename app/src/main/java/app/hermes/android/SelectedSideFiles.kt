@@ -27,11 +27,7 @@ internal enum class SideDestination(
         }
 
     companion object {
-        fun parse(
-            text: String,
-            questionMode: Boolean = false,
-        ): SideDestination? {
-            if (questionMode) return Question
+        fun parse(text: String): SideDestination? {
             val first = text.trimStart().takeWhile { !it.isWhitespace() }
             return entries.firstOrNull { it.prefix.equals(first, ignoreCase = true) }
         }

@@ -1,0 +1,273 @@
+package app.hermes.android
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import java.util.UUID
+
+class ReadingIsolationDeviceTest {
+    @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun typingAndPacedRepliesLeaveHistoryAloneWhileFilesAndPromptAccessStillUpdate() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = "reading-" + UUID.randomUUID()
+        val prefs = context.getSharedPreferences(owner, 0)
+        val drafts = ComposerDraftStore(prefs)
+        val state = ChatState(drafts).apply { logged = true }
+        val chat = state.trackSession("synthetic", "default")
+        state.currentKey = chat.key
+        val files = ComposerAttachmentStore(context)
+        val intake = AttachmentIntake(state, files) { _, _ -> false }
+        val api = Api(context, "https://reading.invalid/".toHttpUrl())
+        val sprint = SprintWorkspaceController(context, api, owner, state.appScope, { 0 }, { true })
+        val wave = Wave2WorkspaceController(context, api, sprint, owner, state.appScope, { 0 }, { true }, { true }, { 1L })
+        val target = SessionActionOwner(sprint, chat, "default", 0, prefs, {}) { true }
+        val actions =
+            NativeComposerActions(
+                target,
+                state,
+                NativeUploadOwner(owner, "default"),
+                files,
+                sprint,
+                wave,
+                {},
+                { false },
+                {},
+                { HermesFeatures() },
+            )
+        val queue = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {})
+        val history =
+            (1L..62L).map { id ->
+                val mine = id % 2L == 1L
+                ChatMsg(
+                    if (mine) "user" else "assistant",
+                    listOf(Part.Text("第" + id + "条。保留上文。".repeat(5))),
+                    serverId = id,
+                    attachmentNames = if (mine) listOf("file-$id.txt") else emptyList(),
+                )
+            }
+        val turn =
+            LiveTurn().apply {
+                native = NativeTurnStream(NativeCheckpoint("epoch", 1L, "original")).apply { bind("original", 1L) }
+                appendText("正在回复")
+                snapToEnd()
+            }
+        chat.noMore = true
+        chat.messages = history
+        chat.live = turn
+        val lookup = mutableListOf<Long>()
+        val canPreview = mutableStateOf(true)
+        val canRead = mutableStateOf(true)
+        val open = mutableStateOf(true)
+        val banner = "临时提问 · 不保存到对话"
+        val clock = ui.mainClock
+        clock.autoAdvance = false
+
+        fun edit(text: String) {
+            ui.runOnIdle { chat.composerEditor.setTextAndPlaceCursorAtEnd(text) }
+            clock.advanceTimeBy(420)
+            ui.runOnIdle {
+                assertEquals(text, chat.input)
+                assertEquals(text, drafts.read(chat.composerSlot))
+                assertTrue("Unchanged files were queried for $text in rows $lookup", lookup.isEmpty())
+            }
+        }
+
+        try {
+            ui.setContent {
+                if (open.value) {
+                    HermesTheme {
+                        val density = LocalDensity.current.density
+                        CompositionLocalProvider(LocalDensity provides Density(density, 1.45f)) {
+                            Box(Modifier.width(320.dp).height(420.dp)) {
+                                ChatScreen(
+                                    p = LocalPalette.current,
+                                    session = chat,
+                                    hint = null,
+                                    nativeActions = actions,
+                                    modifier = Modifier.fillMaxSize(),
+                                    availableHeight = 420.dp,
+                                    allowHistory = canRead.value,
+                                    loadScope = rememberCoroutineScope(),
+                                    loadPage = { _, _ -> null },
+                                    onSend = { error("Draft submitted") },
+                                    onStop = { error("Unexpected stop") },
+                                    queue = chat.queue,
+                                    queueActions = queue,
+                                    attachmentIntake = intake,
+                                    onSendDroppedPhoto = { _, _ -> false },
+                                    onBranch = {},
+                                    onApproval = { _, _, _ -> error("Approval is disconnected") },
+                                    onClarify = { _, _, _ -> error("Unexpected answer") },
+                                    onRetry = {},
+                                    onRetryHistory = {},
+                                    onTogglePart = { _, _ -> },
+                                    onSettled = {},
+                                    toolFullOutputs = rememberToolFullOutputMap(chat.displayHistory, chat.live, emptyMap()),
+                                    messageAttachments = { message ->
+                                        lookup.add(requireNotNull(message.serverId))
+                                        if (canPreview.value) {
+                                            userBubbleAttachmentsFromNames(message.attachmentNames.map { "local-$it" })
+                                        } else {
+                                            emptyList()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            clock.advanceTimeBy(900)
+            ui.onNodeWithText("local-file-61.txt").assertExists()
+            ui.runOnIdle {
+                assertEquals((1L..62L step 2).toSet(), lookup.toSet())
+                lookup.clear()
+            }
+            edit("首")
+            edit("首字和续字")
+            edit("")
+            ui.runOnIdle {
+                turn.appendText("，继续生成👋。")
+                chat.composerEditor.setTextAndPlaceCursorAtEnd("保留草稿")
+            }
+            clock.advanceTimeBy(900)
+            ui.onNodeWithText("继续生成", substring = true).assertIsDisplayed()
+            ui.runOnIdle {
+                assertEquals(0, turn.backlog)
+                assertEquals("保留草稿", chat.input)
+                assertTrue("Live text re-read files in rows $lookup", lookup.isEmpty())
+                turn.appendText("\n下一段", newSegment = true)
+            }
+            clock.advanceTimeBy(650)
+            ui.onNodeWithText("下一段", substring = true).assertIsDisplayed()
+            val transcript = ui.onNodeWithTag("chat-transcript")
+            repeat(2) {
+                transcript.performTouchInput { swipeDown() }
+                clock.advanceTimeBy(1400)
+            }
+            val jump = ui.onNodeWithContentDescription("回到底部").assertIsDisplayed()
+            val viewport = transcript.fetchSemanticsNode().boundsInRoot
+            // A saved marker can stay unchanged while the screen jumps. Sample the actual text
+            // position after each update, including new lines and edits while detached.
+            val visible =
+                ui
+                    .onAllNodesWithText("条。保留上文", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .filter { it.boundsInRoot.overlaps(viewport) }
+                    .maxBy { it.boundsInRoot.height }
+            val label = visible.config[SemanticsProperties.Text].single().text
+            val pinned = ui.onNodeWithText(label, useUnmergedTree = true)
+            val top = pinned.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+            repeat(12) { step ->
+                ui.runOnIdle {
+                    turn.appendText(if (step % 3 == 0) "\n下一行" else "继续")
+                    chat.composerEditor.setTextAndPlaceCursorAtEnd("保留草稿$step")
+                }
+                clock.advanceTimeBy(64)
+                val actual = pinned.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+                assertEquals("Visible text shifted on step $step", top, actual, 3f)
+            }
+            ui.runOnIdle {
+                assertTrue(chat.readingPosition != null)
+                assertTrue("Scrolling or typing re-read files in rows $lookup", lookup.isEmpty())
+            }
+            jump.performClick()
+            clock.advanceTimeBy(800)
+            jump.assertDoesNotExist()
+            ui.runOnIdle { assertEquals(null, chat.readingPosition) }
+            edit("保留草稿")
+            ui.runOnIdle {
+                chat.messages = history.dropLast(1) + history.last().copy(parts = listOf(Part.Text("更正的历史回复")))
+            }
+            clock.advanceTimeBy(400)
+            ui.onNodeWithText("更正的历史回复", substring = true).assertExists()
+            ui.runOnIdle {
+                lookup.clear()
+                chat.messages =
+                    chat.messages.map {
+                        if (it.serverId == 61L) it.copy(attachmentNames = listOf("changed.txt")) else it
+                    }
+            }
+            clock.advanceTimeBy(400)
+            ui.onNodeWithText("local-changed.txt").assertExists()
+            ui.runOnIdle {
+                assertTrue(61L in lookup)
+                canPreview.value = false
+            }
+            clock.advanceTimeBy(400)
+            ui.onNodeWithText("local-changed.txt").assertDoesNotExist()
+            ui.onNodeWithText("changed.txt").assertExists()
+            ui.runOnIdle {
+                turn.parts = turn.parts + Part.Approval("approval", "核对文件", "", listOf("once", "deny"))
+            }
+            clock.advanceTimeBy(400)
+            ui.onNodeWithTag("chat-prompt-controls").assertIsDisplayed()
+            ui.runOnIdle { turn.resolveApproval("approval", "deny") }
+            clock.advanceTimeBy(400)
+            ui.onNodeWithTag("chat-prompt-controls").assertDoesNotExist()
+            ui.runOnIdle { canRead.value = false }
+            clock.advanceTimeBy(400)
+            ui.onNodeWithText("changed.txt").assertDoesNotExist()
+            ui.onNodeWithText("更正的历史回复", substring = true).assertDoesNotExist()
+            ui.runOnIdle {
+                assertEquals("保留草稿", chat.input)
+                canRead.value = true
+            }
+            clock.advanceTimeBy(500)
+            ui.runOnIdle { lookup.clear() }
+            edit("/btw")
+            ui.onNodeWithText(banner).assertDoesNotExist()
+            edit("/btw ")
+            ui.onNodeWithText(banner).assertIsDisplayed()
+            edit("/btw 继续写")
+            ui.runOnIdle { open.value = false }
+            clock.advanceTimeBy(300)
+            ui.runOnIdle {
+                assertEquals("/btw 继续写", drafts.read(chat.composerSlot))
+                open.value = true
+            }
+            clock.advanceTimeBy(500)
+            ui.onNodeWithText(banner).assertIsDisplayed()
+            ui.onNodeWithText("取消").performClick()
+            clock.advanceTimeBy(400)
+            ui.onNodeWithText(banner).assertDoesNotExist()
+            ui.runOnIdle {
+                assertEquals("继续写", chat.input)
+                assertEquals("继续写", drafts.read(chat.composerSlot))
+            }
+        } finally {
+            ui.runOnIdle { open.value = false }
+            clock.advanceTimeBy(100)
+            clock.autoAdvance = true
+            state.dispose()
+            context.deleteSharedPreferences(owner)
+        }
+    }
+}

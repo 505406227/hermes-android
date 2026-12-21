@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -39,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -260,13 +262,19 @@ internal fun ChatScreen(
             }
         }
     // Keep stored calls in chronological order, even when only one of them is replayed.
-    val currentTools = live?.parts?.filterIsInstance<Part.Tool>().orEmpty()
-    val matches = remember(messages, live, stream?.confirmedInputRow, stream?.projectedRowId, stream?.inputQueued, liveAdmission, currentTools) {
-        messages.runningTools(stream, currentTools)
-    }
+    val currentTools = live?.toolParts.orEmpty()
+    val matches =
+        remember(messages, stream, stream?.userMessage, stream?.confirmedInputRow, stream?.projectedRowId, stream?.inputQueued, liveAdmission, currentTools) {
+            messages.runningTools(stream, currentTools)
+        }
     val timeline = remember(completeTimeline, matches) { completeTimeline.showRunningTools(matches) }
-    val projection = remember(live?.parts, matches) { LivePartProjection(live?.parts.orEmpty(), matches) }
-    val folds = rememberProcessFolds(displayChoice, timeline, live, projection.parts)
+    // The live row owns the text subscription. Other readers need only the tools, process
+    // structure or completed attachments, never each increment of the answer.
+    val projection = remember(live, matches) {
+        derivedStateOf { LivePartProjection(live?.parts.orEmpty(), matches) }
+    }
+    val projectedTools = remember(currentTools, matches) { LivePartProjection(currentTools, matches).parts }
+    val folds = rememberProcessFolds(displayChoice, timeline, live, projection)
     val historyError =
         if (!allowHistory) {
             REVOKED_BOT_HISTORY_ERROR
@@ -284,11 +292,6 @@ internal fun ChatScreen(
     val clearPromptRequest by rememberUpdatedState(onPromptRevealed)
 
     var localContextSheetOpen by remember(session.key) { mutableStateOf(false) }
-    // Persist the destination in the original composer so a restart never turns a side question into a normal send.
-    val btwModeActive =
-        nativeActions != null &&
-            SideDestination.parse(session.input) == SideDestination.Question &&
-            session.input.trimStart().length > SideDestination.Question.prefix.length
     var undoDialogOpen by remember(session.key) { mutableStateOf(false) }
     var rewindSheetOpen by remember(session.key) { mutableStateOf(false) }
     var handoffDialogOpen by remember(session.key) { mutableStateOf(false) }
@@ -311,9 +314,11 @@ internal fun ChatScreen(
             else -> null
         }
 
-    val bottomRoundSubagentState =
-        remember(timeline, live, live?.parts, subagentRoster, session.historySessionId) {
-            deriveSubagentBottomRoundState(timeline, live, subagentRoster, session.historySessionId)
+    val bottomRoundSubagentState by
+        remember(timeline, live, subagentRoster, session.historySessionId) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                deriveSubagentBottomRoundState(timeline, live, subagentRoster, session.historySessionId)
+            }
         }
 
     val density = LocalDensity.current
@@ -437,11 +442,17 @@ internal fun ChatScreen(
 
     val reducedMotion = rememberReducedMotion()
     val isReducedMotion by rememberUpdatedState(reducedMotion)
-    val composing by remember(session) {
-        derivedStateOf { session.composerEditor.text.isNotEmpty() || session.draftAttachments.isNotEmpty() }
+    val composing = remember(session) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            session.composerEditor.text.isNotEmpty() || session.draftAttachments.isNotEmpty() || session.groupSending
+        }
     }
-    LaunchedEffect(live, composing) {
-        if (live != null || composing) previewTurn = null
+    LaunchedEffect(session, live) {
+        if (live != null) {
+            previewTurn = null
+        } else {
+            snapshotFlow { composing.value }.collect { if (it) previewTurn = null }
+        }
     }
     LaunchedEffect(live) {
         val turn = live ?: return@LaunchedEffect
@@ -463,7 +474,7 @@ internal fun ChatScreen(
             }
         } finally {
             if (turn.finished) {
-                if (turn.endedStatus == "completed" && !composing && !isReducedMotion) previewTurn = turn.startedAt
+                if (turn.endedStatus == "completed" && !composing.value && !isReducedMotion) previewTurn = turn.startedAt
                 onSettled(turn)
             }
         }
@@ -705,7 +716,7 @@ internal fun ChatScreen(
         promptToReveal?.let { target ->
             live
                 ?.takeIf { !it.finished && (target.startedAt == null || target.startedAt == it.startedAt) }
-                ?.parts
+                ?.promptParts
                 ?.firstOrNull { it.pendingQuestionOrApproval() && (target.section == null || target.section == it.promptSection()) }
                 ?.promptSection()
         }
@@ -869,8 +880,9 @@ internal fun ChatScreen(
 
     val dock = rememberAttachmentDock(session.key, editing == null && transcriptRequest == null && allowHistory && allowChat && allowAttachments && session.canOpenAttachmentPanel())
     val photoDrag = rememberChatPhotoDrag(session, dock, attachmentIntake, onSendDroppedPhoto)
+    val currentDock by rememberUpdatedState(dock)
     fun beginRewrite(draft: InlineRewrite) {
-        if (dock.open) dock.close()
+        if (currentDock.open) currentDock.close()
         rewindSheetOpen = false
         if (canBeginRewrite) session.rewrite = draft
     }
@@ -927,7 +939,7 @@ internal fun ChatScreen(
         } else if (groupTimeline != null) {
             Box(messageArea) {
                 CompositionLocalProvider(
-                    LocalGroupTyping provides (composing || session.groupSending),
+                    LocalGroupTyping provides composing,
                     LocalGroupRewrite provides
                         GroupRewriteActions(
                             before = editing?.roomEvent?.seq,
@@ -1034,7 +1046,7 @@ internal fun ChatScreen(
                                 libraryActions,
                                 session,
                                 timeline,
-                                projection.parts.takeIf { live?.finished == true },
+                                if (live?.finished == true) projection.value.parts else null,
                             )
                         ReadingTranscript(
                             scrollState,
@@ -1054,7 +1066,7 @@ internal fun ChatScreen(
                                 session.historySessionId,
                                 session.sessionId,
                                 timeline,
-                                projection.parts,
+                                projectedTools,
                             ),
                         ) {
                             // When a reply is followed by background notices, measure its subagent row inside the same reading anchor.
@@ -1071,10 +1083,13 @@ internal fun ChatScreen(
                             }
 
                             var previousRole: String? = null
-                            timeline.forEachIndexed { idx, row ->
+                            timeline.forEachIndexed { idx, entry ->
+                                // Mapping a new history page creates new wrappers, even for unchanged rows.
+                                // Preserve a stored row only while all its content and source metadata agree.
+                                val row = if (entry.message.serverId == null) entry else remember(entry) { entry }
                                 val fold = folds.getOrNull(idx)
-                                if (fold?.isVisible(row.message.parts) == false) return@forEachIndexed
-                                val m = row.message
+                                val m = entry.message
+                                if (fold?.isVisible(m.parts) == false) return@forEachIndexed
                                 // Skip synthetic history-only rows whose sole visible parts were inline subagents
                                 if (m.role == "assistant" && m.parts.isNotEmpty() && m.parts.all { it is Part.Subagent }) {
                                     return@forEachIndexed
@@ -1085,16 +1100,27 @@ internal fun ChatScreen(
                                 }
                                 previousRole = m.role
                                 val local = m.takeIf { m.sentAt == 0L && m.serverId == null }
-                                val position = row.readingRow().let { original ->
-                                    val sentAt = stream?.userMessage?.sentAt
-                                    if (m.serverId != null && stream != null && sentAt != null && sentAt > 0L && stream.ownsInput(m)) {
-                                        original.copy(time = sentAt)
-                                    } else original
+                                val sentAt = stream?.let {
+                                    val time = it.userMessage?.sentAt
+                                    if (m.serverId != null && time != null && time > 0L && it.ownsInput(m)) time else null
                                 }
+                                val position =
+                                    if (local != null) {
+                                        entry.readingRow()
+                                    } else {
+                                        remember(row, sentAt) {
+                                            val anchor = row.readingRow()
+                                            if (sentAt == null) anchor else anchor.copy(time = sentAt)
+                                        }
+                                    }
+                                val hasRunningTool = entry !== completeTimeline[idx]
+                                val files = replyFiles[idx]
+                                val next = followingMessages[idx]
                                 val isLastAssistant = idx == lastCompletedAssistantIndex
                                 val editTarget = if (m.role == "user") m.serverId?.let(rewindById::get) else null
+                                val editable = editTarget?.message == m
                                 val userSubsequentTurns = editTarget?.subsequentTurns ?: 0
-                                val latest = isLastAssistant && followingMessages[idx] == null
+                                val latest = isLastAssistant && next == null
                                 val document = if (m.role == "assistant") {
                                     val rowKey = m.serverId?.toString() ?: m.nativeAdmissionId ?: "local-${m.sentAt}"
                                     val conversation = session.historySessionId ?: session.key
@@ -1115,7 +1141,6 @@ internal fun ChatScreen(
                                             .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier),
                                     ) {
                                         m.replyTo?.let { ReplyHeader(it, session, onReplyJump) }
-                                        val next = followingMessages[idx]
                                         val branchable =
                                             !minimal &&
                                                 row.historyIndex != null &&
@@ -1140,7 +1165,7 @@ internal fun ChatScreen(
                                                 session.forkPreview.isEmpty() &&
                                                 locationSharingRoom == null &&
                                                 m !== visibleCachedMatch &&
-                                                editTarget?.message == m &&
+                                                editable &&
                                                 (
                                                     canEditResend ||
                                                         m.attachmentIds.isEmpty() &&
@@ -1156,22 +1181,22 @@ internal fun ChatScreen(
                                         MinimalMessageContainer(
                                             p = p,
                                             m = m,
-                                            files = replyFiles[idx],
+                                            files = files,
                                             fold = fold,
                                             references = references,
                                             sent = if (references == null) null else session.referencesFor(m),
                                             onRetry = onRetry,
                                             onTogglePart = { partIndex ->
                                                 val tool = m.parts.getOrNull(partIndex) as? Part.Tool
-                                                if (tool != null && live != null && row !== completeTimeline[idx]) {
+                                                if (tool != null && live != null && hasRunningTool) {
                                                     val source = live.parts.indexOfFirst {
                                                         it is Part.Tool && it.callId == tool.callId && it.name == tool.name
                                                     }
                                                     if (source >= 0) live.toggleDetail(source, displayChoice)
                                                 } else onTogglePart(row, partIndex)
                                             },
-                                            onTapMessage = { if (dock.open) dock.close() },
-                                            attachments = if (m.role == "user") messageAttachments(m) else emptyList(),
+                                            onTapMessage = { if (currentDock.open) currentDock.close() },
+                                            messageAttachments = messageAttachments,
                                             toolFullOutputs = toolFullOutputs,
                                             onLoadToolFullOutput = onLoadToolFullOutput,
                                             externalPreviews = externalPreviews,
@@ -1263,7 +1288,7 @@ internal fun ChatScreen(
                                         p = p,
                                         live = live,
                                         files = replyFiles[timeline.size],
-                                        projection = projection,
+                                        projected = projection,
                                         fold = fold,
                                         moaProgress = moaProgress,
                                         onRetry = onRetry,
@@ -1540,16 +1565,6 @@ internal fun ChatScreen(
                     editorFocus = editorFocus,
                     slashCapabilities = if (minimal) null else slashCapabilities,
                     onSlashCommand = if (minimal) null else handleSlashSelect,
-                    btwModeActive = btwModeActive,
-                    onCancelBtwMode = {
-                        if (SideDestination.parse(session.input) == SideDestination.Question) {
-                            session.input =
-                                session.input
-                                    .trimStart()
-                                    .drop(SideDestination.Question.prefix.length)
-                                    .trimStart()
-                        }
-                    },
                     pendingRewindRecovery = pendingRewindRecovery,
                     onRestorePendingRewind = onRestorePendingRewind,
                     onCheckPendingRewindProgress = onCheckPendingRewindProgress,
@@ -1766,7 +1781,7 @@ private fun MinimalMessageContainer(
     onTapMessage: () -> Unit,
     references: ConversationReferences? = null,
     sent: SentReferences? = null,
-    attachments: List<UserBubbleAttachment> = emptyList(),
+    messageAttachments: (ChatMsg) -> List<UserBubbleAttachment>,
     toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
     onEditResendRequest: (() -> Unit)? = null,
@@ -1804,6 +1819,8 @@ private fun MinimalMessageContainer(
         } else {
             RoundedCornerShape(16.dp)
         }
+        // Resolve in the row, retaining the lookup's live account, access and local-file reads.
+        val attachments = if (m.attachmentNames.isEmpty()) emptyList() else messageAttachments(m)
         val hasVisualAttachments = attachments.isNotEmpty()
         val copyText = (m.structuredSearchText ?: body).trim()
         val editCallback = onEditResendRequest?.takeIf { sent == null && copyText.isNotBlank() }
@@ -2079,7 +2096,7 @@ private fun LiveItem(
     p: Palette,
     live: LiveTurn,
     files: PrivateReplyFiles?,
-    projection: LivePartProjection,
+    projected: State<LivePartProjection>,
     fold: FoldedProcessRow?,
     moaProgress: MoaTurnProgress,
     onRetry: () -> Unit,
@@ -2088,6 +2105,7 @@ private fun LiveItem(
     externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
+    val projection = projected.value
     val parts = projection.parts
     Column(Modifier.fillMaxWidth().hermesEnter(!live.finished), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (moaProgress.active) {

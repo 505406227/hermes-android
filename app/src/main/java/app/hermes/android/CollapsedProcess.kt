@@ -1,8 +1,12 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 
 internal data class ProcessGroup(
     val key: String,
@@ -85,7 +89,7 @@ internal fun rememberProcessFolds(
     display: TranscriptDisplayChoice,
     history: List<SubagentTimelineMessage>,
     live: LiveTurn?,
-    liveParts: List<Part> = live?.parts.orEmpty(),
+    projection: State<LivePartProjection>,
 ): List<FoldedProcessRow> {
     if (display.mode != TranscriptDisplayMode.Collapsed) return emptyList()
     val opened = remember(display.revision) { mutableStateMapOf<String, Boolean>() }
@@ -93,14 +97,21 @@ internal fun rememberProcessFolds(
     val stored = remember(history, pending, pending?.projectedRowId, pending?.confirmedInputRow) {
         history.mapIndexed { index, row -> row.processSource(index, pending) }
     }
-    val current =
-        live?.let {
-            val key = it.native?.admissionId?.let { id -> "turn/$id" } ?: "time/${it.startedAt}"
-            ProcessSource("assistant/$key", liveParts.map(Part::processStep))
+    // A new step can extend a disclosure in a stored row. Appended text within the same
+    // part leaves its shape and activity unchanged, so it only updates the live row.
+    val current by remember(live, projection) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            live?.let {
+                val key = it.native?.admissionId?.let { id -> "turn/$id" } ?: "time/${it.startedAt}"
+                val parts = projection.value.parts
+                val activity = if (it.finished) null else liveProcessLabel(parts)
+                ProcessSource("assistant/$key", parts.map(Part::processStep)) to activity
+            }
         }
-    val activity = live?.takeUnless { it.finished }?.let { liveProcessLabel(liveParts) }
-    return remember(stored, current, activity, display.revision) {
-        foldProcessRows(if (current == null) stored else stored + current, opened, activity)
+    }
+    val source = current?.first
+    return remember(stored, current, display.revision) {
+        foldProcessRows(if (source == null) stored else stored + source, opened, current?.second)
     }
 }
 

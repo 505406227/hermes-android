@@ -30,7 +30,7 @@ internal fun SessionState.messageRequests(): List<MessageRequest> {
     val profile = botProfile ?: return emptyList()
     val owner = sessionId?.takeIf(String::isNotBlank) ?: return emptyList()
     val source = resultWatch(turn)
-    return turn.parts.filter { it.pendingQuestionOrApproval() }.mapNotNull { part ->
+    return turn.promptParts.filter { it.pendingQuestionOrApproval() }.mapNotNull { part ->
         val section = part.promptSection()?.takeIf { it.substringAfter(':').isNotBlank() } ?: return@mapNotNull null
         val key =
             if (source != null) {

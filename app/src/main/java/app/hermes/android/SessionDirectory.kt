@@ -83,15 +83,7 @@ internal fun SessionState.directoryStatus(activity: NativeSessionActivity? = nul
     }
 }
 
-private fun LiveTurn.isWaitingForDirectoryInput(): Boolean =
-    waitingApproval ||
-        parts.any { part ->
-            when (part) {
-                is Part.Approval -> part.resolved == null
-                is Part.Clarify -> part.resolved == null
-                else -> false
-            }
-        }
+private fun LiveTurn.isWaitingForDirectoryInput(): Boolean = waitingApproval || hasOpenApproval || hasOpenClarification
 
 internal fun SessionState.lastDirectoryMessageFailed(): Boolean =
     messages.lastOrNull()?.let { message ->

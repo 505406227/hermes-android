@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -682,12 +684,13 @@ class SessionState(
         return true
     }
 
-    internal val hasComposerDraft: Boolean
-        get() = inputText.isNotEmpty() || draftAttachments.isNotEmpty() || queue != ComposerQueue() || rewriteText != null
     internal var draftAttachments by mutableStateOf<List<ComposerAttachment>>(emptyList())
         private set
     internal var queue by mutableStateOf(ComposerQueue())
         private set
+    internal val hasComposerDraft by derivedStateOf(structuralEqualityPolicy()) {
+        composerEditor.text.isNotEmpty() || draftAttachments.isNotEmpty() || queue != ComposerQueue() || rewriteText != null
+    }
     internal var holdingQueue by mutableStateOf(false)
         private set
     private var unsavedQueueOrder = false
@@ -1379,6 +1382,14 @@ class LiveTurn(
     var createKey: String = "",
 ) {
     var parts by mutableStateOf<List<Part>>(emptyList())
+    // The inbox, dock and editor track request changes, including resolutions. Keep time-based
+    // expiry checks at the point of use, so a cached prompt never grants extra time to respond.
+    internal val promptParts by derivedStateOf(structuralEqualityPolicy()) {
+        parts.filter { it is Part.Approval || it is Part.Clarify }
+    }
+    internal val hasOpenApproval get() = promptParts.any { it is Part.Approval && it.resolved == null }
+    internal val hasOpenClarification get() = promptParts.any { it is Part.Clarify && it.resolved == null }
+    internal val toolParts by derivedStateOf(structuralEqualityPolicy()) { parts.filterIsInstance<Part.Tool>() }
     internal val clarifyDrafts = mutableStateMapOf<String, Map<String, ClarifyDraft>>()
     internal val clarifyPositions = mutableMapOf<String, String>()
     internal val promptFeedback = mutableStateMapOf<String, String>()
@@ -7106,9 +7117,7 @@ internal fun Root(
             val pendingApprovalSessionKeys =
                 buildSet {
                     for (s in state.sessions.values) {
-                        val hasLiveApproval =
-                            s.live?.parts?.any { it is Part.Approval && it.resolved == null } == true
-                        if (hasLiveApproval) {
+                        if (s.live?.hasOpenApproval == true) {
                             add(s.key)
                             s.sessionId?.let { add(profileSessionKey(s.botProfile, it)) }
                             s.storedSessionId?.let { add(profileSessionKey(s.botProfile, it)) }
@@ -8869,7 +8878,7 @@ internal fun Root(
                                                         }
                                                     },
                                             toolFullOutputs =
-                                                buildToolFullOutputMap(
+                                                rememberToolFullOutputMap(
                                                     session.displayHistory,
                                                     session.live,
                                                     sprint.toolExpanded[session.key].orEmpty(),

@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlin.math.roundToInt
@@ -11,12 +12,12 @@ internal data class PreviewMessage(
     val id: String,
     val fresh: Boolean = false,
     val latest: Boolean = false,
-    val typing: Boolean = false,
+    val typing: State<Boolean>? = null,
 )
 
 internal val LocalPreviewMessage = compositionLocalOf<PreviewMessage?> { null }
 internal val LocalPreviewBook = staticCompositionLocalOf<PreviewBook?> { null }
-internal val LocalGroupTyping = compositionLocalOf { false }
+internal val LocalGroupTyping = compositionLocalOf<State<Boolean>?> { null }
 
 internal fun previewId(
     account: String,
