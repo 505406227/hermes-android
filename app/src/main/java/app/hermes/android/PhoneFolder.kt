@@ -415,7 +415,13 @@ internal class PhoneTree(
                         checkNotNull(write.previousVersion)
                     }
             }
-            val saved = move(ready, write.path, write.contents, installation) { proof.verify(::guard) }
+            val saved =
+                move(ready, write.path, write.contents, installation) {
+                    val version = proof.verify(::guard)
+                    records?.prepareInstallation(folder.owner, key)
+                    guard()
+                    version
+                }
             stage = null
             stageGone = true
             saved.digest = digest(write.contents)

@@ -4,6 +4,39 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableIntStateOf
 
+internal data class PhoneSaveReview(
+    val key: String,
+    val ids: Set<String>,
+    val issue: PhoneNameIssue?,
+) {
+    val scratch get() = "stage:$key" in ids
+    val backup get() = key in ids
+}
+
+/** Reconstruct one interruption from the durable records, including records
+ * written by earlier versions. A backup and its scratch file need one review. */
+internal fun phoneSaveReview(
+    records: Map<String, *>,
+    owner: String,
+    active: Set<String> = emptySet(),
+): PhoneSaveReview? {
+    val hash = phoneTextDigest(owner)
+    val pending = records.filter { (id, value) -> !id.startsWith("reason:") && value == hash }.keys
+    for (id in pending) {
+        val key = id.removePrefix("stage:").removePrefix("rename:")
+        val ids = setOf(key, "stage:$key", "rename:$key").intersect(pending)
+        if (ids.isEmpty() || ids.any(active::contains)) continue
+        val issue =
+            when {
+                "rename:$key" in ids || ids.any { records["reason:$it"] == PhoneNameIssue.Unconfirmed.name } -> PhoneNameIssue.Unconfirmed
+                ids.any { records["reason:$it"] == PhoneNameIssue.Occupied.name } -> PhoneNameIssue.Occupied
+                else -> null
+            }
+        return PhoneSaveReview(key, ids, issue)
+    }
+    return null
+}
+
 /** The provider owns both documents. If Android kills us between renames,
  * remember only the random suffix, never a URI, file name, command or file bytes.
  */
@@ -25,14 +58,26 @@ internal class PhoneBackupRecords(
         if (!removed) changes.intValue++
     }
 
-    fun unresolved(owner: String): String? = synchronized(active) {
-        val hash = phoneTextDigest(owner)
-        prefs.all.entries.firstOrNull { (id, value) -> value == hash && id !in active }?.key
+    fun unresolved(owner: String): String? = pending(owner)?.ids?.firstOrNull()
+
+    fun pending(owner: String): PhoneSaveReview? = synchronized(active) {
+        phoneSaveReview(prefs.all, owner, active)
     }
 
-    // Retire the scratch record and record an interrupted installation in
-    // one edit. Do not put any persistence work between the last grant check
-    // and the provider call. Only the installation can require a separate notice.
+    // The provider can rename successfully without returning. Record that
+    // possibility BEFORE the final identity, directory and grant checks. The
+    // checks are repeated after the disk write, including on a quick unlock.
+    fun prepareInstallation(
+        owner: String,
+        key: String,
+    ) = synchronized(active) {
+        val stage = "stage:$key"
+        check(stage in active && prefs.getString(stage, null) == phoneTextDigest(owner))
+        check(prefs.edit().putString("reason:$stage", PhoneNameIssue.Unconfirmed.name).commit())
+    }
+
+    // If this edit is lost the earlier review still covers the target, a
+    // numbered copy and both random names. No recovery ever reissues a write.
     fun finishStage(
         owner: String,
         key: String,
@@ -52,27 +97,24 @@ internal class PhoneBackupRecords(
                     installation.unconfirmed -> "rename:$key"
                     else -> null
                 }
-            val edit = prefs.edit()
+            val edit = prefs.edit().remove("reason:$stage")
             if (removed) edit.remove(stage)
             if (id != null && reason != null) edit.putString(id, hash).putString("reason:$id", reason.name)
-            edit.apply()
+            // Never replace the provider's failure with a journal error.
+            val persisted = runCatching { edit.commit() }.getOrDefault(false)
             active.remove(stage)
-            if (!removed || id != null) changes.intValue++
+            if (!persisted || !removed || id != null) changes.intValue++
         }
     }
 
-    fun nameIssue(id: String): PhoneNameIssue? {
-        val reason = prefs.getString("reason:$id", null)
-        return PhoneNameIssue.entries.firstOrNull { it.name == reason }
-    }
-
-    fun dismiss(id: String) = synchronized(active) {
-        if (id !in active) {
-            prefs
-                .edit()
-                .remove(id)
-                .remove("reason:$id")
-                .apply()
+    fun dismiss(
+        owner: String,
+        review: PhoneSaveReview,
+    ) = synchronized(active) {
+        if (pending(owner) == review) {
+            val edit = prefs.edit()
+            review.ids.forEach { edit.remove(it).remove("reason:$it") }
+            edit.apply()
             changes.intValue++
         }
     }

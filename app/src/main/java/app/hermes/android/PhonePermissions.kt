@@ -103,14 +103,13 @@ internal object PhonePermissions {
     fun Present(owner: String, host: String) {
         val context = LocalContext.current
         val records = remember(context) { PhoneBackupRecords(context) }
-        val backup = remember(owner, records.revision) { records.unresolved(owner) }
-        if (backup != null) {
-            val scratch = backup.removePrefix("stage:").takeIf { backup.startsWith("stage:") }
-            val issue = records.nameIssue(backup) ?: PhoneNameIssue.Unconfirmed.takeIf { backup.startsWith("rename:") }
+        val review = remember(owner, records.revision) { records.pending(owner) }
+        if (review != null) {
+            val issue = review.issue
             val title =
                 when {
                     issue != null -> "请核对手机上的保存位置"
-                    scratch != null -> "请核对可能残留的临时副本"
+                    review.scratch -> "请核对可能残留的临时副本"
                     else -> "请核对手机上的原文件"
                 }
             AlertDialog(
@@ -120,14 +119,15 @@ internal object PhonePermissions {
                 text = {
                     Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                         if (issue != null) Text(issue.message)
-                        if (scratch != null) {
-                            Text("请在原文件夹查找 Hermes-$scratch.tmp。文件可能只写了一部分，或已被其他文件替换。请先核对原件和副本，无法确认时请保留。")
-                        } else if (!backup.startsWith("rename:")) {
-                            Text("请在原文件夹查找以「Hermes-original-${backup.take(8)}」开头的备份。请同时核对目标文件和备份，避免覆盖新内容。")
+                        if (review.backup) {
+                            Text("请在原文件夹查找以「Hermes-original-${review.key.take(8)}」开头的备份。请同时核对目标文件和备份，避免覆盖新内容。")
+                        }
+                        if (review.scratch) {
+                            Text("请在原文件夹查找 Hermes-${review.key}.tmp。文件可能只写了一部分，或已被其他文件替换。请先核对原件和副本，无法确认时请保留。")
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = { records.dismiss(backup) }) { Text("知道了") } },
+                confirmButton = { TextButton(onClick = { records.dismiss(owner, review) }) { Text("知道了") } },
             )
             return
         }

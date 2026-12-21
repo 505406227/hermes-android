@@ -166,9 +166,9 @@ class PhoneRenameNamesTest {
             val key = existing ?: "rename:id"
             assertNull(cold.unresolved("other"))
             assertEquals(key, cold.unresolved("owner"))
-            assertEquals(issue, cold.nameIssue(key))
+            assertEquals(issue, cold.pending("owner")?.issue)
             assertFalse(prefs.all.values.any { it == "owner" })
-            cold.dismiss(key)
+            cold.dismiss("owner", checkNotNull(cold.pending("owner")))
             assertTrue(prefs.all.isEmpty())
         }
     }
