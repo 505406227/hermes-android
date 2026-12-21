@@ -2647,21 +2647,22 @@ internal fun Root(
         activity.dashboard, api.origin.toString(), state.authGeneration,
         visible = workspace is HermesWorkspace.Settings || showGroupManage,
     )
-    var pendingSwitch by remember(api) { mutableStateOf<String?>(null) }
+    var pendingSwitch by remember(api) { mutableStateOf<SavedServerSwitch?>(null) }
 
     fun switchDashboard(target: DashboardServer) {
         val dashboard = activity.dashboard
         if (!state.logged || dashboard.switching != null || dashboard.selected == target) return
         val generation = state.authGeneration
         val revision = dashboard.credentialRevision
-        pendingSwitch = target.originKey
+        val request = SavedServerSwitch(target, dashboard::savedServerCredentialUserId)
+        pendingSwitch = request
         scope.launch {
-            val signedIn = savedLogins?.contains(target.originKey) ?: withContext(Dispatchers.IO) {
-                dashboard.savedServerCredentialUserId(target) != null
-            }
-            if (!state.logged || generation != state.authGeneration || revision != dashboard.credentialRevision ||
-                pendingSwitch != target.originKey || target !in dashboard.servers || dashboard.switching != null
-            ) return@launch
+            val signedIn =
+                request.signedInIfCurrent {
+                    pendingSwitch === request && state.logged && generation == state.authGeneration &&
+                        revision == dashboard.credentialRevision && dashboard.account?.api === api &&
+                        target in dashboard.servers && dashboard.switching == null
+                } ?: return@launch
             pendingSwitch = null
             serverNotice = null
             if (!signedIn) {
@@ -2681,6 +2682,7 @@ internal fun Root(
     }
 
     fun selectSavedServer(key: String) {
+        pendingSwitch = null
         if (key == phoneOrigin.toString() && activity.dashboard.canUsePhone) {
             activity.dashboard.showPhone()
             return

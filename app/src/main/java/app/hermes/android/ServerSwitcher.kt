@@ -26,6 +26,21 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+// The Compose list may predate a completed login or sign-out. Read this site's current
+// credentials on selection, then discard the result if the request changed during IO.
+internal class SavedServerSwitch(
+    private val server: DashboardServer,
+    private val readUserId: (DashboardServer) -> String?,
+) {
+    suspend fun signedInIfCurrent(stillCurrent: () -> Boolean): Boolean? {
+        if (!stillCurrent()) return null
+        val signedIn = withContext(Dispatchers.IO) { readUserId(server) != null }
+        return signedIn.takeIf { stillCurrent() }
+    }
+}
 
 internal class ServerSwitcher(
     val servers: List<SidebarServerQuickOption>,
