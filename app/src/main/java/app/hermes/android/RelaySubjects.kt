@@ -52,7 +52,10 @@ internal class RelayRowPage(
     val answers: List<RelayRow>,
     val oldest: Double,
     val more: Boolean,
+    val cursor: String?,
 )
+
+internal const val RELAY_HISTORY_SECONDS = 300L
 
 internal fun JSONObject.verifiedRelayRows(
     profile: String,
@@ -62,15 +65,26 @@ internal fun JSONObject.verifiedRelayRows(
 ): RelayRowPage {
     val page = getJSONObject("pagination")
     val rows = getJSONArray("messages")
-    require(opt("profile") == profile && opt("session_id") == session)
+    require(opt("profile") == profile && opt("session_id") == session && matchesActionOwner(profile, session))
     require(page.opt("order") == "latest" && page.pageInt("limit") == limit && page.pageInt("offset") == offset)
     require(rows.length() <= limit && (!page.has("returned") || page.pageInt("returned") == rows.length()))
+    val more = if (page.has("has_more")) page.get("has_more") as Boolean else rows.length() == limit
+    val cursor =
+        if (more && !page.isNull("next_cursor")) {
+            page.nativeText("next_cursor").also { require(it.isNotBlank() && it.length <= 8192) }
+        } else {
+            null
+        }
     val answers = mutableListOf<RelayRow>()
     var oldest = Double.MAX_VALUE
     val ids = mutableSetOf<Long>()
+    // A Dashboard DISPLAY page may prepend physical compression ancestors.
+    // Only the requested segment may produce subjects or affect its cutoff.
+    // Older homogeneous pages did not always echo a per-row session.
+    val explicit = (0 until rows.length()).any { rows.optJSONObject(it)?.has("session_id") == true }
     for (i in 0 until rows.length()) {
-        val row = rows.getJSONObject(i)
-        require(row.matchesActionOwner(profile, session))
+        val row = rows.optJSONObject(i) ?: continue
+        if (explicit && row.opt("session_id") != session || !row.matchesActionOwner(profile, session)) continue
         val at = (row.opt("timestamp") as? Number)?.toDouble() ?: row.nativeText("timestamp").toDoubleOrNull()
         if (at == null || !at.isFinite() || at <= 0) continue
         oldest = minOf(oldest, at)
@@ -98,7 +112,7 @@ internal fun JSONObject.verifiedRelayRows(
             answers.add(RelayRow(id, at))
         }
     }
-    return RelayRowPage(answers, oldest, rows.length() == limit)
+    return RelayRowPage(answers, oldest, more, cursor)
 }
 
 /** A connector hint has second resolution and no turn id. Never attribute

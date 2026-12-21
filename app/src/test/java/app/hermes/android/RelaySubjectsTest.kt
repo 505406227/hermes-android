@@ -66,6 +66,69 @@ class RelaySubjectsTest {
         }
 
     @Test
+    fun compressionPageIgnoresAncestorsWithoutTrustingForeignOrUnidentifiedReplies() {
+        val messages =
+            JSONArray()
+                .put(answer(1, 991.0).put("session_id", "parent").put("role", "user"))
+                .put(answer(2, 992.0).put("session_id", "parent"))
+                .put(answer(3, 993.0).put("session_id", "s1").put("role", "user"))
+                .put(answer(4, 994.0).put("session_id", "s1").put("role", "user"))
+                .put(answer(5, 995.0).put("session_id", "s1"))
+                .put(answer(6, 996.0).put("session_id", "s1").put("profile", "lily"))
+                .put(answer(7, 997.0).put("session_id", "foreign"))
+                .put(answer(8, 998.0))
+        val raw = history().put("messages", messages)
+        val parsed = raw.verifiedRelayRows("rose", "s1", 32, 0)
+        assertEquals(listOf(5L), parsed.answers.map { it.id })
+        assertEquals(993.0, parsed.oldest, 0.0)
+        raw.put("session_id", "parent")
+        assertTrue(runCatching { raw.verifiedRelayRows("rose", "s1", 32, 0) }.isFailure)
+    }
+
+    @Test
+    fun laterPagesUseDashboardCursorAndRetainEarlierEligibleAnswers() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val first = history().put("messages", JSONArray().put(answer(32, 995.2)))
+                first.getJSONObject("pagination").put("has_more", true).put("next_cursor", "opaque-aa")
+                val last = history().put("messages", JSONArray().put(answer(31, 990.2)))
+                last.getJSONObject("pagination").put("has_more", false)
+                server.enqueue(MockResponse().setBody(first.toString()))
+                server.enqueue(MockResponse().setBody(last.toString()))
+                val rows = api.relayRows(event, "rose") {}
+                assertEquals(listOf(32L, 31L), rows.map { it.id })
+                assertNull(server.takeRequest().requestUrl?.queryParameter("before_cursor"))
+                val next = requireNotNull(server.takeRequest().requestUrl)
+                assertEquals("opaque-aa", next.queryParameter("before_cursor"))
+                assertEquals("0", next.queryParameter("offset"))
+            }
+        }
+
+    @Test
+    fun malformedHintDoesNotStarveAnotherConversationOrConvertUncertaintyToRead() =
+        runBlocking {
+            val a = RelayItem(relayNonce(), event, 1200)
+            val b = a.copy(event = event.copy(id = "a".repeat(64), session = "s2", sequence = 2))
+            val pending = mapOf(a to true, b to true)
+            val delivered = mutableListOf<RelayItem>()
+            val discarded = mutableListOf<RelayItem>()
+            val complete =
+                reviewRelayItems(pending, { discarded.add(it) }) { item, _ ->
+                    if (item == b) require(false)
+                    delivered.add(item)
+                }
+            assertFalse(complete)
+            assertEquals(listOf(a), delivered)
+            assertTrue(discarded.isEmpty())
+            val error =
+                runCatching {
+                    reviewRelayItems(pending, { discarded.add(it) }) { _, _ -> throw ApiException("signed out", 401) }
+                }.exceptionOrNull()
+            assertEquals(401, (error as ApiException).httpCode)
+            assertTrue(discarded.isEmpty())
+        }
+
+    @Test
     fun onlyAPositiveExplicitServerWatermarkProvidesReadEvidence() =
         runBlocking {
             withDashboardTestApi { server, api ->

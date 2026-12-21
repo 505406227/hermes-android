@@ -97,6 +97,39 @@ internal suspend fun RelayOffer.review(
     return RelaySubjects(info, subjects.keys.toList(), seen)
 }
 
+/** A broken transcript belongs to one hint. Keep its receipt untouched and
+ * retry it later without starving unrelated sessions or local group results. */
+internal suspend fun reviewRelayItems(
+    pending: Map<RelayItem, Boolean>,
+    discard: (RelayItem) -> Unit,
+    deliver: suspend (RelayItem, Boolean) -> Unit,
+): Boolean {
+    var complete = true
+    for ((item, claimable) in pending.entries.sortedByDescending { it.key.event.sequence }) {
+        currentCoroutineContext().ensureActive()
+        try {
+            deliver(item, claimable)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: RelayProblem) {
+            when {
+                failure.status == 410 -> discard(item)
+                failure.status == 409 && failure.reason == "mismatch" -> complete = false
+                else -> throw failure
+            }
+        } catch (error: ApiException) {
+            when (error.httpCode) {
+                401 -> throw error
+                403, 404 -> discard(item)
+                else -> complete = false
+            }
+        } catch (_: Exception) {
+            complete = false
+        }
+    }
+    return complete
+}
+
 internal object PushRelayCoordinator {
     // Jobs, a manual refresh and an FID callback may arrive together. Retirement
     // is deliberately independent of this lock, including during a blocked POST.
@@ -371,7 +404,7 @@ internal object PushRelayCoordinator {
                             complete = false
                         }
                     } else {
-                        syncDevice(app, store, registration, active)
+                        if (!syncDevice(app, store, registration, active)) complete = false
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -406,14 +439,14 @@ internal object PushRelayCoordinator {
         store: PushRelayStore,
         original: RelayRegistration,
         account: DashboardAccount,
-    ) {
+    ): Boolean {
         store.prune(original.device, now())
         val flags = relayFlags(context, account)
         val entry = store.update(original, flags)
         val offer = probe(context, account, original.profile)
         if (entry.target != offer.target) {
             retireAfterProbe(context, store, entry)
-            return
+            return true
         }
         val relay = client(context, store, entry, offer)
         var page =
@@ -423,7 +456,7 @@ internal object PushRelayCoordinator {
                 if (failure.status != 409 || failure.reason != "invalid_fid" || entry.fid == null) throw failure
                 store.update(entry, fid = null)
                 RelayJobs.request(context)
-                return
+                return false
             }
         val review = linkedMapOf<RelayItem, Boolean>()
         do {
@@ -431,18 +464,10 @@ internal object PushRelayCoordinator {
             if (page.after == 0L) break
             page = relay.sync(page.after)
         } while (true)
-        for ((item, claimable) in review.entries.sortedByDescending { it.key.event.sequence }) {
-            try {
+        val complete =
+            reviewRelayItems(review, store::discard) { item, claimable ->
                 deliver(context, store, entry, offer, relay, item, claimable)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: RelayProblem) {
-                if (failure.status !in setOf(409, 410)) throw failure
-            } catch (error: ApiException) {
-                if (error.httpCode == 401) throw error
-                if (error.httpCode in setOf(403, 404)) store.discard(item)
             }
-        }
         syncLocalResults(context, store, offer, entry, relay)
         val done = store.markSynced(entry)
         val desired = relayFlags(context, account)
@@ -456,6 +481,7 @@ internal object PushRelayCoordinator {
                 store.markSynced(next)
             }
         }
+        return complete
     }
 
     internal suspend fun syncFirst(

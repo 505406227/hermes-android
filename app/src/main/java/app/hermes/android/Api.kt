@@ -359,10 +359,13 @@ class Api internal constructor(
         val account = requireNotNull(identity)
         val limit = 32
         var offset = 0
-        val rows = mutableListOf<RelayRow>()
+        val rows = linkedMapOf<Long, RelayRow>()
+        val cursors = mutableSetOf<String>()
+        var cursor: String? = null
         do {
             guard()
             check(identity == account)
+            val start = if (cursor == null) offset else 0
             val url =
                 sessionsEndpoint
                     .newBuilder()
@@ -370,20 +373,27 @@ class Api internal constructor(
                     .addPathSegment("messages")
                     .addQueryParameter("profile", profile)
                     .addQueryParameter("limit", limit.toString())
-                    .addQueryParameter("offset", offset.toString())
+                    .addQueryParameter("offset", start.toString())
+                    .apply { cursor?.let { addQueryParameter("before_cursor", it) } }
                     .addQueryParameter("order", "latest")
                     .addQueryParameter("inline_images", "false")
                     .addQueryParameter("include_compacted", "true")
                     .addQueryParameter("tool_preview_chars", "100")
                     .build()
-            val page = client.dashboardObject(url).verifiedRelayRows(profile, sid, limit, offset)
+            val page = client.dashboardObject(url).verifiedRelayRows(profile, sid, limit, start)
             guard()
             check(identity == account)
-            rows += page.answers
-            if (!page.more || page.oldest < event.created - 2L) break
+            for (answer in page.answers) {
+                val prior = rows.put(answer.id, answer)
+                require(prior == null || prior == answer)
+            }
+            val enough = rows.values.count { it.at < event.created + 1 } >= 48
+            if (!page.more || page.oldest < event.created - RELAY_HISTORY_SECONDS || enough) break
+            if (page.cursor != null) require(cursors.add(page.cursor))
+            cursor = page.cursor
             offset += limit
         } while (offset < 4096)
-        return rows.distinctBy { it.id }
+        return rows.values.toList()
     }
 
     suspend fun getSession(
