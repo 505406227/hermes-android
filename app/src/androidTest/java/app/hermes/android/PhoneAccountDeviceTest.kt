@@ -2,6 +2,7 @@ package app.hermes.android
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import app.hermes.android.gateway.AccountChallenge
 import app.hermes.android.gateway.AccountProvider
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -77,6 +79,51 @@ class PhoneAccountDeviceTest {
         ui.runOnIdle { result.complete("saved") }
         ui.onNodeWithTag("account-menu").assertIsDisplayed()
         ui.runOnIdle { assertTrue(saved == "saved" && finished == 2 && started == 2) }
+    }
+
+    @Test
+    fun cancellationDuringBrowserConnectionPreventsALateLaunch() {
+        val active = mutableStateOf(true)
+        val connected = CompletableDeferred<Unit>()
+        var connecting = 0
+        var released = 0
+        var launched = 0
+        ui.setContent {
+            if (active.value) {
+                HermesTheme {
+                    PhoneAccountLogin(
+                        provider = AccountProvider.Nous,
+                        signIn = { _, show ->
+                            show(AccountChallenge("LAB-1234", "https://portal.nousresearch.com/device?user_code=LAB-1234"))
+                            awaitCancellation()
+                        },
+                        approved = { error("Unexpected approval") },
+                        failed = { error(it) },
+                        cancel = { active.value = false },
+                        browser =
+                            LoginBrowser { _, _ ->
+                                connecting++
+                                try {
+                                    connected.await()
+                                } finally {
+                                    released++
+                                }
+                                launched++
+                                LoginWindow(true) {}
+                            },
+                    )
+                }
+            }
+        }
+        ui.onNodeWithTag("account-open").assertIsNotEnabled()
+        ui.runOnIdle { assertEquals(1, connecting) }
+        ui.onNodeWithTag("account-cancel").performClick()
+        ui.onNodeWithTag("account-challenge").assertDoesNotExist()
+        ui.runOnIdle { connected.complete(Unit) }
+        ui.runOnIdle {
+            assertEquals(1, released)
+            assertEquals(0, launched)
+        }
     }
 
     @Test

@@ -2,7 +2,10 @@ package app.hermes.android
 
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
@@ -132,6 +135,43 @@ class LoginTabsDeviceTest {
     }
 
     @Test
+    fun browserBindingCarriesNoLoginMaterial() {
+        val tab = Intent(Intent.ACTION_VIEW, Uri.parse("https://test.invalid/authorize?state=synthetic"))
+        tab.attachLoginTabService(context)
+        val extra = "android.support.customtabs.extra.KEEP_ALIVE"
+        val binding = checkNotNull(tab.getParcelableExtra(extra, Intent::class.java))
+        assertEquals(ComponentName(context, LoginTabService::class.java), binding.component)
+        assertTrue(binding.data == null && binding.extras == null && binding.clipData == null && binding.selector == null)
+        assertTrue(binding.action == null && binding.flags == 0)
+        val info = context.packageManager.getServiceInfo(checkNotNull(binding.component), PackageManager.ComponentInfoFlags.of(0))
+        assertTrue(info.exported)
+        assertEquals("android.permission.INTERNET", info.permission)
+    }
+
+    // Set loginTabsKeepAlive=true only for a browser under test that implements
+    // Chromium's extension. Check Android's actual binding, not just intent extras.
+    @Suppress("DEPRECATION")
+    private suspend fun awaitBrowserBinding(expected: Boolean) {
+        if (InstrumentationRegistry.getArguments().getString("loginTabsKeepAlive") != "true") return
+        val manager = checkNotNull(context.getSystemService(ActivityManager::class.java))
+        val component = ComponentName(context, LoginTabService::class.java)
+        val observed =
+            withTimeoutOrNull(5_000) {
+                while (true) {
+                    val service = manager.getRunningServices(Int.MAX_VALUE).firstOrNull { it.service == component }
+                    if (expected) {
+                        if (service != null && !service.started && service.clientCount > 0) break
+                    } else if (service == null) {
+                        break
+                    }
+                    delay(100)
+                }
+                true
+            }
+        assertTrue("Expected browser binding=$expected", observed == true)
+    }
+
+    @Test
     fun retryOnMainThreadAcceptsVerifiedIdentityWithPersistentTls() {
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         val keys = HandshakeCertificates.Builder().heldCertificate(certificate).build()
@@ -192,7 +232,9 @@ class LoginTabsDeviceTest {
         val (host, available) = openIsolatedBrowserHost()
         try {
             runBlocking {
-                withTimeout(60_000) {
+                val hold = InstrumentationRegistry.getArguments().getString("loginTabsWaitMs")?.toLong() ?: 0L
+                require(hold in 0L..590_000L)
+                withTimeout(60_000 + hold) {
                     awaitFocus(host, true)
                     val originalTask = host.taskId
                     val originalIntent = host.intent
@@ -214,9 +256,15 @@ class LoginTabsDeviceTest {
                         assertEquals(setOf("hermes.login.next", "hermes.login.pending"), state.keySet())
                         assertTrue(LoginTabs(host).restore(state))
                     }
+                    awaitBrowserBinding(true)
+                    if (hold > 0L) {
+                        delay(hold)
+                        awaitBrowserBinding(true)
+                    }
                     acceptSyntheticCallback(url)
                     assertEquals("lab", login.await().userId)
                     awaitFocus(host, true)
+                    awaitBrowserBinding(false)
                     assertEquals(originalTask, host.taskId)
                     assertSame("A tab return must preserve the original launch or share", originalIntent, host.intent)
                     val second =
@@ -224,6 +272,7 @@ class LoginTabsDeviceTest {
                             runCatching { HermesLoginProtocol(origin, client).signIn(host.loginTabs) }.exceptionOrNull()
                         }
                     awaitFocus(host, false, available)
+                    awaitBrowserBinding(true)
                     assertTrue("Browser handoff must not cancel login", !second.isCompleted)
                     val start = SystemClock.uptimeMillis()
                     for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
@@ -232,6 +281,7 @@ class LoginTabsDeviceTest {
                     }
                     awaitFocus(host, true)
                     assertTrue("取消" in second.await()?.message.orEmpty())
+                    awaitBrowserBinding(false)
                     assertEquals(1, exchanges.get())
                 }
             }
