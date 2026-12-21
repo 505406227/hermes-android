@@ -1,0 +1,350 @@
+范围,组件,基线选中,官方稳定候选,中间正式版本,发布运行,调试运行,调试编译,单测运行,设备测试运行,官方分发
+Android ARM64,org.mozilla.geckoview:geckoview-arm64-v8a,162.0.20261214154921,162.0.20261218144139,,162.0.20261214154921,,,,,https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml
+Android 传递,androidx.activity:activity,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/activity/activity/maven-metadata.xml
+Android 传递,androidx.activity:activity-ktx,1.13.0,1.13.1,,1.13.0,1.13.0,,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/maven-metadata.xml
+Android 传递,androidx.annotation:annotation,1.11.0,1.11.0,,1.11.0,1.11.0,1.10.0,1.11.0,1.11.0,https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/maven-metadata.xml
+Android 传递,androidx.annotation:annotation-experimental,1.6.0,1.6.0,,1.6.0,1.6.0,1.4.1,1.6.0,1.6.0,https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-experimental/maven-metadata.xml
+Android 传递,androidx.annotation:annotation-jvm,1.11.0,1.11.0,,1.11.0,1.11.0,1.10.0,1.11.0,1.11.0,https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/maven-metadata.xml
+Android 传递,androidx.appcompat:appcompat,1.6.1,1.8.0,1.7.0 1.7.1,1.6.1,1.6.1,1.6.1,1.6.1,,https://dl.google.com/dl/android/maven2/androidx/appcompat/appcompat/maven-metadata.xml
+Android 传递,androidx.appcompat:appcompat-resources,1.6.1,1.8.0,1.7.0 1.7.1,1.6.1,1.6.1,1.6.1,1.6.1,,https://dl.google.com/dl/android/maven2/androidx/appcompat/appcompat-resources/maven-metadata.xml
+Android 传递,androidx.arch.core:core-common,2.2.0,2.2.0,,2.2.0,2.2.0,2.2.0,2.2.0,2.2.0,https://dl.google.com/dl/android/maven2/androidx/arch/core/core-common/maven-metadata.xml
+Android 传递,androidx.arch.core:core-runtime,2.2.0,2.2.0,,2.2.0,2.2.0,2.2.0,2.2.0,2.2.0,https://dl.google.com/dl/android/maven2/androidx/arch/core/core-runtime/maven-metadata.xml
+Android 传递,androidx.autofill:autofill,1.0.0,1.3.0,1.1.0,1.0.0,1.0.0,,1.0.0,1.0.0,https://dl.google.com/dl/android/maven2/androidx/autofill/autofill/maven-metadata.xml
+Android 传递,androidx.collection:collection,1.7.0,1.7.0,,1.7.0,1.7.0,1.6.0,1.7.0,1.7.0,https://dl.google.com/dl/android/maven2/androidx/collection/collection/maven-metadata.xml
+Android 传递,androidx.collection:collection-jvm,1.7.0,1.7.0,,1.7.0,1.7.0,1.6.0,1.7.0,1.7.0,https://dl.google.com/dl/android/maven2/androidx/collection/collection-jvm/maven-metadata.xml
+Android 传递,androidx.collection:collection-ktx,1.7.0,1.7.0,,1.7.0,1.7.0,,1.7.0,1.7.0,https://dl.google.com/dl/android/maven2/androidx/collection/collection-ktx/maven-metadata.xml
+Android 传递,androidx.compose.animation:animation,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/animation/animation/maven-metadata.xml
+Android 传递,androidx.compose.animation:animation-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/animation/animation-android/maven-metadata.xml
+Android 传递,androidx.compose.animation:animation-core,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/animation/animation-core/maven-metadata.xml
+Android 传递,androidx.compose.animation:animation-core-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/animation/animation-core-android/maven-metadata.xml
+Android 传递,androidx.compose.foundation:foundation-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-android/maven-metadata.xml
+Android 传递,androidx.compose.foundation:foundation-layout,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-layout/maven-metadata.xml
+Android 传递,androidx.compose.foundation:foundation-layout-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-layout-android/maven-metadata.xml
+Android 传递,androidx.compose.material3:material3-android,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,,https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/maven-metadata.xml
+Android 传递,androidx.compose.material3:material3-ripple,1.5.0,1.5.0,,1.5.0,1.5.0,,1.5.0,,https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-ripple/maven-metadata.xml
+Android 传递,androidx.compose.material3:material3-ripple-android,1.5.0,1.5.0,,1.5.0,1.5.0,,1.5.0,,https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-ripple-android/maven-metadata.xml
+Android 传递,androidx.compose.material:material-ripple,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/material/material-ripple/maven-metadata.xml
+Android 传递,androidx.compose.material:material-ripple-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/material/material-ripple-android/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-android/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime-annotation,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-annotation/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime-annotation-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-annotation-android/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime-retain,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-retain/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime-retain-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-retain-android/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime-saveable,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-saveable/maven-metadata.xml
+Android 传递,androidx.compose.runtime:runtime-saveable-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-saveable-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-geometry,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-geometry/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-geometry-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-geometry-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-graphics,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-graphics/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-graphics-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-graphics-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-test,1.13.0,1.13.1,,,,,,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-test-android,1.13.0,1.13.1,,,,,,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-test-junit4-android,1.13.0,1.13.1,,,,,,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-junit4-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-text,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-text/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-text-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-text-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-unit,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-unit/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-unit-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-unit-android/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-util,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-util/maven-metadata.xml
+Android 传递,androidx.compose.ui:ui-util-android,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-util-android/maven-metadata.xml
+Android 传递,androidx.concurrent:concurrent-futures,1.2.0,1.3.0,,1.2.0,1.2.0,,1.2.0,1.2.0,https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/maven-metadata.xml
+Android 传递,androidx.concurrent:concurrent-futures-ktx,1.2.0,1.3.0,,,,,,1.2.0,https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures-ktx/maven-metadata.xml
+Android 传递,androidx.core:core,1.19.1,1.20.0,,1.19.1,1.19.1,1.19.1,1.19.1,1.19.1,https://dl.google.com/dl/android/maven2/androidx/core/core/maven-metadata.xml
+Android 传递,androidx.core:core-viewtree,1.0.0,1.0.0,,1.0.0,1.0.0,1.0.0,1.0.0,1.0.0,https://dl.google.com/dl/android/maven2/androidx/core/core-viewtree/maven-metadata.xml
+Android 传递,androidx.cursoradapter:cursoradapter,1.0.0,1.0.0,,1.0.0,1.0.0,1.0.0,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/cursoradapter/cursoradapter/maven-metadata.xml
+Android 传递,androidx.customview:customview,1.0.0,1.2.0,1.1.0,1.0.0,1.0.0,1.0.0,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/customview/customview/maven-metadata.xml
+Android 传递,androidx.customview:customview-poolingcontainer,1.0.0,1.1.0,,1.0.0,1.0.0,,1.0.0,1.0.0,https://dl.google.com/dl/android/maven2/androidx/customview/customview-poolingcontainer/maven-metadata.xml
+Android 传递,androidx.datastore:datastore,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-android,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-android/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-core,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-core/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-core-android,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-core-android/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-core-okio,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-core-okio/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-core-okio-jvm,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-core-okio-jvm/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-preferences,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-preferences-android,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-android/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-preferences-core,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-core/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-preferences-core-android,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-core-android/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-preferences-external-protobuf,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-external-protobuf/maven-metadata.xml
+Android 传递,androidx.datastore:datastore-preferences-proto,1.1.7,1.3.0,1.2.0 1.2.1,1.1.7,1.1.7,,1.1.7,,https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-proto/maven-metadata.xml
+Android 传递,androidx.documentfile:documentfile,1.0.0,1.1.0,1.0.1,1.0.0,1.0.0,,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/documentfile/documentfile/maven-metadata.xml
+Android 传递,androidx.drawerlayout:drawerlayout,1.0.0,1.2.0,1.1.0 1.1.1,1.0.0,1.0.0,1.0.0,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/drawerlayout/drawerlayout/maven-metadata.xml
+Android 传递,androidx.emoji2:emoji2,1.7.0,1.7.0,,1.7.0,1.7.0,,1.7.0,1.7.0,https://dl.google.com/dl/android/maven2/androidx/emoji2/emoji2/maven-metadata.xml
+Android 传递,androidx.emoji2:emoji2-views-helper,1.7.0,1.7.0,,1.7.0,1.7.0,,1.7.0,,https://dl.google.com/dl/android/maven2/androidx/emoji2/emoji2-views-helper/maven-metadata.xml
+Android 传递,androidx.exifinterface:exifinterface,1.3.6,1.4.2,1.3.7 1.4.0 1.4.1,1.3.6,1.3.6,1.0.0,1.3.6,,https://dl.google.com/dl/android/maven2/androidx/exifinterface/exifinterface/maven-metadata.xml
+Android 传递,androidx.fragment:fragment,1.3.6,1.9.2,1.4.0 1.4.1 1.5.0 1.5.1 1.5.2 1.5.3 1.5.4 1.5.5 1.5.6 1.5.7 1.6.0 1.6.1 1.6.2 1.7.0 1.7.1 1.8.0 1.8.1 1.8.2 1.8.3 1.8.4 1.8.5 1.8.6 1.8.7 1.8.8 1.8.9 1.9.0 1.9.1,1.3.6,1.3.6,1.3.6,1.3.6,,https://dl.google.com/dl/android/maven2/androidx/fragment/fragment/maven-metadata.xml
+Android 传递,androidx.graphics:graphics-path,1.1.0,1.1.0,,1.1.0,1.1.0,,1.1.0,1.1.0,https://dl.google.com/dl/android/maven2/androidx/graphics/graphics-path/maven-metadata.xml
+Android 传递,androidx.graphics:graphics-shapes,1.0.1,1.1.0,,1.0.1,1.0.1,1.0.1,1.0.1,,https://dl.google.com/dl/android/maven2/androidx/graphics/graphics-shapes/maven-metadata.xml
+Android 传递,androidx.graphics:graphics-shapes-android,1.0.1,1.1.0,,1.0.1,1.0.1,1.0.1,1.0.1,,https://dl.google.com/dl/android/maven2/androidx/graphics/graphics-shapes-android/maven-metadata.xml
+Android 传递,androidx.interpolator:interpolator,1.0.0,1.0.0,,1.0.0,1.0.0,1.0.0,1.0.0,1.0.0,https://dl.google.com/dl/android/maven2/androidx/interpolator/interpolator/maven-metadata.xml
+Android 传递,androidx.legacy:legacy-support-core-utils,1.0.0,1.0.0,,1.0.0,1.0.0,,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/legacy/legacy-support-core-utils/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-common,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-common-java8,2.11.0,2.11.1,,2.11.0,2.11.0,,2.11.0,,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common-java8/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-common-jvm,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common-jvm/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-livedata,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-livedata/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-livedata-core,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-livedata-core/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-livedata-core-ktx,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-livedata-core-ktx/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-process,2.11.0,2.11.1,,2.11.0,2.11.0,,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-process/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-android/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-compose,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-compose-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose-android/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-ktx,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-ktx-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx-android/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-viewmodel,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-viewmodel-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-android/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-viewmodel-ktx,2.11.0,2.11.1,,2.11.0,2.11.0,,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-ktx/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-viewmodel-savedstate,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-savedstate/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-viewmodel-savedstate-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-savedstate-android/maven-metadata.xml
+Android 传递,androidx.loader:loader,1.0.0,1.2.0,1.1.0,1.0.0,1.0.0,1.0.0,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/loader/loader/maven-metadata.xml
+Android 传递,androidx.localbroadcastmanager:localbroadcastmanager,1.0.0,1.1.0,,1.0.0,1.0.0,,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/localbroadcastmanager/localbroadcastmanager/maven-metadata.xml
+Android 传递,androidx.media3:media3-common,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/maven-metadata.xml
+Android 传递,androidx.media3:media3-container,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-container/maven-metadata.xml
+Android 传递,androidx.media3:media3-database,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/maven-metadata.xml
+Android 传递,androidx.media3:media3-datasource,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource/maven-metadata.xml
+Android 传递,androidx.media3:media3-decoder,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/maven-metadata.xml
+Android 传递,androidx.media3:media3-exoplayer,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/maven-metadata.xml
+Android 传递,androidx.media3:media3-exoplayer-hls,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-hls/maven-metadata.xml
+Android 传递,androidx.media3:media3-extractor,1.11.1,1.11.2,,1.11.1,1.11.1,,1.11.1,,https://dl.google.com/dl/android/maven2/androidx/media3/media3-extractor/maven-metadata.xml
+Android 传递,androidx.navigationevent:navigationevent,1.1.0,1.2.0,1.1.1 1.1.2,1.1.0,1.1.0,1.0.0,1.1.0,1.1.0,https://dl.google.com/dl/android/maven2/androidx/navigationevent/navigationevent/maven-metadata.xml
+Android 传递,androidx.navigationevent:navigationevent-android,1.1.0,1.2.0,1.1.1 1.1.2,1.1.0,1.1.0,1.0.0,1.1.0,1.1.0,https://dl.google.com/dl/android/maven2/androidx/navigationevent/navigationevent-android/maven-metadata.xml
+Android 传递,androidx.navigationevent:navigationevent-compose,1.1.0,1.2.0,1.1.1 1.1.2,1.1.0,1.1.0,1.0.0,1.1.0,1.1.0,https://dl.google.com/dl/android/maven2/androidx/navigationevent/navigationevent-compose/maven-metadata.xml
+Android 传递,androidx.navigationevent:navigationevent-compose-android,1.1.0,1.2.0,1.1.1 1.1.2,1.1.0,1.1.0,1.0.0,1.1.0,1.1.0,https://dl.google.com/dl/android/maven2/androidx/navigationevent/navigationevent-compose-android/maven-metadata.xml
+Android 传递,androidx.print:print,1.0.0,1.1.0,,1.0.0,1.0.0,,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/print/print/maven-metadata.xml
+Android 传递,androidx.profileinstaller:profileinstaller,1.4.0,1.4.1,,1.4.0,1.4.0,,1.4.0,1.4.0,https://dl.google.com/dl/android/maven2/androidx/profileinstaller/profileinstaller/maven-metadata.xml
+Android 传递,androidx.resourceinspection:resourceinspection-annotation,1.0.1,1.0.1,,1.0.1,1.0.1,,1.0.1,,https://dl.google.com/dl/android/maven2/androidx/resourceinspection/resourceinspection-annotation/maven-metadata.xml
+Android 传递,androidx.savedstate:savedstate,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate/maven-metadata.xml
+Android 传递,androidx.savedstate:savedstate-android,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-android/maven-metadata.xml
+Android 传递,androidx.savedstate:savedstate-compose,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-compose/maven-metadata.xml
+Android 传递,androidx.savedstate:savedstate-compose-android,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-compose-android/maven-metadata.xml
+Android 传递,androidx.savedstate:savedstate-ktx,1.5.0,1.5.0,,1.5.0,1.5.0,,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-ktx/maven-metadata.xml
+Android 传递,androidx.startup:startup-runtime,1.2.0,1.2.0,,1.2.0,1.2.0,,1.2.0,1.2.0,https://dl.google.com/dl/android/maven2/androidx/startup/startup-runtime/maven-metadata.xml
+Android 传递,androidx.test.espresso:espresso-core,3.7.0,3.7.0,,,,,,3.7.0,https://dl.google.com/dl/android/maven2/androidx/test/espresso/espresso-core/maven-metadata.xml
+Android 传递,androidx.test.espresso:espresso-idling-resource,3.7.0,3.7.0,,,,,,3.7.0,https://dl.google.com/dl/android/maven2/androidx/test/espresso/espresso-idling-resource/maven-metadata.xml
+Android 传递,androidx.test.services:storage,1.6.0,1.6.0,,,,,,1.6.0,https://dl.google.com/dl/android/maven2/androidx/test/services/storage/maven-metadata.xml
+Android 传递,androidx.test:core,1.7.0,1.7.0,,,,,,1.7.0,https://dl.google.com/dl/android/maven2/androidx/test/core/maven-metadata.xml
+Android 传递,androidx.test:monitor,1.8.0,1.8.0,,,,,,1.8.0,https://dl.google.com/dl/android/maven2/androidx/test/monitor/maven-metadata.xml
+Android 传递,androidx.tracing:tracing,1.2.0,2.0.5,1.3.0 2.0.0 2.0.1 2.0.2 2.0.3 2.0.4,1.2.0,1.2.0,,1.2.0,1.2.0,https://dl.google.com/dl/android/maven2/androidx/tracing/tracing/maven-metadata.xml
+Android 传递,androidx.vectordrawable:vectordrawable,1.1.0,1.2.0,,1.1.0,1.1.0,1.1.0,1.1.0,,https://dl.google.com/dl/android/maven2/androidx/vectordrawable/vectordrawable/maven-metadata.xml
+Android 传递,androidx.vectordrawable:vectordrawable-animated,1.1.0,1.2.0,,1.1.0,1.1.0,1.1.0,1.1.0,,https://dl.google.com/dl/android/maven2/androidx/vectordrawable/vectordrawable-animated/maven-metadata.xml
+Android 传递,androidx.versionedparcelable:versionedparcelable,1.1.1,1.2.1,1.2.0,1.1.1,1.1.1,1.1.1,1.1.1,1.1.1,https://dl.google.com/dl/android/maven2/androidx/versionedparcelable/versionedparcelable/maven-metadata.xml
+Android 传递,androidx.viewpager:viewpager,1.0.0,1.1.0,,1.0.0,1.0.0,1.0.0,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/viewpager/viewpager/maven-metadata.xml
+Android 传递,androidx.window:window,1.5.0,1.5.1,,1.5.0,1.5.0,,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/window/window/maven-metadata.xml
+Android 传递,androidx.window:window-core,1.5.0,1.5.1,,1.5.0,1.5.0,,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/window/window-core/maven-metadata.xml
+Android 传递,androidx.window:window-core-android,1.5.0,1.5.1,,1.5.0,1.5.0,,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/window/window-core-android/maven-metadata.xml
+Android 传递,com.google.android.datatransport:transport-api,5.0.0,5.0.0,,5.0.0,5.0.0,2.2.1,5.0.0,,https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-api/maven-metadata.xml
+Android 传递,com.google.android.datatransport:transport-backend-cct,5.0.0,5.0.1,,5.0.0,5.0.0,2.3.3,5.0.0,,https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-backend-cct/maven-metadata.xml
+Android 传递,com.google.android.datatransport:transport-runtime,5.0.0,5.0.1,,5.0.0,5.0.0,2.2.6,5.0.0,,https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-runtime/maven-metadata.xml
+Android 传递,com.google.android.gms:play-services-base,18.9.0,18.11.1,18.10.0 18.10.1 18.11.0,18.9.0,18.9.0,18.5.0,18.9.0,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-base/maven-metadata.xml
+Android 传递,com.google.android.gms:play-services-basement,18.9.0,18.12.1,18.10.0 18.11.0 18.12.0,18.9.0,18.9.0,18.8.0,18.9.0,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-basement/maven-metadata.xml
+Android 传递,com.google.android.gms:play-services-cloud-messaging,17.4.0,17.4.0,,17.4.0,17.4.0,,17.4.0,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-cloud-messaging/maven-metadata.xml
+Android 传递,com.google.android.gms:play-services-fido,21.3.1,21.3.1,,21.3.1,21.3.1,,21.3.1,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-fido/maven-metadata.xml
+Android 传递,com.google.android.gms:play-services-mlkit-text-recognition-chinese,16.0.1,16.0.2,,16.0.1,16.0.1,16.0.1,16.0.1,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-mlkit-text-recognition-chinese/maven-metadata.xml
+Android 传递,com.google.android.gms:play-services-mlkit-text-recognition-common,19.1.0,19.1.1,,19.1.0,19.1.0,19.1.0,19.1.0,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-mlkit-text-recognition-common/maven-metadata.xml
+Android 传递,com.google.android.gms:play-services-stats,17.0.2,17.1.0,17.0.3,17.0.2,17.0.2,,17.0.2,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-stats/maven-metadata.xml
+Android 传递,com.google.android.odml:image,1.0.0-beta1,无正式版,,1.0.0-beta1,1.0.0-beta1,1.0.0-beta1,1.0.0-beta1,,https://dl.google.com/dl/android/maven2/com/google/android/odml/image/maven-metadata.xml
+Android 传递,com.google.code.findbugs:jsr305,3.0.2,3.0.2,,,,,,3.0.2,https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/maven-metadata.xml
+Android 传递,com.google.errorprone:error_prone_annotations,2.26.0,2.54.0,2.26.1 2.27.0 2.27.1 2.28.0 2.29.0 2.29.1 2.29.2 2.30.0 2.31.0 2.32.0 2.33.0 2.34.0 2.35.0 2.35.1 2.36.0 2.37.0 2.38.0 2.39.0 2.40.0 2.41.0 2.42.0 2.43.0 2.44.0 2.45.0 2.46.0 2.47.0 2.48.0 2.49.0 2.50.0 2.51.0 2.52.0 2.53.0,2.26.0,2.26.0,,2.26.0,2.26.0,https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-annotations,18.0.0,18.0.0,,18.0.0,18.0.0,18.0.0,18.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-annotations/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-common,23.0.0,23.0.0,,23.0.0,23.0.0,23.0.0,23.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-common/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-components,20.0.0,20.0.0,,20.0.0,20.0.0,20.0.0,20.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-components/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-datatransport,21.0.0,21.0.0,,21.0.0,21.0.0,21.0.0,21.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-datatransport/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-encoders,18.0.0,18.0.0,,18.0.0,18.0.0,18.0.0,18.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-encoders-json,19.0.0,19.0.0,,19.0.0,19.0.0,19.0.0,19.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-json/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-encoders-proto,17.0.0,17.0.0,,17.0.0,17.0.0,17.0.0,17.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-proto/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-iid-interop,17.1.0,17.1.0,,17.1.0,17.1.0,17.1.0,17.1.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-iid-interop/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-installations,20.0.0,20.0.1,,20.0.0,20.0.0,20.0.0,20.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-installations/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-installations-interop,18.0.0,18.0.0,,18.0.0,18.0.0,18.0.0,18.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-installations-interop/maven-metadata.xml
+Android 传递,com.google.firebase:firebase-measurement-connector,19.0.0,24.0.0,20.0.0 20.0.1,19.0.0,19.0.0,19.0.0,19.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-measurement-connector/maven-metadata.xml
+Android 传递,com.google.guava:failureaccess,1.0.2,1.0.3,,1.0.2,1.0.2,,1.0.2,,https://repo.maven.apache.org/maven2/com/google/guava/failureaccess/maven-metadata.xml
+Android 传递,com.google.guava:guava,33.3.1-android,33.8.0-android,33.4.0-android 33.4.1-android 33.4.2-android 33.4.3-android 33.4.4-android 33.4.5-android 33.4.6-android 33.4.7-android 33.4.8-android 33.5.0-android 33.6.0-android 33.7.0-android 33.7.1-android 33.7.2-android,33.3.1-android,33.3.1-android,,33.3.1-android,,https://repo.maven.apache.org/maven2/com/google/guava/guava/maven-metadata.xml
+Android 传递,com.google.guava:listenablefuture,9999.0-empty-to-avoid-conflict-with-guava,Guava 冲突占位,,9999.0-empty-to-avoid-conflict-with-guava,9999.0-empty-to-avoid-conflict-with-guava,1.0,9999.0-empty-to-avoid-conflict-with-guava,9999.0-empty-to-avoid-conflict-with-guava,https://repo.maven.apache.org/maven2/com/google/guava/listenablefuture/maven-metadata.xml
+Android 传递,com.google.mlkit:common,18.11.0,18.11.1,,18.11.0,18.11.0,18.11.0,18.11.0,,https://dl.google.com/dl/android/maven2/com/google/mlkit/common/maven-metadata.xml
+Android 传递,com.google.mlkit:text-recognition-bundled-common,17.0.0,17.0.0,,17.0.0,17.0.0,17.0.0,17.0.0,,https://dl.google.com/dl/android/maven2/com/google/mlkit/text-recognition-bundled-common/maven-metadata.xml
+Android 传递,com.google.mlkit:vision-common,17.3.0,17.3.0,,17.3.0,17.3.0,17.3.0,17.3.0,,https://dl.google.com/dl/android/maven2/com/google/mlkit/vision-common/maven-metadata.xml
+Android 传递,com.google.mlkit:vision-interfaces,16.3.0,16.3.0,,16.3.0,16.3.0,16.3.0,16.3.0,,https://dl.google.com/dl/android/maven2/com/google/mlkit/vision-interfaces/maven-metadata.xml
+Android 传递,com.squareup.okhttp3:mockwebserver3,5.5.1,5.5.1,,,,,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/mockwebserver3/maven-metadata.xml
+Android 传递,com.squareup.okhttp3:okhttp-android,5.5.1,5.5.1,,5.5.1,5.5.1,5.5.1,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp-android/maven-metadata.xml
+Android 传递,com.squareup.okio:okio,3.18.1,3.18.2,,3.18.1,3.18.1,3.18.1,3.18.1,3.18.1,https://repo.maven.apache.org/maven2/com/squareup/okio/okio/maven-metadata.xml
+Android 传递,com.squareup.okio:okio-jvm,3.18.1,3.18.2,,3.18.1,3.18.1,3.18.1,3.18.1,3.18.1,https://repo.maven.apache.org/maven2/com/squareup/okio/okio-jvm/maven-metadata.xml
+Android 传递,javax.inject:javax.inject,1,1,,1,1,1,1,1,https://repo.maven.apache.org/maven2/javax/inject/javax.inject/maven-metadata.xml
+Android 传递,org.hamcrest:hamcrest-core,1.3,3.0,2.1 2.2,,,,1.3,1.3,https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest-core/maven-metadata.xml
+Android 传递,org.hamcrest:hamcrest-library,1.3,3.0,2.1 2.2,,,,,1.3,https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest-library/maven-metadata.xml
+Android 传递,org.jetbrains.androidx.lifecycle:lifecycle-common,2.9.5,2.11.0,2.9.6 2.10.0,2.9.5,2.9.5,,2.9.5,,https://repo.maven.apache.org/maven2/org/jetbrains/androidx/lifecycle/lifecycle-common/maven-metadata.xml
+Android 传递,org.jetbrains.androidx.lifecycle:lifecycle-runtime,2.9.5,2.11.0,2.9.6 2.10.0,2.9.5,2.9.5,,2.9.5,,https://repo.maven.apache.org/maven2/org/jetbrains/androidx/lifecycle/lifecycle-runtime/maven-metadata.xml
+Android 传递,org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose,2.9.5,2.11.0,2.9.6 2.10.0,2.9.5,2.9.5,,2.9.5,,https://repo.maven.apache.org/maven2/org/jetbrains/androidx/lifecycle/lifecycle-runtime-compose/maven-metadata.xml
+Android 传递,org.jetbrains.androidx.lifecycle:lifecycle-viewmodel,2.9.5,2.11.0,2.9.6 2.10.0,2.9.5,2.9.5,,2.9.5,,https://repo.maven.apache.org/maven2/org/jetbrains/androidx/lifecycle/lifecycle-viewmodel/maven-metadata.xml
+Android 传递,org.jetbrains.androidx.savedstate:savedstate,1.3.5,1.4.0,1.3.6,1.3.5,1.3.5,,1.3.5,,https://repo.maven.apache.org/maven2/org/jetbrains/androidx/savedstate/savedstate/maven-metadata.xml
+Android 传递,org.jetbrains.androidx.savedstate:savedstate-compose,1.3.5,1.4.0,1.3.6,1.3.5,1.3.5,,1.3.5,,https://repo.maven.apache.org/maven2/org/jetbrains/androidx/savedstate/savedstate-compose/maven-metadata.xml
+Android 传递,org.jetbrains.compose.animation:animation,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/animation/animation/maven-metadata.xml
+Android 传递,org.jetbrains.compose.animation:animation-core,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/animation/animation-core/maven-metadata.xml
+Android 传递,org.jetbrains.compose.annotation-internal:annotation,1.8.0,1.11.1,1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0,1.8.0,1.8.0,,1.8.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/annotation-internal/annotation/maven-metadata.xml
+Android 传递,org.jetbrains.compose.collection-internal:collection,1.8.0,1.11.1,1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0,1.8.0,1.8.0,,1.8.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/collection-internal/collection/maven-metadata.xml
+Android 传递,org.jetbrains.compose.foundation:foundation,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/foundation/foundation/maven-metadata.xml
+Android 传递,org.jetbrains.compose.foundation:foundation-layout,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/foundation/foundation-layout/maven-metadata.xml
+Android 传递,org.jetbrains.compose.runtime:runtime,1.9.2,1.13.0,1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.9.2,1.9.2,,1.9.2,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/runtime/runtime/maven-metadata.xml
+Android 传递,org.jetbrains.compose.runtime:runtime-saveable,1.9.2,1.13.0,1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.9.2,1.9.2,,1.9.2,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/runtime/runtime-saveable/maven-metadata.xml
+Android 传递,org.jetbrains.compose.ui:ui,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/ui/ui/maven-metadata.xml
+Android 传递,org.jetbrains.compose.ui:ui-geometry,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/ui/ui-geometry/maven-metadata.xml
+Android 传递,org.jetbrains.compose.ui:ui-graphics,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/ui/ui-graphics/maven-metadata.xml
+Android 传递,org.jetbrains.compose.ui:ui-text,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/ui/ui-text/maven-metadata.xml
+Android 传递,org.jetbrains.compose.ui:ui-unit,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/ui/ui-unit/maven-metadata.xml
+Android 传递,org.jetbrains.compose.ui:ui-util,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/ui/ui-util/maven-metadata.xml
+Android 传递,org.jetbrains.kotlin:kotlin-android-extensions-runtime,1.9.22,2.2.10,1.9.23 1.9.24 1.9.25 2.0.0 2.0.10 2.0.20 2.0.21 2.1.0 2.1.10 2.1.20 2.1.21 2.2.0,1.9.22,1.9.22,,1.9.22,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-android-extensions-runtime/maven-metadata.xml
+Android 传递,org.jetbrains.kotlin:kotlin-parcelize-runtime,1.9.22,2.5.0,1.9.23 1.9.24 1.9.25 2.0.0 2.0.10 2.0.20 2.0.21 2.1.0 2.1.10 2.1.20 2.1.21 2.2.0 2.2.10 2.2.20 2.2.21 2.3.0 2.3.10 2.3.20 2.3.21 2.4.0 2.4.10 2.4.20 2.4.21,1.9.22,1.9.22,,1.9.22,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-parcelize-runtime/maven-metadata.xml
+Android 传递,org.jetbrains.kotlin:kotlin-stdlib-common,2.4.21,2.5.0,,2.4.21,2.4.21,2.4.21,2.4.21,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-common/maven-metadata.xml
+Android 传递,org.jetbrains.kotlin:kotlin-stdlib-jdk7,2.1.21,2.5.0,2.2.0 2.2.10 2.2.20 2.2.21 2.3.0 2.3.10 2.3.20 2.3.21 2.4.0 2.4.10 2.4.20 2.4.21,2.1.21,2.1.21,1.9.0,2.1.21,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/maven-metadata.xml
+Android 传递,org.jetbrains.kotlin:kotlin-stdlib-jdk8,2.1.21,2.5.0,2.2.0 2.2.10 2.2.20 2.2.21 2.3.0 2.3.10 2.3.20 2.3.21 2.4.0 2.4.10 2.4.20 2.4.21,2.1.21,2.1.21,1.9.0,2.1.21,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:atomicfu,0.23.2,0.33.0,0.24.0 0.25.0 0.26.0 0.26.1 0.27.0 0.28.0 0.29.0 0.30.0 0.31.0 0.32.0 0.32.1,0.23.2,0.23.2,,0.23.2,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/atomicfu/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:atomicfu-jvm,0.23.2,0.33.0,0.24.0 0.25.0 0.26.0 0.26.1 0.27.0 0.28.0 0.29.0 0.30.0 0.31.0 0.32.0 0.32.1,0.23.2,0.23.2,,0.23.2,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/atomicfu-jvm/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-coroutines-bom,1.11.0,1.11.0,,1.11.0,1.11.0,1.11.0,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-bom/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-coroutines-core,1.11.0,1.11.0,,1.11.0,1.11.0,1.11.0,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm,1.11.0,1.11.0,,1.11.0,1.11.0,1.11.0,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-coroutines-play-services,1.11.0,1.11.0,,1.11.0,1.11.0,1.11.0,1.11.0,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-play-services/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm,1.11.0,1.11.0,,,,,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-test-jvm/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-serialization-bom,1.7.3,1.13.0,1.8.0 1.8.1 1.9.0 1.10.0 1.11.0 1.12.0,1.7.3,1.7.3,1.7.3,1.7.3,1.7.3,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-bom/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-serialization-core,1.7.3,1.13.0,1.8.0 1.8.1 1.9.0 1.10.0 1.11.0 1.12.0,1.7.3,1.7.3,1.7.3,1.7.3,1.7.3,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core/maven-metadata.xml
+Android 传递,org.jetbrains.kotlinx:kotlinx-serialization-core-jvm,1.7.3,1.13.0,1.8.0 1.8.1 1.9.0 1.10.0 1.11.0 1.12.0,1.7.3,1.7.3,1.7.3,1.7.3,1.7.3,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/maven-metadata.xml
+Android 传递,org.jetbrains:annotations,23.0.0,26.1.0,23.1.0 24.0.0 24.0.1 24.1.0 25.0.0 26.0.0 26.0.1 26.0.2,23.0.0,23.0.0,23.0.0,23.0.0,23.0.0,https://repo.maven.apache.org/maven2/org/jetbrains/annotations/maven-metadata.xml
+Android 传递,org.jspecify:jspecify,1.0.0,1.0.1,,1.0.0,1.0.0,1.0.0,1.0.0,1.0.0,https://repo.maven.apache.org/maven2/org/jspecify/jspecify/maven-metadata.xml
+Android 传递,org.yaml:snakeyaml,2.2,2.7,2.3 2.4 2.5 2.6,2.2,2.2,,2.2,,https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/maven-metadata.xml
+Android 传递,sh.calvin.reorderable:reorderable-android,3.1.0,3.1.0,,3.1.0,,,,,https://repo.maven.apache.org/maven2/sh/calvin/reorderable/reorderable-android/maven-metadata.xml
+Android 传递,sh.calvin.reorderable:reorderable-android-debug,3.1.0,3.1.0,,,3.1.0,3.1.0,3.1.0,,https://repo.maven.apache.org/maven2/sh/calvin/reorderable/reorderable-android-debug/maven-metadata.xml
+Android 直引,androidx.activity:activity-compose,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/maven-metadata.xml
+Android 直引,androidx.browser:browser,1.10.0,1.10.0,,1.10.0,1.10.0,1.10.0,1.10.0,,https://dl.google.com/dl/android/maven2/androidx/browser/browser/maven-metadata.xml
+Android 直引,androidx.compose.foundation:foundation,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation/maven-metadata.xml
+Android 直引,androidx.compose.material3:material3,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,,https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3/maven-metadata.xml
+Android 直引,androidx.compose.ui:ui,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui/maven-metadata.xml
+Android 直引,androidx.compose.ui:ui-test-junit4,1.13.0,1.13.1,,,,,,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-junit4/maven-metadata.xml
+Android 直引,androidx.compose.ui:ui-test-manifest,1.13.0,1.13.1,,,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-manifest/maven-metadata.xml
+Android 直引,androidx.compose:compose-bom,2026.11.01,2026.12.00,,2026.11.01,2026.11.01,2026.11.01,2026.11.01,2026.11.01,https://dl.google.com/dl/android/maven2/androidx/compose/compose-bom/maven-metadata.xml
+Android 直引,androidx.core:core-ktx,1.19.1,1.20.0,,1.19.1,1.19.1,1.19.1,1.19.1,1.19.1,https://dl.google.com/dl/android/maven2/androidx/core/core-ktx/maven-metadata.xml
+Android 直引,androidx.test.ext:junit,1.3.0,1.3.0,,,,,,1.3.0,https://dl.google.com/dl/android/maven2/androidx/test/ext/junit/maven-metadata.xml
+Android 直引,androidx.test:runner,1.7.0,1.7.0,,,,,,1.7.0,https://dl.google.com/dl/android/maven2/androidx/test/runner/maven-metadata.xml
+Android 直引,com.caverock:androidsvg-aar,1.4,1.4,,1.4,1.4,1.4,1.4,,https://repo.maven.apache.org/maven2/com/caverock/androidsvg-aar/maven-metadata.xml
+Android 直引,com.google.android.gms:play-services-tasks,18.4.0,18.4.1,,18.4.0,18.4.0,18.4.0,18.4.0,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-tasks/maven-metadata.xml
+Android 直引,com.google.firebase:firebase-messaging,26.0.0,26.0.3,26.0.1 26.0.2,26.0.0,26.0.0,26.0.0,26.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-messaging/maven-metadata.xml
+Android 直引,com.google.mlkit:text-recognition-chinese,16.0.1,16.0.1,,16.0.1,16.0.1,16.0.1,16.0.1,,https://dl.google.com/dl/android/maven2/com/google/mlkit/text-recognition-chinese/maven-metadata.xml
+Android 直引,com.squareup.okhttp3:mockwebserver,5.5.1,5.5.1,,,,,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/mockwebserver/maven-metadata.xml
+Android 直引,com.squareup.okhttp3:okhttp,5.5.1,5.5.1,,5.5.1,5.5.1,5.5.1,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/maven-metadata.xml
+Android 直引,com.squareup.okhttp3:okhttp-tls,5.5.1,5.5.1,,,,,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp-tls/maven-metadata.xml
+Android 直引,junit:junit,4.13.2,4.13.2,,,,,4.13.2,4.13.2,https://repo.maven.apache.org/maven2/junit/junit/maven-metadata.xml
+Android 直引,org.commonmark:commonmark,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark/maven-metadata.xml
+Android 直引,org.commonmark:commonmark-ext-gfm-strikethrough,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-gfm-strikethrough/maven-metadata.xml
+Android 直引,org.commonmark:commonmark-ext-gfm-tables,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-gfm-tables/maven-metadata.xml
+Android 直引,org.commonmark:commonmark-ext-task-list-items,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-task-list-items/maven-metadata.xml
+Android 直引,org.jetbrains.kotlin:kotlin-stdlib,2.4.21,2.5.0,,2.4.21,2.4.21,2.4.21,2.4.21,2.4.21,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/maven-metadata.xml
+Android 直引,org.jetbrains.kotlinx:kotlinx-coroutines-android,1.11.0,1.11.0,,1.11.0,1.11.0,1.11.0,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/maven-metadata.xml
+Android 直引,org.jetbrains.kotlinx:kotlinx-coroutines-test,1.11.0,1.11.0,,,,,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-test/maven-metadata.xml
+Android 直引,org.json:json,20260814,20261213,,,,,20260814,,https://repo.maven.apache.org/maven2/org/json/json/maven-metadata.xml
+Android 直引,org.mozilla.geckoview:geckoview-x86_64,162.0.20261214154921,162.0.20261218144139,,162.0.20261214154921,162.0.20261214154921,162.0.20261214154921,162.0.20261214154921,,https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-x86_64/maven-metadata.xml
+Android 直引,sh.calvin.reorderable:reorderable,3.1.0,3.1.0,,3.1.0,3.1.0,3.1.0,3.1.0,,https://repo.maven.apache.org/maven2/sh/calvin/reorderable/reorderable/maven-metadata.xml
+Python documents,openpyxl,3.1.5,3.1.5,,,,,,,https://pypi.org/pypi/openpyxl/json
+Python documents,pypdf,6.21.4,7.4.2,7.0.0 7.0.1 7.1.0 7.1.1 7.2.0 7.3.0 7.3.1 7.4.0 7.4.1,,,,,,https://pypi.org/pypi/pypdf/json
+Python documents,python-docx,1.2.0,1.2.0,,,,,,,https://pypi.org/pypi/python-docx/json
+Python documents,python-pptx,1.0.2,1.0.2,,,,,,,https://pypi.org/pypi/python-pptx/json
+Python documents,reportlab,5.1.3,5.1.3,,,,,,,https://pypi.org/pypi/reportlab/json
+Python mcp,httpx2,2.18.1,2.18.1,,,,,,,https://pypi.org/pypi/httpx2/json
+Python mcp,mcp,2.3.0,2.4.0,,,,,,,https://pypi.org/pypi/mcp/json
+Python mcp,starlette,1.10.0,1.11.2,1.11.0 1.11.1,,,,,,https://pypi.org/pypi/starlette/json
+Python 传递,aiohappyeyeballs,2.7.1,2.7.1,,,,,,,https://pypi.org/pypi/aiohappyeyeballs/json
+Python 传递,aiosignal,1.4.0,1.4.0,,,,,,,https://pypi.org/pypi/aiosignal/json
+Python 传递,annotated-doc,0.0.7,0.0.7,,,,,,,https://pypi.org/pypi/annotated-doc/json
+Python 传递,annotated-types,0.8.0,0.8.0,,,,,,,https://pypi.org/pypi/annotated-types/json
+Python 传递,anyio,4.16.0,4.16.0,,,,,,,https://pypi.org/pypi/anyio/json
+Python 传递,attrs,26.1.0,26.1.0,,,,,,,https://pypi.org/pypi/attrs/json
+Python 传递,cdp-use,1.4.5,1.4.5,,,,,,,https://pypi.org/pypi/cdp-use/json
+Python 传递,cffi,2.1.1,2.1.1,,,,,,,https://pypi.org/pypi/cffi/json
+Python 传递,charset-normalizer,3.5.3,3.5.3,,,,,,,https://pypi.org/pypi/charset-normalizer/json
+Python 传递,click,8.5.1,8.5.1,,,,,,,https://pypi.org/pypi/click/json
+Python 传递,distro,1.9.0,1.9.0,,,,,,,https://pypi.org/pypi/distro/json
+Python 传递,et-xmlfile,2.0.0,2.0.0,,,,,,,https://pypi.org/pypi/et-xmlfile/json
+Python 传递,fetch-use,0.4.0,0.4.0,,,,,,,https://pypi.org/pypi/fetch-use/json
+Python 传递,frozenlist,1.8.0,1.8.0,,,,,,,https://pypi.org/pypi/frozenlist/json
+Python 传递,h11,0.16.0,0.16.0,,,,,,,https://pypi.org/pypi/h11/json
+Python 传递,httpcore,1.0.9,1.0.9,,,,,,,https://pypi.org/pypi/httpcore/json
+Python 传递,httpcore2,2.18.1,2.18.1,,,,,,,https://pypi.org/pypi/httpcore2/json
+Python 传递,idna,3.22,3.22,,,,,,,https://pypi.org/pypi/idna/json
+Python 传递,jiter,0.17.0,0.21.0,0.18.0 0.19.0 0.20.1,,,,,,https://pypi.org/pypi/jiter/json
+Python 传递,jsonschema,4.26.0,4.26.0,,,,,,,https://pypi.org/pypi/jsonschema/json
+Python 传递,jsonschema-specifications,2025.9.1,2025.9.1,,,,,,,https://pypi.org/pypi/jsonschema-specifications/json
+Python 传递,lxml,6.2.1,6.2.1,,,,,,,https://pypi.org/pypi/lxml/json
+Python 传递,markdown-it-py,4.3.0,4.4.0,,,,,,,https://pypi.org/pypi/markdown-it-py/json
+Python 传递,markupsafe,3.0.4,3.0.4,,,,,,,https://pypi.org/pypi/markupsafe/json
+Python 传递,mcp-types,2.3.0,2.4.0,,,,,,,https://pypi.org/pypi/mcp-types/json
+Python 传递,mdurl,0.1.2,0.1.2,,,,,,,https://pypi.org/pypi/mdurl/json
+Python 传递,multidict,6.9.1,7.3.0,7.0.0 7.1.0 7.2.0 7.2.1,,,,,,https://pypi.org/pypi/multidict/json
+Python 传递,opentelemetry-api,1.46.1,1.46.2,,,,,,,https://pypi.org/pypi/opentelemetry-api/json
+Python 传递,propcache,0.5.4,0.5.4,,,,,,,https://pypi.org/pypi/propcache/json
+Python 传递,pycparser,3.12,3.12,,,,,,,https://pypi.org/pypi/pycparser/json
+Python 传递,pydantic-core,2.50.5,2.50.5,,,,,,,https://pypi.org/pypi/pydantic-core/json
+Python 传递,pygments,2.21.0,2.21.0,,,,,,,https://pypi.org/pypi/pygments/json
+Python 传递,pypng,0.20220715.0,0.20220715.0,,,,,,,https://pypi.org/pypi/pypng/json
+Python 传递,python-dateutil,2.9.0.post0,4.0.0,3.0.0,,,,,,https://pypi.org/pypi/python-dateutil/json
+Python 传递,referencing,0.37.0,0.37.0,,,,,,,https://pypi.org/pypi/referencing/json
+Python 传递,rpds-py,2026.9.1,2026.9.1,,,,,,,https://pypi.org/pypi/rpds-py/json
+Python 传递,six,1.17.0,1.17.0,,,,,,,https://pypi.org/pypi/six/json
+Python 传递,sniffio,1.3.1,1.3.1,,,,,,,https://pypi.org/pypi/sniffio/json
+Python 传递,socksio,1.0.0,1.0.0,,,,,,,https://pypi.org/pypi/socksio/json
+Python 传递,sse-starlette,3.8.0,4.0.1,4.0.0,,,,,,https://pypi.org/pypi/sse-starlette/json
+Python 传递,termcolor,3.4.0,3.4.0,,,,,,,https://pypi.org/pypi/termcolor/json
+Python 传递,tqdm,4.70.1,4.70.2,,,,,,,https://pypi.org/pypi/tqdm/json
+Python 传递,typing-extensions,4.16.0,4.16.0,,,,,,,https://pypi.org/pypi/typing-extensions/json
+Python 传递,typing-inspection,0.4.5,0.4.5,,,,,,,https://pypi.org/pypi/typing-inspection/json
+Python 传递,wcwidth,0.9.6,0.9.6,,,,,,,https://pypi.org/pypi/wcwidth/json
+Python 传递,xlsxwriter,3.3.6,3.3.7,,,,,,,https://pypi.org/pypi/xlsxwriter/json
+Python 传递,yarl,1.25.1,1.25.1,,,,,,,https://pypi.org/pypi/yarl/json
+Python 剔除,pillow-heif,1.9.0,1.9.0,,,,,,,https://pypi.org/pypi/pillow-heif/json
+Python 核心,aiohttp,3.14.5,3.14.5,,,,,,,https://pypi.org/pypi/aiohttp/json
+Python 核心,browser-harness,0.1.16,0.1.16,,,,,,,https://pypi.org/pypi/browser-harness/json
+Python 核心,certifi,2026.11.20,2026.11.20,,,,,,,https://pypi.org/pypi/certifi/json
+Python 核心,croniter,6.2.4,8.0.1,7.0.0 8.0.0,,,,,,https://pypi.org/pypi/croniter/json
+Python 核心,cryptography,50.0.2,51.0.1,51.0.0,,,,,,https://pypi.org/pypi/cryptography/json
+Python 核心,defusedxml,0.7.1,0.7.1,,,,,,,https://pypi.org/pypi/defusedxml/json
+Python 核心,fastapi,0.133.1,0.168.3,0.134.0 0.135.0 0.135.1 0.135.2 0.135.3 0.135.4 0.136.0 0.136.1 0.136.3 0.137.0 0.137.1 0.137.2 0.138.0 0.138.1 0.138.2 0.139.0 0.139.1 0.139.2 0.140.0 0.140.1 0.140.2 0.140.3 0.140.4 0.140.5 0.140.6 0.140.7 0.140.8 0.140.9 0.140.10 0.140.11 0.140.12 0.140.13 0.141.0 0.141.1 0.142.0 0.142.1 0.142.2 0.142.3 0.142.4 0.143.0 0.143.1 0.143.2 0.143.3 0.143.4 0.143.5 0.144.0 0.145.0 0.146.0 0.147.0 0.148.0 0.149.0 0.150.0 0.151.0 0.152.0 0.153.0 0.154.0 0.155.0 0.156.0 0.156.1 0.156.2 0.156.3 0.156.4 0.156.5 0.156.6 0.156.7 0.156.8 0.157.0 0.158.0 0.158.1 0.158.2 0.159.0 0.159.1 0.160.0 0.161.0 0.161.1 0.162.0 0.162.1 0.162.2 0.162.3 0.162.4 0.162.5 0.162.6 0.162.7 0.163.0 0.163.1 0.163.2 0.164.0 0.165.0 0.165.1 0.165.2 0.166.0 0.167.0 0.168.0 0.168.1 0.168.2,,,,,,https://pypi.org/pypi/fastapi/json
+Python 核心,fire,0.7.1,0.7.1,,,,,,,https://pypi.org/pypi/fire/json
+Python 核心,firecrawl-anydoc,0.2.5,0.2.5,,,,,,,https://pypi.org/pypi/firecrawl-anydoc/json
+Python 核心,httptools,0.8.0,0.9.0,,,,,,,https://pypi.org/pypi/httptools/json
+Python 核心,httpx,0.28.1,0.29.0,,,,,,,https://pypi.org/pypi/httpx/json
+Python 核心,jinja2,3.1.6,3.1.6,,,,,,,https://pypi.org/pypi/jinja2/json
+Python 核心,markdown,3.11.4,3.11.4,,,,,,,https://pypi.org/pypi/markdown/json
+Python 核心,nemo-relay,1.0.0,1.0.0,,,,,,,https://pypi.org/pypi/nemo-relay/json
+Python 核心,openai,2.54.0,3.74.1,3.0.0 3.1.0 3.2.0 3.3.0 3.3.1 3.4.0 3.5.0 3.6.0 3.7.0 3.8.0 3.9.0 3.10.0 3.11.0 3.12.0 3.13.0 3.14.0 3.14.1 3.15.0 3.16.0 3.16.1 3.16.2 3.17.0 3.18.0 3.19.0 3.19.1 3.19.2 3.20.0 3.21.0 3.22.0 3.22.1 3.23.0 3.24.0 3.25.0 3.26.0 3.26.1 3.27.0 3.28.0 3.29.0 3.30.0 3.31.0 3.32.0 3.33.0 3.34.0 3.35.0 3.35.1 3.36.0 3.36.1 3.37.0 3.38.0 3.39.0 3.40.0 3.41.0 3.42.0 3.42.1 3.43.0 3.44.0 3.45.0 3.46.0 3.48.0 3.49.0 3.50.0 3.51.0 3.52.0 3.53.0 3.54.0 3.55.0 3.55.1 3.56.0 3.57.0 3.58.0 3.59.0 3.60.0 3.61.0 3.62.0 3.62.2 3.63.0 3.64.0 3.65.0 3.66.0 3.67.0 3.68.0 3.69.0 3.69.1 3.70.0 3.71.0 3.72.0 3.73.0 3.74.0,,,,,,https://pypi.org/pypi/openai/json
+Python 核心,packaging,26.4,26.4,,,,,,,https://pypi.org/pypi/packaging/json
+Python 核心,pathspec,1.1.1,1.1.1,,,,,,,https://pypi.org/pypi/pathspec/json
+Python 核心,pillow,13.0.0,13.0.0,,,,,,,https://pypi.org/pypi/pillow/json
+Python 核心,prompt-toolkit,3.0.53,3.0.53,,,,,,,https://pypi.org/pypi/prompt-toolkit/json
+Python 核心,psutil,7.2.2,7.2.2,,,,,,,https://pypi.org/pypi/psutil/json
+Python 核心,ptyprocess,0.7.0,0.7.0,,,,,,,https://pypi.org/pypi/ptyprocess/json
+Python 核心,pydantic,2.14.4,2.14.4,,,,,,,https://pypi.org/pypi/pydantic/json
+Python 核心,pyjwt,2.15.1,2.15.1,,,,,,,https://pypi.org/pypi/pyjwt/json
+Python 核心,python-dotenv,1.2.4,1.2.4,,,,,,,https://pypi.org/pypi/python-dotenv/json
+Python 核心,python-multipart,0.0.34,0.0.37,0.0.35 0.0.36,,,,,,https://pypi.org/pypi/python-multipart/json
+Python 核心,qrcode,7.4.2,8.3.1,8.0 8.1 8.2 8.3,,,,,,https://pypi.org/pypi/qrcode/json
+Python 核心,requests,2.34.2,2.34.2,,,,,,,https://pypi.org/pypi/requests/json
+Python 核心,resvg-py,0.5.0,0.5.0,,,,,,,https://pypi.org/pypi/resvg-py/json
+Python 核心,rich,14.3.4,15.0.0,,,,,,,https://pypi.org/pypi/rich/json
+Python 核心,ruamel-yaml,0.18.16,0.19.1,0.18.17 0.19.0,,,,,,https://pypi.org/pypi/ruamel-yaml/json
+Python 核心,ruamel-yaml-clib,0.2.15,0.2.15,,,,,,,https://pypi.org/pypi/ruamel-yaml-clib/json
+Python 核心,snowballstemmer,3.2.1,3.2.1,,,,,,,https://pypi.org/pypi/snowballstemmer/json
+Python 核心,tomli-w,1.2.0,1.2.0,,,,,,,https://pypi.org/pypi/tomli-w/json
+Python 核心,truststore,0.10.5,0.10.5,,,,,,,https://pypi.org/pypi/truststore/json
+Python 核心,urllib3,2.8.0,2.8.1,,,,,,,https://pypi.org/pypi/urllib3/json
+Python 核心,uvicorn,0.54.0,0.58.0,0.55.0 0.56.0 0.57.0,,,,,,https://pypi.org/pypi/uvicorn/json
+Python 核心,watchfiles,1.3.0,1.3.0,,,,,,,https://pypi.org/pypi/watchfiles/json
+Python 核心,websockets,15.0.1,17.4,16.0 16.1 16.1.1 17.0 17.0.1 17.1 17.2 17.3,,,,,,https://pypi.org/pypi/websockets/json
+中继可选,google-auth,">=2.29,<3",2.63.7,2.30.0 2.31.0 2.32.0 2.33.0 2.34.0 2.35.0 2.36.0 2.37.0 2.38.0 2.39.0 2.40.0 2.40.1 2.40.2 2.40.3 2.41.0 2.41.1 2.42.0 2.42.1 2.43.0 2.44.0 2.45.0 2.47.0 2.48.0 2.49.0 2.49.1 2.49.2 2.50.0 2.51.0 2.52.0 2.53.0 2.54.0 2.55.0 2.55.1 2.55.2 2.56.0 2.56.1 2.56.2 2.56.3 2.57.0 2.57.1 2.58.0 2.58.1 2.59.0 2.59.1 2.60.0 2.61.0 2.62.0 2.62.1 2.62.2 2.63.0 2.63.1 2.63.2 2.63.3 2.63.4 2.63.5 2.63.6,,,,,,https://pypi.org/pypi/google-auth/json
+内置 Agent,NousResearch/hermes-agent,v1.0.8,v1.0.8,,,,,,,https://api.github.com/repos/NousResearch/hermes-agent/releases/latest
+技术候选,androidx.camera:camera-core,未直接引入,1.7.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/camera/camera-core/maven-metadata.xml
+技术候选,androidx.credentials:credentials,未直接引入,1.6.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/credentials/credentials/maven-metadata.xml
+技术候选,androidx.health.connect:connect-client,未直接引入,1.1.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/health/connect/connect-client/maven-metadata.xml
+技术候选,androidx.webkit:webkit,未直接引入,1.18.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/maven-metadata.xml
+技术候选,androidx.work:work-runtime,未直接引入,2.12.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/work/work-runtime/maven-metadata.xml
+构建环境,astral-sh/uv,0.11.21,0.14.0,,,,,,,https://api.github.com/repos/astral-sh/uv/releases/latest
+构建环境,com.android.tools.build:gradle,9.5.1,9.5.3,9.5.2,,,,,,https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml
+构建环境,git-for-windows/git,v2.54.0.windows.1,v2.56.1.windows.2,,,,,,,https://api.github.com/repos/git-for-windows/git/releases/latest
+构建环境,org.jetbrains.kotlin:kotlin-gradle-plugin,2.4.21,2.5.0,,,,,,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml
+构建环境,org.jlleitschuh.gradle.ktlint:org.jlleitschuh.gradle.ktlint.gradle.plugin,14.2.0,15.0.1,15.0.0,,,,,,https://plugins.gradle.org/m2/org/jlleitschuh/gradle/ktlint/org.jlleitschuh.gradle.ktlint.gradle.plugin/maven-metadata.xml
+浏览器 Worker,diff,8.0.4,9.0.0,,,,,,,https://registry.npmjs.org/diff
+浏览器 Worker,just-bash,3.6.4,3.6.5,,,,,,,https://registry.npmjs.org/just-bash
+浏览器 Worker,sprintf-js,1.1.3,1.1.3,,,,,,,https://registry.npmjs.org/sprintf-js
+浏览器 Worker,turndown,7.2.4,7.2.5,,,,,,,https://registry.npmjs.org/turndown
