@@ -56,6 +56,10 @@
 
 Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.0.8 的固定提交](https://github.com/NousResearch/hermes-agent/tree/a6a705983d77be85fa50121eb5f7768f4f6c321d)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
 
+Termux 主站可能移除旧版软件包。在线构建遇到 HTTP 404 或 410 时，会依次从 [Termux 镜像清单](https://github.com/termux/termux-packages/wiki/Mirrors)中的 `repository.su`、`termux.librehat.com` 请求同一路径，仍按原定的大小上限和 SHA-256 校验。摘要不符时构建立刻失败。若各站均已移除该版本，可将与 `sources.json` 匹配的原始 `.deb` 文件按原文件名放到 `build/hermes-cache`。离线构建不会访问镜像。
+
+下载官方 Python 镜像时，如果已成功获取一层，后续分层请求却收到 HTTP 401，构建脚本会重新申请匿名读取权限，校验同一份镜像清单并重试该层一次。首次请求就被拒绝、重试仍失败或内容与锁定值不符时，构建会报错停止。
+
 如已有上游 Git 仓库，可以加 `-PhermesRepo=/path/to/hermes-agent`。要复用或替换运行环境，也可单独准备。
 
 ```shell
