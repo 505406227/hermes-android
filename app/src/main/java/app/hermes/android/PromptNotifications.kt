@@ -233,7 +233,11 @@ internal fun BindPromptNotifications(
                         ?: return@attach null
                 val turn = session.pendingInboxTurn(currentDenied, currentAllowed) ?: return@attach null
                 if (turn.native?.connection == null || isExternalChannelSource(session.sourceChannel)) return@attach null
-                session.messageRequests().map { it.section }.filter { it.startsWith("clarify:") }.asReversed()
+                session
+                    .messageRequests()
+                    .map { it.section }
+                    .filter { it.startsWith("clarify:") }
+                    .asReversed()
             }
         val queue =
             PromptNoticeQueue({ token, request ->

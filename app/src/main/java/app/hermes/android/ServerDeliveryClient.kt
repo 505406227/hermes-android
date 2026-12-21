@@ -324,7 +324,8 @@ internal class ServerDeliveryClient(
                 if (!response.matchesFile(path) ||
                     !response.matchesManagedFormat("text/markdown") ||
                     response.header("Content-Range") != null ||
-                    length >= 0 && length != original.size
+                    length >= 0 &&
+                    length != original.size
                 ) {
                     throw ApiException(CHANGED)
                 }

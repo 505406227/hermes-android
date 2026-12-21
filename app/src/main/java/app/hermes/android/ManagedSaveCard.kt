@@ -87,6 +87,7 @@ internal fun ManagedSaveActions(
             onSaved = { saved = it },
             onMessage = { status = it },
         )
+
     fun save(downloads: Boolean) {
         if (!allowed() || job != null) return
         saved = null

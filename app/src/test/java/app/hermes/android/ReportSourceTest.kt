@@ -44,7 +44,12 @@ class ReportSourceTest {
                 assertEquals("docx", posted.getJSONArray("formats").getString(0))
                 assertEquals(text, posted.getString("content"))
             }
-            assertTrue(cache.root.list().orEmpty().isEmpty())
+            assertTrue(
+                cache.root
+                    .list()
+                    .orEmpty()
+                    .isEmpty(),
+            )
         }
 
     @Test fun atEightMiBTheFullSnapshotIsSubmittedWithoutKeepingItsBytesInThePreview() =
@@ -56,7 +61,11 @@ class ReportSourceTest {
 
                     override fun read(): Int = error("use bounded reads")
 
-                    override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                    override fun read(
+                        bytes: ByteArray,
+                        offset: Int,
+                        length: Int,
+                    ): Int {
                         if (left == 0L) return -1
                         assertTrue(length in 1..32768)
                         val n = minOf(left, length.toLong()).toInt()
@@ -94,7 +103,12 @@ class ReportSourceTest {
                 assertEquals(snapshot.digest, hash.digest().joinToString("") { "%02x".format(it) })
                 assertTrue(sent.delete())
             }
-            assertTrue(cache.root.list().orEmpty().isEmpty())
+            assertTrue(
+                cache.root
+                    .list()
+                    .orEmpty()
+                    .isEmpty(),
+            )
         }
 
     private fun temporaryJson() = cache.newFile("posted.json")
@@ -129,6 +143,11 @@ class ReportSourceTest {
                 assertTrue(runCatching { body.writeTo(attempted) }.isFailure)
                 assertEquals(0L, attempted.size)
             }
-            assertTrue(cache.root.list().orEmpty().isEmpty())
+            assertTrue(
+                cache.root
+                    .list()
+                    .orEmpty()
+                    .isEmpty(),
+            )
         }
 }

@@ -790,19 +790,22 @@ internal class NativeGateway private constructor(
                 ::notifyModelCatalogChanged,
                 onDevice = family.phone != null,
                 stoppedPhoneWork = family.stoppedPhoneWork,
-                deviceEndpoint = family.deviceContext?.let { app ->
-                    val bot = checkNotNull(routeProfile)
-                    PhoneEndpoint(
-                        app, account, bot,
-                        selected = { family.phoneAccessActive && family.accountIdentity() == account },
-                        profileAccess = { phoneProfileAccess(bot) },
-                        onlyProfile = {
-                            synchronized(poolLock) {
-                                family.observedProfiles?.singleOrNull() == bot && family.directory?.profiles?.singleOrNull() == bot
-                            }
-                        },
-                    )
-                },
+                deviceEndpoint =
+                    family.deviceContext?.let { app ->
+                        val bot = checkNotNull(routeProfile)
+                        PhoneEndpoint(
+                            app,
+                            account,
+                            bot,
+                            selected = { family.phoneAccessActive && family.accountIdentity() == account },
+                            profileAccess = { phoneProfileAccess(bot) },
+                            onlyProfile = {
+                                synchronized(poolLock) {
+                                    family.observedProfiles?.singleOrNull() == bot && family.directory?.profiles?.singleOrNull() == bot
+                                }
+                            },
+                        )
+                    },
             )
         return SocketSlot(connection, poolScope.async(start = CoroutineStart.LAZY) { dial(connection) })
     }

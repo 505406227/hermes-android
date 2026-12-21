@@ -109,12 +109,13 @@ internal fun List<ChatMsg>.bindEarlierTools(older: List<SessionMessage>, anchor:
         if (!tool.awaitsDevice) break
         val route = routes.consume(tool.callId, tool.name)?.takeIf { tool.device == null }
         val proof = routes.consumeWrite(tool.callId, tool.name, tool.serverMessageId)
-        val resolved = tool.copy(
-            name = route?.wireName ?: tool.name,
-            device = route?.device ?: tool.device,
-            awaitsDevice = false,
-            writeProof = proof.takeIf { route == null && tool.device == null },
-        )
+        val resolved =
+            tool.copy(
+                name = route?.wireName ?: tool.name,
+                device = route?.device ?: tool.device,
+                awaitsDevice = false,
+                writeProof = proof.takeIf { route == null && tool.device == null },
+            )
         copy[index] = message.copy(parts = listOf(resolved))
     }
     return copy

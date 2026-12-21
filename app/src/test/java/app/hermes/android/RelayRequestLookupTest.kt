@@ -64,7 +64,11 @@ class RelayRequestLookupTest {
             assertEquals(listOf("clarify:srq-222222222222"), lookup("clarify"))
             rows.getJSONObject(1).put("profile", "other")
             assertTrue(runCatching { lookup("clarify") }.isFailure)
-            rows.getJSONObject(1).put("profile", "work").getJSONObject("params").put("session_id", "s2")
+            rows
+                .getJSONObject(1)
+                .put("profile", "work")
+                .getJSONObject("params")
+                .put("session_id", "s2")
             assertTrue(runCatching { lookup("input") }.isFailure)
         }
 
@@ -73,6 +77,7 @@ class RelayRequestLookupTest {
         val first = frame()
         val frames = JSONArray().put(first)
         val response = reply().put("events", frames).put("count", 1)
+
         fun current() = response.replayedQuestion("work", event, epoch, 0, 100.0)
         assertEquals("clarify:p", current())
         assertNull(response.replayedQuestion("work", event, epoch, 0, 110.0))

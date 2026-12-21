@@ -36,7 +36,10 @@ class ReportExportDeviceTest {
     @get:Rule
     val ui = createComposeRule()
 
-    private fun awaitText(text: String, timeout: Long = 15000L) {
+    private fun awaitText(
+        text: String,
+        timeout: Long = 15000L,
+    ) {
         ui.waitUntil(timeout) { ui.onAllNodesWithText(text).fetchSemanticsNodes().size == 1 }
         ui.onNodeWithText(text).performScrollTo().assertIsDisplayed()
     }
@@ -72,52 +75,62 @@ class ReportExportDeviceTest {
         val downloads = AtomicInteger()
         val json = "application/json".toMediaType()
         val transport =
-            OkHttpClient.Builder().addInterceptor { chain ->
-                val request = chain.request()
-                verifyNativeWriteGuard(request)
-                val url = request.url
-                val path = url.queryParameter("path")
-                val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
-                val body =
-                    when (url.encodedPath) {
-                        "/api/files" ->
-                            """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
-                                .toResponseBody(json)
-                        "/api/fs/stat" -> {
-                            val bytes = if (path == input) size.toLong() else requireNotNull(fixture).length()
-                            """{"path":"$path","stamp":"one","size":$bytes}""".toResponseBody(json)
-                        }
-                        "/api/fs/download" -> {
-                            response.header("Content-Disposition", "attachment; filename=\"${path?.substringAfterLast('/')}\"")
-                            when (path) {
-                                input -> text.toResponseBody("text/markdown".toMediaType())
-                                output -> {
-                                    downloads.incrementAndGet()
-                                    val file = requireNotNull(fixture)
-                                    val type = requireNotNull(generatedMime("$id.docx")).toMediaType()
-                                    file.source().buffer().asResponseBody(type, file.length())
-                                }
-                                else -> error("unexpected path")
+            OkHttpClient
+                .Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    verifyNativeWriteGuard(request)
+                    val url = request.url
+                    val path = url.queryParameter("path")
+                    val response =
+                        Response
+                            .Builder()
+                            .request(request)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("fixture")
+                    val body =
+                        when (url.encodedPath) {
+                            "/api/files" ->
+                                """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
+                                    .toResponseBody(json)
+                            "/api/fs/stat" -> {
+                                val bytes = if (path == input) size.toLong() else requireNotNull(fixture).length()
+                                """{"path":"$path","stamp":"one","size":$bytes}""".toResponseBody(json)
                             }
-                        }
-                        "/api/fs/export-report/preflight" ->
-                            """{"formats":{"md":{"available":true},"docx":{"available":true},
+                            "/api/fs/download" -> {
+                                response.header("Content-Disposition", "attachment; filename=\"${path?.substringAfterLast('/')}\"")
+                                when (path) {
+                                    input -> text.toResponseBody("text/markdown".toMediaType())
+                                    output -> {
+                                        downloads.incrementAndGet()
+                                        val file = requireNotNull(fixture)
+                                        val type = requireNotNull(generatedMime("$id.docx")).toMediaType()
+                                        file.source().buffer().asResponseBody(type, file.length())
+                                    }
+                                    else -> error("unexpected path")
+                                }
+                            }
+                            "/api/fs/export-report/preflight" ->
+                                """{"formats":{"md":{"available":true},"docx":{"available":true},
                                "pdf":{"available":false,"reason":"libreoffice_missing"}}}""".toResponseBody(json)
-                        "/api/fs/export-report" -> {
-                            val saved = Buffer()
-                            requireNotNull(request.body).writeTo(saved)
-                            val data = JSONObject(saved.readUtf8())
-                            check(data.getString("content") == text && data.getString("path") == input)
-                            check(data.getJSONArray("formats").getString(0) == "docx" && data.getString("session_id") == "s1")
-                            posts.incrementAndGet()
-                            """{"ok":true,"out_dir":"$folder","requested":["docx"],"snapshot_sha256":"$hash",
-                               "formats":{"docx":{"available":true}},"outputs":{"docx":{"verified":true,"path":"$output"}}}"""
-                                .toResponseBody(json)
+                            "/api/fs/export-report" -> {
+                                val saved = Buffer()
+                                requireNotNull(request.body).writeTo(saved)
+                                val data = JSONObject(saved.readUtf8())
+                                check(data.getString("content") == text && data.getString("path") == input)
+                                check(data.getJSONArray("formats").getString(0) == "docx" && data.getString("session_id") == "s1")
+                                posts.incrementAndGet()
+                                """{
+                                    "ok":true,"out_dir":"$folder","requested":["docx"],"snapshot_sha256":"$hash",
+                                    "formats":{"docx":{"available":true}},
+                                    "outputs":{"docx":{"verified":true,"path":"$output"}}
+                                }""".toResponseBody(json)
+                            }
+                            else -> error("unexpected route")
                         }
-                        else -> error("unexpected route")
-                    }
-                response.body(body).build()
-            }.build()
+                    response.body(body).build()
+                }.build()
         val client =
             ServerDeliveryClient(
                 "https://fixture.invalid/".toHttpUrl(),
@@ -129,6 +142,7 @@ class ReportExportDeviceTest {
                 permission = { bot, session -> grants.capture(bot, setOf(session)) },
                 versions = DeliveryVersions(store),
             )
+
         fun actions() =
             LibraryActions(
                 owner = id,

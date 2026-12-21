@@ -59,31 +59,40 @@ class ReportDeliveryTest {
 
     private fun client(): ReportExports {
         val transport =
-            OkHttpClient.Builder().addInterceptor { chain ->
-                val request = chain.request()
-                verifyNativeWriteGuard(request)
-                val url = request.url
-                check(request.method == "GET" && url.queryParameter("profile") == item.profile)
-                val path = receipt.resolve(original)
-                if (url.encodedPath != "/api/files") {
-                    check(url.queryParameter("session_id") == item.sessionId && url.queryParameter("path") == path)
-                }
-                val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
-                val json = "application/json".toMediaType()
-                val body =
-                    when (url.encodedPath) {
-                        "/api/files" -> """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
-                            .toResponseBody(json)
-                        "/api/fs/stat" -> """{"path":"$path","size":${output.length()},"stamp":"$stamp"}""".toResponseBody(json)
-                        "/api/fs/download" -> {
-                            gets++
-                            response.header("Content-Disposition", "attachment; filename=\"${receipt.name}\"")
-                            output.source().buffer().asResponseBody(receipt.mime.toMediaType(), output.length())
-                        }
-                        else -> error("unexpected request")
+            OkHttpClient
+                .Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    verifyNativeWriteGuard(request)
+                    val url = request.url
+                    check(request.method == "GET" && url.queryParameter("profile") == item.profile)
+                    val path = receipt.resolve(original)
+                    if (url.encodedPath != "/api/files") {
+                        check(url.queryParameter("session_id") == item.sessionId && url.queryParameter("path") == path)
                     }
-                response.body(body).build()
-            }.build()
+                    val response =
+                        Response
+                            .Builder()
+                            .request(request)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("fixture")
+                    val json = "application/json".toMediaType()
+                    val body =
+                        when (url.encodedPath) {
+                            "/api/files" ->
+                                """{"path":"/reports","root":"/reports","locked_root":"/reports","can_change_path":false}"""
+                                    .toResponseBody(json)
+                            "/api/fs/stat" -> """{"path":"$path","size":${output.length()},"stamp":"$stamp"}""".toResponseBody(json)
+                            "/api/fs/download" -> {
+                                gets++
+                                response.header("Content-Disposition", "attachment; filename=\"${receipt.name}\"")
+                                output.source().buffer().asResponseBody(receipt.mime.toMediaType(), output.length())
+                            }
+                            else -> error("unexpected request")
+                        }
+                    response.body(body).build()
+                }.build()
         val files =
             ServerDeliveryClient(
                 "https://fixture.invalid/".toHttpUrl(),
@@ -94,10 +103,11 @@ class ReportDeliveryTest {
                     ExpandedMessageResult.Loaded(tool)
                 },
                 permission = { bot, session -> grants.capture(bot, setOf(session)) },
-                versions = DeliveryVersions(versions::get) { key, value ->
-                    versions[key] = value
-                    true
-                },
+                versions =
+                    DeliveryVersions(versions::get) { key, value ->
+                        versions[key] = value
+                        true
+                    },
                 pdfReader = { path ->
                     check(path.length() == 0L)
                     object : StagedPdfReader {
@@ -118,7 +128,10 @@ class ReportDeliveryTest {
         return ReportExports(files, ledger, stage)
     }
 
-    private fun publish(format: ReportFormat, file: File) {
+    private fun publish(
+        format: ReportFormat,
+        file: File,
+    ) {
         output = file
         val ext = format.extension
         val dir = "/reports/demo-export"
@@ -146,7 +159,10 @@ class ReportDeliveryTest {
         return digest.digest().toByteString().hex()
     }
 
-    private fun word(file: File, value: Int) {
+    private fun word(
+        file: File,
+        value: Int,
+    ) {
         ZipOutputStream(file.outputStream()).use { zip ->
             zip.setLevel(0)
             zip.putNextEntry(ZipEntry("[Content_Types].xml"))
@@ -181,12 +197,13 @@ class ReportDeliveryTest {
             word(file, 'B'.code)
             assertEquals(previous, file.length())
             var opened = false
-            val failed = runCatching {
-                prepare().write({}, {
-                    opened = true
-                    OutputStream.nullOutputStream()
-                })
-            }.exceptionOrNull()
+            val failed =
+                runCatching {
+                    prepare().write({}, {
+                        opened = true
+                        OutputStream.nullOutputStream()
+                    })
+                }.exceptionOrNull()
             assertTrue(failed is ApiException && failed.message.orEmpty().contains("上次取回"))
             assertFalse(opened)
             assertTrue(stage.list().orEmpty().isEmpty())
