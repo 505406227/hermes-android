@@ -90,11 +90,11 @@ internal suspend fun RelayOffer.review(
     }
     // Failures use the separate verified local turn-result path.
     if (event.kind != "reply" && event.kind != "delivery") return null
-    val rows = event.nearestAnswers(api.relayRows(event, profile) { check(allowed()) })
+    val rows = event.answerHistory(api.relayRows(event, profile) { check(allowed()) })
     if (!allowed() || rows.isEmpty()) return null
-    val subjects = rows.associate { stamp("row:${it.id}") to it.at }
-    val seen = subjects.filterValues { at -> lastReadAt != null && lastReadAt >= at }.keys
-    return RelaySubjects(info, subjects.keys.toList(), seen)
+    val subjects = rows.associateBy { stamp("row:${it.id}") }
+    val seen = subjects.filterValues { row -> lastReadAt != null && lastReadAt >= row.at }.keys
+    return RelaySubjects(info, subjects.keys.toList(), seen, subjects)
 }
 
 /** A broken transcript belongs to one hint. Keep its receipt untouched and
@@ -459,14 +459,16 @@ internal object PushRelayCoordinator {
                 return false
             }
         val review = linkedMapOf<RelayItem, Boolean>()
+        val order = RelayResultOrder()
         do {
+            order.add(page)
             review.putAll(store.reviews(entry, page, now()))
             if (page.after == 0L) break
             page = relay.sync(page.after)
         } while (true)
         val complete =
             reviewRelayItems(review, store::discard) { item, claimable ->
-                deliver(context, store, entry, offer, relay, item, claimable)
+                deliver(context, store, entry, offer, relay, item, claimable, order)
             }
         syncLocalResults(context, store, offer, entry, relay)
         val done = store.markSynced(entry)
@@ -522,13 +524,16 @@ internal object PushRelayCoordinator {
         relay: PushRelay,
         item: RelayItem,
         claimable: Boolean,
+        order: RelayResultOrder,
     ) {
         fun valid() = offer.valid(context) && store.visible(entry, item) && item.until > now()
 
         val reviewed = offer.review(context, item, ::valid) ?: return
         if (!valid()) return
+        val candidates = if (item.event.prompt) reviewed.stamps else order.candidates(item, reviewed.answers)
+        if (!item.event.prompt && candidates.isEmpty()) return
         val stamp =
-            when (val match = relay.bind(item.event, reviewed.stamps)) {
+            when (val match = relay.bind(item.event, candidates)) {
                 RelayBinding.Deferred -> return
                 RelayBinding.Retired -> {
                     store.discard(item)
@@ -536,6 +541,7 @@ internal object PushRelayCoordinator {
                 }
                 is RelayBinding.Bound -> match.stamp
             }
+        if (!item.event.prompt) order.assigned(item.event, stamp)
         val bound = store.bind(entry, item, stamp, now(), stamp in reviewed.read) ?: return
         if (bound.read) {
             relay.read(item.event)

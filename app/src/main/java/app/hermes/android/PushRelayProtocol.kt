@@ -167,6 +167,14 @@ internal class RelayPage(
     val serverTime: Long,
     val after: Long,
     val events: Map<RelayEvent, RelayDisposition>,
+    val associations: Map<RelayEvent, RelayAssociation> = emptyMap(),
+)
+
+/** Only available during this authenticated sync. Neither value is a
+ * connector event ID or a digest of the answer text. */
+internal class RelayAssociation(
+    val alias: String,
+    val binding: String?,
 )
 
 internal class RelayProblem(
@@ -270,12 +278,26 @@ internal class PushRelay(
         require(response.opt("status") == "registered")
     }
 
+    private var requestAssociations = true
+
+    private suspend fun syncPage(after: Long) =
+        call("sync", 3) {
+            withFlags()
+            put("fid", registration.fid ?: JSONObject.NULL)
+            put("after", after)
+            if (requestAssociations) put("associations", true)
+        }
+
     suspend fun sync(after: Long = 0): RelayPage {
         val response =
-            call("sync", 3) {
-                withFlags()
-                put("fid", registration.fid ?: JSONObject.NULL)
-                put("after", after)
+            try {
+                syncPage(after)
+            } catch (failure: RelayProblem) {
+                // Older ledgers reject additional keys before changing state.
+                // Retry the original read only after that explicit rejection.
+                if (!requestAssociations || failure.status != 400 || failure.reason != "invalid") throw failure
+                requestAssociations = false
+                syncPage(after)
             }
         val now = requireNotNull(response.nativeInteger("now"))
         require(requireNotNull(response.nativeInteger("expires")) - now in 1..2_592_000L)
@@ -285,18 +307,27 @@ internal class PushRelay(
         require(rows.length() <= 48)
         val identities = mutableSetOf<String>()
         val events = linkedMapOf<RelayEvent, RelayDisposition>()
+        val associations = linkedMapOf<RelayEvent, RelayAssociation>()
         var previous = after
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
-            require(row.length() == 7)
             val event = RelayEvent.read(row)
+            if (requestAssociations && row.has("alias")) {
+                require(row.length() == 9 && event.kind in setOf("reply", "delivery"))
+                val alias = row.nativeText("alias")
+                val binding = row.get("binding").let { if (it === JSONObject.NULL) null else it as String }
+                require(relayDigest.matches(alias) && (binding == null || relayDigest.matches(binding)))
+                associations[event] = RelayAssociation(alias, binding)
+            } else {
+                require(row.length() == 7)
+            }
             require(event.sequence > previous && (next == 0L || event.sequence <= next))
             require(event.created <= now && event.expires > now)
             require(identities.add(event.id) && registration.flags.allows(event))
             previous = event.sequence
             events[event] = RelayDisposition.entries.single { it.name.lowercase() == row.opt("state") }
         }
-        return RelayPage(now, next, events)
+        return RelayPage(now, next, events, associations)
     }
 
     suspend fun firebase(packageName: String): RelayFirebase {

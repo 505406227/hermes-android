@@ -46,7 +46,13 @@ internal fun JSONObject.verifiedApprovalIds(
 internal data class RelayRow(
     val id: Long,
     val at: Double,
-)
+    private val textMatch: String? = null,
+) {
+    /** Ephemeral comparison only. Never send or save a plaintext digest. */
+    fun sameAnswer(other: RelayRow): Boolean = textMatch != null && textMatch == other.textMatch
+
+    override fun toString() = "RelayRow(redacted)"
+}
 
 internal class RelayRowPage(
     val answers: List<RelayRow>,
@@ -98,32 +104,30 @@ internal fun JSONObject.verifiedRelayRows(
             continue
         }
         val id = row.nativeInteger("id")?.takeIf { it > 0 } ?: continue
-        val present =
-            when (val body = row.opt("content")) {
-                is String -> body.isNotBlank()
-                is JSONArray ->
-                    (0 until body.length()).any { index ->
-                        body.optJSONObject(index)?.nativeText("text")?.isNotBlank() == true
-                    }
-                else -> false
+        val body = row.opt("content")
+        val text =
+            if (body is String) {
+                body
+            } else if (body is JSONArray) {
+                (0 until body.length()).mapNotNull { body.optJSONObject(it)?.nativeText("text") }.joinToString("\n")
+            } else {
+                ""
             }
-        if (present) {
+        if (text.isNotBlank()) {
             require(ids.add(id))
-            answers.add(RelayRow(id, at))
+            val comparable = !row.has("content_refused") && row.opt("truncated") != true && row.opt("content_truncated") != true
+            answers.add(RelayRow(id, at, if (comparable) phoneTextDigest(text.trim()) else null))
         }
     }
     return RelayRowPage(answers, oldest, more, cursor)
 }
 
-/** A connector hint has second resolution and no turn id. Never attribute
- * it to an arbitrary latest answer after the conversation advanced. Resolve
- * ties newest first, one distinct physical row per hint across all devices. */
-internal fun RelayEvent.nearestAnswers(rows: List<RelayRow>): List<RelayRow> {
+/** A delayed connector queue can flush several turns in a single second.
+ * Keep their actual ordering and never include future rows. */
+internal fun RelayEvent.answerHistory(rows: List<RelayRow>): List<RelayRow> {
     require(!prompt)
-    val eligible = rows.filter { it.at >= created - 300 && it.at < created + 1 }
-    val second = eligible.maxOfOrNull { it.at.toLong() } ?: return emptyList()
-    return eligible
-        .filter { it.at.toLong() == second }
+    return rows
+        .filter { it.at >= created - RELAY_HISTORY_SECONDS && it.at < created + 1 }
         .sortedWith(compareByDescending<RelayRow> { it.at }.thenByDescending { it.id })
         .take(48)
 }
@@ -132,6 +136,7 @@ internal class RelaySubjects(
     val info: SessionInfo,
     val stamps: List<String>,
     val read: Set<String> = emptySet(),
+    val answers: Map<String, RelayRow> = emptyMap(),
 )
 
 /** Prefer the authenticated viewer's current shared questions over replay. */
