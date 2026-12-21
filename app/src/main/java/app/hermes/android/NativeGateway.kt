@@ -69,6 +69,8 @@ private class GatewayFamily(
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
     var deviceContext: android.content.Context? = null
+    val stoppedPhoneWork =
+        StoppedPhoneWork { deviceContext?.getSharedPreferences(STOPPED_PHONE_WORK, android.content.Context.MODE_PRIVATE) }
     var storage: AccountStorageScope? = null
     @Volatile var phoneAccessActive = false
     var generation = 0L
@@ -286,6 +288,21 @@ internal class NativeGateway private constructor(
     internal fun forgetPhoneAccess(profile: String) {
         val current = synchronized(poolLock) { family.routes[profile]?.pooled?.connection }
         current?.revokePhoneAccess()
+    }
+
+    /** Offline stops are valid even without a socket. The complete execution
+     * identity comes from this account's authenticated session checkpoint. */
+    internal fun stopPhoneWork(
+        identity: String,
+        target: RunningTarget,
+    ): Boolean {
+        if (identity.isBlank() || family.accountIdentity() != identity || routeProfile != null && routeProfile != target.profile) {
+            return false
+        }
+        val stored = family.stoppedPhoneWork.block(identity, target)
+        val current = synchronized(poolLock) { family.routes[target.profile]?.pooled?.connection }
+        if (current?.accountIdentity == identity) current.cancelStoppedPhoneWork(target)
+        return stored
     }
 
     suspend fun open(
@@ -683,6 +700,7 @@ internal class NativeGateway private constructor(
                 ::notifyReactionEvent,
                 ::notifyModelCatalogChanged,
                 onDevice = family.phone != null,
+                stoppedPhoneWork = family.stoppedPhoneWork,
                 deviceEndpoint = family.deviceContext?.let { app ->
                     val bot = checkNotNull(routeProfile)
                     PhoneEndpoint(

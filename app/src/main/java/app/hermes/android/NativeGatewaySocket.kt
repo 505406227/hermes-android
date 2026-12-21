@@ -81,6 +81,7 @@ internal class NativeGatewaySocket(
     private val onModelCatalogChanged: (NativeGatewaySocket) -> Unit = {},
     internal val onDevice: Boolean = false,
     private val deviceEndpoint: PhoneEndpoint? = null,
+    private val stoppedPhoneWork: StoppedPhoneWork = StoppedPhoneWork(),
 ) : WebSocketListener() {
     private val lock = Any()
     internal val hello = NativeHello(accountIdentity, profile)
@@ -97,7 +98,6 @@ internal class NativeGatewaySocket(
     private val handles = LinkedHashSet<NativeGatewayConnection>()
     private val workspaceHandles = mutableMapOf<NativeGatewayConnection, NativeWorkspaceAccess>()
     private val sessions = mutableMapOf<String, SessionRoute>()
-    private val stoppedPhoneWork = mutableSetOf<RunningTarget>()
     private val pending = mutableMapOf<Long, PendingRpc>()
     private val reverseOwners = mutableMapOf<String, NativeGatewayConnection>()
     private val deliveredReverse = mutableMapOf<String, NativeGatewayConnection>()
@@ -169,12 +169,12 @@ internal class NativeGatewaySocket(
     @Volatile private var lastDeclaration: String? = null
     @Volatile private var protocol: PhoneProtocol? = null
 
-    private fun executionScope(sid: String): PhoneCallScope? =
+    internal fun executionScope(sid: String): PhoneCallScope? =
         synchronized(lock) {
             val route = sessions[sid] ?: return null
             if (failure != null || route.replayGap || controller(sid, route.epoch) == null) return null
             val execution = route.execution ?: return null
-            if (RunningTarget(profile, sid, route.epoch, execution) in stoppedPhoneWork) return null
+            if (stoppedPhoneWork.blocks(accountIdentity, RunningTarget(profile, sid, route.epoch, execution))) return null
             PhoneCallScope(sid, route.epoch, execution)
         }
 
@@ -184,9 +184,21 @@ internal class NativeGatewaySocket(
     ) {
         synchronized(lock) {
             if (!ownsExecution(handle, target)) return
-            stoppedPhoneWork.removeAll { it.sessionId == target.sessionId }
-            stoppedPhoneWork.add(target)
+            stoppedPhoneWork.block(accountIdentity, target)
             bridge?.detach(target.sessionId)
+        }
+    }
+
+    internal fun cancelStoppedPhoneWork(target: RunningTarget) {
+        synchronized(lock) {
+            val route = sessions[target.sessionId] ?: return
+            if (target.profile == profile &&
+                target.epoch == route.epoch &&
+                target.admission == route.execution &&
+                stoppedPhoneWork.blocks(accountIdentity, target)
+            ) {
+                bridge?.detach(target.sessionId)
+            }
         }
     }
 
@@ -1645,7 +1657,6 @@ internal class NativeGatewaySocket(
                 supportsActivity = false
                 consumers = 0
                 sessions.clear()
-                stoppedPhoneWork.clear()
                 workspaceHandles.clear()
                 reverseOwners.clear()
                 deliveredReverse.clear()

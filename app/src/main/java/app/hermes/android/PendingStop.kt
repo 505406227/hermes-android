@@ -63,6 +63,12 @@ internal data class StopRecord(
             (generation == null || native.generation == null || native.generation == generation)
     }
 
+    fun phoneTarget(): RunningTarget? {
+        if (profile.isBlank() || sid.isBlank() || epoch.isBlank() || admission.isBlank()) return null
+        if (generation == null || generation < 0) return null
+        return RunningTarget(profile, sid, epoch, NativeAdmission(admission, generation))
+    }
+
     fun verifiedExecution(
         s: SessionState,
         turn: LiveTurn,
@@ -81,8 +87,7 @@ internal data class StopRecord(
         ) {
             return null
         }
-        val ref = RunningTarget(profile, sid, epoch, NativeAdmission(admission, generation))
-        return ref.takeIf { connection.ownsExecution(it) }
+        return phoneTarget()?.takeIf { connection.ownsExecution(it) }
     }
 
     fun matchesReceipt(receipt: JSONObject): Boolean =
@@ -130,6 +135,11 @@ internal data class StopRecord(
                 }
             }.getOrNull()
     }
+}
+
+internal fun SessionState.pendingPhoneStop(): RunningTarget? {
+    val stored = feedback.pendingStop()?.operation?.let(StopRecord::read) ?: return null
+    return stored.phoneTarget()?.takeIf { it.profile == botProfile && it.sessionId == sessionId }
 }
 
 internal fun SessionState.stopAction(turn: LiveTurn): String? {
