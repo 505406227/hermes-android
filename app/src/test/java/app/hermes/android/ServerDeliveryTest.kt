@@ -279,6 +279,92 @@ class ServerDeliveryTest {
             ),
         )
 
+    private fun requestRow(
+        args: String = JSONObject().put("path", path).put("content", "report").toString(),
+        id: Long = 20L,
+    ): JSONObject {
+        val function = JSONObject().put("name", receipt.name).put("arguments", args)
+        val call = JSONObject().put("id", receipt.callId).put("type", "function").put("function", function)
+        return JSONObject().put("id", id).put("role", "assistant").put("tool_calls", JSONArray().put(call))
+    }
+
+    private fun resultRow() =
+        JSONObject()
+            .put("role", "tool")
+            .put("id", receipt.serverMessageId)
+            .put("tool_call_id", receipt.callId)
+            .put("tool_name", receipt.name)
+            .put("content", receipt.result)
+
+    private fun List<ChatMsg>.lastTool() = last().parts.single() as Part.Tool
+
+    @Test fun originalWriteSurvivesPaginationAndColdReloadWithoutItsArguments() {
+        val older = readHistoryRows(JSONArray().put(requestRow()))
+        val results = readHistoryRows(JSONArray().put(resultRow()))
+        val digest = phoneTextDigest("report")
+        val committed = mapHistory(older + results)
+        val current = mapHistory(results)
+        assertTrue(current.lastTool().awaitsDevice)
+        assertEquals(digest, committed.lastTool().writeDigest)
+        assertEquals(digest, current.bindEarlierTools(older, 21L).lastTool().writeDigest)
+        assertEquals(digest, current.retainToolOrigins(committed).lastTool().writeDigest)
+        val different = mapHistory(listOf(results.single().copy(content = write(size = 8))))
+        assertNull(different.retainToolOrigins(committed).lastTool().writeDigest)
+        val expected = item(committed.lastTool())
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val index = LibraryArtifactIndex(prefs, "account")
+        assertTrue(index.recordDeliveries(listOf(expected)))
+        assertTrue(index.setKept(expected, true))
+        val reopened = LibraryArtifactIndex(prefs, "account")
+        assertEquals(digest, reopened.all().single().writeDigest)
+        assertTrue(reopened.all().single().kept)
+        assertFalse(reopened.recordDeliveries(listOf(item())))
+        assertFalse(reopened.currentReceipt(item()))
+        assertTrue(reopened.currentReceipt(expected))
+        assertFalse(prefs.all.toString().contains("report"))
+        assertFalse(prefs.all.toString().contains(path))
+        assertNull(expected.copy(writeDigest = "bogus").deliveryReference())
+        assertNull(item(picture).copy(writeDigest = digest).deliveryReference())
+
+        val legacy = item().copy(id = requireNotNull(item().deliveryReference()).pathKey, kept = true)
+        val old = LibraryArtifactIndex(prefs, "legacy")
+        assertTrue(old.recordDeliveries(listOf(legacy)))
+        assertTrue(old.recordDeliveries(listOf(expected)))
+        assertEquals(legacy.copy(writeDigest = digest), old.all().single())
+        assertFalse(old.currentReceipt(item()))
+        assertTrue(old.currentReceipt(expected))
+        assertFalse(old.currentReceipt(legacy))
+    }
+
+    @Test fun originalContentBindsOnlyToOneUnambiguousVisibleWriteInTheSameTurn() {
+        val duplicate = requestRow().apply { getJSONArray("tool_calls").put(getJSONArray("tool_calls").get(0)) }
+        for (request in listOf(
+            duplicate,
+            requestRow(id = 21L),
+            requestRow().put("display_kind", "hidden"),
+            requestRow().put("display_content", "preview"),
+            requestRow().put("truncated", true),
+            requestRow("""{"path":"x","content":"a","content":"b"}"""),
+            requestRow("""{"path":"x","content":"a","device":"user"}"""),
+            requestRow("""{"path":"x","content":"a","cross_profile":true}"""),
+        )) {
+            val rows = readHistoryRows(JSONArray().put(request).put(resultRow()))
+            assertNull(mapHistory(rows).lastTool().writeDigest)
+        }
+        val pair = JSONArray().put(requestRow()).put(resultRow())
+        assertNull(mapHistory(readHistoryRows(pair, fromPreview = true)).lastTool().writeDigest)
+        val (call, result) = readHistoryRows(pair)
+        val user = SessionMessage("user", "next")
+        assertNull(mapHistory(listOf(call, user, result)).lastTool().writeDigest)
+        assertNull(mapHistory(listOf(call, result, result.copy(serverId = 22L))).lastTool().writeDigest)
+        assertNull(mapHistory(listOf(call, result.copy(toolCallId = "other"))).lastTool().writeDigest)
+        assertNull(mapHistory(listOf(call, result.copy(toolDevice = ToolDevice.User))).lastTool().writeDigest)
+        assertEquals(
+            phoneTextDigest("report"),
+            mapHistory(listOf(call, user.copy(displayKind = "steer"), result)).lastTool().writeDigest,
+        )
+    }
+
     private fun client(
         server: MockWebServer,
         response: ExpandedMessageResult = message(receipt),
@@ -439,6 +525,41 @@ class ServerDeliveryTest {
                 assertTrue(changed is ApiException && changed.message!!.contains("上次取回"))
                 assertFalse(versionRecords.toString().contains("report"))
                 assertFalse(versionRecords.toString().contains(path))
+            }
+        }
+
+    @Test fun firstDownloadCannotPinAnEqualLengthReplacementWithTheSameNameAndStamp() =
+        runBlocking {
+            val rows = readHistoryRows(JSONArray().put(requestRow()).put(resultRow()))
+            val original = item(mapHistory(rows).lastTool())
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                for (body in listOf("second", "report")) {
+                    server.enqueue(root())
+                    server.enqueue(stat())
+                    server.enqueue(content().setBody(body))
+                    server.enqueue(stat())
+                }
+                val changed = runCatching { client(server).download(original) { true } }.exceptionOrNull()
+                assertTrue(changed is ApiException && changed.message.orEmpty().contains("原始写入"))
+                assertTrue(versionRecords.isEmpty())
+                assertEquals("report", client(server).download(original) { true }.decodeToString())
+                assertEquals(phoneTextDigest("report"), versionRecords.values.single())
+            }
+        }
+
+    @Test fun localModificationAfterTheToolReceiptRejectsABarePathWithoutReadingTheFile() =
+        runBlocking {
+            val row = readHistoryRows(JSONArray().put(resultRow().put("timestamp", 1800000000))).single()
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                val client = client(server, ExpandedMessageResult.Loaded(row))
+                server.enqueue(root())
+                server.enqueue(json("""{"path":"$path","size":6,"stamp":"v1","mtimeMs":1800000001001}"""))
+                server.enqueue(MockResponse().setResponseCode(409))
+                assertTrue(runCatching { client.download(item()) { true } }.isFailure)
+                assertEquals(2, server.requestCount)
+                assertTrue(versionRecords.isEmpty())
             }
         }
 

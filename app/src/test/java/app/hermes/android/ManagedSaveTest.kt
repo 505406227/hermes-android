@@ -288,6 +288,18 @@ class ManagedSaveTest {
             clean()
         }
 
+    @Test fun originalWriteMismatchNeverOpensADestinationEvenBeforeTheFirstDownload() =
+        runBlocking {
+            val recorded = item().copy(writeDigest = "a".repeat(64))
+            val plan = client.prepareManagedSave(recorded, cache.root) { true }
+            val error = runCatching { plan.write({}, { destination() }) }.exceptionOrNull()
+            assertTrue(error is ApiException && error.message.orEmpty().contains("原始写入"))
+            assertEquals(expected, wired)
+            assertEquals(0, opened)
+            assertTrue(versions.isEmpty())
+            clean()
+        }
+
     @Test fun lostPermissionOrNewerReceiptStopsTheNextChunkAndCannotResume() =
         runBlocking {
             for (guard in listOf(allowed, latest)) {

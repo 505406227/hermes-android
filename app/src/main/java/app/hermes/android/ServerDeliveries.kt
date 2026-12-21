@@ -56,6 +56,7 @@ internal fun deliverySegments(path: String): List<String>? {
 // Keep the receipt even if there is insufficient space on this phone. Actual
 // capacity is checked at transfer time. This is not the composer/preview cap.
 private val serverRef = Regex("delivery:(media|file):(0|[1-9][0-9]{0,18}):([0-9a-f]{64})")
+private val writeDigestPattern = Regex("[0-9a-f]{64}")
 
 internal class DeliveryReference(
     val media: Boolean,
@@ -98,6 +99,7 @@ internal fun SafeLibraryArtifact.deliveryReference(): DeliveryReference? {
     }
     val match = serverRef.matchEntire(payloadText) ?: return null
     val media = match.groupValues[1] == "media"
+    if (writeDigest != null && (media || !writeDigestPattern.matches(writeDigest))) return null
     val size = match.groupValues[2].toLongOrNull() ?: return null
     val mime = generatedMime(title) ?: return null
     if (media && (size != 0L || !mime.startsWith("image/"))) return null
@@ -126,6 +128,8 @@ internal class ServerDelivery private constructor(
     val media: Boolean,
     val size: Long,
     val name: String,
+    private val writeDigest: String?,
+    val completedAt: Long?,
 ) {
     private val digest = phoneTextDigest(path)
     private val marker = "delivery:${if (media) "media" else "file"}:$size:$digest"
@@ -148,6 +152,7 @@ internal class ServerDelivery private constructor(
                 sessionTitle = sanitizeLibraryTextPayload(title).take(120),
                 messageId = row,
                 timestampMs = time,
+                writeDigest = writeDigest,
             )
         return record.takeIf { it.deliveryReference() != null }
     }
@@ -169,7 +174,7 @@ internal class ServerDelivery private constructor(
             ) {
                 return null
             }
-            return parse(part.name, part.result, part.serverMessageId)
+            return parse(part.name, part.result, part.serverMessageId, part.writeDigest, null)
         }
 
         fun from(message: SessionMessage): ServerDelivery? {
@@ -182,13 +187,16 @@ internal class ServerDelivery private constructor(
             ) {
                 return null
             }
-            return parse(message.toolName, message.content, message.serverId)
+            val time = parseSentAt(message.timestamp).takeIf { it in 946_684_800_000L..253_402_300_799_000L }
+            return parse(message.toolName, message.content, message.serverId, message.writeDigest, time)
         }
 
         private fun parse(
             tool: String?,
             content: String,
             row: Long?,
+            digest: String?,
+            completedAt: Long?,
         ): ServerDelivery? {
             if (row == null ||
                 row <= 0L ||
@@ -230,7 +238,7 @@ internal class ServerDelivery private constructor(
                     if (changed.length() != 1 || changed.opt(0) != path) return null
                     data.nativeInteger("bytes_written")?.takeIf { it > 0L } ?: return null
                 }
-            return ServerDelivery(path, row, media, size, name)
+            return ServerDelivery(path, row, media, size, name, digest.takeUnless { media }, completedAt)
         }
     }
 }

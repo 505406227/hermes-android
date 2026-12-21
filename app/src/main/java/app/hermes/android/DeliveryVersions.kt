@@ -37,6 +37,10 @@ internal class DeliveryVersions(
         fingerprint: String,
         lease: DeliveryLease,
     ) {
+        lease.verify()
+        if (variant == "source" && item.writeDigest != null && item.writeDigest != fingerprint) {
+            throw ApiException("文件内容与原始写入记录不符，请回到原会话核对")
+        }
         val key =
             phoneTextDigest(
                 "${item.profile}\u0000${item.sessionId}\u0000${item.id}\u0000${item.messageId}\u0000$variant",

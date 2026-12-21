@@ -191,7 +191,7 @@ internal class ReportExports(
         if (item.deliveryReference()?.mime != "text/markdown") throw ApiException("请选择 Markdown 报告")
         val lease = files.lease(item, allowed)
         val original = files.source(item, lease)
-        val bytes = files.readFile(item, original.path, original.size, lease)
+        val bytes = files.readFile(item, original.path, original.size, lease, original.completedAt)
         val (content, digest) =
             withContext(Dispatchers.Default) {
                 val text =
@@ -242,7 +242,7 @@ internal class ReportExports(
             }
             val item = preview.item
             val original = files.source(item, preview.lease)
-            val bytes = files.readFile(item, original.path, original.size, preview.lease)
+            val bytes = files.readFile(item, original.path, original.size, preview.lease, original.completedAt)
             val unchanged =
                 withContext(Dispatchers.Default) {
                     bytes.toByteString().sha256().hex() ==

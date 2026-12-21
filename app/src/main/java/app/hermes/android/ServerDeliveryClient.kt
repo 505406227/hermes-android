@@ -126,7 +126,7 @@ internal class ServerDeliveryClient(
             verifyVersion(item, "source", bytes, lease)
             bytes
         } else {
-            readFile(item, file.path, file.size, lease)
+            readFile(item, file.path, file.size, lease, file.completedAt)
         }
     }
 
@@ -180,11 +180,18 @@ internal class ServerDeliveryClient(
         path: String,
         lease: DeliveryLease,
         limit: Long = MAX_COMPOSER_ATTACHMENT_BYTES.toLong(),
+        completedAt: Long? = null,
     ): Pair<Long, String> {
         val result = json(scopedEndpoint("/api/fs/stat", item, path), lease)
         val size = result.nativeInteger("size") ?: throw ApiException(CHANGED)
         val stamp = result.nativeText("stamp")
         if (result.nativeText("path") != path || stamp.isBlank()) throw ApiException(CHANGED)
+        // The local backend has a wall-clock mtime. SSH only supplies a stamp.
+        // A later mtime disproves a bare receipt, an earlier one proves nothing.
+        if (item.writeDigest == null && completedAt != null && result.has("mtimeMs")) {
+            val modified = (result.opt("mtimeMs") as? Number)?.toDouble() ?: throw ApiException(CHANGED)
+            if (!modified.isFinite() || modified < 0.0 || modified >= completedAt + 1000L) throw ApiException(CHANGED)
+        }
         if (size !in 1L..limit) {
             throw ApiException("文件为空或超过手机可保存的大小")
         }
@@ -227,7 +234,7 @@ internal class ServerDeliveryClient(
                 pin = { versions.verifyDigest(item, "source", it, bound) },
             )
         }
-        val expected = stat(item, original.path, bound, reference.size)
+        val expected = stat(item, original.path, bound, reference.size, original.completedAt)
         if (expected.first != reference.size) throw ApiException(CHANGED)
         val endpoint = scopedEndpoint("/api/fs/download", item, original.path)
         return ManagedSave(
@@ -238,7 +245,9 @@ internal class ServerDeliveryClient(
             bound,
             recheck = {
                 val same = source(item, bound)
-                if (stat(item, same.path, bound, reference.size) != expected) throw ApiException(CHANGED)
+                if (same.completedAt != original.completedAt || stat(item, same.path, bound, reference.size, same.completedAt) != expected) {
+                    throw ApiException(CHANGED)
+                }
             },
             fetch = { consume ->
                 request(endpoint, bound, body = null, streaming = true) { response ->
@@ -262,8 +271,9 @@ internal class ServerDeliveryClient(
         path: String,
         expectedSize: Long?,
         lease: DeliveryLease,
+        completedAt: Long? = null,
     ): ByteArray {
-        val before = stat(item, path, lease)
+        val before = stat(item, path, lease, completedAt = completedAt)
         if (expectedSize != null && before.first != expectedSize) throw ApiException(CHANGED)
         val endpoint = scopedEndpoint("/api/fs/download", item, path)
         val bytes =
@@ -281,7 +291,7 @@ internal class ServerDeliveryClient(
                 }
                 bytes
             }
-        if (stat(item, path, lease) != before) throw ApiException(CHANGED)
+        if (stat(item, path, lease, completedAt = completedAt) != before) throw ApiException(CHANGED)
         if (expectedSize != null) verifyVersion(item, "source", bytes, lease)
         lease.verify()
         return bytes

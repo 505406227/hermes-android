@@ -683,6 +683,18 @@ internal fun readHistoryRows(
                 replyTo = if (role == "user") o.recoverableHistoryReply() else null,
                 toolName = o.clean("tool_name").ifBlank { if (role == "tool") o.clean("name").ifBlank { null } else null },
                 toolDevices = if (toolRequest) o.historyToolDevices(fromPreview) else emptyMap(),
+                writeCalls =
+                    if (toolRequest &&
+                        !fromPreview &&
+                        !truncated &&
+                        display == null &&
+                        kind != "internal_notification" &&
+                        notice == null
+                    ) {
+                        o.historyWriteProofs(rowId)
+                    } else {
+                        emptyMap()
+                    },
                 toolDevice = if (role == "tool") {
                     o.toolDevice(o.clean("tool_name").ifBlank { o.clean("name") }, fromPreview)
                 } else null,

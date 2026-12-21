@@ -49,6 +49,7 @@ internal data class SafeLibraryArtifact(
     val kept: Boolean = false,
     val manual: Boolean = false,
     val picture: LibrarySentPhoto? = null,
+    val writeDigest: String? = null,
 )
 
 @Immutable

@@ -116,7 +116,16 @@ internal class ConfirmedDeliveries {
                         ) {
                             continue
                         }
-                        ServerDelivery.from(actual)
+                        val part =
+                            messages
+                                .singleOrNull { it.serverId == key.answer }
+                                ?.parts
+                                ?.singleOrNull() as? Part.Tool
+                        val proof =
+                            part?.takeIf {
+                                it.serverMessageId == key.answer && it.name == key.tool && it.callId == key.call
+                            }?.writeDigest
+                        ServerDelivery.from(actual.copy(writeDigest = proof))
                     } else {
                         key.confirmedResult(rows)
                     }
