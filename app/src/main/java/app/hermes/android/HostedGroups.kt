@@ -391,7 +391,7 @@ internal class HostedGroups(
             if (!sameRoom()) return@withLock null
             if (cached == null) {
                 val rooms = directory[profile].orEmpty().filterNot { it.key == source.owner }
-                rememberDirectory(profile, rooms + verified.room)
+                rememberDirectory(profile, rooms + verified.room, changedKey = source.owner)
             }
             verified.result
         }
@@ -697,7 +697,7 @@ internal class HostedGroups(
         forgetHistory(room)
         clearBoundRoomContexts { it.key == room.key }
         val remaining = directory[room.profile].orEmpty().filterNot { it.key == room.key }
-        rememberDirectory(room.profile, remaining)
+        rememberDirectory(room.profile, remaining, changedKey = room.key)
     }
 
     private fun forgetProfile(profile: String) {
@@ -705,7 +705,7 @@ internal class HostedGroups(
         val rooms = directory[profile].orEmpty() + bindings.values.filter { it.profile == profile && it.created }
         for (room in rooms.distinctBy { it.key }) forgetHistory(room)
         clearBoundRoomContexts { it.profile == profile }
-        rememberDirectory(profile, emptyList())
+        rememberDirectory(profile, emptyList(), changedKey = null)
         rosters.remove(profile)
         capabilitiesByProfile.remove(profile)
         seatsCheckedAt.remove(profile)
@@ -763,14 +763,14 @@ internal class HostedGroups(
     private fun rememberDirectory(
         profile: String,
         rooms: List<HostedGroupRoom>,
+        changedKey: String?,
     ) {
+        // A complete listing can revoke a room pinned by a failed lookup before it reached the cache.
+        noticeGrant?.observeDirectory(profile, rooms, changedKey)
         val previous = directory[profile].orEmpty()
         if (previous == rooms) return
         val previousByKey = previous.associateBy { it.key }
         val nextByKey = rooms.associateBy { it.key }
-        noticeGrant?.takeIf { it.profile == profile }?.let { grant ->
-            grant.observe(rooms.singleOrNull { it.key == grant.key })
-        }
         for ((key, room) in nextByKey) {
             if (previousByKey[key] != room) {
                 directoryRoomVersions[key] = (directoryRoomVersions[key] ?: 0L) + 1L
@@ -903,7 +903,7 @@ internal class HostedGroups(
             bound.profile == profile &&
                 (bound.key !in available.keys || available[bound.key]?.contextLoaded == false)
         }
-        rememberDirectory(profile, available.values.toList())
+        rememberDirectory(profile, available.values.toList(), changedKey = null)
         val now = SystemClock.elapsedRealtime()
         val stale =
             rows.filter { row ->
@@ -965,7 +965,7 @@ internal class HostedGroups(
         if (!allowed(room.profile)) return
         val items = directory[room.profile].orEmpty()
         if (items.find { it.key == room.key } != room) {
-            rememberDirectory(room.profile, items.filterNot { it.key == room.key } + room)
+            rememberDirectory(room.profile, items.filterNot { it.key == room.key } + room, changedKey = room.key)
         }
         draftKeyFor(room)?.let { bind(it, room) }
     }

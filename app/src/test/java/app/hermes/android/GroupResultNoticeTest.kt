@@ -325,6 +325,56 @@ class GroupResultNoticeTest {
             assertTrue(denied.isEmpty())
         }
 
+    private suspend fun noticeWaitingForLog(): GroupNoticeGrant {
+        val grant = GroupNoticeGrant(room.profile, room.key, null)
+        val access =
+            reviewResultPermission({ grant.current }) {
+                lookup(grant = grant) { method, _ ->
+                    if (method == "groups.log") throw IOException()
+                } != null
+            }
+        assertEquals(ResultNoticeAccess.Retry, item.noticeReview(access, roomCached = false).access)
+        assertTrue(grant.current)
+        calls.clear()
+        return grant
+    }
+
+    @Test
+    fun anotherRoomCanRefreshOrDisappearWhileAColdNoticeWaitsForRetry() =
+        runBlocking {
+            val other = room.copy(id = "other", updatedAt = 2000)
+            for (rooms in listOf(listOf(other), emptyList())) {
+                val grant = noticeWaitingForLog()
+                grant.observeDirectory(room.profile, rooms, other.key)
+                assertTrue(grant.current)
+                assertEquals("答复150", lookup(grant = grant)?.result?.body)
+            }
+        }
+
+    @Test
+    fun aTargetChangeOrCompleteListingCanStillRevokeThePendingNotice() =
+        runBlocking {
+            val other = room.copy(id = "other")
+            val changed = room.copy(members = room.members + HostedGroupMember("beta"))
+            val updates =
+                listOf(
+                    room.key to listOf(other),
+                    room.key to listOf(other, changed),
+                    null to listOf(other),
+                    null to emptyList(),
+                )
+            for ((changedKey, rooms) in updates) {
+                val grant = noticeWaitingForLog()
+                grant.observeDirectory("another", emptyList(), null)
+                assertTrue(grant.current)
+                grant.observeDirectory(room.profile, rooms, changedKey)
+                grant.observeDirectory(room.profile, listOf(room), null)
+                assertFalse(grant.current)
+                assertNull(lookup(grant = grant))
+                assertTrue(calls.isEmpty())
+            }
+        }
+
     @Test
     fun firstDiscoveryAndARefreshOfTheSameMembersKeepTheOriginalGrant() {
         val initial = room.copy(revision = 12L)
