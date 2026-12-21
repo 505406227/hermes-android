@@ -44,6 +44,9 @@ def device_login(provider, publish, cancelled):
                 status = session["status"]
                 if status != "pending":
                     if status != "approved":
+                        # Hermes 1.0.8 reports an expired Nous device code as error + timeout.
+                        if provider == "nous" and status == "error" and session.get("reason") == "timeout":
+                            return dict(status="expired")
                         return dict(status=status if status in ("expired", "denied", "cancelled") else "error")
                     selected = session.get("model")
                     break

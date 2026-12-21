@@ -57,6 +57,24 @@ class DeviceAccounts(unittest.TestCase):
             self.assertFalse(self.sessions)
         self.assertFalse(self.removed)
 
+    def test_nous_expiry_requires_the_structured_timeout_reason(self):
+        self.status = "error"
+        self.session["reason"] = "timeout"
+        self.assertEqual(self.request(), {"status": "expired"})
+        for provider in accounts.PROVIDERS - {"nous"}:
+            with self.subTest(provider=provider):
+                self.assertEqual(self.request(provider=provider), {"status": "error"})
+
+        self.session["error_message"] = "expired_token access_denied timeout"
+        self.session["reason"] = "failed"
+        self.assertEqual(self.request(), {"status": "error"})
+        self.session.pop("reason")
+        self.assertEqual(self.request(), {"status": "error"})
+        self.session["reason"] = "timeout"
+        self.status = "denied"
+        self.assertEqual(self.request(), {"status": "denied"})
+        self.assertFalse(self.sessions)
+
     def test_refresh_falls_back_to_the_native_provider_catalog(self):
         self.models.curated_models_for_provider = lambda p: (_ for _ in ()).throw(OSError())
         self.assertEqual(self.request("models"), dict(status="models", model="default", models=["default"]))
