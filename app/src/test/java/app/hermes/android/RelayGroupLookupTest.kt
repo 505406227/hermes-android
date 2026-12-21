@@ -51,6 +51,7 @@ class RelayGroupLookupTest {
 
     private suspend fun scan(
         save: (TaskResult) -> Boolean = results::add,
+        beforeRead: (String) -> Unit = {},
         log: (Long) -> JSONObject,
     ) = discoverRelayGroups(
         "default",
@@ -65,6 +66,7 @@ class RelayGroupLookupTest {
         save,
     ) { method, params ->
         calls.add(method)
+        beforeRead(method)
         assertTrue(NativeWorkspaceAccess.GroupLookup("default").allows(method, params))
         val raw = room.saved().put("latest_seq", latest)
         when (method) {
@@ -78,6 +80,39 @@ class RelayGroupLookupTest {
             else -> error("not a read")
         }
     }
+
+    @Test
+    fun onlyAnExplicitDenialOrASpecificMissingRoomCanClearCachedGroupData() {
+        val misrouted = NativeGatewayRpcException(4003, "profile_mismatch")
+        val denied = NativeGatewayRpcException(4003, "permission_denied")
+        val absent = NativeGatewayRpcException(4114, "not_found")
+        for (roomQuery in listOf(false, true)) {
+            assertFalse(misrouted.groupAccessLost(roomQuery))
+            assertTrue(denied.groupAccessLost(roomQuery))
+            assertEquals(roomQuery, absent.groupAccessLost(roomQuery))
+            assertTrue(ApiException("", 403).groupAccessLost(roomQuery))
+            assertFalse(ApiException("", 404).groupAccessLost(roomQuery))
+            assertFalse(ApiException("", 503).groupAccessLost(roomQuery))
+        }
+    }
+
+    @Test
+    fun aMisdirectedStateOrLogCannotWithdrawPendingGroupResults() =
+        runBlocking {
+            for (step in listOf("groups.state", "groups.log")) {
+                val wrong = NativeGatewayRpcException(4003, "profile_mismatch")
+                val failure =
+                    runCatching {
+                        scan(beforeRead = { if (it == step) throw wrong }) { error("unexpected log") }
+                    }.exceptionOrNull()
+                assertTrue(failure === wrong)
+                val denied = NativeGatewayRpcException(4003, "permission_denied")
+                val rooms = scan(beforeRead = { if (it == step) throw denied }) { error("unexpected log") }
+                assertTrue(rooms.isEmpty())
+                assertTrue(position == null)
+                assertTrue(results.isEmpty())
+            }
+        }
 
     @Test
     fun coldStartReadsOnlyCurrentAuthorizedEventsAndResumesFromCommittedSequence() =

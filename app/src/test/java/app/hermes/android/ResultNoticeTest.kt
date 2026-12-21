@@ -196,9 +196,10 @@ class ResultNoticeTest {
 
             val source = ResultSource(ResultKind.Group, room.profile, room.key, "event", room.name)
             val receipt = TaskResult(source, 1234, "已完成", "正文", eventId = "event")
+            val grant = GroupNoticeGrant(room.profile, room.key, room)
 
             suspend fun review(read: () -> JSONObject) =
-                readGroupNotice(receipt, room, { current }, denied::add) { method, params ->
+                readGroupNotice(receipt, room, grant, { current }, denied::add) { method, params ->
                     assertEquals("groups.state", method)
                     assertEquals(1, params.length())
                     assertEquals(room.id, params.getString("room_id"))

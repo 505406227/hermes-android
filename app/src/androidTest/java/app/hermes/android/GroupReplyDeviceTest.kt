@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -18,6 +19,50 @@ import java.util.UUID
 
 class GroupReplyDeviceTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun aMisdirectedRefreshKeepsTheRoomHistoryAndReceiptUntilAnExplicitDenial() =
+        runBlocking {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val owner = "group-read-${UUID.randomUUID()}"
+            val room = HostedGroupRoom("host", "sample", "群", listOf(HostedGroupMember("alpha")), true, 1000)
+            val event = HostedGroupEvent(1, "e1", "alpha", "alpha", "合成正文", false, "thread", emptyList(), memberReply = true)
+            val snapshots = HostedGroupSnapshots(app, owner)
+            snapshots.initialize(emptyList())
+            snapshots.saveRooms(room.profile, listOf(room))
+            snapshots.saveHistory(room, groupHistorySnapshot(room, HostedGroupHistory(cursor = 1, events = listOf(event))))
+            var failure = NativeGatewayRpcException(4003, "profile_mismatch")
+            val groups = HostedGroups(app, owner) { throw failure }
+            val inbox = groups.resultInbox
+            try {
+                val source = ResultSource(ResultKind.Group, room.profile, room.key, event.id, room.name)
+                val receipt = TaskResult(source, 1000, "已完成", "", eventId = event.id, groupSequence = event.seq)
+                inbox.publish(receipt)
+                val granted = groups.captureNoticeRoom(source)
+                for (ids in listOf(emptySet<String>(), setOf(room.id))) {
+                    val caught = runCatching { groups.refreshRooms(room.profile, ids) }.exceptionOrNull()
+                    assertTrue(caught === failure)
+                    assertTrue(granted())
+                    assertEquals(room.key, groups.noticeRoom(source)?.key)
+                    val history = requireNotNull(snapshots.history(room)).history
+                    val entries = inbox.state.value.entries
+                    assertEquals(event.text, history.events.single().text)
+                    assertEquals(listOf(receipt), entries)
+                }
+                failure = NativeGatewayRpcException(4003, "permission_denied")
+                val refused = runCatching { groups.refreshRooms(room.profile) }.exceptionOrNull()
+                assertTrue(refused === failure)
+                assertFalse(granted())
+                assertNull(snapshots.history(room))
+                assertEquals(emptyList<TaskResult>(), inbox.state.value.entries)
+                assertTrue(groups.rooms.isEmpty())
+            } finally {
+                groups.close()
+                inbox.clear()
+                inbox.deactivate()
+                snapshots.clear()
+            }
+        }
 
     @Test
     fun failingTheSeatLookupDoesNotCreateAnUnconfirmedMessage() =
