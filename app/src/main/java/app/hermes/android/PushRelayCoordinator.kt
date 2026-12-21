@@ -27,9 +27,8 @@ internal class RelayOffer(
             account.permitsNotice(context, profile)
 }
 
-/** No transcript, response or action is ever requested through a notification.
- * In particular the live list's preview and the connector's encrypted text
- * are not used for attribution. */
+/** A waiting session alone is never proof of an open question. The local
+ * authenticated viewer must independently identify the actual request. */
 internal fun relayWaiting(
     snapshot: JSONObject,
     session: String,
@@ -56,7 +55,7 @@ internal suspend fun RelayOffer.review(
     context: Context,
     item: RelayItem,
     valid: () -> Boolean,
-): SessionInfo? {
+): RelaySubjects? {
     val api = account.api
     val event = item.event
     val inbox = ResultInboxStore.get(context, account.storage.key)
@@ -69,22 +68,42 @@ internal suspend fun RelayOffer.review(
             inbox.permitsRelay(account, profile, event.session)
 
     if (!allowed()) return null
-    val info = api.getSession(event.session, profile).getOrThrow() ?: return null
+    val (info, lastReadAt) = api.relaySession(profile, event.session)
     if (!allowed() || !event.accepts(info)) return null
-    if (event.prompt) {
+    fun stamp(subject: String) = relayStamp(scope, event.session, subject)
+    if (event.kind == "approval") {
+        val ids =
+            try {
+                api.nativeGateway.pendingApprovalIds(profile, event.session, auth) { check(allowed()) }
+            } catch (error: NativeGatewayRpcException) {
+                if (error.reason != "not_found") throw error
+                emptyList()
+            }
+        return RelaySubjects(info, ids.map { stamp("approval:$it") }).takeIf { allowed() }
+    }
+    if (event.kind == "clarify") {
+        val sections = RelayQuestions.open(account, profile, event.session) ?: return null
+        if (!allowed() || sections.size > 48) return null
         val handle = api.nativeGateway.withProfile(profile).open(auth, receivePrompts = false)
         try {
-            if (!allowed() ||
-                handle.contract != NativeChatContract.SessionAuthority ||
-                !relayWaiting(handle.call("session.active_list", JSONObject()), event.session)
-            ) {
-                return null
-            }
+            if (!allowed() || handle.contract != NativeChatContract.SessionAuthority) return null
+            val waiting = relayWaiting(handle.call("session.active_list", JSONObject()) { check(allowed()) }, event.session)
+            if (!allowed()) return null
+            val live = RelayQuestions.open(account, profile, event.session) ?: return null
+            if (live != sections || !allowed()) return null
+            return RelaySubjects(info, if (waiting) live.map(::stamp) else emptyList())
         } finally {
             handle.close()
         }
     }
-    return info.takeIf { allowed() }
+    // Input includes vault requests. No generic waiting status can identify
+    // one. Failures use the separate verified local turn-result path.
+    if (event.kind != "reply" && event.kind != "delivery") return null
+    val rows = event.nearestAnswers(api.relayRows(event, profile) { check(allowed()) })
+    if (!allowed() || rows.isEmpty()) return null
+    val subjects = rows.associate { stamp("row:${it.id}") to it.at }
+    val seen = subjects.filterValues { at -> lastReadAt != null && lastReadAt >= at }.keys
+    return RelaySubjects(info, subjects.keys.toList(), seen)
 }
 
 internal object PushRelayCoordinator {
@@ -213,7 +232,9 @@ internal object PushRelayCoordinator {
             val permission = page.events[item.event]
             if (permission != null) {
                 if (permission != RelayDisposition.Mine) return null
-                return offer.review(context, item, valid)
+                val stamp = item.stamp ?: return null
+                val reviewed = offer.review(context, item, valid) ?: return null
+                return reviewed.info.takeIf { stamp in reviewed.stamps && stamp !in reviewed.read }
             }
             after = page.after
         } while (after != 0L && after < item.event.sequence)
@@ -413,23 +434,24 @@ internal object PushRelayCoordinator {
                 RelayJobs.request(context)
                 return
             }
+        val review = linkedMapOf<RelayItem, Boolean>()
         do {
-            val ready = store.merge(entry, page, now())
-            for (item in ready) {
-                try {
-                    deliver(context, store, entry, offer, relay, item)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: RelayProblem) {
-                    if (failure.status !in setOf(409, 410)) throw failure
-                } catch (error: ApiException) {
-                    if (error.httpCode == 401) throw error
-                    if (error.httpCode in setOf(403, 404)) store.discard(item)
-                }
-            }
+            review.putAll(store.reviews(entry, page, now()))
             if (page.after == 0L) break
             page = relay.sync(page.after)
         } while (true)
+        for ((item, claimable) in review.entries.sortedByDescending { it.key.event.sequence }) {
+            try {
+                deliver(context, store, entry, offer, relay, item, claimable)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: RelayProblem) {
+                if (failure.status !in setOf(409, 410)) throw failure
+            } catch (error: ApiException) {
+                if (error.httpCode == 401) throw error
+                if (error.httpCode in setOf(403, 404)) store.discard(item)
+            }
+        }
         syncGroups(context, store, account, entry, relay)
         val done = store.markSynced(entry)
         val desired = relayFlags(context, account)
@@ -482,15 +504,38 @@ internal object PushRelayCoordinator {
         offer: RelayOffer,
         relay: PushRelay,
         item: RelayItem,
+        claimable: Boolean,
     ) {
         fun valid() = offer.valid(context) && store.visible(entry, item) && item.until > now()
 
-        val info = offer.review(context, item, ::valid) ?: return
+        val reviewed = offer.review(context, item, ::valid) ?: return
         if (!valid()) return
+        val stamp =
+            when (val match = relay.bind(item.event, reviewed.stamps)) {
+                RelayBinding.Deferred -> return
+                RelayBinding.Retired -> {
+                    store.discard(item)
+                    return
+                }
+                is RelayBinding.Bound -> match.stamp
+            }
+        val bound = store.bind(entry, item, stamp, now(), stamp in reviewed.read) ?: return
+        if (bound.read) {
+            relay.read(item.event)
+            return
+        }
+        if (!claimable || !offer.valid(context)) return
         if (RelayReading.visible(entry, item.event.session)) return
-        val claiming = store.beginClaim(entry, item) ?: return
+        val claiming = store.beginClaim(entry, bound) ?: return
         val attempt = requireNotNull(claiming.attempt)
-        if (!relay.claim(item.event, attempt, info) || !offer.valid(context)) return
+        if (!relay.claim(item.event, attempt, stamp) || !offer.valid(context)) return
+        if (item.event.prompt) {
+            val current = offer.review(context, claiming) { store.visible(entry, claiming) } ?: return
+            if (stamp !in current.stamps) {
+                if (relay.bind(item.event, current.stamps) == RelayBinding.Retired) store.discard(claiming)
+                return
+            }
+        }
         val posted =
             store.publish(entry, claiming) { reserved ->
                 offer.valid(context) &&

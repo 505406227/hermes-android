@@ -7183,10 +7183,7 @@ internal fun Root(
                 ) {
                     return
                 }
-                val snapshot =
-                    row.unreadSnapshot(markers.marked(row.key)).copy(
-                        relay = resultInbox.relaySnapshot(target.sessionIds),
-                    )
+                val snapshot = row.unreadSnapshot(markers.marked(row.key))
                 target.onSelect()
                 if (navigation.page != HomePage.Chat || !row.namesDestination(state.current)) return
                 reads.entering(state.current, snapshot)

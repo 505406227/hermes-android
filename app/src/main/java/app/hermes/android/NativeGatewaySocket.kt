@@ -570,6 +570,10 @@ internal class NativeGatewaySocket(
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     is NativeWorkspaceAccess.InboxRead ->
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
+                    is NativeWorkspaceAccess.ApprovalLookup ->
+                        workspace.profile == profile &&
+                            handle.contract == NativeChatContract.SessionAuthority &&
+                            workspace.allows(method, params)
                     is NativeWorkspaceAccess.PausedCron ->
                         workspace.profile == profile &&
                             handle.contract == NativeChatContract.SessionAuthority &&
@@ -1792,6 +1796,7 @@ private val nonMutatingCalls =
             "projects.project_sessions",
             "profiles.get_asset",
             "inbox.list",
+            "approval.pending",
             "groups.capabilities",
             "groups.list",
             "groups.log",
@@ -1817,6 +1822,7 @@ private val strictReplyMethods =
             "bot_delivery.list",
             "inbox.list",
             "inbox.read",
+            "approval.pending",
             "session.foreign.list",
             "session.foreign.preview",
         )

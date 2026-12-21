@@ -9,7 +9,7 @@ import androidx.core.content.edit
 /** This account's local markers never acknowledge an approval or manufacture a server event. */
 internal class MessageReadState(
     private val prefs: SharedPreferences,
-    owner: String,
+    val owner: String,
 ) {
     private val prefix = botPreferencePrefix(owner) + "conversation."
     private var read by mutableStateOf(prefs.getStringSet(prefix + "read", null).orEmpty().toSet())

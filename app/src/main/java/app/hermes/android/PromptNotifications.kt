@@ -223,6 +223,18 @@ internal fun BindPromptNotifications(
             val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
             return privatePromptNotices(sessions, currentAllowed, currentDenied, markers::hasRead, gateway::phoneProfileAccess)
         }
+        val releaseViewer =
+            RelayQuestions.attach(account) { profile, sessionId ->
+                if (!valid() || !currentAllowed(profile) || currentDenied(profile, sessionId)) return@attach null
+                val session =
+                    (state.sessions.values + state.composer)
+                        .distinctBy { it.key }
+                        .singleOrNull { it.botProfile == profile && it.sessionId == sessionId }
+                        ?: return@attach null
+                val turn = session.pendingInboxTurn(currentDenied, currentAllowed) ?: return@attach null
+                if (turn.native?.connection == null || isExternalChannelSource(session.sourceChannel)) return@attach null
+                session.messageRequests().map { it.section }.filter { it.startsWith("clarify:") }.asReversed()
+            }
         val queue =
             PromptNoticeQueue({ token, request ->
                 if (!valid() || !account.permitsNotice(activity, request.profile)) {
@@ -287,6 +299,7 @@ internal fun BindPromptNotifications(
 
         fun stop() {
             stopped = true
+            releaseViewer()
             opening?.cancel()
             observe.cancel()
             activity.removeOnNewIntentListener(listener)

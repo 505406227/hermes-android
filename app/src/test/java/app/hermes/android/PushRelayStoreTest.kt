@@ -99,7 +99,9 @@ class PushRelayStoreTest {
     fun aColdClickIsSingleUseAndReadingOnlyTheCapturedSnapshotLeavesNewArrivals() {
         val device = activate()
         val firstEvent = event(1)
-        val first = store.merge(device, ready(firstEvent), 1000).single()
+        val fresh = store.merge(device, ready(firstEvent), 1000).single()
+        val stamp = relayStamp(device.scope, "session", "row:72")
+        val first = requireNotNull(store.bind(device, fresh, stamp, 1000))
         val posted = requireNotNull(store.publish(device, requireNotNull(store.beginClaim(device, first))) { true })
         assertTrue(posted.posted)
         val token = requireNotNull(posted.token)
@@ -110,7 +112,7 @@ class PushRelayStoreTest {
         val second = event(2, prompt = true)
         val newer = reopened.merge(device, ready(firstEvent, second), 1000).single()
         assertEquals(second, newer.event)
-        assertTrue(reopened.read(device, setOf(consumed.key)))
+        assertTrue(reopened.seen(device, false, setOf(stamp), 1000))
         assertFalse(reopened.visible(device, consumed))
         assertTrue(reopened.visible(device, newer))
         reopened.posted(posted)
@@ -210,6 +212,49 @@ class PushRelayStoreTest {
         assertTrue(cold().visible(nextB, retained))
         assertTrue(cold().current(nextA))
         assertEquals(RelayStage.Retiring, cold().retire(nextB)?.stage)
+    }
+
+    @Test
+    fun aVisibleRowCanPrecedeDiscoveryAndNeverConsumesTheNextOrAnotherBot() {
+        val a = activate()
+        val b = activate(registration("lily"))
+        val original = relayStamp(a.scope, "session", "row:104")
+        val later = relayStamp(a.scope, "session", "row:105")
+        assertFalse(store.seen(a, false, setOf(original), 1000))
+        val synced = cold()
+        val (one, two) = synced.merge(a, ready(event(1), event(2)), 1000)
+        val seen = requireNotNull(synced.bind(a, one, original, 1001))
+        assertTrue(seen.read)
+        assertNull(synced.beginClaim(a, seen))
+        val next = requireNotNull(synced.bind(a, two, later, 1001))
+        assertFalse(next.read)
+        val other = synced.merge(b, ready(event(1)), 1000).single()
+        assertFalse(requireNotNull(synced.bind(b, other, original, 1001)).read)
+        assertFalse(memory.all.toString().contains("row:104"))
+        assertTrue(synced.seen(a, false, setOf(later), 1002))
+        assertFalse(synced.visible(a, next))
+        assertFalse(synced.seen(a, false, setOf(later), 1003))
+    }
+
+    @Test
+    fun openingAMatchingRequestWithdrawsItsExactNotificationEvenOnTheOtherDevice() {
+        val entry = activate()
+        val a = event(4, prompt = true)
+        val b = event(5, prompt = true)
+        val first = relayStamp(entry.scope, "session", "approval:first")
+        val second = relayStamp(entry.scope, "session", "approval:second")
+        val (old, later) = store.merge(entry, ready(a, b), 1000)
+        val original = requireNotNull(store.bind(entry, old, first, 1001))
+        val next = requireNotNull(store.bind(entry, later, second, 1001))
+        val posted = requireNotNull(store.publish(entry, requireNotNull(store.beginClaim(entry, original))) { true })
+        val page = RelayPage(1000, 0, mapOf(a to RelayDisposition.Mine, b to RelayDisposition.Other))
+        assertEquals(mapOf(posted to false, next to false), cold().reviews(entry, page, 1000))
+        assertTrue(cold().seen(entry, true, setOf(first), 1002))
+        assertEquals(listOf(posted.token), cancelled)
+        assertFalse(store.visible(entry, posted))
+        assertTrue(store.visible(entry, next))
+        assertTrue(store.seen(entry, true, setOf(second), 1002))
+        assertTrue(cold().items(entry.device).all { it.read })
     }
 
     @Test

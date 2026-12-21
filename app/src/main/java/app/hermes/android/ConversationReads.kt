@@ -12,7 +12,6 @@ internal data class UnreadSnapshot(
     val notices: Set<String> = emptySet(),
     val marks: Set<String> = emptySet(),
     val count: Int = results.size + notices.size + marks.size,
-    val relay: Set<String> = emptySet(),
 )
 
 internal fun MessageFeedRow.unreadSnapshot(marked: Boolean): UnreadSnapshot =
@@ -86,8 +85,7 @@ internal class ConversationReads(
                 markers::marked,
                 markers::hasRead,
             )
-        val ids = session?.knownSessionKeys().orEmpty() + directory?.allKnownKeys().orEmpty()
-        return visible.copy(relay = store.relaySnapshot(ids))
+        return visible
     }
 
     fun snapshot(
@@ -127,7 +125,6 @@ internal class ConversationReads(
     fun mark(snapshot: UnreadSnapshot) {
         if (!active()) return
         store.readAll(snapshot.results)
-        store.readRelay(snapshot.relay)
         markers.read(snapshot.notices)
         markers.clearMarks(snapshot.marks)
     }

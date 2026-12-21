@@ -345,27 +345,79 @@ class Api internal constructor(
         }
     }
 
+    /** A push is only a hint. Ask this same authenticated Dashboard for
+     * immutable physical row ids and server timestamps. Never inline images,
+     * hydrate attachments, consult the photo cache or store the transcript. */
+    internal suspend fun relayRows(
+        event: RelayEvent,
+        profile: String,
+        guard: () -> Unit,
+    ): List<RelayRow> {
+        val sid = event.session
+        invalidSessionRoute(profile, nativeGateway.currentProfile, sid)?.let { throw ApiException(it) }
+        check(!event.prompt && profile !in setOf("all", "current"))
+        val account = requireNotNull(identity)
+        val limit = 32
+        var offset = 0
+        val rows = mutableListOf<RelayRow>()
+        do {
+            guard()
+            check(identity == account)
+            val url =
+                sessionsEndpoint
+                    .newBuilder()
+                    .addPathSegment(sid)
+                    .addPathSegment("messages")
+                    .addQueryParameter("profile", profile)
+                    .addQueryParameter("limit", limit.toString())
+                    .addQueryParameter("offset", offset.toString())
+                    .addQueryParameter("order", "latest")
+                    .addQueryParameter("inline_images", "false")
+                    .addQueryParameter("include_compacted", "true")
+                    .addQueryParameter("tool_preview_chars", "100")
+                    .build()
+            val page = client.dashboardObject(url).verifiedRelayRows(profile, sid, limit, offset)
+            guard()
+            check(identity == account)
+            rows += page.answers
+            if (!page.more || page.oldest < event.created - 2L) break
+            offset += limit
+        } while (offset < 4096)
+        return rows.distinctBy { it.id }
+    }
+
     suspend fun getSession(
         sessionId: String,
         profile: String,
     ): Result<SessionInfo?> =
         try {
-            val row = recentDirectory.metadata(profile, sessionId)
-            Result.success(
-                SessionInfo(
-                    sessionId,
-                    row.clean("title").withoutUploadTitle(),
-                    row.optInt("message_count"),
-                    row.optDouble("last_active", 0.0),
-                    row.nativeText("end_reason").ifBlank { null },
-                    pinned = row.optBoolean("pinned") || row.optInt("pinned", 0) == 1,
-                    archived = row.optBoolean("archived") || row.optInt("archived", 0) == 1,
-                    source = row.nativeText("source"),
-                ),
-            )
+            Result.success(recentDirectory.metadata(profile, sessionId).sessionInfo(sessionId))
         } catch (failure: ApiException) {
             if (failure.httpCode == 404) Result.success(null) else Result.failure(failure)
         }
+
+    private fun JSONObject.sessionInfo(sessionId: String) =
+        SessionInfo(
+            sessionId,
+            clean("title").withoutUploadTitle(),
+            optInt("message_count"),
+            optDouble("last_active", 0.0),
+            nativeText("end_reason").ifBlank { null },
+            pinned = optBoolean("pinned") || optInt("pinned", 0) == 1,
+            archived = optBoolean("archived") || optInt("archived", 0) == 1,
+            source = nativeText("source"),
+        )
+
+    internal suspend fun relaySession(
+        profile: String,
+        session: String,
+    ): Pair<SessionInfo, Double?> {
+        val row = recentDirectory.metadata(profile, session)
+        // Null means tracking was never enabled. Zero explicitly marks a
+        // session unread. Neither one is evidence that any row was seen.
+        val seenAt = (row.opt("last_read_at") as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0 }
+        return row.sessionInfo(session) to seenAt
+    }
 
     suspend fun getSessionTitle(
         sessionId: String,
