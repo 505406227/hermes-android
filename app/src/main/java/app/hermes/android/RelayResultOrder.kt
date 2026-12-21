@@ -38,8 +38,11 @@ internal suspend fun settledRelayPages(
  * verified physical row can be offered. Equality of connector envelopes is
  * supporting evidence, never an identifier for an entire conversation. */
 internal class RelayResultOrder(
-    private val registeredAt: Long = 0L,
+    private val registeredAt: Double = 0.0,
 ) {
+    var incomplete = false
+        private set
+
     private class Hint(
         val event: RelayEvent,
         val alias: String,
@@ -140,17 +143,29 @@ internal class RelayResultOrder(
         // Count the still-unresolved signals which can refer to these rows,
         // even across receipt seconds. A late partial page must not cause a
         // read of the only visible row on behalf of a different result.
-        val waiting =
+        val unresolved =
             peers.filter { peer ->
-                peer.subject == null && !peer.closed && !peer.postponed &&
+                peer.subject == null && !peer.closed &&
                     free.any { eligible.getValue(it).at < peer.event.created + 1 }
             }
+        // The Dashboard can already contain several completed turns when
+        // the worker is still posting the first one. An interval or the
+        // nearest row cannot establish which turn that one alert is for.
+        if (free.size > unresolved.size + 1) {
+            incomplete = true
+            return emptyList()
+        }
+        val waiting = unresolved.filterNot { it.postponed }
         val previous = peers.filter { it.subject != null && it.event.sequence < event.sequence }.mapTo(mutableSetOf()) { it.alias }
         val distinct = (waiting + hint).mapTo(mutableSetOf()) { it.alias } - previous
-        if (free.size < distinct.size) return emptyList()
+        if (free.size < distinct.size) {
+            incomplete = true
+            return emptyList()
+        }
         // A fresh signal has priority over a possible re-seal of a known
         // row. The displaced signal stays unconsumed on both devices.
-        if (hint.alias in previous && free.size == distinct.size) {
+        val repeated = hint.alias in previous || waiting.any { it.alias == hint.alias && it.event.sequence < event.sequence }
+        if (repeated && free.size == distinct.size) {
             hint.postponed = true
             return emptyList()
         }
@@ -174,7 +189,7 @@ internal class RelayResultOrder(
                 // An independently stored new answer after the prior signal
                 // is a separate result even if their previews are identical.
                 val earlier = peer.event.sequence < event.sequence
-                if (earlier && candidate.at >= peer.event.created + 1) continue
+                if (earlier && candidate.at >= peer.event.created + 1 && other == null) continue
                 if (!earlier && (other == null || other.at >= event.created + 1)) continue
                 if (other == null || !candidate.sameAnswer(other)) return emptyList()
             }

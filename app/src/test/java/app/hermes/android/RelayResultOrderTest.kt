@@ -160,9 +160,63 @@ class RelayResultOrderTest {
         assertEquals(listOf(stamp(32)), order.candidates(later, restored))
         order.assigned(later.event, stamp(32))
         assertEquals(listOf(stamp(31)), order.candidates(one, restored))
-        val enroll = RelayResultOrder(1002)
+        val enroll = RelayResultOrder(1002.0)
         enroll.record(one, a)
         assertTrue(enroll.candidates(one, partial).isEmpty())
+    }
+
+    @Test
+    fun anExtraPhysicalAnswerNeverBindsUntilAnIndependentSignalArrives() {
+        val order = RelayResultOrder()
+        order.record(one, a)
+        val rows = answers(first, last)
+        assertTrue(order.candidates(one, rows).isEmpty())
+        assertTrue(order.incomplete)
+        val late = two.copy(event = two.event.copy(created = 1012))
+        val retry = RelayResultOrder()
+        retry.record(one, a)
+        retry.record(late, b)
+        assertEquals(listOf(stamp(32)), retry.candidates(late, rows))
+        retry.assigned(late.event, stamp(32))
+        assertEquals(listOf(stamp(31)), retry.candidates(one, rows))
+        assertFalse(retry.incomplete)
+        val older = RelayResultOrder(1000.3)
+        older.record(one, a)
+        assertEquals(listOf(stamp(32)), older.candidates(one, rows))
+    }
+
+    @Test
+    fun aRepeatOfAnUnboundOldHookCannotConsumeTheNewerVisibleAnswer() {
+        val earlier = one.copy(event = one.event.copy(created = 1001))
+        for (repeatFirst in listOf(true, false)) {
+            val order = RelayResultOrder()
+            val lines = listOf(RelayRow(151, 1000.2, "A"), RelayRow(152, 1005.2, "B"))
+            val old = earlier.event.answerHistory(lines).associateBy { stamp(it.id) }
+            val full = answers(*lines.toTypedArray())
+            order.record(earlier, a)
+            order.record(two, if (repeatFirst) a else b)
+            order.record(three, if (repeatFirst) b else a)
+            val repeated = if (repeatFirst) two else three
+            val fresh = if (repeatFirst) three else two
+            if (!repeatFirst) assertTrue(order.candidates(repeated, full).isEmpty())
+            assertEquals(listOf(stamp(152)), order.candidates(fresh, full))
+            order.assigned(fresh.event, stamp(152))
+            assertTrue(order.candidates(repeated, full).isEmpty())
+            assertEquals(listOf(stamp(151)), order.candidates(earlier, old))
+        }
+    }
+
+    @Test
+    fun aRealThirdTurnWithTheFirstPreviewStillHasItsOwnPhysicalRow() {
+        val order = RelayResultOrder()
+        val rows = answers(first, last, RelayRow(33, 1006.7, "private first"))
+        order.record(one, a)
+        order.record(two, b)
+        order.record(three, a)
+        for ((hint, id) in listOf(three to 33L, two to 32L, one to 31L)) {
+            assertEquals(listOf(stamp(id)), order.candidates(hint, rows))
+            order.assigned(hint.event, stamp(id))
+        }
     }
 
     @Test
@@ -174,7 +228,14 @@ class RelayResultOrderTest {
             prefix + "Total = 17." to prefix + "Total = 18.",
             "[Report](https://example.invalid/a)" to "[Report](https://example.invalid/b)",
         )) {
-            val lines = listOf(RelayRow(2, 1000.2, x), RelayRow(4, 1005.2, y))
+            val lines = listOf(RelayRow.fromText(2, 1000.2, x), RelayRow.fromText(4, 1005.2, y))
+            val delayed = RelayResultOrder()
+            delayed.record(one, a)
+            delayed.record(two, a)
+            val both = answers(*lines.toTypedArray())
+            assertEquals(listOf(stamp(4)), delayed.candidates(two, both))
+            delayed.assigned(two.event, stamp(4))
+            assertEquals(listOf(stamp(2)), delayed.candidates(one, both))
             val newer = later.event.answerHistory(lines).associateBy { stamp(it.id) }
             val older = earlier.event.answerHistory(lines).associateBy { stamp(it.id) }
             for (read in listOf(true, false)) {
