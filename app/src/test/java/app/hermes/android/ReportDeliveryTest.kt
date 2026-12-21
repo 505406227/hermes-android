@@ -115,7 +115,7 @@ class ReportDeliveryTest {
                     }
                 },
             )
-        return ReportExports(files, ledger)
+        return ReportExports(files, ledger, stage)
     }
 
     private fun publish(format: ReportFormat, file: File) {
@@ -131,7 +131,7 @@ class ReportDeliveryTest {
         memory[ledger.key(preview, format)] = receipt.marker
     }
 
-    private suspend fun prepare() = client().prepareSave(preview, receipt, stage) { true }
+    private suspend fun prepare() = client().prepareSave(preview, receipt) { true }
 
     private fun File.digest(): String {
         val digest = MessageDigest.getInstance("SHA-256")

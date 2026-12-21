@@ -87,7 +87,7 @@ class ReportExportsTest {
                 if (record == null) memory.remove(key) else memory[key] = record
                 true
             }
-        return ReportExports(files, ledger)
+        return ReportExports(files, ledger, cache.root)
     }
 
     private fun MockWebServer.file(
@@ -204,14 +204,14 @@ class ReportExportsTest {
                 assertEquals(10, server.requestCount)
                 server.exportedMarkdown()
                 val destination = ByteArrayOutputStream()
-                reopened.prepareSave(preview, restored, cache.root) { true }.write({}, { destination })
+                reopened.prepareSave(preview, restored) { true }.write({}, { destination })
                 assertEquals(markdown, destination.toString("UTF-8"))
                 repeat(4) { server.takeRequest() }
                 val retrieved = requireNotNull(server.takeRequest().requestUrl)
                 assertEquals("/api/fs/download", retrieved.encodedPath)
                 assertEquals("$folder/demo.md", retrieved.queryParameter("path"))
                 authorized = false
-                assertTrue(runCatching { reopened.prepareSave(preview, restored, cache.root) { true } }.isFailure)
+                assertTrue(runCatching { reopened.prepareSave(preview, restored) { true } }.isFailure)
                 assertEquals(17, server.requestCount)
             }
         }
@@ -303,7 +303,7 @@ class ReportExportsTest {
                     ),
                 )
                 server.enqueue(MockResponse().setResponseCode(404))
-                assertTrue(runCatching { client.prepareSave(original, saved, cache.root) { true } }.isFailure)
+                assertTrue(runCatching { client.prepareSave(original, saved) { true } }.isFailure)
                 assertEquals(markdown, original.content)
                 assertEquals(saved.marker, client.export(original, format, false).marker)
                 assertEquals(12, server.requestCount)
@@ -311,7 +311,7 @@ class ReportExportsTest {
                 server.enqueue(json(result().toString().replace("0123456789", "1234567890")))
                 val next = client.export(original, format, true)
                 assertEquals("demo-export-1234567890", next.folder)
-                assertTrue(runCatching { client.prepareSave(original, saved, cache.root) { true } }.isFailure)
+                assertTrue(runCatching { client.prepareSave(original, saved) { true } }.isFailure)
                 assertEquals(17, server.requestCount)
             }
         }

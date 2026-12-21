@@ -170,7 +170,8 @@ internal class Wave2WorkspaceController(
     }
 
     val backgroundCorrelator: BackgroundTaskCorrelator = BackgroundTaskCorrelator()
-    val reportExports = ReportExports(serverDeliveries, ReportLedger(appContext.accountPreferences("library_reports", accountKey)))
+    val reportExports =
+        ReportExports(serverDeliveries, ReportLedger(appContext.accountPreferences("library_reports", accountKey)), appContext.cacheDir)
 
     private var boundaryEpoch: Long = 0L
     private val inFlightExternalPreviews = mutableSetOf<String>()

@@ -30,7 +30,7 @@ internal fun ReportExportPreview(
 ) {
     val exports = actions.reportExports ?: return
     if (!actions.canRead(item)) return
-    key(actions.owner, item.id, item.messageId, item.payloadText) {
+    key(actions.owner, item.id, item.messageId, item.payloadText, item.writeDigest) {
         var reload by remember { mutableIntStateOf(0) }
         var preview by remember(reload) { mutableStateOf<ReportPreview?>(null) }
         var failure by remember(reload) { mutableStateOf<String?>(null) }
@@ -54,13 +54,14 @@ internal fun ReportExportPreview(
         ) {
             if (report != null) {
                 Text(
-                    sanitizeLibraryTextPayload(report.content.take(4096)),
+                    sanitizeLibraryTextPayload(report.content),
                     Modifier.hermesSegmentedCard(0, 1).padding(12.dp),
                     maxLines = 12,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text("导出完整报告", style = MaterialTheme.typography.titleSmall)
+                if (report.truncated) Text("这里只显示开头。导出时会使用已核对的全文。", style = MaterialTheme.typography.bodySmall)
                 Text("预览的是当前路径中的内容。首次取回前被覆盖的历史版本无法还原。", style = MaterialTheme.typography.bodySmall)
                 Text("文件生成在服务端原报告旁的新文件夹中，可再单独保存到手机。", style = MaterialTheme.typography.bodySmall)
             } else if (failure == null) {
@@ -171,7 +172,7 @@ private fun PublishedFileRow(
         name = published.name,
         mime = published.mime,
         report = published.format,
-    ) { cache, permitted ->
-        exports.prepareSave(report, published, cache, permitted)
+    ) { _, permitted ->
+        exports.prepareSave(report, published, permitted)
     }
 }
