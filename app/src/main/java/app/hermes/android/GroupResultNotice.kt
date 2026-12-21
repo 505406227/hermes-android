@@ -24,6 +24,16 @@ internal class GroupNoticeGrant(
         observe(initial)
     }
 
+    fun observeDirectory(
+        host: String,
+        rooms: List<HostedGroupRoom>,
+        changedKey: String?,
+    ) {
+        // A single-room refresh says nothing about an uncached tap in another room.
+        if (host != profile || (changedKey != null && changedKey != key)) return
+        observe(rooms.singleOrNull { it.key == key })
+    }
+
     fun observe(room: HostedGroupRoom?) {
         if (!current) return
         if (previous == null && (room == null || room.members.isEmpty())) return
