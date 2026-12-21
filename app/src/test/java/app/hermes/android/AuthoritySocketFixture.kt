@@ -11,6 +11,9 @@ import org.json.JSONObject
 /** Frames pass through the production socket and RPC allowlists. No TCP connection or credentials. */
 internal class AuthoritySocketFixture(
     onDevice: Boolean = false,
+    stops: StoppedPhoneWork = StoppedPhoneWork(),
+    val owner: NativeUploadOwner = NativeUploadOwner("synthetic", "default"),
+    val target: RunningTarget = RunningTarget(owner.profile, "a", "epoch", NativeAdmission("turn", 4)),
     private val reply: (String, JSONObject) -> JSONObject = { _, _ -> JSONObject() },
 ) : WebSocket {
     val frames = mutableListOf<JSONObject>()
@@ -24,8 +27,6 @@ internal class AuthoritySocketFixture(
     var resumeSnapshot: JSONObject? = null
     var onBtwSignal: (BtwCompleteSignal) -> Unit = {}
     var onBackgroundSignal: (BackgroundCompleteSignal) -> Unit = {}
-    val owner = NativeUploadOwner("synthetic", "default")
-    val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
     val socket =
         NativeGatewaySocket(
             5_000,
@@ -35,6 +36,7 @@ internal class AuthoritySocketFixture(
             profile = owner.profile,
             accountIdentity = owner.accountKey,
             onDevice = onDevice,
+            stoppedPhoneWork = stops,
         )
     private val request = Request.Builder().url("http://localhost/").build()
 

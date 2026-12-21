@@ -3561,6 +3561,16 @@ internal fun Root(
         }
     }
 
+    fun blockStoppedPhoneTurn(
+        s: SessionState,
+        stopped: RunningTarget,
+    ) {
+        val owner = dashboardAccount?.storage?.identity ?: accountKey
+        if (!api.nativeGateway.stopPhoneWork(owner, stopped)) {
+            s.feedback.report(SessionIssue.DraftStore, "本次手机操作已停用，停止记录未能保存，请检查手机存储", "phone-stop")
+        }
+    }
+
     fun connectNative(
         s: SessionState,
         turn: LiveTurn,
@@ -3628,6 +3638,7 @@ internal fun Root(
         }
 
         if (!readyToConnect()) return
+        s.pendingPhoneStop()?.let { blockStoppedPhoneTurn(s, it) }
         val retry = if (retrySubmission) NativeSubmissionRetry() else null
         native.notice = null
         native.recoveryAction = null
@@ -4090,6 +4101,7 @@ internal fun Root(
         val auth = state.authGeneration
         val target = s.botProfile ?: return
         val observeSessionEpoch = sprint.captureSessionEpoch(s.key)
+        s.pendingPhoneStop()?.let { blockStoppedPhoneTurn(s, it) }
         val gateway = api.nativeGateway.withProfile(target)
         val gatewayAuth = gateway.authenticationGeneration
         s.directoryOpening = true
@@ -4882,6 +4894,10 @@ internal fun Root(
         val target = connection?.let { record.verifiedExecution(s, turn, it) }
         val confirmed = previous == null || s.stopAction(turn) == "重试停止"
         native.stopCheckedOn = null
+        // Revoke before any receipt review, including a stop in the offline
+        // gap after the old transport closed. Do not infer a turn from a sid.
+        if (target != null) connection?.stopPhoneWork(target)
+        record.phoneTarget()?.let { blockStoppedPhoneTurn(s, it) }
         s.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, key)
         if (!confirmed ||
             connection == null ||
@@ -4899,7 +4915,6 @@ internal fun Root(
             }
             return
         }
-        if (target != null) connection.stopPhoneWork(target)
         val auth = state.authGeneration
         val access = s.accessRevision
         val sessionEpoch = sprint.captureSessionEpoch(s.key)
