@@ -57,6 +57,10 @@ CREATE TABLE IF NOT EXISTS bindings(
     PRIMARY KEY(install,event));
 CREATE TABLE IF NOT EXISTS wake_floor(
     device TEXT PRIMARY KEY, through INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS local_results(
+    install TEXT NOT NULL, event TEXT NOT NULL,
+    winner TEXT, attempt TEXT, posted INTEGER NOT NULL DEFAULT 0,
+    consumed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(install,event));
 """
 
 
@@ -347,9 +351,49 @@ class Ledger:
         db.execute("UPDATE events SET consumed=2 WHERE seq=?", (row["seq"],))
         return {**reply, "status": "retired"}
 
+    @staticmethod
+    def result(db, device, p):
+        """Coordinate an authenticated local group event or failed admission.
+        The opaque key, device and receipt are the entire shared record."""
+        install = device["install"]
+        action, event, attempt = p["action"], p["event"], p["attempt"]
+        require(device["results_after"] is not None, 409, "disabled")
+        require(matches(ID, event) and matches(DEVICE, attempt))
+        require(type(action) is str and action in {"claim", "posted", "read", "status"})
+        response = {"event": event, "attempt": attempt, "action": action}
+        if action in {"read", "claim"}:
+            # Preserve an old one-shot v1 grant. New clients persist an
+            # attempt and cannot turn a lost answer into a second winner.
+            inserted = db.execute("INSERT OR IGNORE INTO local_claims VALUES(?,?)", (install, event))
+            if action == "read":
+                db.execute(
+                    """INSERT INTO local_results(install,event,consumed) VALUES(?,?,1)
+                       ON CONFLICT(install,event) DO UPDATE SET consumed=1""", (install, event)
+                )
+            elif inserted.rowcount:
+                db.execute(
+                    "INSERT INTO local_results(install,event,winner,attempt) VALUES(?,?,?,?)",
+                    (install, event, device["device"], attempt),
+                )
+        row = db.execute(
+            "SELECT * FROM local_results WHERE install=? AND event=?", (install, event)
+        ).fetchone()
+        if row and row["consumed"]:
+            return {**response, "state": "read"}
+        mine = row and row["winner"] == device["device"] and row["attempt"] == attempt
+        if action == "posted":
+            require(mine, 409, "mismatch")
+            db.execute("UPDATE local_results SET posted=1 WHERE install=? AND event=?", (install, event))
+            return {**response, "state": "posted"}
+        if mine:
+            return {**response, "state": "posted" if row["posted"] else "mine"}
+        return {**response, "state": "other"}
+
     def event_op(self, db, op, device, p):
         event = p["event"]
         require(matches(ID, event))
+        if op == "result":
+            return self.result(db, device, p)
         if op == "local":
             # Group results only exist in the local signed-in inbox. Coordinate
             # their stable key, never forward the discussion or its room id.
@@ -427,6 +471,7 @@ class Ledger:
             "posted": {"event", "attempt"},
             "read": {"event"},
             "local": {"event"},
+            "result": {"event", "attempt", "action"},
             "retire": set(),
             "firebase": {"package"},
         }

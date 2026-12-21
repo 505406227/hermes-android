@@ -320,6 +320,37 @@ class RelayTests(unittest.TestCase):
         third = self.enroll(key=secrets.token_urlsafe(32), scope=digest("Bot-B"))
         self.assertTrue(self.send(third, "local", event=event)["granted"])
 
+    def test_group_and_failed_admission_resume_before_post_and_ack_on_another_device(self):
+        for kind in ("group", "failed"):
+            event, token, other = digest(kind), secrets.token_hex(16), secrets.token_hex(16)
+
+            def act(phone, attempt, action):
+                reply = self.send(phone, "result", event=event, attempt=attempt, action=action)
+                self.assertEqual((reply["attempt"], reply["event"], reply["action"]), (attempt, event, action))
+                return reply["state"]
+
+            self.assertEqual(act(self.a, token, "claim"), "mine")
+            self.ledger = Ledger(self.path, lambda: self.now)
+            self.assertEqual(act(self.a, token, "claim"), "mine")
+            self.assertEqual(act(self.a, other, "claim"), "other")
+            self.assertEqual(act(self.b, token, "claim"), "other")
+            with self.assertRaises(Rejected):
+                act(self.b, other, "posted")
+            self.assertEqual(act(self.a, token, "posted"), "posted")
+            self.assertEqual(act(self.a, token, "claim"), "posted")
+            self.assertEqual(act(self.b, other, "read"), "read")
+            self.assertEqual(act(self.a, token, "status"), "read")
+            self.assertEqual(act(self.a, token, "posted"), "read")
+            self.assertFalse(self.send(self.a, "local", event=event)["granted"])
+
+    def test_local_result_read_before_claim_and_flag_restrictions(self):
+        args = {"event": digest("local turn"), "attempt": secrets.token_hex(16)}
+        self.assertEqual(self.send(self.a, "result", **args, action="read")["state"], "read")
+        self.assertEqual(self.send(self.b, "result", **args, action="claim")["state"], "read")
+        self.revise(self.b, results=False)
+        with self.assertRaises(Rejected):
+            self.send(self.b, "result", **args, action="status")
+
     def test_no_unprotected_or_unroutable_message_and_no_preview_key_or_credential_on_disk(self):
         payload = envelope()
         self.notify(payload)
