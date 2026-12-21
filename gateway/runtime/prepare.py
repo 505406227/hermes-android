@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -21,6 +22,12 @@ from runtime_payload import REV, VERSION
 SOURCE_DIRS = """acp_adapter agent approval bots browser cron gateway hermes_agent hermes_cli hermes_platform hermes_secret_port
 locales persistence plugin-catalog plugins pm providers session_rules speech terminal_backends tools tui_gateway utils""".split()
 INDEX = "https://registry-1.docker.io/v2/library/python/"
+# Termux lists these repositories at https://github.com/termux/termux-packages/wiki/Mirrors.
+TERMUX_REPOSITORIES = (
+    "https://packages.termux.dev/apt/termux-main/",
+    "https://repository.su/termux/termux-main/",
+    "https://termux.librehat.com/apt/termux-main/",
+)
 DIRS = {
     "libandroid-shmem.so": "libandroid-shmem.so",
     "libtalloc.so.2.5.0": "libtalloc.so",
@@ -52,6 +59,17 @@ def read_or_fetch(file, expected, fetch):
     return data
 
 
+def fetch_deb(filename):
+    # Rolling repositories may remove a pinned package at different times.
+    for base in TERMUX_REPOSITORIES:
+        try:
+            return get(base + filename, limit=350000)
+        except urllib.error.HTTPError as error:
+            if error.code not in (404, 410) or base == TERMUX_REPOSITORIES[-1]:
+                raise
+            error.close()
+
+
 def deb_files(work, cache, sources):
     lib = work / "lib"
     lib.mkdir()
@@ -59,7 +77,7 @@ def deb_files(work, cache, sources):
         raw = read_or_fetch(
             cache / Path(filename).name,
             expected,
-            lambda: get("https://packages.termux.dev/apt/termux-main/" + filename, limit=350000),
+            lambda: fetch_deb(filename),
         )
         if raw[:8] != b"!<arch>\n":
             raise ValueError("invalid Debian archive")
@@ -78,32 +96,45 @@ def deb_files(work, cache, sources):
         raise ValueError("incomplete native runtime")
 
 
+def start_python_pull(sources):
+    token = json.loads(
+        get("https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull")
+    )["token"]
+    manifest = sources["ociManifest"]
+    raw = get(
+        INDEX + "manifests/" + manifest,
+        {
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json",
+        },
+    )
+    if (
+        "sha256:" + digest(raw) != manifest
+        or [x["digest"][7:] for x in json.loads(raw)["layers"]] != sources["ociLayers"]
+    ):
+        raise ValueError("image changed")
+    return token
+
+
 def python_layers(cache, sources):
     token = None
+
+    def fetch(sha):
+        nonlocal token
+        url = INDEX + "blobs/sha256:" + sha
+        if token is not None:
+            # A previous large layer can outlast Docker Hub's anonymous pull token.
+            try:
+                return get(url, {"Authorization": "Bearer " + token})
+            except urllib.error.HTTPError as error:
+                if error.code != 401:
+                    raise
+                error.close()
+        token = start_python_pull(sources)
+        return get(url, {"Authorization": "Bearer " + token})
+
     for sha in sources["ociLayers"]:
-        dest = cache / (sha + ".tar.gz")
-        if not dest.exists() and not token:
-            token = json.loads(
-                get(
-                    "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull"
-                )
-            )["token"]
-            m = sources["ociManifest"]
-            raw = get(
-                INDEX + "manifests/" + m,
-                {
-                    "Authorization": "Bearer " + token,
-                    "Accept": "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json",
-                },
-            )
-            if (
-                "sha256:" + digest(raw) != m
-                or [x["digest"][7:] for x in json.loads(raw)["layers"]] != sources["ociLayers"]
-            ):
-                raise ValueError("image changed")
-        read_or_fetch(
-            dest, sha, lambda: get(INDEX + "blobs/sha256:" + sha, {"Authorization": "Bearer " + token})
-        )
+        read_or_fetch(cache / (sha + ".tar.gz"), sha, lambda: fetch(sha))
 
 
 def export_hermes(repo, work):
