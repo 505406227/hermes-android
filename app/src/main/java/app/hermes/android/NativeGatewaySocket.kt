@@ -208,7 +208,9 @@ internal class NativeGatewaySocket(
         synchronized(lock) {
             val route = sessions[record.sid] ?: return
             val target = RunningTarget(profile, record.sid, route.epoch, route.execution ?: return)
-            if (profile == record.profile && route.epoch == record.epoch && record.submission == route.executionInput &&
+            if (profile == record.profile &&
+                route.epoch == record.epoch &&
+                record.submission == route.executionInput &&
                 stoppedPhoneWork.bind(accountIdentity, target, route.executionInput)
             ) {
                 bridge?.detach(target.sessionId)

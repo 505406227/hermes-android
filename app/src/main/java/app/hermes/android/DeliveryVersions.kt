@@ -143,7 +143,9 @@ internal interface StagedPdfReader : Closeable {
 
 /** Hold a read-only descriptor to the empty stage before unlinking it. Android
  * checks the first and last pages in place, without a second copy of the PDF. */
-internal class AndroidReportPdf(file: File) : StagedPdfReader {
+internal class AndroidReportPdf(
+    file: File,
+) : StagedPdfReader {
     private val input = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
 
     override fun readable(): Boolean =

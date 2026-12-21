@@ -122,9 +122,10 @@ internal class ConfirmedDeliveries {
                                 ?.parts
                                 ?.singleOrNull() as? Part.Tool
                         val proof =
-                            part?.takeIf {
-                                it.serverMessageId == key.answer && it.name == key.tool && it.callId == key.call
-                            }?.writeProof
+                            part
+                                ?.takeIf {
+                                    it.serverMessageId == key.answer && it.name == key.tool && it.callId == key.call
+                                }?.writeProof
                         ServerDelivery.from(actual.copy(writeProof = proof))
                     } else {
                         key.confirmedResult(rows)

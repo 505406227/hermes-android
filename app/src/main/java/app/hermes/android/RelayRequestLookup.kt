@@ -89,6 +89,7 @@ internal suspend fun lookupRequestSections(
 ): List<String>? {
     require(event.kind == "clarify" || event.kind == "input")
     val session = event.session
+
     fun target() = JSONObject().put("session_id", session)
     val status = call("session.active_list", JSONObject())
     require(status.matchesActionOwner(profile, session) && status.optJSONArray("sessions") != null)

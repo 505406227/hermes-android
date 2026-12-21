@@ -113,7 +113,8 @@ private fun PendingRelayRemoval(entry: RelayRegistration) {
 internal fun relayProbeFailure(error: Exception): String =
     when {
         error is MobileSetupProblem -> error.explanation
-        error is ApiException && error.httpCode in setOf(401, 403) ||
+        error is ApiException &&
+            error.httpCode in setOf(401, 403) ||
             error is IllegalStateException -> "登录或 Bot 权限未能核实，请先检查账号及访问范围。"
         error is java.io.IOException || error is ApiException && (error.httpCode == 0 || error.httpCode >= 500) ->
             "暂时无法连接服务器，请检查网络后重新核对。"

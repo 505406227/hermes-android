@@ -368,8 +368,13 @@ internal class ResultInboxStore private constructor(
         expected: Long,
     ): Boolean {
         require(item.source.kind == ResultKind.Group && item.hasLocalRelaySource && item.body.isEmpty())
-        if (expected != generation || detached || !data.value.notificationsEnabled || account !== activeAccount ||
-            item.source.profile != entry.profile || !entry.belongsTo(account) || !canPresent(item.source) ||
+        if (expected != generation ||
+            detached ||
+            !data.value.notificationsEnabled ||
+            account !== activeAccount ||
+            item.source.profile != entry.profile ||
+            !entry.belongsTo(account) ||
+            !canPresent(item.source) ||
             !account.permitsNotice(context, entry.profile)
         ) {
             return false

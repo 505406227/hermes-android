@@ -185,7 +185,10 @@ internal object ResultReminders {
             } == true
         }.getOrDefault(false)
 
-    fun cancel(context: Context, tags: Collection<String>) {
+    fun cancel(
+        context: Context,
+        tags: Collection<String>,
+    ) {
         if (tags.isEmpty()) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         tags.forEach { tag -> runCatching { manager.cancel(tag, ID) } }

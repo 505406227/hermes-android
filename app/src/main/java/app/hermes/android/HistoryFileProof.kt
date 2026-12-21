@@ -10,7 +10,9 @@ private val utf8Bom = "\ufeff".encodeToByteArray()
 /** The only text changes made by native write_file are preserving a prior
  * UTF-8 BOM and, independently, converting CRLF, CR and LF to CRLF.
  * The public tool result contains bytes_written but no content hash. */
-private class WriteHashes(addBom: Boolean) {
+private class WriteHashes(
+    addBom: Boolean,
+) {
     private val plain = MessageDigest.getInstance("SHA-256")
     private val prefixed = if (addBom) MessageDigest.getInstance("SHA-256").apply { update(utf8Bom) } else null
     private var length = 0L
@@ -47,7 +49,10 @@ data class HistoryWriteProof private constructor(
     }
 
     companion object {
-        internal fun compute(row: Long, text: String): HistoryWriteProof {
+        internal fun compute(
+            row: Long,
+            text: String,
+        ): HistoryWriteProof {
             val addBom = !text.startsWith('\ufeff')
             val original = WriteHashes(addBom)
             val windows = if ('\n' in text || '\r' in text) WriteHashes(addBom) else null

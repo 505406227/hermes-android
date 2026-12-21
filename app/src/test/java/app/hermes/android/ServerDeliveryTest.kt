@@ -298,7 +298,10 @@ class ServerDeliveryTest {
 
     private fun List<ChatMsg>.lastTool() = last().parts.single() as Part.Tool
 
-    private fun pairedWrite(text: String, bytesWritten: Int): Part.Tool {
+    private fun pairedWrite(
+        text: String,
+        bytesWritten: Int,
+    ): Part.Tool {
         val args = JSONObject().put("path", path).put("content", text)
         val earlier = readHistoryRows(JSONArray().put(requestRow(args.toString())))
         val later = readHistoryRows(JSONArray().put(resultRow().put("content", write(size = bytesWritten))))
@@ -335,6 +338,7 @@ class ServerDeliveryTest {
                     assertEquals(listOf(phoneTextDigest(written)), fingerprints)
                     val api = client(server, message(part))
                     val stamp = """{"path":"$path","size":$size,"stamp":"same","mtimeMs":1800000000000}"""
+
                     fun enqueue(text: String) {
                         server.enqueue(root())
                         server.enqueue(json(stamp))
@@ -366,11 +370,13 @@ class ServerDeliveryTest {
         for (invalid in listOf("$digest:", "$digest:bad", "v2:$digest", "v2:" + phoneTextDigest(raw))) {
             assertNull(current.copy(writeDigest = invalid).deliveryReference())
         }
-        val versions = DeliveryVersions(versionRecords::get) { key, value ->
-            versionRecords[key] = value
-            true
-        }
+        val versions =
+            DeliveryVersions(versionRecords::get) { key, value ->
+                versionRecords[key] = value
+                true
+            }
         val lease = DeliveryLease { true }
+
         fun verify(text: String) = versions.verifyDigest(current, "source", phoneTextDigest(text), lease)
         assertTrue(runCatching { verify(raw) }.isFailure)
         assertTrue(runCatching { verify("1\r\n2\r\n3\n!") }.isFailure)
@@ -433,10 +439,30 @@ class ServerDeliveryTest {
         val current = mapHistory(results)
         assertTrue(current.lastTool().awaitsDevice)
         assertEquals(digest, committed.lastTool().writeProof?.original)
-        assertEquals(digest, current.bindEarlierTools(older, 21L).lastTool().writeProof?.original)
-        assertEquals(digest, current.retainToolOrigins(committed).lastTool().writeProof?.original)
+        assertEquals(
+            digest,
+            current
+                .bindEarlierTools(older, 21L)
+                .lastTool()
+                .writeProof
+                ?.original,
+        )
+        assertEquals(
+            digest,
+            current
+                .retainToolOrigins(committed)
+                .lastTool()
+                .writeProof
+                ?.original,
+        )
         val different = mapHistory(listOf(results.single().copy(content = write(size = 8))))
-        assertNull(different.retainToolOrigins(committed).lastTool().writeProof?.original)
+        assertNull(
+            different
+                .retainToolOrigins(committed)
+                .lastTool()
+                .writeProof
+                ?.original,
+        )
         val expected = item(committed.lastTool())
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val index = LibraryArtifactIndex(prefs, "account")

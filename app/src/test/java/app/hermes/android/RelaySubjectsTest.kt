@@ -70,7 +70,12 @@ class RelaySubjectsTest {
         runBlocking {
             withDashboardTestApi { server, api ->
                 for (value in listOf(null, 0, "1002", -1)) {
-                    val row = JSONObject().put("id", "s1").put("profile", "rose").put("unread", false).put("last_read_at", value)
+                    val row =
+                        JSONObject()
+                            .put("id", "s1")
+                            .put("profile", "rose")
+                            .put("unread", false)
+                            .put("last_read_at", value)
                     server.enqueue(MockResponse().setBody(row.toString()))
                     assertNull(api.relaySession("rose", "s1").second)
                 }
@@ -112,7 +117,13 @@ class RelaySubjectsTest {
                 assertTrue(runCatching { reader.call("approval.pending", JSONObject().put("session_id", "b")) }.isFailure)
                 assertTrue(runCatching { reader.call("approval.pending", params.put("profile", "lily")) }.isFailure)
                 assertEquals(listOf("session.resume", "approval.pending"), wire.methods)
-                assertEquals("default", wire.frames.last().getJSONObject("params").getString("profile"))
+                assertEquals(
+                    "default",
+                    wire.frames
+                        .last()
+                        .getJSONObject("params")
+                        .getString("profile"),
+                )
                 approval.put("session_id", "b")
                 assertTrue(runCatching { data.verifiedApprovalIds("default", "a") }.isFailure)
                 approval.remove("session_id")

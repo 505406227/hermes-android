@@ -592,7 +592,8 @@ internal class LibraryArtifactIndex internal constructor(
             val row = requireNotNull(delivery.messageId)
             // A partial refresh without the originating tool call must
             // never erase the stronger evidence stored for the same row.
-            if (previous?.writeDigest != null && previous.writeDigest != delivery.writeDigest &&
+            if (previous?.writeDigest != null &&
+                previous.writeDigest != delivery.writeDigest &&
                 (previous.payloadText != delivery.payloadText || !delivery.writeDigest.upgradesWriteDigest(previous.writeDigest))
             ) {
                 return false

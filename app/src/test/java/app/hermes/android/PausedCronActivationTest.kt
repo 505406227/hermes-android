@@ -347,7 +347,10 @@ class PausedCronActivationTest {
             val review = client.reviewPausedTask(paused)
             val replacement = "sent:${UUID.randomUUID()}"
             lab.beforeWrite = {
-                lab.prefs.edit().putString(review.ticket.key, replacement).commit()
+                lab.prefs
+                    .edit()
+                    .putString(review.ticket.key, replacement)
+                    .commit()
                 throw ApiException("stale transport")
             }
             assertTrue(runCatching { client.enablePausedTask(review) }.isFailure)

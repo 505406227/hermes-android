@@ -80,6 +80,7 @@ class StoppedPhoneWorkTest {
                     sessionId = "a"
                 }
             val stop = StopRecord("default", "a", "epoch", "turn", 4, "original")
+
             fun bind(record: StopRecord) {
                 val encoded = listOf(SessionNotice(STOP_UNKNOWN, SessionIssue.Stop, record.key())).encodeNotices()
                 current.feedback.bind(decodeSessionNotices(encoded))
@@ -127,7 +128,11 @@ class StoppedPhoneWorkTest {
         val data = snapshot("lost-input")
         val home = "/synthetic/home"
         data.put("info", JSONObject().put("profile_name", account.profile).put("profile_id", home))
-        data.getJSONArray("pending").getJSONObject(0).getJSONObject("ref").put("profile_id", home)
+        data
+            .getJSONArray("pending")
+            .getJSONObject(0)
+            .getJSONObject("ref")
+            .put("profile_id", home)
         assertEquals("lost-input", data.activePhoneSubmission(target))
         val record = StopRecord("default", "a", "epoch", "", null, "lost-input")
         assertTrue(stops.block(account.accountKey, record))
@@ -147,7 +152,11 @@ class StoppedPhoneWorkTest {
             val duplicateInput = snapshot("lost-input")
             duplicateInput.getJSONArray("pending").put(JSONObject().put("input_id", "lost-input"))
             val foreignProfile = snapshot("lost-input")
-            foreignProfile.getJSONArray("pending").getJSONObject(0).getJSONObject("ref").put("profile_id", "lily")
+            foreignProfile
+                .getJSONArray("pending")
+                .getJSONObject(0)
+                .getJSONObject("ref")
+                .put("profile_id", "lily")
             val matched = snapshot("lost-input")
             for (data in listOf(duplicateInput, foreignProfile, snapshot("different"), matched)) {
                 val wire = AuthoritySocketFixture(stops = StoppedPhoneWork { prefs }, owner = account)

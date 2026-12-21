@@ -71,8 +71,11 @@ internal data class StopRecord(
 
     fun canRevokePhone(): Boolean =
         phoneTarget() != null ||
-            profile.isNotBlank() && sid.isNotBlank() && epoch.isNotBlank() &&
-            submission.isNotBlank() && (generation == null || generation >= 0)
+            profile.isNotBlank() &&
+            sid.isNotBlank() &&
+            epoch.isNotBlank() &&
+            submission.isNotBlank() &&
+            (generation == null || generation >= 0)
 
     fun verifiedExecution(
         s: SessionState,

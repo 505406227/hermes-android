@@ -32,7 +32,8 @@ internal fun Response.matchesManagedFormat(mime: String): Boolean {
     val actual = "${type.type}/${type.subtype}"
     return actual == mime ||
         actual == "application/octet-stream" ||
-        mime == "text/markdown" && actual == "text/x-markdown" ||
+        mime == "text/markdown" &&
+        actual == "text/x-markdown" ||
         mime.startsWith("text/") &&
         actual == "text/plain"
 }

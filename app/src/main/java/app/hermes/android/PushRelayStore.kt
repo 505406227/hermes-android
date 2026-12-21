@@ -422,7 +422,9 @@ internal class PushRelayStore(
             // visible row. Posted approvals must be withdrawn on settlement.
             items(expected.device)
                 .filter { item ->
-                    item.event in page.events && !item.read && item.until > now &&
+                    item.event in page.events &&
+                        !item.read &&
+                        item.until > now &&
                         (item in ready || item.event.prompt || item.stamp == null)
                 }.associateWith { it in ready }
         }

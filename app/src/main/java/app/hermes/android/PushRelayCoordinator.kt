@@ -69,6 +69,7 @@ internal suspend fun RelayOffer.review(
     if (!allowed()) return null
     val (info, lastReadAt) = api.relaySession(profile, event.session)
     if (!allowed() || !event.accepts(info)) return null
+
     fun stamp(subject: String) = relayStamp(scope, event.session, subject)
     if (event.kind == "approval") {
         val ids =

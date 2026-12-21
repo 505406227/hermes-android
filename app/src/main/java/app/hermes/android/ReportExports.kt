@@ -143,7 +143,10 @@ internal class ReportLedger(
         format: ReportFormat,
     ) = read(key(preview, format))
 
-    fun matches(key: String, marker: String) = read(key) == marker
+    fun matches(
+        key: String,
+        marker: String,
+    ) = read(key) == marker
 
     suspend fun persist(
         key: String,

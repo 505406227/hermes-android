@@ -61,7 +61,11 @@ internal fun InputStream.readReportSnapshot(
                 return if (read(byte, 0, 1) == -1) -1 else byte[0].toInt() and 255
             }
 
-            override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+            override fun read(
+                bytes: ByteArray,
+                off: Int,
+                len: Int,
+            ): Int {
                 lease.verify()
                 val count = super.read(bytes, off, minOf(len.toLong(), size - received + 1).toInt())
                 if (count <= 0) return count

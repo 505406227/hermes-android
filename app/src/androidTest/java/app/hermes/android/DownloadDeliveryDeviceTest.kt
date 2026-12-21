@@ -80,7 +80,10 @@ class DownloadDeliveryDeviceTest {
     /** This fixture exercises Android with an already confirmed server report.
      * A supplied native file is read only from the app cache and must match
      * its separately supplied digest. No file is uploaded or opened externally. */
-    private suspend fun saveReport(format: ReportFormat, generate: (File) -> Unit) {
+    private suspend fun saveReport(
+        format: ReportFormat,
+        generate: (File) -> Unit,
+    ) {
         val ext = format.extension
         val native = app.nativeReportFixture(ext)
         val fixture = native ?: File.createTempFile(prefix, ".$ext", app.cacheDir)
@@ -209,7 +212,11 @@ class DownloadDeliveryDeviceTest {
             saveReport(ReportFormat.Word) { file ->
                 ZipOutputStream(file.outputStream()).use { zip ->
                     zip.setLevel(0)
-                    fun entry(name: String, content: String) {
+
+                    fun entry(
+                        name: String,
+                        content: String,
+                    ) {
                         zip.putNextEntry(ZipEntry(name))
                         zip.write(content.encodeToByteArray())
                         zip.closeEntry()
@@ -248,7 +255,9 @@ class DownloadDeliveryDeviceTest {
             saveReport(ReportFormat.Pdf) { file ->
                 file.outputStream().use { out ->
                     val offsets = mutableListOf<Long>()
+
                     fun line(text: String) = out.write("$text\n".encodeToByteArray())
+
                     fun obj(body: String) {
                         offsets.add(out.channel.position())
                         line("${offsets.size} 0 obj\n$body\nendobj")
@@ -428,15 +437,22 @@ class DownloadDeliveryDeviceTest {
                         serverId = 4L,
                     )
                 val page = mapHistory(listOf(later))
-                val part = page.bindEarlierTools(listOf(earlier), 4L).single().parts.single() as Part.Tool
+                val part =
+                    page
+                        .bindEarlierTools(listOf(earlier), 4L)
+                        .single()
+                        .parts
+                        .single() as Part.Tool
                 assertEquals(proof, part.writeProof)
                 val item = requireNotNull(ServerDelivery.from(part)?.artifact("rose", "s1", "report", 1L))
                 val pins = mutableMapOf<String, String>()
-                val versions = DeliveryVersions(pins::get) { key, value ->
-                    pins[key] = value
-                    true
-                }
+                val versions =
+                    DeliveryVersions(pins::get) { key, value ->
+                        pins[key] = value
+                        true
+                    }
                 val lease = DeliveryLease { true }
+
                 suspend fun save(data: ByteArray) {
                     val plan =
                         ManagedSave(

@@ -93,7 +93,8 @@ internal class StoppedPhoneWork(
 
 internal fun JSONObject.activePhoneSubmission(target: RunningTarget): String? {
     if (!matchesActionOwner(target.profile, target.sessionId) ||
-        has("replay_epoch") && opt("replay_epoch") != target.epoch ||
+        has("replay_epoch") &&
+        opt("replay_epoch") != target.epoch ||
         activeAdmission(target.sessionId) != target.admission
     ) {
         return null

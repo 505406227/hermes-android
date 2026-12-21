@@ -77,7 +77,8 @@ internal fun JSONObject.verifiedRelayRows(
         if (row.opt("role") != "assistant" ||
             row.opt("display_kind") == "internal_notification" ||
             row.opt("mo_interim") == true ||
-            !row.isNull("tool_calls") && row.optJSONArray("tool_calls")?.length() != 0 ||
+            !row.isNull("tool_calls") &&
+            row.optJSONArray("tool_calls")?.length() != 0 ||
             row.opt("finish_reason") in setOf("tool_calls", "function_call", "error")
         ) {
             continue

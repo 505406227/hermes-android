@@ -156,7 +156,9 @@ internal fun GroupResultReading(
     WhileReaderFocused(store, room.key, keys, messages, list) {
         val bySequence = messages.associate { it.seq to keys[it.id] }
         snapshotFlow {
-            list.layoutInfo.visibleItemsInfo.mapNotNull { bySequence[it.key as? Long] }.toSet()
+            list.layoutInfo.visibleItemsInfo
+                .mapNotNull { bySequence[it.key as? Long] }
+                .toSet()
         }.collect { store.readAll(it) }
     }
 }
