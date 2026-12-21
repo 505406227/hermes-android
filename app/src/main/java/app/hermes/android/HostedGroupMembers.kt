@@ -233,7 +233,7 @@ internal fun HostedGroupInvite(
                         if (workgroup == null) {
                             val stage = WorkgroupStage.SCREENING
                             onWorkgroupChange(
-                                WorkgroupProposal("", stage, "", chosen, workgroupStageRoles(stage)),
+                                WorkgroupProposal("", stage, "", chosen),
                             )
                         }
                         working = true

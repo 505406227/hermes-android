@@ -304,8 +304,8 @@ internal class WorkgroupDraftStore(
                     listOf(current.handoff.trim(), sheet).filter(String::isNotBlank).joinToString("\n\n")
                 }
             require(validWorkgroupText(handoff, MAX_HANDOFF_SHEET, false)) { "交接单最多 16000 字，请减少材料或精简正文" }
-            val next = current.copy(brief = current.brief.ifBlank { "请按交接单逐项核对本阶段事项。" }, handoff = handoff)
-            require(next.meetingOpening().toByteArray().size <= 65536) { "首条群消息过长，请减少材料或精简议题" }
+            val next = current.copy(brief = current.brief.ifBlank { "本阶段交接事项" }, handoff = handoff)
+            require(next.openingText().toByteArray().size <= 65536) { "首条群消息过长，请减少材料或精简议题" }
             check(
                 prefs
                     .edit()

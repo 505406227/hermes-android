@@ -94,12 +94,11 @@ internal class ScreenGuideSession(
         notice.close()
     }
 
-    private fun unavailable() = computerFailure("no_window",
-        "No permitted foreground app. Use list_apps and focus_app with bring_to_front, or ask the user to open the app.")
-    private fun stale() = computerFailure("stale_element", "This view is no longer current. Capture the foreground app again.")
-    private fun restricted() = computerFailure("not_allowed", "Unavailable in this app or screen. Leave this step to the user.")
-    private fun unknown() = computerFailure("outcome_unknown", "Input may have arrived. Capture the screen and check. Do not repeat it.")
-    private fun accepted() = JSONObject().put("ok", true).put("message", "Delivered. Verify using a fresh capture.")
+    private fun unavailable() = computerFailure("no_window", "No permitted foreground window is available.")
+    private fun stale() = computerFailure("stale_element", "This view is no longer current.")
+    private fun restricted() = computerFailure("not_allowed", "Unavailable in this app or screen.")
+    private fun unknown() = computerFailure("outcome_unknown", "Input may have arrived. The outcome is unknown.")
+    private fun accepted() = JSONObject().put("ok", true).put("message", "Action accepted by Android.")
     private fun pid(pkg: String) = appIds.getOrPut(pkg) { appIds.size + 1 }
     private fun title(pkg: String) = apps?.firstOrNull { it.pkg == pkg }?.label?.take(96) ?: "Android"
 

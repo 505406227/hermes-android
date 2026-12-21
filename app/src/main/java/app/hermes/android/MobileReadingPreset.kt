@@ -1,29 +1,27 @@
 package app.hermes.android
 
-/** Only deviations from the bundled preset are saved, per Bot. Disabled parts retain their edits. */
+/** Built-in client features only. Gateway tools and live grants have their own discovery paths.
+ * Keep the persisted enum keys stable. Disabled parts retain the user's edits. */
 internal enum class ReadingPart(val label: String, val tags: String) {
     Format(
         "文字和表格",
-        """<markdown paragraphs="short" tables="≤4-cols" code="fenced+lang" math="latex"/>""",
+        """<markdown extensions="tables,strikethrough,task-list" math="latex"/>""",
     ),
     Graphics(
         "网页和图表",
-        """<fences html="self-contained,responsive,localStorage" svg="viewBox" mermaid="flowchart,sequenceDiagram,stateDiagram"/>""",
+        """<graphics fences="html,svg,mermaid"/>""",
     ),
     Cards(
         "互动卡片",
-        """<chat mode="private" fences="$CARD_CHOICES(title=,2-6 lines,send one),$CARD_CALLOUT(kind=info/tip/warn/danger/success),ics(VEVENT SUMMARY DTSTART DTEND)"/>""",
+        """<cards fences="$CARD_CHOICES,$CARD_CALLOUT,ics"/>""",
     ),
     Files(
         "图片、音视频和文件",
-        """<input images="10" files="yes" reply="if-supported" office="docx,xlsx:if-read_file|docx,xlsx,pptx:if-phone_office" group-limit="8 files/25MB" audio-video="bg,btw,refine:optional"/>
-<output export="csv,svg,html,docx,xlsx,pptx" links="https" tools="if-any" report="md:optional"/>
-<read https="html,rss,atom,jsonfeed" tool="if-phone_feed"/>""",
+        """<attachment_picker accepts="images,audio,video,files"/>""",
     ),
     Device(
-        "手机操作",
-        """<device ask-each="calendar,location,folder,timer,alarm" tool="computer_use" device="user" scope="if-enabled,foreground" capture="som,ax,vision" fill="draft-only" permissions="tool-result-only"/>
-<connector>日程和提醒写入需临时授权并逐次确认。单次提醒和整数秒倒计时仅发应用通知，静音时不保证响铃。scheduled 只表示已安排。</connector>""",
+        "客户端与设备",
+        """<client name="Hermes Android"/>""",
     ),
 }
 

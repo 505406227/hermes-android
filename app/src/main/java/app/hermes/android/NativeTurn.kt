@@ -34,7 +34,10 @@ internal data class NativeCheckpoint(
     val inputQueued: Boolean = false,
     val separateDraft: Boolean = false,
     val reply: DraftReply? = null,
+    val legacyInputFormat: Boolean = false,
 ) {
+    private val hasGeneratedInput: Boolean get() = references != null || attachments.any { it.isImage }
+
     fun encode(): JSONObject =
         JSONObject()
             .put("epoch", epoch)
@@ -51,6 +54,7 @@ internal data class NativeCheckpoint(
                 }
                 if (uploads != NativeUploadState()) put("uploads", uploads.encode())
                 writePhoneSnapshot(phonePrompt, locationUse)
+                if (hasGeneratedInput && !legacyInputFormat) put("inputFormat", 2)
                 writeReferences(references)
                 writeReply(reply)
                 placement?.let { put("placement", it.encode()) }
@@ -82,7 +86,7 @@ internal data class NativeCheckpoint(
             if (value.has("attachmentCount") && value.nativeInteger("attachmentCount") != attachments.size.toLong()) {
                 uploads = uploads.copy(damaged = true)
             }
-            return NativeCheckpoint(
+            val restored = NativeCheckpoint(
                 epoch = value.clean("epoch"),
                 firstSequence = value.optLong("seq", 0L),
                 admissionId = value.clean("admission"),
@@ -103,6 +107,12 @@ internal data class NativeCheckpoint(
                 inputQueued = value.optBoolean("inputQueued"),
                 separateDraft = value.optBoolean("separateDraft"),
             )
+            // Never change text under a possibly accepted submission ID. Unsent drafts use current labels.
+            return if (restored.hasSubmissionRisk && restored.hasGeneratedInput && !value.has("inputFormat")) {
+                restored.copy(legacyInputFormat = true)
+            } else {
+                restored
+            }
         }
     }
 }
@@ -401,7 +411,7 @@ internal class NativeTurnStream(
     var onInputEvidence: (() -> Unit)? = null
     var inputQueued by mutableStateOf(initial.inputQueued)
         private set
-    val referenceReads = initial.references?.let(::ReferenceReads)
+    val referenceReads = initial.references?.let { ReferenceReads(it, initial.legacyInputFormat) }
     var completion by mutableStateOf<NativeCompletion?>(null)
     var delegationNotice by mutableStateOf<Part.DelegationNotice?>(null)
         private set
@@ -782,7 +792,7 @@ internal class NativeTurnStream(
             try {
                 link.call(
                     "prompt.submit",
-                    JSONObject().put("session_id", attached.sessionId).put("text", text),
+                    desktopSubmitParams(attached.sessionId, text),
                     beforeSend = ::verifyTarget,
                 )
             } catch (error: Exception) {

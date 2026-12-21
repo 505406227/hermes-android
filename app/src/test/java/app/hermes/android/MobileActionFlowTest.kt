@@ -230,6 +230,31 @@ class MobileActionFlowTest {
             assertEquals(1, device.attempts)
         }
 
+    @Test fun busyRangeReportsItsCurrentCapacityWithoutClaimingAPartialResult() {
+        val intervals = List(51) { CalendarInterval(it * 2L, it * 2L + 1) }
+        val range = MobileRange(0, 200, zone)
+        val within = range.answer(intervals.take(50))
+        assertEquals(50, within.getJSONObject("data").getJSONArray("busy").length())
+        val exceeded = range.answer(intervals)
+        assertEquals("unavailable", exceeded.getString("status"))
+        assertEquals("合并后的忙闲区间超过本机当前可返回的 50 段", exceeded.getString("error"))
+        assertFalse(exceeded.has("data"))
+    }
+
+    @Test fun unknownOutcomeIsReportedAndAnExistingReservationStillPreventsAnotherWrite() =
+        runBlocking {
+            device.executing = { error("device state unknown") }
+            val processor = flow { true }
+            val outcome = processor.process(timer, null, 0, {}) {}
+            assertEquals("failed", outcome.getString("status"))
+            assertEquals("操作结果未确认，设备上可能已有变化", outcome.getString("error"))
+            assertFalse(outcome.has("data"))
+            val duplicate = processor.process(timer, null, 0, {}) {}
+            assertEquals("unavailable", duplicate.getString("status"))
+            assertEquals("此请求已处理或结果待核对，未重复执行", duplicate.getString("error"))
+            assertEquals(0, device.attempts)
+        }
+
     @Test fun expiredDeniedUnauthorizedOrChangedRequestsNeverReachMutation() =
         runBlocking {
             val expired =

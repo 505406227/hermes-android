@@ -240,7 +240,7 @@ private fun ReferencePicker(
                 } else {
                     Text(
                         if (catalog.search) {
-                            "引用会请模型查阅来源。摘录会把选中的问答原文一起发送。"
+                            "引用会附上所选会话的编号。摘录会把选中的问答原文一起发送。"
                         } else {
                             "未确认此会话可用检索工具，可以摘录问答。"
                         },

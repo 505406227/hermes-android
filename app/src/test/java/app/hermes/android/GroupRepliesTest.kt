@@ -9,12 +9,41 @@ import org.junit.Test
 
 class GroupRepliesTest {
     @Test
-    fun meetingDraftUsesTheCurrentBotAndAddsTheRosterOnlyOnce() {
-        val draft = prepareMeetingDraft("核对日程", listOf("reviewer")) { "审阅" }
-        assertEquals("请帮我筹备会议", draft.lineSequence().first())
-        assertEquals("核对日程", draft.lineSequence().drop(1).first())
-        assertEquals(1, draft.split("reviewer").size - 1)
-        assertEquals(draft, prepareMeetingDraft(draft, listOf("other")) { "另一位" })
+    fun everyStageSendsOnlyItsProjectAndTopicUntilRolesAreSelected() = runBlocking {
+        for (stage in WorkgroupStage.entries) {
+            val plan = WorkgroupProposal("示例", stage, "核对日程", listOf("one", "two"))
+            val intent = HostedGroupIntent.prepare("room", plan.openingForDraft("", null), emptyList())
+            val payload = JSONObject(prepareGroupPayload(intent, { _, _ -> error("no upload") }, { error("no files") }))
+            assertEquals(setOf("thread_id", "text"), payload.keys().asSequence().toSet())
+            assertEquals("示例 · ${stage.label}\n\n核对日程", payload.getString("text"))
+            assertEquals(intent.threadId, payload.getString("thread_id"))
+            for (option in workgroupStageRoles(stage)) {
+                assertEquals("", option.description)
+                assertEquals("", option.soul)
+            }
+        }
+    }
+
+    @Test
+    fun savedAssignmentsAndHandwrittenOpeningsSurviveStageChanges() {
+        val role = WorkgroupRole("reviewer", "审阅", "按我的清单复核", "先询问我，再回读两次")
+        val plan = WorkgroupProposal("项目", WorkgroupStage.DESIGN, "议题", listOf("one", "two"), listOf(role))
+        val parsed = requireNotNull(parseWorkgroupProposal(JSONObject(plan.toJson().toString())))
+        assertEquals(plan, parsed)
+        val moved = parsed.copy(stage = WorkgroupStage.VALIDATION, handoff = "我的交接原文")
+        assertEquals(moved, readWorkgroupDraft(JSONObject(moved.toJson().toString())))
+        val expected = "项目 · 独立验收\n\n议题\n\n会议职责说明\n审阅\n按我的清单复核\n先询问我，再回读两次\n\n我的交接原文"
+        assertEquals(expected, moved.openingForDraft(plan.openingText(), plan))
+        assertEquals("我的草稿", moved.openingForDraft("我的草稿", plan))
+        assertEquals("我的草稿", moved.openingForDraft("我的草稿", null))
+    }
+
+    @Test
+    fun independentReviewKeepsTheSelectedTaskAndRawMaterial() {
+        val review = newIndependentReview(ReviewDraft("请先问我\n我的材料", "one", "two"), listOf("one", "two"))
+        assertEquals("请独立评审以下材料。\n\n请先问我\n我的材料", review.question)
+        assertEquals(listOf("one", "two"), review.lanes.map { it.profile })
+        assertEquals(review, readIndependentReviews(JSONArray().put(review.saved()).toString()).single())
     }
 
     private val roster = listOf("a", "b", "c", "d")

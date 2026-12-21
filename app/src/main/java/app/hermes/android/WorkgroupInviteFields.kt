@@ -96,8 +96,7 @@ internal fun WorkgroupInviteFields(
                 DropdownMenu(choosingStage, { choosingStage = false }) {
                     for (stage in WorkgroupStage.entries) {
                         DropdownMenuItem(text = { Text(stage.label) }, onClick = {
-                            val templates = proposal.roles.isEmpty() || proposal.roles == workgroupStageRoles(proposal.stage)
-                            onChange(proposal.copy(stage = stage, roles = if (templates) workgroupStageRoles(stage) else proposal.roles))
+                            onChange(proposal.copy(stage = stage))
                             choosingStage = false
                         })
                     }

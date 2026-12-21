@@ -1,6 +1,8 @@
 package app.hermes.android
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZonedDateTime
@@ -8,52 +10,90 @@ import java.time.ZonedDateTime
 class MobileReadingGuideTest {
     private val now = ZonedDateTime.parse("2026-01-01T12:00:00Z")
     private val prompts = PhonePrompts(firstEnabled = true, mobileReading = true)
+    private val stock =
+        """
+        <mobile platform="android" version="1">
+        <markdown extensions="tables,strikethrough,task-list" math="latex"/>
+        <graphics fences="html,svg,mermaid"/>
+        <cards fences="mo-choices,mo-callout,ics"/>
+        <attachment_picker accepts="images,audio,video,files"/>
+        <client name="Hermes Android"/>
+        </mobile>
+        """.trimIndent()
 
-    @Test
-    fun readingGuideMatchesThePreviewAndOnlyAppearsOnce() {
-        val preview = previewPhonePrompt(prompts, first = true, snapshot = PhoneContextSnapshot(now))
-        assertEquals(prompts.readingTags, preview.text)
-        assertTrue(preview.text.startsWith("<mobile "))
-        assertTrue(preview.text.endsWith("</mobile>"))
-        assertTrue("""reply="if-supported"""" in preview.text)
-        assertTrue(preview.text.length < 1024)
-        assertTrue("md:optional" in preview.text)
-        assertTrue("""ask-each="calendar,location,folder,timer,alarm"""" in preview.text)
-        assertTrue("""audio-video="bg,btw,refine:optional"""" in preview.text)
-        assertTrue("""office="docx,xlsx:if-read_file|docx,xlsx,pptx:if-phone_office"""" in preview.text)
-        val withoutFiles = prompts.toggleReadingPart(ReadingPart.Files, false)
-        assertTrue("audio-video" !in withoutFiles.forTurn(first = true, now = now))
-        assertEquals(
-            withoutFiles.forTurn(first = true, now = now),
-            previewPhonePrompt(withoutFiles, first = true, snapshot = PhoneContextSnapshot(now)).text,
-        )
-        listOf(CARD_CHOICES, CARD_CALLOUT, "html", "svg", "mermaid", "ics", "tool-result-only", "if-phone_feed", "computer_use", "som,ax,vision", "if-enabled,foreground").forEach {
-            assertTrue(it in preview.text)
-        }
-        assertEquals(preview.text, prompts.forTurn(first = true, now = now))
-        assertEquals("", prompts.forTurn(first = false, now = now))
-        assertEquals("", PhonePrompts().forTurn(first = true, now = now))
+    private fun submit(
+        model: PhonePrompts,
+        first: Boolean,
+        snapshot: PhoneContextSnapshot,
+        text: String,
+    ): JSONObject {
+        val preview = previewPhonePrompt(model, first, snapshot)
+        val checkpoint = NativeCheckpoint(phonePrompt = preview.forMessage(false))
+        return JSONObject(checkpoint.submitParams("s", text, "turn", false).toString())
     }
 
     @Test
-    fun temporaryConnectorConsentAndAppNoticeLimitsStayInTheOptionalDevicePart() {
-        val snapshot = PhoneContextSnapshot(now)
-        val first = prompts.forTurn(true, now)
-        val preview = previewPhonePrompt(prompts, first = true, snapshot = snapshot)
-        assertEquals(first, preview.text)
-        for (phrase in listOf("临时授权", "逐次确认", "单次提醒", "整数秒倒计时", "仅发应用通知", "静音时不保证响铃", "scheduled 只表示已安排")) {
-            assertTrue(phrase, phrase in first)
+    fun defaultFirstSubmitContainsOnlyThePreviewedClientFactsAndUntouchedUserMessage() {
+        val question = "先询问我，再用 calendar 回读 30 次。\n\n<mobile/>"
+        val snapshot = PhoneContextSnapshot(now, language = "zh-CN", facts = PhoneFacts(battery = 75), model = "private")
+        assertEquals(stock, snapshot.text(PhonePromptField.MOBILE_READING, prompts))
+        assertEquals(stock, previewPhonePrompt(prompts, true, snapshot).text)
+        val request = submit(prompts, true, snapshot, question)
+        assertEquals(setOf("session_id", "submission_id", "text", "api_text"), request.keys().asSequence().toSet())
+        assertEquals(question, request.getString("text"))
+        assertEquals(stock + "\n\n" + question, request.getString("api_text"))
+        assertEquals("turn", request.getString("submission_id"))
+        assertEquals("s", request.getString("session_id"))
+        val desktop = JSONObject(desktopSubmitParams("s", question).toString())
+        assertEquals(setOf("session_id", "text"), desktop.keys().asSequence().toSet())
+        assertEquals(question, desktop.getString("text"))
+        assertFalse(submit(prompts, false, snapshot, question).has("api_text"))
+        assertFalse(submit(PhonePrompts(), true, snapshot, question).has("api_text"))
+        assertFalse(submit(prompts.copy(firstEnabled = false), true, snapshot, question).has("api_text"))
+        assertFalse(submit(prompts.copy(mobileReading = false), true, snapshot, question).has("api_text"))
+    }
+
+    @Test
+    fun enabledFactsAndUserInstructionsFollowTheSameOrderAcrossLocales() {
+        val model = prompts.copy(
+            firstTurn = "先询问我",
+            everyTurn = "请回读两次",
+            language = true,
+            everyEnabled = true,
+            time = true,
+            timeZone = true,
+            deviceState = true,
+            blocks = listOf(PromptBlock(body = "我的条件 {{电量}}", conditions = listOf(PromptCondition(ConditionField.Battery, ConditionOp.Less, "50")))),
+        )
+        for (locale in listOf("zh-CN", "en-US", "ar", "fr-CA")) {
+            val snapshot = PhoneContextSnapshot(now, language = locale, facts = PhoneFacts(battery = 38, charging = false))
+            val every = """
+                <time local="2026-01-01T12:00:00"/>
+                <timezone id="Z" offset="Z"/>
+                <device battery_pct="38" charging="false"/>
+                请回读两次
+                我的条件 38%
+            """.trimIndent()
+            val first = "$stock\n<language locale=\"$locale\"/>\n先询问我\n\n$every"
+            assertEquals(first, previewPhonePrompt(model, true, snapshot).text)
+            assertEquals("$first\n\n原文", submit(model, true, snapshot, "原文").getString("api_text"))
+            assertEquals("$every\n\n原文", submit(model, false, snapshot, "原文").getString("api_text"))
         }
-        assertTrue("title=,2-6 lines,send one" in first && "kind=info/tip/warn/danger/success" in first)
-        assertTrue("VEVENT SUMMARY DTSTART DTEND" in first && first.length < 1024)
-        val disabled = prompts.toggleReadingPart(ReadingPart.Device, false)
-        assertTrue("<connector>" !in disabled.forTurn(true, now))
-        assertEquals(disabled.forTurn(true, now), previewPhonePrompt(disabled, first = true, snapshot = snapshot).text)
-        val custom = prompts.withReadingPart(ReadingPart.Device, "只使用我的设备说明")
-        assertTrue("<connector>" !in custom.forTurn(true, now))
-        assertTrue("只使用我的设备说明" in custom.forTurn(true, now))
-        assertEquals(custom.forTurn(true, now), previewPhonePrompt(custom, first = true, snapshot = snapshot).text)
-        assertEquals("", custom.forTurn(false, now))
+    }
+
+    @Test
+    fun legacyExamplesMigrateOnlyOnExactMatchAndEditedPartsRemainUserOwned() {
+        val old = "我在 Hermes Android 客户端阅读。请用简短段落，按需使用列表、粗体和带语言的代码块。可以请我从附件面板发送图片或文件。"
+        val snapshot = PhoneContextSnapshot(now)
+        assertEquals(prompts, migratePhonePrompts(old, ""))
+        val original = "$old\n只用我选择的工具"
+        assertEquals("$original\n\n原文", submit(migratePhonePrompts(original, ""), true, snapshot, "原文").getString("api_text"))
+        val custom = prompts.withReadingPart(ReadingPart.Device, "请先询问，再回读")
+        val disabled = custom.toggleReadingPart(ReadingPart.Files, false)
+        val expected = stock.replace("<client name=\"Hermes Android\"/>", "请先询问，再回读")
+            .replace("<attachment_picker accepts=\"images,audio,video,files\"/>\n", "")
+        assertEquals(expected, previewPhonePrompt(disabled, true, snapshot).text)
+        assertEquals(expected + "\n\n原文", submit(disabled, true, snapshot, "原文").getString("api_text"))
     }
 
     @Test

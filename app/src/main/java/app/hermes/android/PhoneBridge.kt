@@ -49,12 +49,7 @@ internal data class PhoneProtocol(
             put("device_id", access.deviceId)
             put("mode", "ask")
             put("os", "linux")
-            val description = when {
-                access.computer == null -> "isolated folder on this phone"
-                access.folder == null -> "computer_use on the foreground Android app, no shell or file access"
-                else -> "computer_use on the foreground Android app and an isolated folder"
-            }
-            put("os_version", "Android ${Build.VERSION.RELEASE} ($description)")
+            put("os_version", "Android ${Build.VERSION.RELEASE}")
             put("arch", kernel.machine.take(32))
             put("hostname", "android-phone")
             put("username", "phone")

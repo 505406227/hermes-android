@@ -17,20 +17,6 @@ internal enum class WorkgroupStage(
     DEVELOPMENT("development", "开发联调", "开开发联调会"),
     VALIDATION("validation", "独立验收", "开独立验收会"),
     OPERATIONS("operations", "发布与运行", "开发布与运行会"),
-    ;
-
-    val next: WorkgroupStage?
-        get() =
-            when (this) {
-                SCREENING -> DILIGENCE
-                DILIGENCE -> DECISION
-                DECISION -> PORTFOLIO
-                REQUIREMENTS -> DESIGN
-                DESIGN -> DEVELOPMENT
-                DEVELOPMENT -> VALIDATION
-                VALIDATION -> OPERATIONS
-                PORTFOLIO, OPERATIONS -> null
-            }
 }
 
 internal data class WorkgroupRole(
@@ -48,6 +34,9 @@ internal data class WorkgroupProposal(
     val roles: List<WorkgroupRole> = emptyList(),
     val handoff: String = "",
 ) {
+    fun openingForDraft(current: String, previous: WorkgroupProposal?): String =
+        if (current.isNotBlank() && current != previous?.openingText()) current else openingText()
+
     fun openingText(): String {
         val duties =
             roles
