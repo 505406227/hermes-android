@@ -67,34 +67,41 @@ internal fun ManagedSaveCard(
             if (job != null) {
                 TextButton(onClick = { job?.cancel() }) { Text("取消保存") }
             } else if (reference.canStage && client != null) {
-                HermesButton(
-                    text = "分块另存",
-                    style = HermesButtonStyle.Tonal,
-                    leadingIcon = AppIconName.Download,
-                    onClick = {
-                        if (!allowed()) return@HermesButton
-                        status = "正在核对来源…"
-                        target(file.title, reference.mime) { original, permitted ->
-                            val managed = client.prepareManagedSave(file, context.cacheDir, permitted)
-                            var previous = -1L
-                            var lastPhase = ""
-                            PendingDelivery(original, managed, permitted) { phase, bytes ->
-                                if (phase != lastPhase || bytes - previous >= 256 * 1024 || bytes == reference.size) {
-                                    previous = bytes
-                                    lastPhase = phase
-                                    status =
-                                        when (phase) {
-                                            "写入", "下载" -> {
-                                                val total = if (reference.media) "" else " / " + formatArtifactSize(reference.size)
-                                                "$phase · ${formatArtifactSize(bytes)}$total"
-                                            }
-                                            else -> "正在$phase…"
+                fun save(downloads: Boolean) {
+                    if (!allowed()) return
+                    status = "正在核对来源…"
+                    target(file.title, reference.mime, downloads) { original, permitted ->
+                        val managed = client.prepareManagedSave(file, context.cacheDir, permitted)
+                        var previous = -1L
+                        var lastPhase = ""
+                        PendingDelivery(original, managed, permitted) { phase, bytes ->
+                            if (phase != lastPhase || bytes - previous >= 256 * 1024 || bytes == reference.size) {
+                                previous = bytes
+                                lastPhase = phase
+                                status =
+                                    when (phase) {
+                                        "写入", "下载" -> {
+                                            val total = if (reference.media) "" else " / " + formatArtifactSize(reference.size)
+                                            "$phase · ${formatArtifactSize(bytes)}$total"
                                         }
-                                }
+                                        else -> "正在$phase…"
+                                    }
                             }
                         }
-                    },
+                    }
+                }
+                Text(
+                    "保存到下载会在核对完整后显示文件。另选位置时，中断可能留下不完整文件。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                HermesButton(
+                    text = "保存到下载",
+                    style = HermesButtonStyle.Primary,
+                    leadingIcon = AppIconName.Download,
+                    onClick = { save(true) },
+                )
+                TextButton(onClick = { save(false) }) { Text("分块另存") }
             }
         }
     }

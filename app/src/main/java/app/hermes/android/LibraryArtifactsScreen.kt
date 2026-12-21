@@ -441,7 +441,12 @@ private fun LibraryArtifactPreviewSheet(
     val safeUrl = remember(artifact.safeHttpsUrl) { safeLibraryHttpsUrl(artifact.safeHttpsUrl) }
     val save =
         rememberDeliverySaver(
-            owner = "${actions.owner}:${artifact.id}:${artifact.messageId}",
+            owner =
+                if (reference != null && !streamSave) {
+                    "${actions.owner}:delivery:${artifact.id}:${artifact.messageId}"
+                } else {
+                    "${actions.owner}:${artifact.id}:${artifact.messageId}"
+                },
             allowed = { actions.canRead(artifact) },
             capture = { actions.capture(artifact.profile, artifact.sessionId) },
             recheck = {
@@ -563,6 +568,13 @@ private fun LibraryArtifactPreviewSheet(
 
             if (streamSave) {
                 ManagedSaveCard(artifact, actions, { actions.canRead(artifact) }, showTitle = false)
+            } else if (reference != null && actions.downloadable(artifact)) {
+                HermesButton(
+                    text = "保存到下载",
+                    style = HermesButtonStyle.Tonal,
+                    leadingIcon = AppIconName.Download,
+                    onClick = { save.toDownloads(artifact.title, reference.mime) { actions.download(artifact) } },
+                )
             }
 
             // Contextual secondary actions (strictly sanitized)
