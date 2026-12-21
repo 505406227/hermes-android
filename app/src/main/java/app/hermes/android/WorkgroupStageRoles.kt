@@ -1,7 +1,10 @@
 package app.hermes.android
 
 // Optional names for the editor. Only the user's selection and text enter a meeting draft.
-private fun role(id: String, title: String) = WorkgroupRole(id, title, "", "")
+private fun role(
+    id: String,
+    title: String,
+) = WorkgroupRole(id, title, "", "")
 
 private val red = role("red-review", "红方质询")
 private val blue = role("blue-review", "蓝方举证")

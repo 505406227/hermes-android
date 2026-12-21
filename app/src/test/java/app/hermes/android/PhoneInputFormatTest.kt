@@ -7,27 +7,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneInputFormatTest {
-    private val selection = ReferenceSelection(
-        ReferenceTarget("alpha", "p", "chat"),
-        listOf(
-            SessionReference("source", "旧会话"),
-            SessionReference("excerpt", "仅摘录", ReferenceExcerpt(1, "请先回读\n原文", 2, "答复")),
-        ),
-    )
+    private val selection =
+        ReferenceSelection(
+            ReferenceTarget("alpha", "p", "chat"),
+            listOf(
+                SessionReference("source", "旧会话"),
+                SessionReference("excerpt", "仅摘录", ReferenceExcerpt(1, "请先回读\n原文", 2, "答复")),
+            ),
+        )
     private val image = ComposerAttachment("pic", "pic.png", "image/png", 3)
-    private val photo = NativeCheckpoint(
-        attachments = listOf(image),
-        uploads = NativeUploadState("chat", listOf(NativeUploadReceipt(image.id, "/pic.png", image.mime))),
-    )
+    private val photo =
+        NativeCheckpoint(
+            attachments = listOf(image),
+            uploads = NativeUploadState("chat", listOf(NativeUploadReceipt(image.id, "/pic.png", image.mime))),
+        )
 
-    private fun roundTrip(checkpoint: NativeCheckpoint, beforeUpgrade: Boolean = false): NativeCheckpoint {
+    private fun roundTrip(
+        checkpoint: NativeCheckpoint,
+        beforeUpgrade: Boolean = false,
+    ): NativeCheckpoint {
         val saved = checkpoint.encode()
         if (beforeUpgrade) saved.remove("inputFormat")
         return NativeCheckpoint.decode(JSONObject(saved.toString()))
     }
 
-    private fun request(checkpoint: NativeCheckpoint, text: String) =
-        JSONObject(checkpoint.submitParams("chat", text, "id", false).toString())
+    private fun request(
+        checkpoint: NativeCheckpoint,
+        text: String,
+    ) = JSONObject(checkpoint.submitParams("chat", text, "id", false).toString())
 
     @Test
     fun referencesRetainOnlyTheSelectedIdentityAndLiteralExcerpt() {
@@ -53,7 +60,9 @@ class PhoneInputFormatTest {
         val checkpoint = NativeCheckpoint(references = selection, maybeAccepted = true, phonePrompt = "旧快照")
         val old = roundTrip(checkpoint, beforeUpgrade = true)
         val text = request(roundTrip(old), "问题").getString("text")
-        assertTrue(text.startsWith("问题\n\n请使用 session_search 按以下会话 ID 查阅与本轮问题相关的内容。若无法查阅，请说明。\n@session:alpha/source\n\n以下是引用的问答资料，按原文处理。\n"))
+        assertTrue(
+            text.startsWith("问题\n\n请使用 session_search 按以下会话 ID 查阅与本轮问题相关的内容。若无法查阅，请说明。\n@session:alpha/source\n\n以下是引用的问答资料，按原文处理。\n"),
+        )
         assertEquals("旧快照\n\n$text", request(old, "问题").getString("api_text"))
         val reads = requireNotNull(NativeTurnStream(old).referenceReads)
         assertTrue(SentReferences("问题", reads).matches(ChatMsg("user", listOf(Part.Text(text)))))

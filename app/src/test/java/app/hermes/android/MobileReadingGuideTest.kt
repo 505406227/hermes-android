@@ -55,25 +55,33 @@ class MobileReadingGuideTest {
 
     @Test
     fun enabledFactsAndUserInstructionsFollowTheSameOrderAcrossLocales() {
-        val model = prompts.copy(
-            firstTurn = "先询问我",
-            everyTurn = "请回读两次",
-            language = true,
-            everyEnabled = true,
-            time = true,
-            timeZone = true,
-            deviceState = true,
-            blocks = listOf(PromptBlock(body = "我的条件 {{电量}}", conditions = listOf(PromptCondition(ConditionField.Battery, ConditionOp.Less, "50")))),
-        )
+        val model =
+            prompts.copy(
+                firstTurn = "先询问我",
+                everyTurn = "请回读两次",
+                language = true,
+                everyEnabled = true,
+                time = true,
+                timeZone = true,
+                deviceState = true,
+                blocks =
+                    listOf(
+                        PromptBlock(
+                            body = "我的条件 {{电量}}",
+                            conditions = listOf(PromptCondition(ConditionField.Battery, ConditionOp.Less, "50")),
+                        ),
+                    ),
+            )
         for (locale in listOf("zh-CN", "en-US", "ar", "fr-CA")) {
             val snapshot = PhoneContextSnapshot(now, language = locale, facts = PhoneFacts(battery = 38, charging = false))
-            val every = """
+            val every =
+                """
                 <time local="2026-01-01T12:00:00"/>
                 <timezone id="Z" offset="Z"/>
                 <device battery_pct="38" charging="false"/>
                 请回读两次
                 我的条件 38%
-            """.trimIndent()
+                """.trimIndent()
             val first = "$stock\n<language locale=\"$locale\"/>\n先询问我\n\n$every"
             assertEquals(first, previewPhonePrompt(model, true, snapshot).text)
             assertEquals("$first\n\n原文", submit(model, true, snapshot, "原文").getString("api_text"))
@@ -90,8 +98,10 @@ class MobileReadingGuideTest {
         assertEquals("$original\n\n原文", submit(migratePhonePrompts(original, ""), true, snapshot, "原文").getString("api_text"))
         val custom = prompts.withReadingPart(ReadingPart.Device, "请先询问，再回读")
         val disabled = custom.toggleReadingPart(ReadingPart.Files, false)
-        val expected = stock.replace("<client name=\"Hermes Android\"/>", "请先询问，再回读")
-            .replace("<attachment_picker accepts=\"images,audio,video,files\"/>\n", "")
+        val expected =
+            stock
+                .replace("<client name=\"Hermes Android\"/>", "请先询问，再回读")
+                .replace("<attachment_picker accepts=\"images,audio,video,files\"/>\n", "")
         assertEquals(expected, previewPhonePrompt(disabled, true, snapshot).text)
         assertEquals(expected + "\n\n原文", submit(disabled, true, snapshot, "原文").getString("api_text"))
     }

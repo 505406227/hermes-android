@@ -98,7 +98,10 @@ class PhoneAccountDeviceTest {
                             show(challenge)
                             result.await()
                         },
-                        approved = { saved = it; active.value = false },
+                        approved = {
+                            saved = it
+                            active.value = false
+                        },
                         failed = { error(it) },
                         cancel = { active.value = false },
                         browser =

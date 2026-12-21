@@ -91,8 +91,10 @@ internal data class NativeUploadState(
     }
 }
 
-internal fun desktopSubmitParams(sessionId: String, text: String): JSONObject =
-    JSONObject().put("session_id", sessionId).put("text", text)
+internal fun desktopSubmitParams(
+    sessionId: String,
+    text: String,
+): JSONObject = JSONObject().put("session_id", sessionId).put("text", text)
 
 internal fun NativeCheckpoint.submitParams(
     sessionId: String,

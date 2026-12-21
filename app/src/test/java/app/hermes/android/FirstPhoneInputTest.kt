@@ -124,11 +124,12 @@ class FirstPhoneInputTest {
     @Test fun anotherDeviceTakingTheFirstTurnRetainsTheImageCaptionBoundary() {
         val image = ComposerAttachment("image", "pic.png", "image/png", 3)
         val receipt = NativeUploadReceipt(image.id, "/pic.png", image.mime)
-        val prepared = NativeCheckpoint(
-            phonePrompt = first.forMessage(true),
-            attachments = listOf(image),
-            uploads = NativeUploadState("a", listOf(receipt)),
-        )
+        val prepared =
+            NativeCheckpoint(
+                phonePrompt = first.forMessage(true),
+                attachments = listOf(image),
+                uploads = NativeUploadState("a", listOf(receipt)),
+            )
         val next = bind(snapshot = idle().put("message_count", 1), checkpoint = prepared).checkpoint
         val request = next.submitParams("a", "图文", "one", false)
         assertEquals("图文", request.getString("text"))

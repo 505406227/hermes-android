@@ -34,8 +34,10 @@ internal data class WorkgroupProposal(
     val roles: List<WorkgroupRole> = emptyList(),
     val handoff: String = "",
 ) {
-    fun openingForDraft(current: String, previous: WorkgroupProposal?): String =
-        if (current.isNotBlank() && current != previous?.openingText()) current else openingText()
+    fun openingForDraft(
+        current: String,
+        previous: WorkgroupProposal?,
+    ): String = if (current.isNotBlank() && current != previous?.openingText()) current else openingText()
 
     fun openingText(): String {
         val duties =

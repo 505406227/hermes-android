@@ -86,27 +86,28 @@ internal data class NativeCheckpoint(
             if (value.has("attachmentCount") && value.nativeInteger("attachmentCount") != attachments.size.toLong()) {
                 uploads = uploads.copy(damaged = true)
             }
-            val restored = NativeCheckpoint(
-                epoch = value.clean("epoch"),
-                firstSequence = value.optLong("seq", 0L),
-                admissionId = value.clean("admission"),
-                maybeAccepted = value.optBoolean("maybeAccepted", value.clean("epoch").isNotBlank()),
-                clarifyBatch = value.opt("clarifyBatch") as? Boolean,
-                fromQueue = value.optBoolean("fromQueue"),
-                plainDesktop = value.optBoolean("plainDesktop"),
-                attachments = attachments,
-                uploads = uploads,
-                phonePrompt = value.optString("phonePrompt", ""),
-                locationUse = value.readPhoneLocationUse(),
-                references = value.readReferences(),
-                reply = value.readReply(),
-                placement = ProjectPlacement.decode(value),
-                firstTurn = value.readFirstTurn(),
-                inputSentAt = value.nativeInteger("inputSentAt")?.takeIf { it > 0L } ?: 0L,
-                inputAfterRow = value.nativeInteger("inputAfterRow")?.takeIf { it >= 0L },
-                inputQueued = value.optBoolean("inputQueued"),
-                separateDraft = value.optBoolean("separateDraft"),
-            )
+            val restored =
+                NativeCheckpoint(
+                    epoch = value.clean("epoch"),
+                    firstSequence = value.optLong("seq", 0L),
+                    admissionId = value.clean("admission"),
+                    maybeAccepted = value.optBoolean("maybeAccepted", value.clean("epoch").isNotBlank()),
+                    clarifyBatch = value.opt("clarifyBatch") as? Boolean,
+                    fromQueue = value.optBoolean("fromQueue"),
+                    plainDesktop = value.optBoolean("plainDesktop"),
+                    attachments = attachments,
+                    uploads = uploads,
+                    phonePrompt = value.optString("phonePrompt", ""),
+                    locationUse = value.readPhoneLocationUse(),
+                    references = value.readReferences(),
+                    reply = value.readReply(),
+                    placement = ProjectPlacement.decode(value),
+                    firstTurn = value.readFirstTurn(),
+                    inputSentAt = value.nativeInteger("inputSentAt")?.takeIf { it > 0L } ?: 0L,
+                    inputAfterRow = value.nativeInteger("inputAfterRow")?.takeIf { it >= 0L },
+                    inputQueued = value.optBoolean("inputQueued"),
+                    separateDraft = value.optBoolean("separateDraft"),
+                )
             // Never change text under a possibly accepted submission ID. Unsent drafts use current labels.
             return if (restored.hasSubmissionRisk && restored.hasGeneratedInput && !value.has("inputFormat")) {
                 restored.copy(legacyInputFormat = true)

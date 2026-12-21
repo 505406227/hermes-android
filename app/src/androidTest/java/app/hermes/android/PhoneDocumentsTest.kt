@@ -26,7 +26,10 @@ class PhoneDocumentsTest {
             assertEquals(stock.readingTags, first.text)
             val params = NativeCheckpoint(phonePrompt = first.forMessage(false)).submitParams("session", "原文", "id", false)
             assertEquals("原文", params.getString("text"))
-            assertEquals(runBlocking { previewPhoneField(context, stock, PhonePromptField.MOBILE_READING) } + "\n\n原文", params.getString("api_text"))
+            assertEquals(
+                runBlocking { previewPhoneField(context, stock, PhonePromptField.MOBILE_READING) } + "\n\n原文",
+                params.getString("api_text"),
+            )
             val edited = stock.withReadingPart(ReadingPart.Format, """<length max="90"/>""")
                 .toggleReadingPart(ReadingPart.Device, false)
             settings.savePrompts(edited, "alpha")
