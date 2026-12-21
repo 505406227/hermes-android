@@ -123,6 +123,23 @@ class StoppedPhoneWorkTest {
     }
 
     @Test
+    fun anAuthorityHomeIsComparedToTheSnapshotAndNeverStored() {
+        val data = snapshot("lost-input")
+        val home = "/synthetic/home"
+        data.put("info", JSONObject().put("profile_name", account.profile).put("profile_id", home))
+        data.getJSONArray("pending").getJSONObject(0).getJSONObject("ref").put("profile_id", home)
+        assertEquals("lost-input", data.activePhoneSubmission(target))
+        val record = StopRecord("default", "a", "epoch", "", null, "lost-input")
+        assertTrue(stops.block(account.accountKey, record))
+        assertTrue(stops.bind(account.accountKey, target, data.activePhoneSubmission(target)))
+        assertFalse(prefs.all.toString().contains(home))
+        data.getJSONObject("info").put("profile_id", "/synthetic/different-home")
+        assertNull(data.activePhoneSubmission(target))
+        data.getJSONObject("info").put("profile_id", home).put("profile_name", "other")
+        assertNull(data.activePhoneSubmission(target))
+    }
+
+    @Test
     fun lostSubmitReceiptIsBoundBeforeTheFirstDeviceActionOnResume() =
         runBlocking {
             val record = StopRecord("default", "a", "epoch", "", null, "lost-input")

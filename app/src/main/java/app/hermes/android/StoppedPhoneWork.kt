@@ -102,10 +102,18 @@ internal fun JSONObject.activePhoneSubmission(target: RunningTarget): String? {
     val row = rows.singleOrNull { it.nativeAdmission() == target.admission } ?: return null
     val input = (row.opt("input_id") as? String)?.takeIf(String::isNotBlank) ?: return null
     val ref = row.optJSONObject("ref") ?: return null
+    // Authority profile_id may be an absolute server home. Compare that
+    // opaque value only against the authenticated snapshot, never a Bot
+    // label, and never copy the home into the checkpoint.
+    val info = optJSONObject("info")
+    val owner = ref.opt("profile_id") as? String
+    if (info?.has("profile_name") == true && info.opt("profile_name") != target.profile) return null
+    if (owner != null && info?.has("profile_id") == true && info.opt("profile_id") != owner) return null
+    if (owner != null && nativeProfileName.matches(owner) && owner != target.profile) return null
     return input.takeIf {
         row.matchesActionOwner(target.profile, target.sessionId) &&
             ref.opt("session_id") == target.sessionId &&
-            (!ref.has("profile_id") || ref.opt("profile_id") == target.profile) &&
+            (!ref.has("profile_id") || !owner.isNullOrBlank()) &&
             (!row.has("replay_epoch") || row.opt("replay_epoch") == target.epoch) &&
             row.matchesExpectedSubmissionId("submission_id", input) &&
             ref.matchesExpectedSubmissionId("input_id", input) &&
