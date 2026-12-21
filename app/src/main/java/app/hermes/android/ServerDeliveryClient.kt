@@ -6,15 +6,16 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.URLDecoder
+import java.nio.channels.FileChannel
 import java.util.concurrent.TimeUnit
 
 private const val RESPONSE_LIMIT = 2 * 1024 * 1024
@@ -79,7 +80,11 @@ internal class ServerDeliveryClient(
         allowed: () -> Boolean,
     ): DeliveryLease {
         val current = permission(item.profile, item.sessionId)
-        return DeliveryLease { current() && allowed() }.also { it.verify() }
+        return DeliveryLease {
+            if (!current() || !allowed()) return@DeliveryLease false
+            if (!currentReceipt(item)) throw ApiException("同一路径已有较新的文件，请回原会话核对最新消息")
+            true
+        }.also { it.verify() }
     }
 
     suspend fun source(
@@ -229,16 +234,9 @@ internal class ServerDeliveryClient(
         val reference =
             item.deliveryReference()?.takeIf { if (report == null) it.canStage else it.mime == "text/markdown" }
                 ?: throw ApiException("此文件不能分块另存，请在原会话核对大小和格式")
-        val initial = lease(item, allowed)
+        val bound = lease(item, allowed)
         withContext(Dispatchers.IO) { cache.checkManagedSpace(if (reference.media || report != null) 1L else reference.size) }
-        initial.verify()
-        val original = source(item, initial)
-        val bound =
-            DeliveryLease {
-                initial.verify()
-                if (!currentReceipt(item)) throw ApiException(CHANGED)
-                true
-            }
+        val original = source(item, bound)
         bound.verify()
         if (reference.media) {
             return ManagedSave(
@@ -308,15 +306,45 @@ internal class ServerDeliveryClient(
         )
     }
 
-    suspend fun readFile(
+    suspend fun reportSource(
+        item: SafeLibraryArtifact,
+        original: ServerDelivery,
+        lease: DeliveryLease,
+        stage: FileChannel? = null,
+    ): ReportSnapshot {
+        if (item.deliveryReference()?.mime != "text/markdown" || !original.matches(item)) throw ApiException(CHANGED)
+        if (original.size > MAX_REPORT_SOURCE_BYTES) throw ApiException("报告超过 8 MiB，可直接保存原件")
+        val path = original.path
+        val before = stat(item, path, lease, MAX_REPORT_SOURCE_BYTES, original.completedAt)
+        if (before.first != original.size) throw ApiException(CHANGED)
+        val endpoint = scopedEndpoint("/api/fs/download", item, path)
+        val snapshot =
+            request(endpoint, lease, body = null, streaming = true) { response ->
+                val length = response.body.contentLength()
+                if (!response.matchesFile(path) ||
+                    !response.matchesManagedFormat("text/markdown") ||
+                    response.header("Content-Range") != null ||
+                    length >= 0 && length != original.size
+                ) {
+                    throw ApiException(CHANGED)
+                }
+                response.body.byteStream().readReportSnapshot(original.size, lease, stage)
+            }
+        if (stat(item, path, lease, MAX_REPORT_SOURCE_BYTES, original.completedAt) != before) throw ApiException(CHANGED)
+        withContext(Dispatchers.IO) { versions.verifyDigest(item, "source", snapshot.digest, lease) }
+        lease.verify()
+        return snapshot
+    }
+
+    private suspend fun readFile(
         item: SafeLibraryArtifact,
         path: String,
-        expectedSize: Long?,
+        expectedSize: Long,
         lease: DeliveryLease,
         completedAt: Long? = null,
     ): ByteArray {
         val before = stat(item, path, lease, completedAt = completedAt)
-        if (expectedSize != null && before.first != expectedSize) throw ApiException(CHANGED)
+        if (before.first != expectedSize) throw ApiException(CHANGED)
         val endpoint = scopedEndpoint("/api/fs/download", item, path)
         val bytes =
             request(endpoint, lease, body = null) { response ->
@@ -334,12 +362,12 @@ internal class ServerDeliveryClient(
                 bytes
             }
         if (stat(item, path, lease, completedAt = completedAt) != before) throw ApiException(CHANGED)
-        if (expectedSize != null) verifyVersion(item, "source", bytes, lease)
+        verifyVersion(item, "source", bytes, lease)
         lease.verify()
         return bytes
     }
 
-    suspend fun verifyVersion(
+    private suspend fun verifyVersion(
         item: SafeLibraryArtifact,
         variant: String,
         bytes: ByteArray,
@@ -353,7 +381,7 @@ internal class ServerDeliveryClient(
     suspend fun json(
         url: HttpUrl,
         lease: DeliveryLease,
-        body: JSONObject? = null,
+        body: RequestBody? = null,
         limit: Int = RESPONSE_LIMIT,
         skipKeys: Set<String> = emptySet(),
     ): JSONObject =
@@ -379,7 +407,7 @@ internal class ServerDeliveryClient(
     private suspend fun <T> request(
         url: HttpUrl,
         lease: DeliveryLease,
-        body: JSONObject?,
+        body: RequestBody?,
         streaming: Boolean = false,
         decode: (Response) -> T,
     ): T {
@@ -402,18 +430,8 @@ internal class ServerDeliveryClient(
                 .url(url)
                 .header("Cache-Control", "no-store")
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(lease::verify))
-                .apply {
-                    if (body !=
-                        null
-                    ) {
-                        post(
-                            OneShotRequestBody(
-                                body.toString().encodeToByteArray(),
-                                "application/json".toMediaType(),
-                            ),
-                        )
-                    }
-                }.build()
+                .apply { if (body != null) post(body) }
+                .build()
         val result =
             suspendCancellableCoroutine<T> { continuation ->
                 val client =

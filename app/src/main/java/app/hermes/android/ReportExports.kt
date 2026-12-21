@@ -4,10 +4,9 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import okio.ByteString.Companion.toByteString
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 internal enum class ReportFormat(
@@ -25,6 +24,7 @@ internal class ReportPreview(
     val content: String,
     val digest: String,
     val unavailable: Map<ReportFormat, String>,
+    val truncated: Boolean = false,
 )
 
 private const val UNCERTAIN = "导出结果尚未确认，请先到原工作区核对，避免重复生成"
@@ -174,6 +174,7 @@ internal fun reportUnavailable(response: JSONObject): Map<ReportFormat, String> 
 internal class ReportExports(
     private val files: ServerDeliveryClient,
     private val ledger: ReportLedger,
+    private val cache: File,
 ) {
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
@@ -194,18 +195,7 @@ internal class ReportExports(
         if (item.deliveryReference()?.mime != "text/markdown") throw ApiException("请选择 Markdown 报告")
         val lease = files.lease(item, allowed)
         val original = files.source(item, lease)
-        val bytes = files.readFile(item, original.path, original.size, lease, original.completedAt)
-        val (content, digest) =
-            withContext(Dispatchers.Default) {
-                val text =
-                    try {
-                        bytes.decodeToString(throwOnInvalidSequence = true)
-                    } catch (_: java.nio.charset.CharacterCodingException) {
-                        throw ApiException("报告不是有效的 UTF-8 文本，可直接保存原件")
-                    }
-                if ('\u0000' in text || text.isBlank()) throw ApiException("报告内容无法预览，可直接保存原件")
-                text to bytes.toByteString().sha256().hex()
-            }
+        val snapshot = files.reportSource(item, original, lease)
         val unavailable =
             try {
                 val url = files.scopedEndpoint("/api/fs/export-report/preflight", item, original.path)
@@ -223,7 +213,7 @@ internal class ReportExports(
                 ReportFormat.entries.associateWith { reason }
             }
         lease.verify()
-        return ReportPreview(item, lease, content, digest, unavailable)
+        return ReportPreview(item, lease, snapshot.excerpt, snapshot.digest, unavailable, snapshot.truncated)
     }
 
     suspend fun export(
@@ -245,35 +235,37 @@ internal class ReportExports(
             }
             val item = preview.item
             val original = files.source(item, preview.lease)
-            val bytes = files.readFile(item, original.path, original.size, preview.lease, original.completedAt)
-            val unchanged =
-                withContext(Dispatchers.Default) {
-                    bytes.toByteString().sha256().hex() ==
-                        preview.digest
-                }
-            if (!unchanged) throw ApiException(CHANGED_REPORT)
             val url =
                 files
                     .endpoint(
                         "/api/fs/export-report",
                     ).addQueryParameter("profile", item.profile)
                     .build()
-            val body =
-                JSONObject()
-                    .put("path", original.path)
-                    .put("content", preview.content)
-                    .put("session_id", item.sessionId)
-                    .put("formats", JSONArray().put(format.extension))
-            preview.lease.verify()
-            ledger.persist(key, PENDING)
             val result =
                 try {
-                    files.json(url, preview.lease, body)
-                } catch (error: ApiException) {
-                    if (error.maybeAccepted) throw ApiException(UNCERTAIN, maybeAccepted = true)
-                    // An explicit denial of this attempt says nothing about an earlier lost receipt.
-                    if (previous != PENDING) ledger.persist(key, previous)
-                    throw error
+                    withContext(Dispatchers.IO) {
+                        cache.checkManagedSpace(original.size)
+                        cache.withDeliveryStage { stage, _ ->
+                            val snapshot = files.reportSource(item, original, preview.lease, stage)
+                            if (snapshot.digest != preview.digest) throw ApiException(CHANGED_REPORT)
+                            val body = ReportRequestBody(original.path, item.sessionId, format, stage, snapshot, preview.lease)
+                            preview.lease.verify()
+                            ledger.persist(key, PENDING)
+                            try {
+                                files.json(url, preview.lease, body)
+                            } catch (error: ApiException) {
+                                if (error.maybeAccepted) throw ApiException(UNCERTAIN, maybeAccepted = true)
+                                // An explicit denial cannot resolve an earlier lost receipt.
+                                if (previous != PENDING) ledger.persist(key, previous)
+                                throw error
+                            }
+                        }
+                    }
+                } catch (_: UnsupportedOperationException) {
+                    throw ApiException("本机无法安全暂存报告，可直接保存原件")
+                } catch (_: IOException) {
+                    if (ledger.matches(key, PENDING)) throw ApiException(UNCERTAIN, maybeAccepted = true)
+                    throw ApiException("无法暂存报告，请检查手机存储空间")
                 }
             val delivered =
                 PublishedReport.verified(result, original, preview, format)
@@ -301,7 +293,6 @@ internal class ReportExports(
     suspend fun prepareSave(
         preview: ReportPreview,
         report: PublishedReport,
-        cache: File,
         allowed: DeliveryPermission,
     ): ManagedSave {
         preview.lease.verify()

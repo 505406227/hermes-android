@@ -529,10 +529,13 @@ private fun LibraryArtifactPreviewSheet(
                     }
                     if (pages.size > 1) Text("${pager.currentPage + 1} / ${pages.size}", Modifier.align(Alignment.CenterHorizontally))
                 }
-                large -> Unit
-                artifact.deliveryReference()?.mime == "text/markdown" && actions.reportExports != null -> {
+                reference?.mime == "text/markdown" && reference.size <= MAX_REPORT_SOURCE_BYTES && actions.reportExports != null -> {
                     ReportExportPreview(artifact, actions)
                 }
+                reference?.mime == "text/markdown" && reference.size > MAX_REPORT_SOURCE_BYTES -> {
+                    Text("报告超过服务端 8 MiB 导出上限，仍可保存完整原件。")
+                }
+                large -> Unit
                 artifact.kind == LibraryArtifactKind.ATTACHMENT -> {
                     Text(artifact.subtitle)
                 }
