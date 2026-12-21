@@ -1,10 +1,16 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -13,7 +19,11 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class PhoneBridgeTest {
-    private class Client(parent: CoroutineScope, val profiles: Boolean = true) {
+    private class Client(
+        parent: CoroutineScope,
+        val profiles: Boolean = true,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) {
         var only = true
         var enabled = true
         var allow = true
@@ -24,6 +34,7 @@ class PhoneBridgeTest {
         val asked = CompletableDeferred<Unit>()
         val began = CompletableDeferred<Unit>()
         var canContinue: (() -> Boolean)? = null
+        var onCurrent: () -> Unit = {}
         val outputs = Channel<JSONObject>(32)
         val actions = AtomicInteger()
         val receipts = AtomicInteger()
@@ -50,7 +61,10 @@ class PhoneBridgeTest {
                         }
                     },
                 onlyProfile = { only },
-                current = { enabled },
+                current = {
+                    onCurrent()
+                    enabled
+                },
                 scope = { if (it == "c") PhoneCallScope(it, "epoch", run) else null },
                 canWrite = false,
                 approve = { _, _ ->
@@ -85,6 +99,7 @@ class PhoneBridgeTest {
                     }
                 },
                 send = { outputs.trySend(it) },
+                dispatcher = dispatcher,
             )
 
         private var serial = 0
@@ -316,5 +331,88 @@ class PhoneBridgeTest {
             assertFalse(checkNotNull(canContinue).invoke())
             assertEquals(4403, error())
             assertEquals(0, receipts.get())
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun withdrawalsBeforeTheIoWorkerRunsRetireAllQueuedStepsAndTheGrant() =
+        runTest {
+            for (stop in listOf("cancel", "release", "withdraw", "lock", "detach", "roster")) {
+                val client = Client(this, dispatcher = StandardTestDispatcher(testScheduler))
+                try {
+                    with(client) {
+                        val token = grant()
+                        request("exec", command(token), "srq-first")
+                        request("exec", command(token, "second"), "srq-second")
+                        when (stop) {
+                            "cancel" -> request("cancel", JSONObject().put("exec_id", "step"))
+                            "release" -> request("release", JSONObject().put("grant", token))
+                            "withdraw" -> link.withdraw("c", "srq-first")
+                            "lock" -> checkNotNull(locked).invoke()
+                            "detach" -> link.detach("c")
+                            "roster" -> {
+                                roster.restrict(listOf("lily"))
+                                roster.retain(listOf("lily", "rose"))
+                            }
+                        }
+                        assertFalse(checkNotNull(canContinue).invoke())
+                        runCurrent()
+                        val replies = List(if (stop == "cancel" || stop == "release") 3 else 2) { response() }
+                        for (id in listOf("srq-first", "srq-second")) {
+                            val response = replies.single { it.getString("id") == id }
+                            assertEquals(4403, response.getJSONObject("error").getInt("code"))
+                        }
+                        request("exec", command(token, "restart"))
+                        assertEquals(4403, error())
+                        assertEquals(0, actions.get())
+                        assertEquals(0, receipts.get())
+                    }
+                } finally {
+                    client.link.close()
+                    runCurrent()
+                }
+            }
+        }
+
+    @Test
+    fun anEarlyCancellationOnlyBlocksTheOriginalTurnAndTheIntendedAction() =
+        verify {
+            val token = grant()
+            request("cancel", JSONObject().put("exec_id", "step"))
+            assertFalse(result().getBoolean("cancelled"))
+            request("exec", command(token))
+            assertEquals(4403, error())
+            request("cancel", JSONObject().put("exec_id", "another").put("profile", "lily"))
+            assertEquals(4403, error())
+            request("exec", command(token, "another"))
+            assertEquals("ok", result().getString("output"))
+            run = NativeAdmission("B", 2)
+            val fresh = grant()
+            request("exec", command(fresh))
+            assertEquals("ok", result().getString("output"))
+            assertEquals(2, actions.get())
+        }
+
+    @Test
+    fun withdrawingTheOriginalAuthorizationRevokesAnAlreadyIssuedGrant() =
+        verify {
+            request("authorize", auth(), "srq-authorization")
+            val token = result().getString("grant")
+            link.withdraw("other", "srq-authorization")
+            assertTrue(checkNotNull(canContinue).invoke())
+            link.withdraw("c", "srq-authorization")
+            request("exec", command(token))
+            assertEquals(4403, error())
+            assertEquals(0, actions.get())
+        }
+
+    @Test
+    fun aTurnReplacedDuringTheLastProviderCheckCannotReceiveTheReadResult() =
+        verify {
+            val token = grant()
+            onCurrent = { if (receipts.get() > 0) run = NativeAdmission("replacement", 2) }
+            request("exec", command(token))
+            assertEquals(4403, error())
+            assertEquals(1, actions.get())
         }
 }
