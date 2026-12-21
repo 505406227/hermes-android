@@ -269,6 +269,33 @@ class RelayResultOrderTest {
     }
 
     @Test
+    fun connectorProsePreservesDistinctPhysicalTurnsAcrossFormattingAndTrailingSilence() {
+        val done = "Build complete"
+        val lines =
+            listOf(
+                "**Build complete**", "`Build complete`", "# Build complete", "> Build complete", "~~Build complete~~",
+                "_Build complete_", "Build complete\n\nNO_REPLY", "Build complete\r\n[ 静默 ]", "Build complete\n---",
+                "```txt\nBuild complete\n```", "[Build complete](https://example.invalid/demo)",
+            )
+        val old = one.copy(event = one.event.copy(created = 1001))
+        val newer = two.copy(event = two.event.copy(created = 1006))
+        val plain = RelayRow.fromText(2, 1000.2, done)
+        for (variant in lines) {
+            val next = RelayRow.fromText(4, 1005.2, variant)
+            val order = RelayResultOrder()
+            order.record(old, a, 2, RelayDisposition.Read)
+            order.record(newer, a)
+            assertEquals(variant, listOf(stamp(4)), order.candidates(newer, answers(plain, next)))
+        }
+        for (other in listOf("Build complete NO_REPLY", "Build incomplete", "Build complete\nNO_REPLY\nagain")) {
+            val order = RelayResultOrder()
+            order.record(old, a, 2, RelayDisposition.Read)
+            order.record(newer, a)
+            assertTrue(order.candidates(newer, answers(plain, RelayRow.fromText(4, 1005.2, other))).isEmpty())
+        }
+    }
+
+    @Test
     fun lateEnrollmentUsesPriorPositionsWithoutAcknowledgingAnOlderDevicesAnswers() {
         val prefix = "x".repeat(731)
         for ((x, y) in listOf("hello" to "hello", prefix + "17" to prefix + "18")) {

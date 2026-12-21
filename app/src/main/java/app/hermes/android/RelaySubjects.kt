@@ -58,7 +58,45 @@ internal data class RelayRow(
     companion object {
         // A limited equivalence check for two *already authenticated* rows
         // sharing one connector label. Never use this as a row identifier.
-        private val link = Regex("""!?\[([^\]\r\n]+)]\([^)\\\r\n]*\)""")
+        private val fence = Regex("""^\s*(?:```|~~~)""")
+        private val heading = Regex("""^\s{0,3}#{1,6}\s+""")
+        private val quote = Regex("""^\s{0,3}>\s?""")
+        private val bullet = Regex("""^(\s*)[-*+]\s+""")
+        private val image = Regex("""!\[([^\]]*)]\([^)]*\)""")
+        private val link = Regex("""\[([^\]]+)]\([^)]*\)""")
+        private val code = Regex("""`([^`]+)`""")
+        private val strong = Regex("""(\*\*|__)(?=\S)(.+?)(?<=\S)\1""")
+        private val strike = Regex("""~~(?=\S)(.+?)(?<=\S)~~""")
+        private val emphasis =
+            Regex("""(?<![\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])|(?<![\w_])_(?=\S)([^_]+?)(?<=\S)_(?![\w_])""")
+
+        private fun horizontalRule(line: String): Boolean {
+            val first = line.firstOrNull { !it.isWhitespace() } ?: return false
+            return first in "-*_" && line.all { it == first || it.isWhitespace() } && line.count { it == first } >= 3
+        }
+
+        // The connector projects ordinary reply Markdown to lock-screen
+        // prose before shortening the preview. Operate on a bounded prefix
+        // and only strip a closing silence marker on an actual final line.
+        private fun preview(body: String): String {
+            val bounded = prefix(body, 1500)
+            val lines = bounded.lines()
+            val prose = mutableListOf<String>()
+            for ((index, raw) in lines.withIndex()) {
+                if (index > 0 && index == lines.lastIndex && bounded.length == body.length && silentRelayReply(raw)) break
+                if (fence.containsMatchIn(raw) || horizontalRule(raw)) continue
+                var line = quote.replace(heading.replace(raw, ""), "")
+                line = bullet.replace(line) { it.groupValues[1] + "• " }
+                line = image.replace(line) { it.groupValues[1] }
+                line = link.replace(line) { it.groupValues[1] }
+                line = code.replace(line) { it.groupValues[1] }
+                line = strong.replace(line) { it.groupValues[2] }
+                line = strike.replace(line) { it.groupValues[1] }
+                line = emphasis.replace(line) { it.groupValues[1] + it.groupValues[2] }
+                if (line.isNotBlank() || !prose.lastOrNull().isNullOrEmpty()) prose.add(line.trimEnd())
+            }
+            return prefix(prose.joinToString("\n").trim(), 600)
+        }
 
         private fun prefix(
             text: String,
@@ -75,9 +113,8 @@ internal data class RelayRow(
             text: String,
         ): RelayRow {
             val body = text.trim()
-            val plain = link.replace(prefix(body, 1500)) { it.groupValues[1] }.trim()
-            val preview = prefix(plain, 600).takeIf { it.isNotBlank() }?.let(::phoneTextDigest)
-            return RelayRow(id, at, phoneTextDigest(body), preview)
+            val projected = preview(body).takeIf { it.isNotBlank() }?.let(::phoneTextDigest)
+            return RelayRow(id, at, phoneTextDigest(body), projected)
         }
     }
 }
