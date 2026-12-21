@@ -18,7 +18,7 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 from ledger import Ledger, Rejected, require
 
 LIMIT = 16384
-OPS = {"enroll", "sync", "bind", "claim", "posted", "read", "local", "retire", "firebase"}
+OPS = {"enroll", "sync", "bind", "claim", "posted", "read", "local", "result", "retire", "firebase"}
 
 
 def fields(pairs):
