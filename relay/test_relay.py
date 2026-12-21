@@ -1,0 +1,327 @@
+"""Synthetic test cases. No credentials or calls to FCM or a real Dashboard."""
+
+import base64
+import concurrent.futures
+import json
+import secrets
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+from wsgiref.simple_server import make_server
+
+from ledger import LEASE, PAGE, Ledger, Rejected, digest
+from server import App, Firebase, Quiet, deliver, wake_body
+
+
+def envelope(kind="reply", ref="reply-one", session="session-A"):
+    return {
+        "title": "never-persist-this-title",
+        "body": "never-persist-this-body",
+        "kind": kind,
+        "hermes": {
+            "event_id": digest(ref),
+            "session_id": session,
+            "source": "desktop",
+            "desktop_active": True,
+            "sealed": {"v": 1, "data": base64.b64encode(secrets.token_bytes(100)).decode()},
+        },
+    }
+
+
+class RelayTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "test.sqlite"
+        self.now = 1_800_000_000
+        self.ledger = Ledger(self.path, lambda: self.now)
+        self.install_key = secrets.token_urlsafe(32)
+        self.install = digest(self.install_key)
+        self.scope = digest("synthetic-A")
+        self.firebase = {"package": "app.hermes.android.debug"}
+        self.a = self.enroll()
+        self.b = self.enroll()
+
+    def enroll(self, *, key=None, scope=None, results=True, requests=True):
+        install = digest(key or self.install_key)
+        owner = scope or self.scope
+        code = self.ledger.invite(install, owner)
+        token = secrets.token_urlsafe(32)
+        device = {
+            "v": 1, "install": install, "scope": owner,
+            "device": secrets.token_hex(16), "revision": 1,
+        }
+        enrollment = dict(device, proof=digest(token), results=results, requests=requests)
+        self.assertEqual(self.ledger.apply("enroll", code, enrollment)["status"], "registered")
+        return SimpleNamespace(
+            identity=device, code=code, token=token, enrollment=enrollment,
+            results=results, requests=requests, fid=None,
+        )
+
+    def send(self, phone, op, **fields):
+        return self.ledger.apply(op, phone.token, dict(phone.identity, **fields), self.firebase)
+
+    def sync(self, phone, after=0):
+        return self.send(phone, "sync", results=phone.results, requests=phone.requests, fid=phone.fid, after=after)
+
+    def revise(self, phone, **fields):
+        phone.identity["revision"] += 1
+        for key, value in fields.items():
+            setattr(phone, key, value)
+        return self.sync(phone)
+
+    def notify(self, payload=None, key=None):
+        return self.ledger.apply("notify", key or self.install_key, payload or envelope())["status"]
+
+    def claim(self, phone, event, attempt=None, stamp=None):
+        return self.send(
+            phone, "claim", event=event["event"], attempt=attempt or secrets.token_hex(16), stamp=stamp,
+        )["granted"]
+
+    def test_two_real_connections_race_and_lost_grant_or_receipt_never_rearms_a_notice(self):
+        payload = envelope()
+        self.assertEqual(self.notify(payload), "queued")
+        self.assertEqual(self.notify(payload), "skipped")
+        event, = self.sync(self.a)["events"]
+        self.assertEqual(self.sync(self.b)["events"], [event])
+        gate = threading.Barrier(2)
+        attempt = secrets.token_hex(16)
+
+        def compete(phone):
+            gate.wait(timeout=5)
+            return self.claim(phone, event, attempt, digest("revision 1"))
+
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            won = list(pool.map(compete, (self.a, self.b)))
+        self.assertEqual(sum(won), 1)
+        winner, loser = (self.a, self.b) if won[0] else (self.b, self.a)
+        self.ledger = Ledger(self.path, lambda: self.now)
+        self.assertFalse(self.claim(winner, event, attempt, digest("revision 1")))
+        with self.assertRaises(Rejected):
+            self.send(loser, "posted", event=event["event"], attempt=attempt)
+        with self.assertRaises(Rejected):
+            self.send(winner, "posted", event=event["event"], attempt=secrets.token_hex(16))
+        for _ in range(2):
+            reply = self.send(winner, "posted", event=event["event"], attempt=attempt)
+            self.assertEqual(reply["status"], "posted")
+        self.assertEqual(self.sync(winner)["events"][0]["state"], "mine")
+        self.assertEqual(self.sync(loser)["events"][0]["state"], "other")
+
+    def test_read_is_an_exact_snapshot_and_an_unseen_later_result_can_still_win(self):
+        self.notify(envelope())
+        old, = self.sync(self.b)["events"]
+        self.notify(envelope("approval", "prompt"))
+        for _ in range(2):
+            self.send(self.b, "read", event=old["event"])
+        archived, newer = self.sync(self.a)["events"]
+        self.assertEqual(archived["state"], "read")
+        self.assertFalse(self.claim(self.a, archived, stamp=digest("revision")))
+        self.assertTrue(self.claim(self.a, newer))
+        self.assertEqual(self.sync(self.b)["events"][1]["state"], "other")
+
+    def test_reencrypted_replay_is_suppressed_but_a_real_later_matching_reply_is_not(self):
+        for _ in range(3):
+            self.notify(envelope("reply", "same output"))
+        for _ in range(2):
+            self.notify(envelope("clarify", "same request"))
+        events = self.sync(self.b)["events"]
+        self.assertTrue(self.claim(self.a, events[0], stamp=digest("2:1000")))
+        self.assertFalse(self.claim(self.b, events[1], stamp=digest("2:1000")))
+        self.assertTrue(self.claim(self.b, events[2], stamp=digest("4:1010")))
+        self.assertTrue(self.claim(self.a, events[3]))
+        self.assertFalse(self.claim(self.b, events[4]))
+
+    def test_disabled_or_offline_phone_does_not_steal_first_delivery(self):
+        self.revise(self.a, results=False, requests=False)
+        self.notify()
+        self.notify(envelope("clarify", "question"))
+        self.assertEqual(self.sync(self.a)["events"], [])
+        self.now += 150
+        completed, prompt = self.sync(self.b)["events"]
+        self.assertTrue(self.claim(self.b, completed, stamp=digest("result")))
+        self.assertTrue(self.claim(self.b, prompt))
+        self.assertEqual(self.revise(self.a, results=True, requests=True)["events"], [])
+        third = self.enroll()
+        self.assertEqual(self.sync(third)["events"], [])
+        self.notify(envelope("input", "new"))
+        self.assertEqual([e["kind"] for e in self.sync(self.a)["events"]], ["input"])
+
+    def test_invites_expire_and_are_scoped_and_cannot_replace_an_existing_device(self):
+        self.assertEqual(self.ledger.apply("enroll", self.a.code, self.a.enrollment)["status"], "registered")
+        for fields in [
+            {"device": secrets.token_hex(16)}, {"proof": digest("replacement")},
+            {"scope": digest("other")}, {"install": digest("replacement")},
+        ]:
+            with self.assertRaises(Rejected):
+                self.ledger.apply("enroll", self.a.code, {**self.a.enrollment, **fields})
+        with self.assertRaises(Rejected):
+            self.ledger.invite(self.install, digest("wrong owner"))
+        with self.assertRaises(Rejected):
+            self.ledger.invite(digest("unknown"), self.scope)
+        self.now += 601
+        with self.assertRaises(Rejected):
+            self.ledger.apply("enroll", self.a.code, self.a.enrollment)
+        self.now += LEASE
+        with self.assertRaises(Rejected):
+            self.sync(self.a)
+
+    def test_bot_isolation_revocation_and_stale_update(self):
+        key = secrets.token_urlsafe(32)
+        other = self.enroll(key=key, scope=digest("Bot-B"))
+        self.notify(envelope())
+        event, = self.sync(self.a)["events"]
+        self.assertEqual([], self.sync(other)["events"])
+        with self.assertRaises(Rejected):
+            self.claim(other, event, stamp=digest("not mine"))
+        with self.assertRaises(Rejected):
+            self.send(self.a, "read", event=event["event"], scope=digest("Bot-B"))
+        self.revise(self.a, fid="A" * 22)
+        with self.assertRaises(Rejected):
+            self.send(self.a, "sync", results=True, requests=False, fid=None, after=0, revision=1)
+        for _ in range(2):
+            self.assertEqual(self.send(self.a, "retire", revision=1)["status"], "retired")
+        with self.assertRaises(Rejected):
+            self.revise(self.a, fid="B" * 22)
+        with self.assertRaises(Rejected):
+            self.claim(self.a, event, stamp=digest("late"))
+        self.assertTrue(self.claim(self.b, event, stamp=digest("original")))
+        self.ledger.revoke(self.b.identity["device"])
+        with self.assertRaises(Rejected):
+            self.sync(self.b)
+
+    def test_local_group_conversation_uses_a_stable_per_owner_key_only(self):
+        event = digest("local-test")
+        self.assertTrue(self.send(self.b, "local", event=event)["granted"])
+        self.assertFalse(self.send(self.a, "local", event=event)["granted"])
+        third = self.enroll(key=secrets.token_urlsafe(32), scope=digest("Bot-B"))
+        self.assertTrue(self.send(third, "local", event=event)["granted"])
+
+    def test_no_unprotected_or_unroutable_message_and_no_preview_key_or_credential_on_disk(self):
+        payload = envelope()
+        self.notify(payload)
+        for kind in ("secret", "sudo", "system", "garbage"):
+            self.assertEqual(self.notify(envelope(kind)), "filtered")
+        for session in ("", "../escape", "bot/user", "line\nfeed"):
+            self.assertEqual(self.notify(envelope(session=session)), "filtered")
+        for field in ("event_id", "sealed", "session_id"):
+            missing = envelope()
+            del missing["hermes"][field]
+            self.assertEqual(self.notify(missing), "filtered")
+        self.assertEqual(len(self.sync(self.a)["events"]), 1)
+        contents = self.path.read_bytes()
+        for private in [
+            self.install_key, self.a.token, self.b.code, payload["body"], payload["title"],
+            payload["hermes"]["sealed"]["data"], payload["hermes"]["event_id"],
+        ]:
+            self.assertNotIn(private.encode(), contents)
+        self.now += 86401
+        self.assertEqual(self.sync(self.a)["events"], [])
+        self.assertEqual(self.notify(payload), "skipped")
+
+    def test_pagination_is_stable_with_new_arrivals_and_rejects_expired_requests(self):
+        for i in range(PAGE + 1):
+            self.notify(envelope("approval", str(i)))
+        first = self.sync(self.a)
+        self.notify(envelope("reply", "late"))
+        second = self.sync(self.a, first["after"])
+        self.assertEqual(len(first["events"]), PAGE)
+        self.assertEqual(len(second["events"]), 2)
+        self.assertEqual(second["after"], 0)
+        self.now += 1801
+        with self.assertRaises(Rejected):
+            self.claim(self.a, first["events"][0])
+        self.assertEqual(self.sync(self.b)["events"][0]["kind"], "reply")
+
+    def test_fid_rotation_and_late_or_failed_wakes_never_retire_the_replacement(self):
+        self.revise(self.a, fid="A" * 22)
+        self.notify(envelope("approval", "before rotation"))
+        old = self.ledger.next_wake()
+        self.revise(self.a, fid="B" * 22)
+        self.notify(envelope("approval", "after rotation"))
+        self.ledger.wake_result(old, "invalid")
+        attempts = []
+
+        def fake(fid):
+            attempts.append(fid)
+            return "retry" if len(attempts) == 1 else "sent"
+
+        sender = SimpleNamespace(send=fake)
+        self.assertTrue(deliver(self.ledger, sender))
+        self.assertFalse(deliver(self.ledger, sender))
+        self.now += 6
+        self.assertTrue(deliver(self.ledger, sender))
+        self.assertFalse(deliver(self.ledger, sender))
+        self.assertEqual(attempts, ["B" * 22] * 2)
+        self.notify()
+        self.send(self.a, "retire")
+        self.assertFalse(deliver(self.ledger, sender))
+        self.assertEqual(self.sync(self.b)["events"][2]["state"], "ready")
+
+    def test_data_only_wake_and_explicit_fcm_error_handling_without_external_network(self):
+        sender = Firebase.__new__(Firebase)
+        sender.url = "https://test.invalid"
+        fid = "x" * 22
+        for status, body, expected in [
+            (200, {"name": "accepted"}, "sent"),
+            (200, {"error": {}}, "retry"),
+            (404, {"error": {}}, "retry"),
+            (404, {"error": {"details": [{"@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError",
+                                          "errorCode": "UNREGISTERED"}]}}, "invalid"),
+        ]:
+            def post(url, json, allow_redirects, timeout):
+                self.assertFalse(allow_redirects)
+                self.assertEqual(url, sender.url)
+                self.assertEqual(json, wake_body(fid))
+                self.assertEqual(set(json["message"]), {"fid", "data", "android"})
+                self.assertEqual(json["message"]["data"], {"hermes_sync": "1"})
+                return SimpleNamespace(status_code=status, json=lambda: body)
+
+            sender.http = SimpleNamespace(post=post)
+            self.assertEqual(sender.send(fid), expected)
+
+    def test_real_loopback_http_accepts_connector_wire_format_and_rejects_ambiguous_fields(self):
+        server = make_server("127.0.0.1", 0, App(self.ledger), handler_class=Quiet)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def post(path, data, token):
+                request = urllib.request.Request(
+                    base + path, data=data,
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
+                )
+                with opener.open(request, timeout=2) as response:
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    return json.loads(response.read())
+
+            self.assertEqual(post("/notify", json.dumps(envelope()).encode(), self.install_key)["status"], "queued")
+            body = json.dumps(dict(self.a.identity, results=True, requests=True, after=0, fid=None)).encode()
+            item, = post("/v1/sync", body, self.a.token)["events"]
+            self.assertEqual(item["session"], "session-A")
+            for path, data, key, code in [
+                ("/notify", b'{"kind":"approval","kind":"reply"}', self.install_key, 400),
+                ("/notify", b"x" * 16385, self.install_key, 413),
+                ("/notify", b"{}", self.a.token, 401),
+                ("/v1/sync", body, self.install_key, 401),
+                ("/v1/sync", body, self.b.token, 401),
+                ("/v1/other", body, self.a.token, 404),
+            ]:
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    post(path, data, key)
+                with error.exception as response:
+                    self.assertEqual(response.code, code)
+                    self.assertNotIn(key.encode(), response.read())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main()
