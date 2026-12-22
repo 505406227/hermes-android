@@ -82,6 +82,12 @@ internal enum class SharingAvailability(val problem: String? = null) {
 internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
     when {
         error is MobileSetupProblem -> error.availability
+        error is MobileDeviceTokenRequiredException -> SharingAvailability.LoginRequired
+        error is MobileDeviceTokenRejectedException -> SharingAvailability.Denied
+        error is MobileConnectorProtocolException && error.httpCode == 401 -> SharingAvailability.LoginRequired
+        error is MobileConnectorProtocolException && error.httpCode == 403 -> SharingAvailability.Denied
+        error is MobileConnectorProtocolException && error.httpCode in listOf(404, 405, 501) ->
+            SharingAvailability.NotSupported
         error is ApiException && error.httpCode == 401 -> SharingAvailability.LoginRequired
         error is ApiException && error.httpCode == 403 -> SharingAvailability.Denied
         error is ApiException && error.httpCode in listOf(404, 405, 501) -> SharingAvailability.NotSupported
@@ -94,6 +100,25 @@ internal suspend fun probeMobileSharing(read: suspend () -> String): SharingAvai
             when (val version = read()) {
                 "2.0.2" -> SharingAvailability.ReadOnly
                 else -> if (supportsMobileActions(version)) SharingAvailability.Ready else SharingAvailability.UnverifiedVersion
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            sharingAvailabilityFailure(error)
+        }
+    currentCoroutineContext().ensureActive()
+    return state
+}
+
+/** Protocol v2 probe driven by `protocol_version == 2` without hardcoding a 2.0.4 upper version wall. */
+internal suspend fun probeMobileSharingV2(read: suspend () -> MobileSetupInfo): SharingAvailability {
+    val state =
+        try {
+            val info = read()
+            when {
+                info.pluginVersion == "2.0.2" -> SharingAvailability.ReadOnly
+                supportsMobileActions(info) -> SharingAvailability.Ready
+                else -> SharingAvailability.UnverifiedVersion
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -140,6 +165,9 @@ internal fun MobileSharingControls(
     val context = LocalContext.current
     val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle ?: return
     val scope = rememberCoroutineScope()
+    val phoneLock = remember(context) { AndroidPhoneLock(context) }
+    val grantStore = remember(context) { MobileGrantStore.forContext(context) }
+    val grantCoordinator = remember(grantStore) { MobileExecutionCoordinator(grantStore) }
     val location = locationSource ?: remember(context) { LocalMobileLocationSource(context) }
     val consent = remember(account, profile) { MobileLocationConsent() }
     val chat = LocalMobileActions.current
@@ -173,8 +201,24 @@ internal fun MobileSharingControls(
     var attempt by remember { mutableStateOf(0) }
     var pending by remember { mutableStateOf<MobileConsent?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var userStopped by remember(account, profile) { mutableStateOf(false) }
 
-    fun stop() {
+    fun currentSubject(): MobileGrantSubject? =
+        registration.deviceId?.let { deviceId ->
+            MobileGrantSubject(
+                serverOrigin = account.api.origin.toString().removeSuffix("/"),
+                accountIdentity = account.storage.identity,
+                deviceId = deviceId,
+                botProfile = profile,
+            )
+        }
+
+    fun stop(explicitUserStop: Boolean = false) {
+        if (explicitUserStop) {
+            userStopped = true
+            MobileConnectorBackgroundRegistry.clearBinding(currentSubject())
+            MobileConnectorBackgroundService.stop(context)
+        }
         job?.cancel()
         pending = null
         consent.cancel()
@@ -187,15 +231,45 @@ internal fun MobileSharingControls(
         if (job != null) status = idleStatus()
     }
 
+    val hasPersistentGrant = hasPersistentGrant(grantStore, currentSubject())
+    val hasPersistentBgGrant = hasPersistentBackgroundGrant(grantStore, currentSubject())
+
     DisposableEffect(lifecycle, account) {
-        val detach = account.attachView(::stop)
-        val lock = AndroidPhoneLock(context).observe(::stop)
+        val detach =
+            account.attachView {
+                stop(explicitUserStop = true)
+            }
+        val lock =
+            phoneLock.observe {
+                val subject = currentSubject()
+                if (shouldTeardownConnectorOnScreenLock(
+                        windowAllowScreenLocked = false,
+                        store = grantStore,
+                        subject = subject,
+                    )
+                ) {
+                    stop()
+                }
+            }
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_PAUSE) {
                     availability = null
                     verifiedProfile = null
-                    stop()
+                    val handoff =
+                        operation == SharingOperation.Listen &&
+                            shouldHandoffToBackgroundService(
+                                explicitlyStopped = userStopped,
+                                windowActive = job?.isActive == true,
+                                windowAllowBackground = false,
+                                store = grantStore,
+                                subject = currentSubject(),
+                            )
+                    if (handoff) {
+                        runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+                    } else {
+                        stop()
+                    }
                 }
             }
         lifecycle.addObserver(observer)
@@ -203,7 +277,20 @@ internal fun MobileSharingControls(
             detach()
             lock.close()
             lifecycle.removeObserver(observer)
-            stop()
+            val handoff =
+                operation == SharingOperation.Listen &&
+                    shouldHandoffToBackgroundService(
+                        explicitlyStopped = userStopped,
+                        windowActive = job?.isActive == true,
+                        windowAllowBackground = false,
+                        store = grantStore,
+                        subject = currentSubject(),
+                    )
+            if (handoff) {
+                runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+            } else {
+                stop()
+            }
         }
     }
 
@@ -214,8 +301,8 @@ internal fun MobileSharingControls(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             availability = null
             verifiedProfile = null
-            val session = MobileSharingSession(context, account, profile, null, source)
-            val result = probeMobileSharing(session::checkAvailability)
+            val session = MobileSharingSession(context, account, profile, null, source, phone = phoneLock)
+            val result = probeMobileSharingV2(session::checkAvailabilityV2)
             ensureActive()
             if (job == null && lifecycle.currentState == Lifecycle.State.RESUMED) {
                 availability = result
@@ -290,6 +377,7 @@ internal fun MobileSharingControls(
             }
         activeScope = selection
         operation = action
+        userStopped = false
         val withdrawPrevious = action == SharingOperation.WithdrawLegacy
         calendars = emptyList()
         status = when (action) {
@@ -299,7 +387,21 @@ internal fun MobileSharingControls(
         job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val session = MobileSharingSession(context, account, profile, selected, source, flow)
+                    val livePolicy = resolveActionWindowPolicy(grantStore, currentSubject())
+                    val session =
+                        MobileSharingSession(
+                            context = context,
+                            account = account,
+                            profile = profile,
+                            calendar = selected,
+                            source = source,
+                            location = flow,
+                            phone = phoneLock,
+                            grantStore = grantStore,
+                            grantCoordinator = grantCoordinator,
+                            allowBackground = livePolicy.allowBackground,
+                            allowScreenLocked = livePolicy.allowScreenLocked,
+                        )
                     if (action == SharingOperation.Verify) {
                         session.verifyPending()
                         status = idleStatus()
@@ -434,7 +536,7 @@ internal fun MobileSharingControls(
             MobileSharingSession(context, account, profile, null, source).checkServerPush()
         }
     } else {
-        OutlinedButton(onClick = ::stop) { Text(operation.stopLabel) }
+        OutlinedButton(onClick = { stop(explicitUserStop = true) }) { Text(operation.stopLabel) }
     }
     consent.Dialogs(account.api.origin.host, profile)
     selection?.let { choice ->
@@ -467,12 +569,21 @@ internal fun MobileSharingControls(
                         }
                     }
                     Text(
-                        "原私聊可能沿用旧工具列表。新私聊会保留原稿，先打开此 Bot 的新私聊草稿。" +
-                            "手机登记后等待约 30 秒，再由你发送。等待不保证工具可用。\n\n" +
-                            "从同意起仅在所选私聊前台接收 5 分钟。此 Bot 的其他会话也可能申请，每次操作都要单独确认。" +
-                            "结果会返回发起申请的会话，可能发给模型服务。\n\n" +
-                            "将替换原共享范围，原请求和结果可能失效。离开私聊、锁屏、停止或到期后尝试撤销临时登记，" +
-                            "服务器会清除本次请求结果。已设置的日程和提醒保留。",
+                        when {
+                            hasPersistentBgGrant ->
+                                "已启用持续后台授权登记，无需等待 30 秒或重新新建私聊。" +
+                                    "离开当前私聊后仍按已配置范围在后台接收申请，可随时在设置或会话横幅一键撤销。"
+                            hasPersistentGrant ->
+                                "已启用持续前台授权登记，无需等待 30 秒或重新新建私聊。" +
+                                    "当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可一键撤销。"
+                            else ->
+                                "原私聊可能沿用旧工具列表。新私聊会保留原稿，先打开此 Bot 的新私聊草稿。" +
+                                    "手机登记后等待约 30 秒，再由你发送。等待不保证工具可用。\n\n" +
+                                    "从同意起仅在所选私聊前台接收 5 分钟。此 Bot 的其他会话也可能申请，每次操作都要单独确认。" +
+                                    "结果会返回发起申请的会话，可能发给模型服务。\n\n" +
+                                    "将替换原共享范围，原请求和结果可能失效。离开私聊、锁屏、停止或到期后尝试撤销临时登记，" +
+                                    "服务器会清除本次请求结果。已设置的日程和提醒保留。"
+                        },
                     )
                 }
             },
@@ -481,17 +592,24 @@ internal fun MobileSharingControls(
                     enabled = chat != null && plan?.available() == true && availability == SharingAvailability.Ready,
                     onClick = {
                         selection = null
+                        val resolvedPolicy = resolveActionWindowPolicy(grantStore, currentSubject())
                         if (plan == null ||
                             availability != SharingAvailability.Ready ||
                             registration.withdrawalPending ||
                             receipts.hasPending ||
                             ledger.unconfirmed != null ||
-                            chat?.start(plan, choice.scope) != true
+                            chat?.start(
+                                plan = plan,
+                                scope = choice.scope,
+                                windowPolicy = resolvedPolicy,
+                                unlocked = phoneLock::unlocked,
+                                persistentRegistration = hasPersistentGrant || resolvedPolicy.isIndefinite,
+                            ) != true
                         ) {
                             actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
                         }
                     },
-                ) { Text("前往私聊，接收 5 分钟") }
+                ) { Text(if (hasPersistentGrant) "前往私聊并持续接收" else "前往私聊，接收 5 分钟") }
             },
             dismissButton = { TextButton(onClick = { selection = null }) { Text("取消") } },
         )

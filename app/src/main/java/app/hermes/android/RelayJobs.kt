@@ -1,10 +1,7 @@
 package app.hermes.android
 
-import android.app.job.JobInfo
 import android.app.job.JobParameters
-import android.app.job.JobScheduler
 import android.app.job.JobService
-import android.content.ComponentName
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,44 +18,59 @@ internal object RelayJobs {
     internal const val IMMEDIATE = 710285
     private val revision = AtomicLong()
 
-    private fun job(
-        context: Context,
-        id: Int,
-    ) = JobInfo
-        .Builder(id, ComponentName(context, RelaySyncJob::class.java))
-        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+    /** Cancels legacy JobScheduler jobs once during upgrade to WorkManager 2.12.0. */
+    fun cancelLegacyJob(context: Context): Boolean =
+        runCatching { RelayWorkManagerSync.migrateFromLegacyJobScheduler(context.applicationContext) }
+            .getOrDefault(false)
 
-    /** No scheduled service until the first explicit device enrollment. */
+    /** No scheduled work until the first explicit device enrollment; delegates to WorkManager 2.12.0. */
     fun arm(context: Context): Boolean =
         runCatching {
-            val jobs = requireNotNull(context.getSystemService(JobScheduler::class.java))
-            if (PushRelayStore(context).all().isEmpty() && !RelayFirebaseClient.cleanupPending(context)) {
-                if (jobs.getPendingJob(PERIODIC) != null) jobs.cancel(PERIODIC)
-                return@runCatching true
-            }
-            if (jobs.getPendingJob(PERIODIC) == null) {
-                val periodic = job(context, PERIODIC).setPeriodic(JobInfo.getMinPeriodMillis()).setPersisted(true).build()
-                return@runCatching jobs.schedule(periodic) == JobScheduler.RESULT_SUCCESS
-            }
+            RelayWorkManagerSync.armRelayPeriodic(context.applicationContext)
             true
         }.getOrDefault(false)
+
+    internal fun armWithScheduler(
+        hasActiveWork: Boolean,
+        scheduler: RelayWorkScheduler,
+        legacyCanceller: LegacyJobCanceller? = null,
+        flagStore: MigrationFlagStore? = null,
+    ) {
+        if (legacyCanceller != null && flagStore != null) {
+            RelayWorkManagerSync.migrateFromLegacyJobScheduler(legacyCanceller, flagStore)
+        }
+        RelayWorkManagerSync.armRelayPeriodic(hasActiveWork = hasActiveWork, scheduler = scheduler)
+    }
 
     fun request(
         context: Context,
         urgent: Boolean = false,
     ) {
-        if (PushRelayStore(context).all().isEmpty() && !RelayFirebaseClient.cleanupPending(context)) return
-        revision.incrementAndGet()
-        arm(context)
-        runCatching {
-            val jobs = requireNotNull(context.getSystemService(JobScheduler::class.java))
-            if (jobs.getPendingJob(IMMEDIATE) != null) return
-            if (urgent) {
-                val expedited = job(context, IMMEDIATE).setExpedited(true).build()
-                if (runCatching { jobs.schedule(expedited) }.getOrNull() == JobScheduler.RESULT_SUCCESS) return
-            }
-            jobs.schedule(job(context, IMMEDIATE).build())
+        val app = context.applicationContext
+        if (PushRelayStore(app).all().isEmpty() && !RelayFirebaseClient.cleanupPending(app)) {
+            runCatching { RelayWorkManagerSync.armRelayPeriodic(app) }
+            return
         }
+        revision.incrementAndGet()
+        runCatching { RelayWorkManagerSync.requestRelayImmediate(app, urgent = urgent) }
+    }
+
+    internal fun requestWithScheduler(
+        hasActiveWork: Boolean,
+        urgent: Boolean,
+        scheduler: RelayWorkScheduler,
+        legacyCanceller: LegacyJobCanceller? = null,
+        flagStore: MigrationFlagStore? = null,
+    ) {
+        if (legacyCanceller != null && flagStore != null) {
+            RelayWorkManagerSync.migrateFromLegacyJobScheduler(legacyCanceller, flagStore)
+        }
+        if (hasActiveWork) revision.incrementAndGet()
+        RelayWorkManagerSync.requestRelayImmediate(
+            hasActiveWork = hasActiveWork,
+            urgent = urgent,
+            scheduler = scheduler,
+        )
     }
 
     suspend fun drain(context: Context): Boolean {
@@ -72,11 +84,13 @@ internal object RelayJobs {
     }
 }
 
+/** Legacy JobService retained for in-place upgrade transitions; migrates immediately to WorkManager. */
 class RelaySyncJob : JobService() {
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val running = mutableMapOf<Int, Job>()
 
     override fun onStartJob(params: JobParameters): Boolean {
+        RelayJobs.cancelLegacyJob(applicationContext)
         val id = params.jobId
         running.remove(id)?.cancel()
         running[id] =
