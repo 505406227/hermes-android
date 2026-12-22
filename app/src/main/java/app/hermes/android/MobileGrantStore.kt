@@ -1,0 +1,774 @@
+package app.hermes.android
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+private const val GRANT_STORE_SCHEMA_VERSION = 2
+private const val GRANT_STORE_PREF_FEATURE = "mobile_grant_policy_v2"
+private const val GRANT_STORE_PAYLOAD_KEY = "payload"
+
+internal interface MobileGrantStorage {
+    fun read(namespace: String): String?
+
+    fun write(
+        namespace: String,
+        payload: String,
+    ): Boolean
+
+    fun remove(namespace: String): Boolean
+
+    fun namespaces(): Set<String>
+}
+
+internal class InMemoryMobileGrantStorage : MobileGrantStorage {
+    private val map = ConcurrentHashMap<String, String>()
+
+    override fun read(namespace: String): String? = map[namespace]
+
+    override fun write(
+        namespace: String,
+        payload: String,
+    ): Boolean {
+        map[namespace] = payload
+        return true
+    }
+
+    override fun remove(namespace: String): Boolean {
+        map.remove(namespace)
+        return true
+    }
+
+    override fun namespaces(): Set<String> = map.keys.toSet()
+}
+
+internal class SharedPreferencesMobileGrantStorage(
+    context: Context,
+) : MobileGrantStorage {
+    private val app = context.applicationContext
+    private val indexPrefs = app.getSharedPreferences("${GRANT_STORE_PREF_FEATURE}_index", Context.MODE_PRIVATE)
+
+    override fun read(namespace: String): String? =
+        app.accountPreferences(GRANT_STORE_PREF_FEATURE, namespace).getString(GRANT_STORE_PAYLOAD_KEY, null)
+
+    override fun write(
+        namespace: String,
+        payload: String,
+    ): Boolean {
+        val prefs = app.accountPreferences(GRANT_STORE_PREF_FEATURE, namespace)
+        val saved = prefs.commitOrRestore(mapOf(GRANT_STORE_PAYLOAD_KEY to payload))
+        if (saved) {
+            indexPrefs.commitOrRestore(mapOf(namespace to true))
+        }
+        return saved
+    }
+
+    override fun remove(namespace: String): Boolean {
+        val prefs = app.accountPreferences(GRANT_STORE_PREF_FEATURE, namespace)
+        val cleared = prefs.commitOrRestore(mapOf(GRANT_STORE_PAYLOAD_KEY to null))
+        indexPrefs.commitOrRestore(mapOf(namespace to null))
+        return cleared
+    }
+
+    override fun namespaces(): Set<String> = indexPrefs.all.keys.toSet()
+}
+
+/** Represents legacy v1 5-minute window / calendar_registration / folder state for one-way migration. */
+internal data class LegacyMobileWindowState(
+    val registrationState: String?,
+    val legacyGrant: MobileActionGrant? = null,
+    val acceptedAtWallMs: Long? = null,
+    val expiresAtWallMs: Long? = null,
+    val calendarId: String? = null,
+    val includeLocation: Boolean = false,
+    val readCalendarId: String? = null,
+)
+
+internal data class LegacyMigrationResult(
+    val alreadyMigrated: Boolean,
+    val migratedGrants: List<MobileCapabilityGrant>,
+    val requiresReauthorization: Boolean,
+    val generationBumped: Boolean,
+)
+
+internal data class LegacyFolderMigrationResult(
+    val alreadyMigrated: Boolean,
+    val grant: MobileCapabilityGrant?,
+)
+
+private data class SubjectGrantRecord(
+    val subjectGeneration: Long = 0L,
+    val capabilityGenerations: Map<MobileCapability, Long> = emptyMap(),
+    val migratedFromV1: Boolean = false,
+    val migratedFolderKeys: Set<String> = emptySet(),
+    val revokedRequestTombstones: Map<String, Long> = emptyMap(),
+    val grants: List<MobileCapabilityGrant> = emptyList(),
+)
+
+/**
+ * Persists scoped capability grants isolated strictly per MobileGrantSubject (server, account, device, bot).
+ * Tracks both subject-wide and per-capability revocation generations plus persisted 48h revoked-request tombstones.
+ * Malformed payloads fail closed without granting permissions.
+ */
+internal class MobileGrantStore(
+    private val storage: MobileGrantStorage,
+    private val clockWallMs: () -> Long = System::currentTimeMillis,
+) {
+    private val lock = Any()
+    private val listeners = CopyOnWriteArrayList<(MobileGrantSubject?) -> Unit>()
+
+    fun addListener(listener: (MobileGrantSubject?) -> Unit): AutoCloseable {
+        listeners.add(listener)
+        return AutoCloseable { listeners.remove(listener) }
+    }
+
+    private fun notifyChanged(subject: MobileGrantSubject?) {
+        listeners.forEach { runCatching { it(subject) } }
+    }
+
+    fun subjectGenerationFor(subject: MobileGrantSubject): Long =
+        synchronized(lock) {
+            loadRecord(subject).subjectGeneration
+        }
+
+    fun capabilityGenerationFor(
+        subject: MobileGrantSubject,
+        capability: MobileCapability,
+    ): Long =
+        synchronized(lock) {
+            loadRecord(subject).capabilityGenerations[capability] ?: 0L
+        }
+
+    /** Backwards-compatible alias for subject-wide generation checks. */
+    fun generationFor(subject: MobileGrantSubject): Long = subjectGenerationFor(subject)
+
+    fun bumpCapabilityGeneration(
+        subject: MobileGrantSubject,
+        capability: MobileCapability,
+    ): Long {
+        val next =
+            synchronized(lock) {
+                val record = loadRecord(subject)
+                val updatedMap = record.capabilityGenerations.toMutableMap()
+                val nextGen = (updatedMap[capability] ?: 0L) + 1L
+                updatedMap[capability] = nextGen
+                saveRecord(subject, record.copy(capabilityGenerations = updatedMap))
+                nextGen
+            }
+        notifyChanged(subject)
+        return next
+    }
+
+    fun recordRevokedRequests(
+        subject: MobileGrantSubject,
+        requestIds: Collection<String>,
+        nowWallMs: Long = clockWallMs(),
+    ) {
+        if (requestIds.isEmpty()) return
+        synchronized(lock) {
+            val record = loadRecord(subject)
+            val pruned =
+                record.revokedRequestTombstones
+                    .filterValues { nowWallMs - it <= REVOKED_REQUEST_TOMBSTONE_TTL_MS }
+                    .toMutableMap()
+            for (id in requestIds) {
+                if (id.isNotBlank()) pruned[id] = nowWallMs
+            }
+            val bounded =
+                if (pruned.size > MAX_REVOKED_REQUEST_TOMBSTONES) {
+                    pruned.entries
+                        .sortedByDescending { it.value }
+                        .take(MAX_REVOKED_REQUEST_TOMBSTONES)
+                        .associate { it.key to it.value }
+                } else {
+                    pruned
+                }
+            saveRecord(subject, record.copy(revokedRequestTombstones = bounded))
+        }
+    }
+
+    fun isRequestRevoked(
+        subject: MobileGrantSubject,
+        requestId: String,
+        nowWallMs: Long = clockWallMs(),
+    ): Boolean =
+        synchronized(lock) {
+            val ts = loadRecord(subject).revokedRequestTombstones[requestId] ?: return@synchronized false
+            nowWallMs - ts <= REVOKED_REQUEST_TOMBSTONE_TTL_MS
+        }
+
+    fun upsert(grant: MobileCapabilityGrant): MobileCapabilityGrant {
+        val saved =
+            synchronized(lock) {
+                val record = loadRecord(grant.subject)
+                val existing = record.grants.firstOrNull { it.grantId == grant.grantId }
+                require(existing?.isRevoked != true) {
+                    "Cannot resurrect revoked grantId ${grant.grantId}; create a new grant instead"
+                }
+                val capGens = record.capabilityGenerations.toMutableMap()
+                val currentCapGen = capGens[grant.capability] ?: 0L
+                val tightened =
+                    grant.duration == MobileGrantDuration.DENY ||
+                        (existing != null && existing != grant)
+                val effectiveCapGen =
+                    if (tightened) {
+                        (currentCapGen + 1L).also { capGens[grant.capability] = it }
+                    } else {
+                        currentCapGen
+                    }
+                val normalized = grant.copy(revocationGeneration = effectiveCapGen)
+                val nextGrants = record.grants.filterNot { it.grantId == normalized.grantId } + normalized
+                saveRecord(
+                    grant.subject,
+                    record.copy(
+                        capabilityGenerations = capGens,
+                        grants = nextGrants,
+                    ),
+                )
+                normalized
+            }
+        notifyChanged(grant.subject)
+        return saved
+    }
+
+    fun grantsFor(
+        subject: MobileGrantSubject,
+        includeInactive: Boolean = false,
+        nowWallMs: Long = clockWallMs(),
+    ): List<MobileCapabilityGrant> =
+        synchronized(lock) {
+            val all = loadRecord(subject).grants.filter { it.subject.matches(subject) }
+            if (includeInactive) all else all.filter { it.isActiveAt(nowWallMs) }
+        }
+
+    fun activeGrantsFor(
+        subject: MobileGrantSubject,
+        nowWallMs: Long = clockWallMs(),
+    ): List<MobileCapabilityGrant> = grantsFor(subject, includeInactive = false, nowWallMs = nowWallMs)
+
+    fun grantById(
+        subject: MobileGrantSubject,
+        grantId: String,
+    ): MobileCapabilityGrant? =
+        synchronized(lock) {
+            loadRecord(subject).grants.firstOrNull { it.grantId == grantId && it.subject.matches(subject) }
+        }
+
+    /** True ONLY if this grant exists, is not revoked/consumed/expired, and is NOT a DENY grant. */
+    fun isGrantStillActive(
+        subject: MobileGrantSubject,
+        grantId: String,
+        nowWallMs: Long = clockWallMs(),
+    ): Boolean = grantById(subject, grantId)?.isPermittingAt(nowWallMs) == true
+
+    fun consumeOnceGrant(
+        subject: MobileGrantSubject,
+        grantId: String,
+        nowWallMs: Long = clockWallMs(),
+    ): Boolean {
+        val consumed =
+            synchronized(lock) {
+                val record = loadRecord(subject)
+                val target =
+                    record.grants.firstOrNull { it.grantId == grantId && it.subject.matches(subject) }
+                        ?: return@synchronized false
+                if (target.duration != MobileGrantDuration.ONCE || !target.isPermittingAt(nowWallMs)) {
+                    return@synchronized false
+                }
+                val updated =
+                    record.grants.map {
+                        if (it.grantId == grantId) it.copy(consumedAtWallMs = nowWallMs) else it
+                    }
+                saveRecord(subject, record.copy(grants = updated))
+                true
+            }
+        if (consumed) notifyChanged(subject)
+        return consumed
+    }
+
+    fun revokeGrant(
+        subject: MobileGrantSubject,
+        grantId: String,
+        nowWallMs: Long = clockWallMs(),
+    ): Long {
+        val nextGeneration =
+            synchronized(lock) {
+                val record = loadRecord(subject)
+                val target = record.grants.firstOrNull { it.grantId == grantId }
+                val capGens = record.capabilityGenerations.toMutableMap()
+                val nextGen =
+                    if (target != null) {
+                        ((capGens[target.capability] ?: 0L) + 1L).also { capGens[target.capability] = it }
+                    } else {
+                        record.subjectGeneration
+                    }
+                val updated =
+                    record.grants.map { grant ->
+                        if (grant.grantId == grantId && !grant.isRevoked) {
+                            grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
+                        } else {
+                            grant
+                        }
+                    }
+                saveRecord(
+                    subject,
+                    record.copy(
+                        capabilityGenerations = capGens,
+                        grants = updated,
+                    ),
+                )
+                nextGen
+            }
+        notifyChanged(subject)
+        return nextGeneration
+    }
+
+    fun revokeCapability(
+        subject: MobileGrantSubject,
+        capability: MobileCapability,
+        nowWallMs: Long = clockWallMs(),
+    ): Long {
+        val nextGeneration =
+            synchronized(lock) {
+                val record = loadRecord(subject)
+                val capGens = record.capabilityGenerations.toMutableMap()
+                val nextGen = (capGens[capability] ?: 0L) + 1L
+                capGens[capability] = nextGen
+                val updated =
+                    record.grants.map { grant ->
+                        if (grant.capability == capability && !grant.isRevoked) {
+                            grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
+                        } else {
+                            grant
+                        }
+                    }
+                saveRecord(
+                    subject,
+                    record.copy(
+                        capabilityGenerations = capGens,
+                        grants = updated,
+                    ),
+                )
+                nextGen
+            }
+        notifyChanged(subject)
+        return nextGeneration
+    }
+
+    fun revokeTask(
+        subject: MobileGrantSubject,
+        taskId: String,
+        nowWallMs: Long = clockWallMs(),
+    ): Set<String> {
+        val revokedIds = linkedSetOf<String>()
+        synchronized(lock) {
+            val record = loadRecord(subject)
+            val capGens = record.capabilityGenerations.toMutableMap()
+            val affectedCaps =
+                record.grants
+                    .filter { it.duration == MobileGrantDuration.DURING_TASK && it.boundTaskId == taskId && !it.isRevoked }
+                    .mapTo(linkedSetOf()) { it.capability }
+            for (cap in affectedCaps) {
+                capGens[cap] = (capGens[cap] ?: 0L) + 1L
+            }
+            val updated =
+                record.grants.map { grant ->
+                    if (grant.duration == MobileGrantDuration.DURING_TASK &&
+                        grant.boundTaskId == taskId &&
+                        !grant.isRevoked
+                    ) {
+                        revokedIds.add(grant.grantId)
+                        grant.copy(
+                            revokedAtWallMs = nowWallMs,
+                            revocationGeneration = capGens[grant.capability] ?: 0L,
+                        )
+                    } else {
+                        grant
+                    }
+                }
+            saveRecord(
+                subject,
+                record.copy(
+                    capabilityGenerations = capGens,
+                    grants = updated,
+                ),
+            )
+        }
+        notifyChanged(subject)
+        return revokedIds
+    }
+
+    fun revokeSubject(
+        subject: MobileGrantSubject,
+        nowWallMs: Long = clockWallMs(),
+    ): Long {
+        val nextGeneration =
+            synchronized(lock) {
+                val record = loadRecord(subject)
+                val nextGen = record.subjectGeneration + 1L
+                val updated =
+                    record.grants.map { grant ->
+                        if (!grant.isRevoked) {
+                            grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
+                        } else {
+                            grant
+                        }
+                    }
+                saveRecord(subject, record.copy(subjectGeneration = nextGen, grants = updated))
+                nextGen
+            }
+        notifyChanged(subject)
+        return nextGeneration
+    }
+
+    fun revokeAll(nowWallMs: Long = clockWallMs()) {
+        synchronized(lock) {
+            for (namespace in storage.namespaces()) {
+                val record = decodeRecord(storage.read(namespace))
+                val nextGen = record.subjectGeneration + 1L
+                val updated =
+                    record.grants.map { grant ->
+                        if (!grant.isRevoked) {
+                            grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
+                        } else {
+                            grant
+                        }
+                    }
+                val encoded = encodeRecord(record.copy(subjectGeneration = nextGen, grants = updated))
+                check(storage.write(namespace, encoded))
+            }
+        }
+        notifyChanged(null)
+    }
+
+    fun pruneInactive(
+        subject: MobileGrantSubject,
+        nowWallMs: Long = clockWallMs(),
+    ) {
+        synchronized(lock) {
+            val record = loadRecord(subject)
+            val retained = record.grants.filter { it.isActiveAt(nowWallMs) }
+            if (retained.size != record.grants.size) {
+                saveRecord(subject, record.copy(grants = retained))
+            }
+        }
+        notifyChanged(subject)
+    }
+
+    /**
+     * Migrates legacy v1 5-minute foreground window or persistent busy/location state into v2 grants.
+     * Rules:
+     * 1. Runs once idempotently per subject; never revives grants user revoked after migration.
+     * 2. NEVER silently escalates legacy ALWAYS_ASK permissions into AUTO_IN_SCOPE.
+     * 3. Interrupted temporary / registration / withdrawing / withdrawn / expired 5-min windows do NOT auto-restore;
+     *    instead they bump revocation generation and require explicit fresh authorization.
+     * 4. Clamps clock skew (acceptedAtWallMs >= expiresAtWallMs) so migration never throws.
+     */
+    fun migrateLegacyWindowState(
+        subject: MobileGrantSubject,
+        legacy: LegacyMobileWindowState,
+        nowWallMs: Long = clockWallMs(),
+    ): LegacyMigrationResult {
+        val result =
+            synchronized(lock) {
+                val record = loadRecord(subject)
+                if (record.migratedFromV1) {
+                    return@synchronized LegacyMigrationResult(
+                        alreadyMigrated = true,
+                        migratedGrants = emptyList(),
+                        requiresReauthorization = false,
+                        generationBumped = false,
+                    )
+                }
+
+                val state = legacy.registrationState
+                val blockedLegacy =
+                    state in setOf("temporary", "registration", "withdrawal", "withdrawing", "withdrawn") ||
+                        (legacy.expiresAtWallMs != null && legacy.expiresAtWallMs <= nowWallMs)
+
+                if (blockedLegacy) {
+                    val nextGen = record.subjectGeneration + 1L
+                    saveRecord(subject, record.copy(subjectGeneration = nextGen, migratedFromV1 = true))
+                    return@synchronized LegacyMigrationResult(
+                        alreadyMigrated = false,
+                        migratedGrants = emptyList(),
+                        requiresReauthorization = true,
+                        generationBumped = true,
+                    )
+                }
+
+                val migrated = mutableListOf<MobileCapabilityGrant>()
+                val expires = legacy.expiresAtWallMs?.takeIf { it > nowWallMs }
+                val rawCreated = legacy.acceptedAtWallMs ?: nowWallMs
+                val baseCreated =
+                    if (expires != null && rawCreated >= expires) {
+                        minOf(nowWallMs, expires - 1L)
+                    } else {
+                        rawCreated
+                    }
+
+                when (legacy.legacyGrant) {
+                    MobileActionGrant.Calendar -> {
+                        val calId = legacy.calendarId?.takeIf { it.isNotBlank() }
+                        if (calId != null && expires != null) {
+                            migrated.add(
+                                MobileCapabilityGrant(
+                                    subject = subject,
+                                    capability = MobileCapability.CALENDAR,
+                                    allowedOperations = setOf(MobileOperationType.CREATE),
+                                    dataScope =
+                                        MobileDataScope(
+                                            calendarIds = setOf(calId),
+                                            calendarDetailLevel = CalendarDetailLevel.BUSY_ONLY,
+                                        ),
+                                    confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                                    duration = MobileGrantDuration.TIMED_CUSTOM,
+                                    allowBackground = false,
+                                    allowScreenLocked = false,
+                                    createdAtWallMs = baseCreated,
+                                    expiresAtWallMs = expires,
+                                    customDurationMs = (expires - baseCreated).coerceAtLeast(1L),
+                                    revocationGeneration = record.capabilityGenerations[MobileCapability.CALENDAR] ?: 0L,
+                                ),
+                            )
+                        }
+                    }
+                    MobileActionGrant.Reminders -> {
+                        if (expires != null) {
+                            migrated.add(
+                                MobileCapabilityGrant(
+                                    subject = subject,
+                                    capability = MobileCapability.REMINDERS,
+                                    allowedOperations =
+                                        setOf(
+                                            MobileOperationType.READ,
+                                            MobileOperationType.CREATE,
+                                            MobileOperationType.DELETE,
+                                        ),
+                                    dataScope = MobileDataScope(allReminders = true),
+                                    confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                                    duration = MobileGrantDuration.TIMED_CUSTOM,
+                                    allowBackground = false,
+                                    allowScreenLocked = false,
+                                    createdAtWallMs = baseCreated,
+                                    expiresAtWallMs = expires,
+                                    customDurationMs = (expires - baseCreated).coerceAtLeast(1L),
+                                    revocationGeneration = record.capabilityGenerations[MobileCapability.REMINDERS] ?: 0L,
+                                ),
+                            )
+                        }
+                    }
+                    null -> {
+                        if (state == "registered") {
+                            val readCal = legacy.readCalendarId?.takeIf { it.isNotBlank() }
+                            if (readCal != null) {
+                                migrated.add(
+                                    MobileCapabilityGrant(
+                                        subject = subject,
+                                        capability = MobileCapability.CALENDAR,
+                                        allowedOperations = setOf(MobileOperationType.READ),
+                                        dataScope =
+                                            MobileDataScope(
+                                                calendarIds = setOf(readCal),
+                                                calendarDetailLevel = CalendarDetailLevel.BUSY_ONLY,
+                                            ),
+                                        confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                                        allowBackground = false,
+                                        allowScreenLocked = false,
+                                        createdAtWallMs = baseCreated,
+                                        revocationGeneration = record.capabilityGenerations[MobileCapability.CALENDAR] ?: 0L,
+                                    ),
+                                )
+                            }
+                            if (legacy.includeLocation) {
+                                migrated.add(
+                                    MobileCapabilityGrant(
+                                        subject = subject,
+                                        capability = MobileCapability.LOCATION,
+                                        allowedOperations = setOf(MobileOperationType.READ),
+                                        dataScope = MobileDataScope(locationPrecision = LocationScopePrecision.APPROXIMATE),
+                                        confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                                        allowBackground = false,
+                                        allowScreenLocked = false,
+                                        createdAtWallMs = baseCreated,
+                                        revocationGeneration = record.capabilityGenerations[MobileCapability.LOCATION] ?: 0L,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                saveRecord(
+                    subject,
+                    record.copy(
+                        migratedFromV1 = true,
+                        grants = record.grants + migrated,
+                    ),
+                )
+                LegacyMigrationResult(
+                    alreadyMigrated = false,
+                    migratedGrants = migrated,
+                    requiresReauthorization = migrated.isEmpty(),
+                    generationBumped = false,
+                )
+            }
+        notifyChanged(subject)
+        return result
+    }
+
+    /**
+     * Migrates a legacy single-folder PhoneFolder grant idempotently per (subject, folderRootUri).
+     * Preserves ALWAYS_ASK confirmation and NEVER revives or duplicates a folder grant after revocation.
+     */
+    fun migrateLegacyPhoneFolder(
+        subject: MobileGrantSubject,
+        folderRootUri: String,
+        editable: Boolean,
+        nowWallMs: Long = clockWallMs(),
+    ): LegacyFolderMigrationResult {
+        require(folderRootUri.isNotBlank())
+        val folderKey = phoneTextDigest("folder-v1\u0000$folderRootUri")
+        val result =
+            synchronized(lock) {
+                val record = loadRecord(subject)
+                if (folderKey in record.migratedFolderKeys) {
+                    return@synchronized LegacyFolderMigrationResult(alreadyMigrated = true, grant = null)
+                }
+                val ops =
+                    if (editable) {
+                        setOf(
+                            MobileOperationType.READ,
+                            MobileOperationType.CREATE,
+                            MobileOperationType.UPDATE,
+                            MobileOperationType.EXECUTE,
+                        )
+                    } else {
+                        setOf(MobileOperationType.READ, MobileOperationType.EXECUTE)
+                    }
+                val grant =
+                    MobileCapabilityGrant(
+                        subject = subject,
+                        capability = MobileCapability.FILES,
+                        allowedOperations = ops,
+                        dataScope =
+                            MobileDataScope(
+                                fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS,
+                                fileRoots = setOf(folderRootUri),
+                                allowMultiFileWrite = false,
+                            ),
+                        confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                        allowBackground = false,
+                        allowScreenLocked = false,
+                        createdAtWallMs = nowWallMs,
+                        revocationGeneration = record.capabilityGenerations[MobileCapability.FILES] ?: 0L,
+                    )
+                saveRecord(
+                    subject,
+                    record.copy(
+                        migratedFolderKeys = record.migratedFolderKeys + folderKey,
+                        grants = record.grants + grant,
+                    ),
+                )
+                LegacyFolderMigrationResult(alreadyMigrated = false, grant = grant)
+            }
+        if (!result.alreadyMigrated) notifyChanged(subject)
+        return result
+    }
+
+    private fun loadRecord(subject: MobileGrantSubject): SubjectGrantRecord {
+        val raw = storage.read(subject.storageKey())
+        val decoded = decodeRecord(raw)
+        val filtered = decoded.grants.filter { it.subject.matches(subject) }
+        return decoded.copy(grants = filtered)
+    }
+
+    private fun saveRecord(
+        subject: MobileGrantSubject,
+        record: SubjectGrantRecord,
+    ) {
+        check(storage.write(subject.storageKey(), encodeRecord(record))) {
+            "Failed to persist mobile grant policy"
+        }
+    }
+
+    private fun decodeRecord(raw: String?): SubjectGrantRecord {
+        if (raw.isNullOrBlank()) return SubjectGrantRecord()
+        return runCatching {
+            val root = JSONObject(raw)
+            if (root.optInt("schema_version", -1) != GRANT_STORE_SCHEMA_VERSION) {
+                return SubjectGrantRecord()
+            }
+            val subjectGen = root.optLong("generation", 0L).coerceAtLeast(0L)
+            val capGens = linkedMapOf<MobileCapability, Long>()
+            root.optJSONObject("capability_generations")?.let { obj ->
+                obj.keys().forEach { key ->
+                    val cap = MobileCapability.fromWireKey(key)
+                    val value = obj.optLong(key, -1L)
+                    if (cap != null && value >= 0L) capGens[cap] = value
+                }
+            }
+            val migrated = root.optBoolean("migrated_from_v1", false)
+            val migratedFolders = linkedSetOf<String>()
+            root.optJSONArray("migrated_folder_keys")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val value = arr.opt(i) as? String
+                    if (!value.isNullOrBlank()) migratedFolders.add(value)
+                }
+            }
+            val tombstones = linkedMapOf<String, Long>()
+            root.optJSONObject("revoked_request_tombstones")?.let { obj ->
+                obj.keys().forEach { key ->
+                    val ts = obj.optLong(key, -1L)
+                    if (key.isNotBlank() && ts >= 0L) tombstones[key] = ts
+                }
+            }
+            val array = root.optJSONArray("grants") ?: JSONArray()
+            val grants =
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val item = array.optJSONObject(i) ?: continue
+                        MobileCapabilityGrant.fromJson(item)?.let(::add)
+                    }
+                }
+            SubjectGrantRecord(
+                subjectGeneration = subjectGen,
+                capabilityGenerations = capGens,
+                migratedFromV1 = migrated,
+                migratedFolderKeys = migratedFolders,
+                revokedRequestTombstones = tombstones,
+                grants = grants,
+            )
+        }.getOrElse { SubjectGrantRecord() }
+    }
+
+    private fun encodeRecord(record: SubjectGrantRecord): String {
+        val capGensObj = JSONObject()
+        record.capabilityGenerations.entries
+            .sortedBy { it.key.wireKey }
+            .forEach { (cap, gen) -> capGensObj.put(cap.wireKey, gen) }
+        val tombstonesObj = JSONObject()
+        record.revokedRequestTombstones.toSortedMap().forEach { (id, ts) -> tombstonesObj.put(id, ts) }
+        return JSONObject()
+            .put("schema_version", GRANT_STORE_SCHEMA_VERSION)
+            .put("generation", record.subjectGeneration)
+            .put("capability_generations", capGensObj)
+            .put("migrated_from_v1", record.migratedFromV1)
+            .put("migrated_folder_keys", JSONArray(record.migratedFolderKeys.sorted()))
+            .put("revoked_request_tombstones", tombstonesObj)
+            .put("grants", JSONArray(record.grants.map { it.toJson() }))
+            .toString()
+    }
+
+    companion object {
+        fun forContext(
+            context: Context,
+            clockWallMs: () -> Long = System::currentTimeMillis,
+        ): MobileGrantStore = MobileGrantStore(SharedPreferencesMobileGrantStorage(context), clockWallMs)
+    }
+}
