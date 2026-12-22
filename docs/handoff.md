@@ -2,156 +2,84 @@
 
 先保护用户内容、发送对象和授权，再解决卡顿、跳屏和重复操作。打开未读、接着聊天、查看任务和取回文件后，用户应能回到刚才读的那句话。
 
-**版本范围**　[1.0.8 构建 46](https://github.com/505406227/hermes-android/releases/tag/v1.0.8-46) 是已发布的升级基线。下表记录 1.0.8 构建 47 候选代码 `5e7cf25` 的实现范围。正式版本及下载以[发布页](https://github.com/505406227/hermes-android/releases/latest)为准。后续在本页更新目标、验证版本与剩余问题。
+**接手顺序**　先读 [AGENTS.md](../AGENTS.md)、[核心产品哲学](product-philosophy.md) 与不可变范围基线 [全量能力对齐任务书](desktop-feature-parity.md)，再查阅唯一活体进度台账 **[全量能力覆盖矩阵](feature-coverage.md)**（本页只维护可快速接手的摘要，不重复复制 243 项矩阵）。验收与兼容细节见 [真实任务验收模板](mobile-task-acceptance.md)、[移动界面](mobile-interface.md)、[服务兼容性](compatibility.md) 与 [技术演进清单](technology-inventory.md)。
 
-**接手顺序**　先读[核心产品哲学](product-philosophy.md)和 [AGENTS.md](../AGENTS.md)，再看[六项复核](#六项复核)，按[产品要求](#产品要求)和[上游整合](#上游整合)的原编号定位改动。操作细节见[移动界面](mobile-interface.md)和[服务兼容性](compatibility.md)。
+---
 
-**技术演进**　遵守[长期规则](technology-evolution.md)，在[清单](technology-inventory.md)更新当前版本、稳定候选、关键变化、可替代的旧实现和逐路径验证。重大开发、发布准备、定期维护及相关上游能力变化时，复查曾经无法实现的需求。汇总结果与剩余问题写回本页。
+## 1. 已锁定代码与上游版本基线
 
-## 移动体验与专业能力的长期目标
+| 项目 | 锁定版本 / 事实依据 |
+| --- | --- |
+| 公开主线 `main` | `505406227/hermes-android` `main` = `origin/main` = `501ce46`（256 线性提交，0 合并提交） |
+| 远端最新正式发行 | [v1.0.8-47](https://github.com/505406227/hermes-android/releases/tag/v1.0.8-47)（`c591d42`，2026-12-21T23:59Z，为 `main` 祖先；本地 Tag 至 `v1.0.8-46`） |
+| 历史与 PR 对账 | 远端仅 2 分支（`main`、`build/android14` `c4db5bd`）、1 个已合 PR（PR #1 `minSdk 26->34`）、21 Tag；**0 遗漏提交或功能**（`#14`） |
+| 上游 `hermes-agent` | **最新稳定版 `v1.0.8`**（Commit **`a6a705983d77be85fa50121eb5f7768f4f6c321d`**，2026-12-20T08:07Z；272 RPC / 48 路由 / 91 斜杠命令 / 37 内置提供商，`#26`） |
+| 上游 `hermes-mobile-app-connector` | `NousResearch/hermes-official-plugins` **`2.0.4`**（`protocol_version: 2`，Commit **`104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060`**；仓 HEAD `f8af1811`；16 工具 / 9 grants / 35 健康指标 / 4 联系人字段，`#27`/`#41`） |
+| 上游官方模型插件 | `google` **`1.2.0`**（`gemini` + `google-ai-ultra`，已剥离 core）、`claude-subscription-directsdk-experimental` **`0.5.7`**（`f8af18119e30`，`#27`） |
+| Android 最低基线 | **Android 14（API 34+）** 唯一基线（永久清除 API <= 33 兼容分支与测试；按设备演进 API 15/16，暂缓 `targetSdk 37` 直至实现 `ACCESS_LOCAL_NETWORK`） |
+| 活跃工作树与保护区 | 活跃工作树：`C:\Dev\mo-app-android-main`（基于 `main` `501ce46` + gitignored `local.properties`）。**严禁改动** `C:\Dev\mo-app-android`（`design/frontend` `f30192f`）与 `C:\Dev\mo-app-android\build\v47`（`c591d42`） |
+| 本机资源与设备 | C 盘剩余 **305.14 GB**；i7-14650HX / 15.73 GB RAM（Gradle 与模拟器由 `@integrator` 串行）；JDK 25.0.4、Gradle 9.9.4；`MoSdk` 具备 API 34 x86_64 镜像与 emulator 37.1.11.0；当前 0 台 ADB 设备、0 个用户 AVD；预构建载荷 `2c5fa94` 只读复用 |
 
-先通读[全量能力对齐任务书](desktop-feature-parity.md)，按[长期产品规则](../AGENTS.md#必须遵守的长期产品规则)设计。普通用户从聊天开始，专业能力通过设置和相关任务入口逐步展开。以下是产品目标，交付状态依各版本实测记录。
+---
 
-- **连接**　先让用户选择在哪里运行 Hermes。保留本机运行和远程 Webapp，分别核实官方托管实例发现与管理、SSH 接入及其他上游方式。独立记录部署位置、传输、认证和实际可用权限，尽量由应用完成连接准备和维护。
-- **账号与套餐**　区分可选 Nous 账号、云实例、远程站点、本机环境与模型凭据。逐项接入官方开放的资料、权益、额度、账单、团队和设备管理。需在官方门户完成的敏感操作直达对应页面。验证未绑定 Nous 的独立使用路径。
-- **系统与诊断**　按功能、连接方式和授权范围记录已实现、待验证、上游限制及工程缺口。分别核验查看与管理，覆盖服务、备份、技能、记忆和日志等。高影响操作展示对象、范围与后果，核验明确授权和撤权后的行为。日志应支持脱敏和对所选内容的 AI 辅助分析。外发诊断数据前须核对接收方和授权范围。
-- **架构与历史**　按[补充要求](desktop-feature-parity.md#架构技术栈与历史对账补充)统一 Android 14（API 34）最低版本和持续验收，清除仅面向 Android 13 及以下的兼容开发与测试路径，按设备引入更新系统能力。将所有远端提交、分支和 PR 的合并方式、后续保留或回退情况、有效差异整合及验证结果纳入对账。
+## 2. 矩阵进度、五源审计结论与关键阻塞/限制
 
-## 构建 47 的技术变更和验收进度
+完整 243 项逐条状态、源码契约、R01–R28 / U01–U22 映射、第八章限制定位、盲审增量及十层验证台账见 **[docs/feature-coverage.md](feature-coverage.md)**。
 
-- 新建本机配置时，客户端继承原版 Hermes 的设置，已删除固定的 12 轮上限。已有配置保留原值。切换账号、未配置和显式设限的回归测试见 [test_boot.py](../gateway/runtime/tests/test_boot.py)。
-- [12ac595](https://github.com/505406227/hermes-android/commit/12ac595c158e0a6335db32de8828b97a5bf7eecc) 的 x86_64 和 ARM64 运行环境均已从固定的 Hermes Agent 1.0.8 离线重建。与前一批同锁载荷相比，最后一次仅改变启动脚本。两份载荷的 93 项 Python 包记录和 14 份对应源码归档均与上游锁匹配。53 项运行时测试通过，包括原版订阅解析器。
-- 候选 [789041c](https://github.com/505406227/hermes-android/commit/789041c070417f644396789c839b29f221eb29a9) 已采用 Gradle 9.9.4 和 GeckoView 162.0.2。官方发行包和两个架构的引擎已核对摘要与来源。新引擎暂时关闭网页 fetch 请求体的流式上传，应用的消息附件使用原生接口，外部网站的上传、滚动和页面切换仍需实测。详见[技术清单](technology-inventory.md)。
-- [eeaf5d2](https://github.com/505406227/hermes-android/commit/eeaf5d2278c1e8c23b2e43509215b520ec70f0e8) 通过群通知的 18 项定向单元测试。首次打开通知时，若已确认群成员却暂时取不到正文，刷新或移除其他群不会取消重试。目标群成员改变、权限撤销或完整目录确认群已不可见时，旧请求仍会失效。见 [GroupResultNoticeTest](../app/src/test/java/app/hermes/android/GroupResultNoticeTest.kt)。
-- 这些结果限于依赖、构建配置和隔离测试。正式验收仍需对应提交的 APK、设备回归、升级、签名和最终源码包核验。真实云端推送和实体手机单列。
+- **五源独立调查全部完成并合并**：四路源码审计（`#14` `@android-audit`、`#21` `@tech-audit`、`#26` `@upstream-desktop`、`#27` `@upstream-connector`）+ **第 1 轮 100% 零上下文独立盲审**（`#41`）。
+- **全量状态分布（243 项 = 原始 216 + 源码审计增量 15 + 盲审增量 12，严格六选一；未验通代码绝不提前升格）**：`完整实现且验收通过` **0** / `已实现但仍待验证` **18** / `部分实现` **94** / `尚未实现` **129** / `经证实的平台或上游限制` **2** / `需要用户提供的外部资源或授权` **0**。
+- **第 1 轮盲审检出的 5 项 P0 级隐蔽缺陷（均已派发修复中）**：
+  1. `BLIND-01`：Cron `allowItemWrites` 在 `ScheduledTaskClient`/`ScheduledTasksScreen`/`Api` 与 `MainActivity` 5 处默认 `false`，运行时锁死全部写操作（`@unwire-cron-relay` + Card D）。
+  2. `BLIND-02`：`NativeGatewaySocket.kt:330,910-927` 声明 `server_requests: true` 却静默丢弃 ~15 种服务端请求，致后端挂起 120–300s（`@unwire-cron-relay` 修复中）。
+  3. `BLIND-03`：`KanbanBoardScreen`(1,521L)、`RoutinesInboxScreen`(1,249L)、`AnalyticsScreen` 侧栏等 3,500+ 行已写页面被硬编码 `false` 锁死（`@unwire-cron-relay` 解封中）。
+  4. `BLIND-04`：`relay/server.py` 缺 `POST /activity`（致上游 1h 退避）与 `POST /devices/{id}/wake`（`@unwire-cron-relay` 修复中）。
+  5. `BLIND-05`：上游 `bridge.db` 对 `PUT /devices/{id}` 的任何 `scope`/`features` 改动立即取消全部在途请求（已通知 `@connector-v2`/`@upstream-connector` 避免轮次内抖动）；`MobileReminders` 重启失效（`@files-voice-sys-ku` 补 `BOOT_COMPLETED` 重排）。
+- **经源码证实的两项平台/上游限制**：`DISC-08`（`hermes-mobile-app-connector` `2.0.4` 缺 `calendar.update/delete`/日历 `alarms`/RRULE、`reminders.delete`/节假日参数；Core `UserDeviceDescriptor.os` 仅 `windows|macos|linux`）；`DISC-09`（Android Health Connect 支持 34/35 健康指标，无 `stand_minutes`）。
+- **第六章提示词审计（`#14`）**：`PhoneContextPrompt.kt` 与 `MobileReadingPreset.kt` 静态 **PASS**（预览 == 首轮实发，零指令泄漏）；`boot.py:78` 误禁 `tool_search` 正由 `@providers-cd` 清除，V.2 落地时同步更新 `folder.py:13` 客观描述。
 
-## 登录与返回
+---
 
-构建 47 候选的远端首次登录、设置中的另一服务器登录和本机模型账号共用 [AndroidX Custom Tabs](https://developer.chrome.com/docs/android/custom-tabs)。优先选择支持标签页的默认浏览器，沿用浏览器会话。客户端不读取浏览器 Cookie，不向系统注册能接收授权材料的公共深链。没有标签页提供方时才使用普通浏览器，无法替用户关闭已有浏览任务。详见[远端登录](compatibility.md)与[本机账号](local-gateway.md)。
+## 3. 分层验证现状
 
-- [Hermes 1.0.8 原生 PKCE](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/dashboard_auth/routes.py#L337-L410)只允许 HTTP 回环地址。[Auth Tab](https://developer.chrome.com/docs/android/custom-tabs/guide-auth-tab)需要自定义协议或完成域名归属验证的 HTTPS 回调。保留原版临时回环端口和 [600 秒待授权期](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/dashboard_auth/native_flow.py#L28-L29)，仅在本机接收一次性授权码，远端访问仍用 HTTPS。回环校验通过后用 [finishActivity](https://developer.android.com/reference/android/app/Activity#finishActivity(int)) 定向收起本次标签，原站换票并核对身份。浏览器 Activity 的返回数据不能触发登录。进程回收后不恢复未完成授权，不保存 PKCE 校验值或短码。
-- [Chrome 113 的转发实现](https://github.com/chromium/chromium/blob/113.0.5672.136/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java#L288-L417)会另启标签 Activity，未转交结果关系。[Android 14 的定向关闭](https://android.googlesource.com/platform/frameworks/base/+/android-14.0.0_r1/services/core/java/com/android/server/wm/ActivityRecord.java#3384)无法命中该标签。客户端会核对自己的可见任务，仅在设备亮屏解锁、原界面上方仅有所选浏览器时回到同一界面。内部返回不携带授权数据，也不会取代原始分享。另一个浏览器任务、其他应用在前台或任务内出现其他页面时不主动切换。
-- 本机 [Nous 设备授权](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/anon_sign_in.py#L344)使用服务提供的完整验证地址。需要用户输入短码时保留显码与主动复制。由原生网关轮询、判定是否授权和保存模型账号。
-- **待验**　已加入 NousBrowserLoginTest、PhoneAccountDeviceTest 和 LoginTabsDeviceTest。最后一项仅在已初始化浏览器的隔离模拟器显式传入 `-e loginTabsIsolated true` 执行，使用合成回环检查真实标签出现、自动关闭和返回取消。另用受信 HTTPS 隔离站点核对真实网页重定向、已有会话、拒绝、超时、旧回执、后台与进程重建，记录点击次数、登录后的实际目标页及缺少支持浏览器的降级。以上测试源码和旧版测试数字均不能证明真实账号、真机或正式包已通过。
+- **Android JVM 基线（`#24`）**：`:app:testDebugUnitTest` **PASS**（256s，含 `@api34-cleanup` Batch 1 43 文件），**149 套 / 914 项通过、0 失败、0 跳过**。
+- **Python 运行时与中继基线（`#30`）**：`gateway/runtime/tests` **54/54 PASS**、`relay/test_relay.py` **26/26 PASS**（`-B` 零 `.pyc`）。
+- **验证队列（`@integrator` 串行 + `@verifier-1`/`@verifier-2`/`@verifier-3` 三路独立审查）**：
+  - **独立代码复审 CLEAN（6 片，仅待 `@integrator` 跑通 Gradle 测试签发 `VERIFIED`）**：`@android-audit`（`#44`/`#73` F+E）、`@upstream-desktop`（`#48`/`#76` A+B）、`@tech-audit`（`#47`/`#77` W+X）、`@web-comment-l`（`#46`/`#78` L）、`@cmd-palette-g`（`#54`/`#82` G+H）、`@connector-v2`（`#52`/`#85` V.2）。
+  - **完码/修完待复审（4 片）**：`@api34-cleanup`（`#29` T0 58 文件 + `#87` LocalModels/BotScreen/HostedConnectors 9 文件）、`@tech-audit`（`#39` T1 5 文件）、`@perf-r15`（`#45`/`#62` R15 9 文件）、`@upstream-connector`（`#69`/`#89` V.1+V.3 13 文件）；`gateway/runtime/tests` 随 `@providers-cd` 升至 **57/57 PASS**（`#68`）。
+  - **审查整改 / 编码中（6 轨）**：`@providers-cd`（`#81`）、`@devops-qrs`（`#90`）、`@channels-agents-ip`（`#83`）、`@cap-memory-mn`（`#86`）、`@unwire-cron-relay`（`#42`）、`@files-voice-sys-ku`（`#43`）。
+- **待开展高层验证**：API 34+ 模拟器回归、隔离原版 Hermes 联调、真实模型自然语言验收（`V4-01`..`V4-07`，0 次额外交互目标）、外部服务（Nous/Cloud/渠道/FCM）、六项复核（`R04`/`R14`/`U16`/`R22`/`U09`/`R15`）、ARM64 真机覆盖升级及 Release 签名校验。
 
-## 手机连接器的长期目标
+---
 
-研发和评审遵守[主动设计与研发验收](product-philosophy.md#主动设计与研发验收)八条规则。系统授权须提供直达入口，返回后自动核验。文件访问须由用户选择不允许、指定一个或多个文件夹，或主动授予系统级所有文件访问。逐项按[系统授权入口与文件范围](product-philosophy.md#系统授权入口与文件范围)及[真实任务验收模板](mobile-task-acceptance.md)验证。这些要求尚需功能与设备证据，不能据此判定通过。
+## 4. 在研并行轨道与文件所有权
 
-完整接入官方最新稳定版的设备工具、配对、授权、队列、通信、后台与推送。以源码和协议逐项核对操作、参数、返回值和错误。现有表格描述候选版本，不能据此判定完整接入。限制须记录来源及依据，客户端附加限制和工程缺口继续跟进。
+> 所有 Git 提交/推送与 Gradle/ADB/模拟器调度由 `@integrator` 独占，每片须先经 `@verifier-1` 或 `@verifier-2` 签发 `VERIFIED`。
 
-以[下周日程重排](product-philosophy.md#已授权任务的用户额外交互次数)为验收样例。充分授权后，用户说一句话，额外交互目标为 0 次。工具调用由 Agent 自主决定。按[真实任务验收模板](mobile-task-acceptance.md)逐项记录设备终态、用户操作和七类独立证据。回读只记录实际行为。核对[系统提示词与职责分工](product-philosophy.md#系统提示词与职责分工)，清除客户端预设的任务策略，保留用户输入和授权边界。
-
-### 客户端附加内容
-
-新私聊的默认说明只描述客户端和显示、输入格式。设备状态与位置仍由用户设置和实际权限决定。已移除引用、工作群开场和设备回执中客户端自行附加的工具选择、分工及回读要求。保留用户自填内容、已存职责和可能已送达的旧提交原文。详见[移动界面](mobile-interface.md)。
-
-这一改动已补充预览、提交帧、跨端带图、引用恢复与工作群载荷的测试源码。当前只做静态检查，仍需在目标提交执行 JVM 与设备测试，并按[原版联调](mobile-upstream-verification.md)分别核对本机、远端和模型实际收到的内容。下方候选版本测试数字不覆盖本次改动。
-
-本机自有的文件夹、网页和 Office 工具已改为描述参数、结果和执行条件。与修改前逐项对照，工具名、参数定义和注册入口未变。隔离 Python 的注册、文件夹和网页测试通过 12 项，缺少指定上游解析器的 1 项跳过。仍需按[本机运行时构建说明](local-gateway.md#从源码构建)重新打包，核对原版解析器、Office 文件生成和读取、设备授权与文件卡片。
-
-## 六项复核
-
-设备验证只用 Android 14 及以上。上述候选的 874 项 JVM 测试通过，原配 Android 测试源码有 149 个方法。这里未计入整套设备通过数。单独试验包、替代网络和旧版的结果各按其实际范围使用。
-
-### R04 停止与撤权
-
-气泡和[手机协助](mobile-actions-and-push.md)分别授权。停止时先阻断本机原轮次，远端状态另查回执。已交给系统的动作无法撤回。授权目录每次只改一个文件，单件最多 6 MiB。最后查名和改名无法原子完成，临时占名可能产生编号件。
-
-**待核**　在读屏、点击、输入、回传、写文件途中分别暂停、停止、锁屏、退出或撤权。重连、重启及切换 Bot 后检查旧批准不复活。另在改名前后中断进程，冷开核对原件、备份、编号件及未确认提示。
-
-### R14 跨端去重与已读
-
-同一账号和 Bot 下登记到同一中继的手机按原始回复行或请求编号领取。进入会话只撤下本机进入前的提醒，正文或请求卡可见后才共享已读。原版通知缺少稳定轮次号，只核对入队前 5 分钟内最多 48 条可确认回复，归属不明时可能延迟或漏报。
-
-**待核**　在[两部登记手机](relay-verification.md)上重现不同回复、相同预览。晚登记端只看第二条，第一条应仍可领取。另验静默、迟到、压缩、历史不全和侧栏遮挡，逐条对照原始回复、系统显示及另一端已读。
-
-### U16 离开应用后的提醒
-
-Dashboard 配对后还要确认实际处理回复的进程加载了[中继配置](../relay/README.md)，再逐机登记并允许通知。隔离原版连接器 2.0.3 和 2.0.4 已用合成回复验证中继入账。结果保留 24 小时，待办提醒最长 30 分钟，系统定期补收可能错过短时请求。
-
-**待核**　构建 47 首轮隔离测试发现，进程退出后点击群结果提醒可能停在私聊列表。修正后分别以有群缓存、无群缓存和已解散群复测，核对准确原文可见时才共享该条已读，取消和撤权不切走草稿。另验等待期间换成员、服务端序号回退、错误 Bot 回执、精简模式离线确认，以及群结果与私聊审批连续点击。分别记录中继收到、手机领取、系统显示及点击回到原会话。区分系统回收与强制停止，复查撤销和电脑活跃时的审批与追问。真实登录下的待审批仅授权后只读核查。可选 Firebase 云消息（FCM）需本应用的授权项目和兼容设备，另验真实受理、到达与唤醒。
-
-### R22 保存与找回原件
-
-隔离原版已实际导出 Word 和 PDF。另一次模拟器测试通过替代网络核对了保存和找回。用户主动[保存文件](file-save-verification.md)已取消 256 MiB 固定上限，暂存另留 32 MiB，目标位置还要容得下原件。报告 Markdown 源上限 8 MiB，原版图片接口上限 25 MiB。
-
-**待核**　用目标包直接连接隔离原版，比较两处保存的文件与原件，覆盖撤权、同名异件、取消、空间不足、强停重开及外部阅读器返回。首次下载前缺少服务端二进制摘要时，无法排除同格式替换。第三方存储也可能无法回滚。
-
-### U09 暂停创建与启用
-
-只有本机保留原始凭据的[暂停计划](phone-deliveries-and-cron.md)才能确认启用。原版 1.0.8 在关闭调度的隔离环境已核对启用与回读。1.0.0 缺少接口时只留手机稿。最后核对后若管理员并发改动，服务仍可能启用变更后的计划。
-
-**待核**　关闭隔离实例的调度，用手机核对 Bot、全文、时区和投递目标。分别点取消与确认，复测同名计划、连点、撤权、断线、重启和丢回执。检查实际启用次数，回读不符或回执不明时不自动重试或补偿。
-
-### R15 长回复下的输入与阅读
-
-独立模拟器试验在 320 dp 窄窗、1.45 倍字号及英文键盘下，两次上翻后追加内容均无位置偏移。62 条历史首屏约 1.46 秒，两轮富文本按键到预绘制的中位数约 118 和 52 毫秒。整包的实际显示延迟仍待测。
-
-**继续改进**　减少首屏铺开长历史和长单段重复处理的开销。用真实中文输入、分屏、大字和弱网复测流式输出，记录首字反馈、漏字、慢帧、末项可达性、折叠及预览返回后的阅读位置。30 毫秒只表达跟手感。
-
-**发版复核**　对最终提交分别核对[构建](local-gateway.md#从源码构建)、原配设备测试、专项和[签名包](android.md#核对安装包)。另用 ARM64 真机从正式基线覆盖升级，切换本机与远端，回查草稿、附件、授权和阅读位置。相机实拍、日历写入与提醒到期另行验证。
-
-## 产品要求
-
-P0 优先保护内容和权限，P1 面向高频操作，P2 按场景开放，P3 可延后。「保留」指持续回归的已有行为。「已实现」指在所列条件下有可用操作路径，具体验收范围见上文。
-
-| 编号 | 优先级 | 目标与检查要点 | 实现状态 |
+| 代理 | 状态 | 负责范围（矩阵编号） | 独占写入边界（`C:\Dev\mo-app-android-main`） |
 | --- | --- | --- | --- |
-| R01 | P0 | 重写时独立编辑。恢复前比较文字、图片和引用，取消保留现稿，改稿后重新确认。 | 已实现 |
-| R02 | P0 | 撤权后只暂停原 Bot 的待发，保留内容。复权后由用户核对并手动继续。 | 已实现 |
-| R03 | P0 | 重要提示跟随原会话。可轮换查看未决停止，已解决的问题不再弹出。 | 已实现 |
-| R04 | P0 | 暂停、停止、锁屏或撤权后拦截旧操作，恢复时重新核对执行身份与许可。 | 已实现 |
-| R05 | P1 | 气泡按本次选择插话或排队，只发本次输入。拒绝可取回，回执不明先核对。 | 已实现 |
-| R06 | P1 | 断线时暂停本机待发。重连后只允许手动重试停止仍在运行的原任务。 | 已实现 |
-| R07 | P1 | 从列表、侧栏或聊天菜单归档后可撤销。连续操作按发起顺序保留最近一项。 | 已实现 |
-| R08 | P1 | 导入先检查图片，缩小、标注或转码后提示将发送副本，保留相册原图。 | 已实现 |
-| R09 | P1 | 待发、已发及工作台长图均可缩放、滚动和翻页，按图片恢复阅读位置。 | 已实现 |
-| R10 | P1 | 分清旧服务、离线和无权限。不可用项置灰并限制快捷入口，重连后重新判断。 | 已实现 |
-| R11 | P1 | 区分模型与思考档的已选、待切换、已生效和未知，迟到回执不撤销新选择。 | 已实现 |
-| R12 | P1 | 气泡稿按账号、Bot 和原会话隔离，重开后可取回或丢弃，不自动发送。 | 已实现 |
-| R13 | P1 | 支持时可给运行中的任务补图，提交前复核上传对象和插话轮次。 | 已实现 |
-| R14 | P1 | 只计有权查看的结果与请求。同一件事去重，浏览列表不代读，保留新提醒。 | 已实现 |
-| R15 | P1 | 长回复期间可打字、处理待答、翻读和回底。首屏与流式输入仍有慢帧。 | 部分实现 |
-| R16 | P1 | 分开记录附件上传、消息提交和回执。未交出保留输入，可能送达先核对。 | 已实现 |
-| R17 | P1 | 切环境和升级保留原资料，按站点、账号与 Bot 隔离，归属不明的旧稿单独取回。 | 已实现 |
-| R18 | 保留 | 默认「窗光」主题，正文优先，左侧会话、右侧任务。保留减弱动效与文字状态。 | 已实现 |
-| R19 | 保留 | 断线后接着显示回答，按段内字符保留正在读的句子，回底后才恢复跟随。 | 已实现 |
-| R20 | 保留 | 各入口回到原讨论，查看单条结果只读该项。标明操作设备，位置不明时不猜测。 | 已实现 |
-| R21 | 保留 | 围绕所选消息引用、定位和分享。可选图文、预览、隐藏称呼或取消。 | 已实现 |
-| R22 | 保留 | 回复下和工作台都能找回并保存原件。同一份去重，同名不同文件分别保留。 | 已实现 |
-| R23 | 保留 | 首条草稿分开留存。主动再发同文算新消息，区分送达待核、回答未存和结束异常。 | 已实现 |
-| R24 | 保留 | 新会话采用对应 Bot 的默认模型与思考档，手选值跟随当前草稿。 | 已实现 |
-| R25 | 保留 | 相册、拍照及外部分享先确认对象，可逐图移除。返回时重查原会话和群成员。 | 已实现 |
-| R26 | 保留 | 气泡沿用原私聊，可主动听写，点发送才提交。关闭气泡不停止任务，锁屏、退出或会话失效时移除。 | 已实现 |
-| R27 | 保留 | 按任务授权，说明范围、设备和剩余时间。摘录先预览再选会话，用户决定发送。 | 已实现 |
-| R28 | 保留 | 同一应用切换本机与远端，保留原版 1.0.0 基础聊天与恢复，更新提醒留在设置。 | 已实现 |
+| `@api34-cleanup` | **完码验证中(`#29`)** | `H-TECH-02` / `DISC-05`（T0） | 58 文件 API < 34 清理（含 `AndroidManifest.xml`、`PhoneLock.kt`、`MainActivity.kt` 3 处） |
+| `@tech-audit` | **T1(`#39`)+W/X(`#47`) 均完码待验** | `H-TECH-01` + `W-01..04`、`X-01..03` | T1 5 文件 + W/X 11 新文件（`ThemePresetsV2*`/`OklchTinting`/`VsCodeThemeImporter*`/`ThemeGalleryScreen`/`Onboarding*`/`FeatureDiscoveryOverlay`） |
+| `@android-audit` | **完码待验(`#44`)** | `F-01..04`、`E-08`、`E-11` | `ConversationTimeline*`、`AutoArchive*`、`SlashCommandOverlay.kt`、`SlashAvailabilityTest.kt`（8 文件） |
+| `@perf-r15` | **完码待验(`#45`)** | `H-UX-03` / `E-01` / `E-05` / `R15` | 7 渲染/分页/锚点文件 + 已批 `ChatScreen.kt` 18 行钩子 + `R15PerformanceAndReadingTest.kt`（9 文件） |
+| `@web-comment-l` | **完码待验(`#46`)** | `L-01..05` | `EmbeddedBrowser.kt`、`MessageBrowser.kt`、`WebComment*`、`WebPreviewTabs*`、`assets/web-comment-ext/*`（10 文件） |
+| `@connector-v2` | 编码中 | `V2-01..05`、`H-RESTR-01/02/06/11` | `MobileGrantPolicy*`/`MobileGrantStore`、`MobileActionWindow`/`MobileActionFlow`/`MobileRequestProcessor`/`PhonePermissions` |
+| `@cmd-palette-g` | 编码中 | `G-01..04`、`H-01..04` | `CommandPalette*`、`ErrorRecovery*`、`RetryAfterScheduler.kt` + 单测 |
+| `@upstream-desktop` | 编码中 | `A-01/03..06/10/11`、`B-01..07` | `MultiServerAndCloudClient.kt`、`GatewayConnection*`、`AccountBilling*`、`AccountPlanScreen.kt` |
+| `@upstream-connector` | 编码中 | `V1-01..03/05..07/09`、`V3-01/03/04` | `MobileConnectorProtocolV2*`、`MobileCalendarExecutor*`、`MobileReminders*`、`MobileContactsExecutor*`、`MobileHealthConnectExecutor*`、`MobileStorageAccess*` |
+| `@providers-cd` | 编码中 | `C-01..31`、`D-01..08`、`DISC-01/10/12` | `ServiceChoice.kt`、`gateway/Provider*.kt`、`boot.py`/`test_boot.py`、`ProviderCatalog/Management*`、`ModelPreferencesStore`/`ModelAdvanced*` |
+| `@cap-memory-mn` | 编码中 | `M-01..05`、`N-01..05` | `MobileCapabilitiesClient.kt`、`BotCapabilitiesScreen.kt`、`CapabilityManagement*`/`SkillCuratorSheet`/`PluginCenterScreen`/`MemoryEditor*`/`StarMap*` |
+| `@devops-qrs` | 编码中 | `Q-01..05`、`R-01..04`、`S-01..05`、`T-01..03` | `AnalyticsAndPreviewClient/Screen.kt`、`Git*`/`Terminal*`/`SystemOps*`/`SystemDiagnosticsScreen`/`LogsViewerScreen` |
+| `@channels-agents-ip` | 编码中 | `I-01..06`、`J-01..04`、`P-01..11` | `BotProfileClient/ManagementScreen.kt`、`SubagentRosterViews.kt`、`AgentDistribution*`/`AgentQuickPanelSheet`/`CommandCenter*`/`GlobalRunCapsule`/`MessagingChannels*`/`TelegramQuickSetupSheet` |
+| `@unwire-cron-relay` | 编码中(`#42`) | `BLIND-01..04/06..08`、`O-01/02/04` | `relay/{server,ledger,test_relay}.py`、`NativeGatewaySocket.kt`、`ServerRequest*`、`ScheduledTask*`、`Api.kt`、`UiBlocks.kt`、`NativeAttachmentUpload.kt`、`Wave2WorkspaceController.kt`、`DashboardServerStore.kt` |
+| `@files-voice-sys-ku` | 编码中(`#43`) | `K-01..04`、`U-01..05`、`BLIND-05/09/10` | `ProjectFiles.kt`、`LibraryArtifactIndex.kt`、`WorkspaceFile*`、`ArtifactDiscoveryTracker`、`LiveVoice*`、`SystemIntegrationShortcuts`/`HermesQuickTileService`/`ProcessTextActivity`/`HermesDeepLinks`/`NotificationQuickReplyReceiver`/`ExternalKeyboardShortcuts`/`MobileRemindersBootReceiver`、`VaultAndConfig*` |
+| `@matrix-keeper` | 持续维护 | 全量矩阵与交接 | 独占 `docs/feature-coverage.md`、`docs/handoff.md` |
+| `@verifier-1` / `@verifier-2` | 独立审查 | 全切片只读验证 | 审查签发 `VERIFIED` 给 `@integrator` |
 
-## 上游整合
+---
 
-按[上游功能核对步骤](mobile-upstream-verification.md)检查接口及交互。与产品要求共用的能力沿用各自编号，不重复统计完成率。下表中的优先级和已实现范围沿用候选基线。U17、U20 对照新的连接器目标标明差距。
+## 5. 剩余待派发非重叠任务卡（Card A / B / D / E）
 
-| 编号 | 优先级 | 目标与适用条件 | 实现状态 |
-| --- | --- | --- | --- |
-| U01 | P1 | 归档后立即撤销，提示消失后仍可从归档列表恢复。 | 已实现 |
-| U02 | P1 | 已建私聊在「会话任务 → 服务器队列」按条目能力改写并移到队尾，或转为插话。 | 已实现 |
-| U03 | P1 | 重连后只停止原任务，换号、失权或换轮后旧请求失效。 | 已实现 |
-| U04 | P1 | 引用已保存的消息并跳回原文。旧服务可选文字引用，原文失效不猜测目标。 | 已实现 |
-| U05 | P1 | 运行中选图并明确选择「本轮插话」，不把图片自动交给下一轮。 | 已实现 |
-| U06 | P1 | 同一连接、账号和 Bot 下可合并恢复多段会话，逐段核对并隔离失效项。 | 已实现 |
-| U07 | P1 | 手动翻上文后保持阅读位置，回底才自动跟随。 | 已实现 |
-| U08 | P1 | 支持时报告前台可见会话，后台、锁屏或换号时撤下。在场信号不能代替已读。 | 已实现 |
-| U09 | P2 | 工作台先保存暂停计划，核对原安装、Bot 和草稿后由用户明确确认启用。 | 已实现 |
-| U10 | P2 | 工作台按服务组件导出可信报告为 Word 或 PDF，保留原文和新文件。 | 已实现 |
-| U11 | P2 | 在「会话任务 → 当前目标」查看步骤与等待条件，按权限暂停、修改或恢复。 | 已实现 |
-| U12 | P2 | 指定项目共享给哪些 Bot，保存后回读。无管理权、名单不全或项目已归档时只读。 | 已实现 |
-| U13 | P2 | 模型选择器按账号展示可用订阅额度、时间与限流状态，读取失败不切换模型。 | 已实现 |
-| U14 | P2 | 只把勾选的附件交给指定任务，未选项留在草稿。文件类型按任务能力限制。 | 已实现 |
-| U15 | P2 | 用纯文字新稿替代指定旧任务，分别核对两项结果，状态不明时不继续停止。 | 已实现 |
-| U16 | P2 | 在「消息与会话」逐机登记，离开应用后补收完成、审批和追问。通知隐藏正文，点击只回原会话。 | 已实现 |
-| U17 | P2 | 基线只能在前台逐次确认部分日历、提醒和倒计时操作，接收窗口最长 5 分钟。目标是完整操作和参数、授权范围内连续执行及真实任务验收。 | 部分实现 |
-| U18 | P3 | 任务结束且草稿为空、无附件或待办时，点同轮建议只填稿。 | 已实现 |
-| U19 | P3 | 基线未扩展跨终端输入历史的读取、采集或同步。 | 尚未实现 |
-| U20 | P3 | 基线缺少健康数据、联系人、持续授权及后台配置迁移。逐项核对官方协议、Android 等价能力与实际授权并补齐。 | 尚未实现 |
-| U21 | 保留 | 按原任务核对失联、审批期限与保存结果，分别提示队列、回答和结束状态异常。 | 已实现 |
-| U22 | 保留 | 按模型声明开放持久思考。保留最近选择，重开后核对实际模型和等级。 | 已实现 |
+1. **Card A — Section E 剩余核心能力 + `HermesFeatures.kt` 能力标志化**（`E-03/05/07/10/12/13/14`, `U19`, `BLIND-08`, `DISC-11`）：`prompt.history.{list,add}` 跨端输入历史、消息就地编辑、手动已读未读、会话批量多选整理、`display.busy_input_mode` + `prompt.resume_queue` 持久队列恢复、4 层停止粒度，以及把 `HermesFeatures.kt` 从原始版本号判断改为真实服务端能力标志探测。
+2. **Card B — 连接器后台执行服务 + 剩余 Ch.8 生命周期墙 + T5 WorkManager 2.12.0 迁移 + 全应用 `SystemPermissionRouter`**（`V1-10/11`, `V3-02`, `U-06`, `DISC-03`, `H-RESTR-03/04/05/07/08/14/17`）：待 `#29` 合入后重构 `PhoneLock.kt`、`MobileActionChat.kt`、`MobileSharingPanel.kt`、`MobileSharingSession.kt`、`RelayJobs.kt`、`AndroidUpdates.kt`、`ListeningViews.kt:183`，落地按授权持续后台服务、消除离开即停/锁屏全撤/30s 冷等与强制新会话、完成 WorkManager 2.12.0 迁移、统一全应用系统授权直达与 `onResume` 自动检测及宿主机防休眠区分控制。
+3. **Card D — 主入口接线与渐进式导航集成冲刺**（`H-UX-01/02`, `BLIND-01` 剩余 5 处）：在 `#29`/`#39` 与已验模块合入后，由单一负责人集中更新 `MainActivity.kt`（清 5 处 `allowItemWrites=false`）、`AndroidManifest.xml` 与 Ch.5 信息架构树，保证所有新能力真实可达、无孤立代码。
+4. **Card E — 技术栈 Phase 2 + 发布硬化**（T2 Kotlin `2.5.0`/ktlint `15.0.1`、T4 `targetSdk 34→35→36`、T6 `phone-shell`/`relay` 锁定与 `boot.py` 双架构载荷重建、`BLIND-12` Release R8/Minify 与 i18n 规划）+ 第 2 轮独立完整性复核 + 真机/原版/真实模型十层验收。
