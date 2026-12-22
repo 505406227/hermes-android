@@ -38,6 +38,8 @@ internal class MobileCapabilitiesClient(
     client: OkHttpClient,
     private val identity: () -> NativeAccountIdentity?,
 ) {
+    private val authenticatedClient: OkHttpClient = client
+
     // Only getJson uses this transport. A pooled connection can close while the app is in the background.
     private val readHttp =
         client
@@ -48,6 +50,21 @@ internal class MobileCapabilitiesClient(
             .retryOnConnectionFailure(true)
             .callTimeout(10, TimeUnit.SECONDS)
             .build()
+
+    internal fun management(rpcCaller: CapabilityRpcCaller? = null): CapabilityManagementClient =
+        CapabilityManagementClient(
+            origin = base,
+            client = authenticatedClient,
+            identity = identity,
+            rpcCaller = rpcCaller,
+        )
+
+    internal fun memoryEditor(): MemoryEditorClient =
+        MemoryEditorClient(
+            origin = base,
+            client = authenticatedClient,
+            identity = identity,
+        )
 
     suspend fun accountInfo(): AuthAccountInfo? {
         val owner = identity() ?: throw ApiException("请重新登录", 401)
