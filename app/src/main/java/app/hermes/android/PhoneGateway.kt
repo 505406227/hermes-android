@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 import app.hermes.android.gateway.GatewayService
@@ -77,7 +76,6 @@ internal class PhoneBinding(
 
     suspend fun bind(): ProviderSummary {
         withContext(Dispatchers.IO) {
-            if (Build.VERSION.SDK_INT < 29) throw GatewayIssue("system")
             synchronized(this@PhoneBinding) {
                 if (registered || closed) throw GatewayIssue("closed")
                 registered = app.bindService(Intent().setComponent(component), this@PhoneBinding, Context.BIND_AUTO_CREATE)

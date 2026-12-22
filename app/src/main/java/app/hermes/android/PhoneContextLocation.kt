@@ -7,11 +7,9 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.location.Location
 import android.location.LocationManager
-import android.os.Build
 import android.os.CancellationSignal
 import android.os.SystemClock
 import androidx.annotation.RequiresPermission
-import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -32,7 +30,7 @@ internal fun Context.allowsPhoneLocation(
 ): Boolean {
     val manager = getSystemService(LocationManager::class.java) ?: return false
     return runCatching {
-        LocationManagerCompat.isLocationEnabled(manager) &&
+        manager.isLocationEnabled &&
             settings.permitsSnapshot(
                 required,
                 coarse = checkSelfPermission(ACCESS_COARSE_LOCATION) == PERMISSION_GRANTED,
@@ -108,7 +106,7 @@ internal suspend fun Context.phoneLocationFix(fine: Boolean, fresh: Boolean = fa
         return null
     }
     val manager = getSystemService(LocationManager::class.java) ?: return null
-    if (!LocationManagerCompat.isLocationEnabled(manager)) return null
+    if (!manager.isLocationEnabled) return null
     return findLocationFix(manager, fine, fresh, minutes)
 }
 
@@ -121,7 +119,7 @@ private suspend fun findLocationFix(
 ): PhoneLocationFix? {
     val providers =
         buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+            add(LocationManager.FUSED_PROVIDER)
             if (fine) add(LocationManager.GPS_PROVIDER)
             add(LocationManager.NETWORK_PROVIDER)
         }.filter { provider -> runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false) }
@@ -154,7 +152,7 @@ private suspend fun currentFix(
     suspendCancellableCoroutine { continuation ->
         val cancellation = CancellationSignal()
         continuation.invokeOnCancellation { cancellation.cancel() }
-        LocationManagerCompat.getCurrentLocation(manager, provider, cancellation, { it.run() }) { location ->
+        manager.getCurrentLocation(provider, cancellation, { it.run() }) { location ->
             continuation.resume(location)
         }
     }

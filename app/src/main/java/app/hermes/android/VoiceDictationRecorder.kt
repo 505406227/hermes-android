@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
-import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -443,12 +442,10 @@ internal class AndroidMediaVoiceRecorder(
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return "录音权限已收回"
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                if (recorder?.activeRecordingConfiguration?.isClientSilenced == true) return "麦克风已被系统静音"
-            } catch (_: RuntimeException) {
-                return "麦克风不可用，请重新录音"
-            }
+        try {
+            if (recorder?.activeRecordingConfiguration?.isClientSilenced == true) return "麦克风已被系统静音"
+        } catch (_: RuntimeException) {
+            return "麦克风不可用，请重新录音"
         }
         return null
     }
@@ -458,12 +455,7 @@ internal class AndroidMediaVoiceRecorder(
         return (amp.toFloat() / 20_000f).coerceIn(0f, 1f)
     }
 
-    private fun createMediaRecorder(): MediaRecorder =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(context.applicationContext)
-        } else {
-            MediaRecorder()
-        }
+    private fun createMediaRecorder(): MediaRecorder = MediaRecorder(context.applicationContext)
 }
 
 @Composable

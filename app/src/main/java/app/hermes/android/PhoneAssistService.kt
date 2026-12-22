@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.hardware.display.DisplayManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -102,7 +101,7 @@ class PhoneAssistService : AccessibilityService() {
         val grant = client?.grant?.let { it.copy(apps = it.apps.toSet(), controls = it.controls.toSet()) }
         if (client == null && (target == null || !policy.permitsTask(reply))) return false
         if (client != null && (reply != null || client.source.account !== account || !client.source.authorized())) return false
-        if (!unlocked() || grant != null && (!grant.valid || Build.VERSION.SDK_INT < 30)) return false
+        if (!unlocked() || grant != null && !grant.valid) return false
         // Check the component without loading and sorting labels for every installed app.
         val launchers = phoneAssistLaunchers(this)
         if (target != null) {
@@ -204,7 +203,6 @@ class PhoneAssistService : AccessibilityService() {
 
     // Reuse a single display-bound context. Creating one per validation registers additional window tokens.
     internal val visualWindows: WindowManager? by lazy(LazyThreadSafetyMode.NONE) {
-        if (Build.VERSION.SDK_INT < 34) return@lazy null
         val display = getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY) ?: return@lazy null
         createWindowContext(display, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null)
             .getSystemService(WindowManager::class.java)
@@ -305,7 +303,7 @@ class PhoneAssistService : AccessibilityService() {
             val apps = layers.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             val window = apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: return null
             if (strict) {
-                if (Build.VERSION.SDK_INT < 30 || apps.size != 1 || !window.isFocused || !window.isActive) return null
+                if (apps.size != 1 || !window.isFocused || !window.isActive) return null
                 if (window.displayId != Display.DEFAULT_DISPLAY) return null
             }
             return use(window)

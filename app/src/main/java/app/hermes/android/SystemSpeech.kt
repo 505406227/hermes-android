@@ -3,7 +3,6 @@ package app.hermes.android
 import android.app.LocaleManager
 import android.content.Context
 import android.content.res.Resources
-import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
@@ -28,11 +27,9 @@ internal fun toCandidate(voice: Voice) = ListeningVoiceCandidate(
 // Resource matching can move English to the front when a Chinese UI has no
 // translated resource directory. Respect the explicit app and system language order.
 internal fun Context.readingLocale(): Locale {
-    if (Build.VERSION.SDK_INT >= 33) {
-        val manager = getSystemService(LocaleManager::class.java)
-        manager?.applicationLocales?.get(0)?.let { return it }
-        manager?.systemLocales?.get(0)?.let { return it }
-    }
+    val manager = getSystemService(LocaleManager::class.java)
+    manager?.applicationLocales?.get(0)?.let { return it }
+    manager?.systemLocales?.get(0)?.let { return it }
     return Resources.getSystem().configuration.locales[0] ?: Locale.getDefault()
 }
 

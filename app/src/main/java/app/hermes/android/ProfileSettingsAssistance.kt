@@ -136,7 +136,7 @@ internal fun ProfileSettingsAssistance(
     }
     ProfileSettingsLayout("自动化", onBack, scrollState = scroll) {
         val bot = profile ?: account?.api?.nativeGateway?.currentProfile
-        if (android.os.Build.VERSION.SDK_INT >= 30 && account != null && bot != null && signedIn) {
+        if (account != null && bot != null && signedIn) {
             SettingsControlSection("操作手机") {
                 if (guiding) {
                     GuideRunningRow()

@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,10 +33,6 @@ internal val LocalPhoneApi = staticCompositionLocalOf<Api?> { null }
 internal fun ExportDocument(text: String, table: AssistantTable? = null) {
     val save = currentDeliverySaver() ?: return
     val context = LocalContext.current
-    if (Build.VERSION.SDK_INT < 29) {
-        if (table != null) DeliveryTextAction("保存 CSV", "对比表.csv", "text/csv", table::toCsv)
-        return
-    }
     var open by remember(text, table) { mutableStateOf(false) }
     Box {
         if (table == null) {

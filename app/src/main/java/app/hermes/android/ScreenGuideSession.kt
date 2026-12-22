@@ -2,9 +2,7 @@ package app.hermes.android
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
-import android.os.Build
 import android.os.SystemClock
-import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -210,7 +208,7 @@ internal class ScreenGuideSession(
         views.remove(owner)
         val count = if (call.mode == "vision") 0 else minOf(frame.elements.size,
             (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 100).toInt())
-        val image = if (Build.VERSION.SDK_INT >= 34 && canCapture) picture(frame, count, call.mode == "som") else null
+        val image = if (canCapture) picture(frame, count, call.mode == "som") else null
         if (!live() || reader.read() != frame) return stale()
         if (image == null && count == 0) return restricted()
         val view = PhoneComputerView(frame, pid(frame.packageName), pixels = image?.first, count = count)
@@ -220,7 +218,6 @@ internal class ScreenGuideSession(
         return view.encode(title(frame.packageName), image?.second, call.mode)
     }
 
-    @RequiresApi(34)
     private suspend fun picture(frame: PhoneFrame, count: Int, mark: Boolean): Pair<PhonePixels, String>? {
         val wait = nextCapture - SystemClock.uptimeMillis()
         if (wait > 0L) delay(wait)
@@ -290,7 +287,7 @@ internal class ScreenGuideSession(
         val frame = view.frame
         val matches = frame.elements.filter { PhoneStep.Open in it.steps && it.box()?.contains(px, py) == true }
         if (matches.size == 1) return submit(frame, matches.single(), PhoneStep.Open, null)
-        if (Build.VERSION.SDK_INT < 34 || !canCapture || matches.isNotEmpty()) return restricted()
+        if (!canCapture || matches.isNotEmpty()) return restricted()
         val hit = visualTapTarget(pixels.area, px - pixels.area.left, py - pixels.area.top, pixels.lines) ?: return restricted()
         val area = hit.bounds.rect().apply { offset(pixels.area.left, pixels.area.top) }
         if (covered(area)) return restricted()

@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
 import android.view.View
@@ -112,31 +111,14 @@ internal object WorkspaceWidgets {
         val manager = AppWidgetManager.getInstance(context) ?: return
         val data = last ?: WorkspaceWidgetState()
         val layout = WorkspaceWidgetViews(context, data)
-        if (Build.VERSION.SDK_INT >= 31) {
-            val sizes =
-                mapOf(
-                    SizeF(180f, 48f) to layout.views(wide = false, tall = false),
-                    SizeF(264f, 48f) to layout.views(wide = true, tall = false),
-                    SizeF(180f, 104f) to layout.views(wide = false, tall = true),
-                    SizeF(264f, 104f) to layout.views(wide = true, tall = true),
-                )
-            manager.updateAppWidget(ids, RemoteViews(sizes))
-        } else {
-            for (id in ids) {
-                val options = manager.getAppWidgetOptions(id)
-                val portrait =
-                    layout.views(
-                        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) >= 264,
-                        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT) >= 104,
-                    )
-                val landscape =
-                    layout.views(
-                        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) >= 264,
-                        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) >= 104,
-                    )
-                manager.updateAppWidget(id, RemoteViews(landscape, portrait))
-            }
-        }
+        val sizes =
+            mapOf(
+                SizeF(180f, 48f) to layout.views(wide = false, tall = false),
+                SizeF(264f, 48f) to layout.views(wide = true, tall = false),
+                SizeF(180f, 104f) to layout.views(wide = false, tall = true),
+                SizeF(264f, 104f) to layout.views(wide = true, tall = true),
+            )
+        manager.updateAppWidget(ids, RemoteViews(sizes))
     }
 
     private fun prefix(context: Context) = context.packageName + ".WORKSPACE_WIDGET."

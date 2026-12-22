@@ -5,8 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -1220,16 +1218,11 @@ internal fun RoutinesInboxDetailScreen(
     }
 }
 
-internal fun shouldShowCopyConfirmationToast(sdkInt: Int): Boolean = sdkInt < Build.VERSION_CODES.TIRAMISU
-
 private fun copyInboxText(
     context: Context,
     text: String,
 ) {
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("定时任务结果", text))
-    if (shouldShowCopyConfirmationToast(Build.VERSION.SDK_INT)) {
-        Toast.makeText(context, "已复制正文", Toast.LENGTH_SHORT).show()
-    }
 }
 
 private fun shareInboxText(

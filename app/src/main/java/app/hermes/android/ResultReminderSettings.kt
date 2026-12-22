@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,12 +20,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 
 private fun canPostNotifications(context: Context) =
-    Build.VERSION.SDK_INT < 33 ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 /** Checking the settings page must not create a channel or trigger a permission prompt. */
 internal fun notificationAvailable(context: Context, channel: String): Boolean {
@@ -75,7 +72,7 @@ internal fun rememberNotificationRequest(channel: String, onReady: (Boolean) -> 
         val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
         when {
             notificationAvailable(context, channel) -> complete(true)
-            Build.VERSION.SDK_INT >= 33 && !canPostNotifications(context) && !prefs.getBoolean("requested", false) -> {
+            !canPostNotifications(context) && !prefs.getBoolean("requested", false) -> {
                 prefs.edit { putBoolean("requested", true) }
                 permission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }

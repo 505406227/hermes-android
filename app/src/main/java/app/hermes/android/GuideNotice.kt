@@ -16,7 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import java.util.UUID
 
 private const val GUIDE_NOTICE_CHANNEL = "screen_guide_controls"
@@ -145,7 +144,7 @@ internal class GuideNotice(
                         setSound(null, null)
                     },
                 )
-                ContextCompat.registerReceiver(app, receiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
+                app.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
                 registered = true
             }
             val continuing = ticket.primary == GuideNoticeCommand.Resume

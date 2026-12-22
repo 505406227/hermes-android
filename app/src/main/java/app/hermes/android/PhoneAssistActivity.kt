@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -90,8 +89,7 @@ class PhoneAssistActivity : ComponentActivity() {
     private fun permitted(page: PhoneAssistPage?): Boolean {
         if (page == null || PhoneAssist.page(intent) !== page || !PhoneAssist.policy(this).permits(page)) return false
         val source = (page as? PhoneAssistPage.Pick)?.guide ?: return true
-        return Build.VERSION.SDK_INT >= 30 &&
-            source.account === DashboardSessions.get(this).account &&
+        return source.account === DashboardSessions.get(this).account &&
             source.authorized()
     }
 

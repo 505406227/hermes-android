@@ -457,7 +457,6 @@ internal fun PersonalSettingsReview(
         if (same) SettingsNoticeCard("与当前配置相同")
         if (busy) SettingsProgress()
         if (review != null && review.skipped > 0) SettingsNoticeCard("${review.skipped} 个不支持的项目将跳过")
-        if (review?.wallpaperFallback == true) SettingsNoticeCard("此设备不支持动态配色，将使用窗光。")
         if (review?.imageMissing == true) SettingsNoticeCard("个人配置没有附带图片，应用后将使用纯色背景。")
         if (before == null || before.appearance != contents.appearance) {
             SettingsSectionHeader("本机外观 · 所有账号")

@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.os.Build
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.Closeable
@@ -62,7 +61,7 @@ internal class AndroidLiveMicrophone(
     override fun captureProblem(): String? {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return "录音权限已收回"
         if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) return "麦克风不可用，请重新录音"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recorder.activeRecordingConfiguration?.isClientSilenced == true) {
+        if (recorder.activeRecordingConfiguration?.isClientSilenced == true) {
             return "麦克风已被系统静音"
         }
         return null

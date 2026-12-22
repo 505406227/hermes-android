@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.PowerManager
-import androidx.core.content.ContextCompat
 
 /** A screen-off boundary invalidates old work even when the phone has no lock credential. */
 internal interface PhoneLock {
@@ -37,11 +36,10 @@ internal class AndroidPhoneLock(
                     if (intent.action == Intent.ACTION_SCREEN_OFF) onLock()
                 }
             }
-        ContextCompat.registerReceiver(
-            app,
+        app.registerReceiver(
             receiver,
             IntentFilter(Intent.ACTION_SCREEN_OFF),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
+            Context.RECEIVER_NOT_EXPORTED,
         )
         return AutoCloseable { app.unregisterReceiver(receiver) }
     }

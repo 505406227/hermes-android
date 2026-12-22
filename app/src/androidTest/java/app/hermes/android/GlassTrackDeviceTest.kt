@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.graphics.RuntimeShader
-import android.os.Build
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,7 +29,7 @@ class GlassTrackDeviceTest {
 
     @Test
     fun draggingBothWaysDoesNotNavigateUntilReleaseAndTapsCanInterrupt() {
-        if (Build.VERSION.SDK_INT >= 33) RuntimeShader(LensSource)
+        RuntimeShader(LensSource)
         var tab by mutableStateOf(HomeTab.Messages)
         val changes = mutableListOf<HomeTab>()
         ui.mainClock.autoAdvance = false

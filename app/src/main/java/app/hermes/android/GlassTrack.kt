@@ -1,8 +1,6 @@
 package app.hermes.android
 
 import android.graphics.RuntimeShader
-import android.os.Build
-import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -81,7 +79,7 @@ internal fun GlassTrack(
         val value = motion.value.coerceIn(0f, count - 1f)
         if (rtl) count - 1f - value else value
     }
-    val shader = if (Build.VERSION.SDK_INT >= 33 && selected && !reduced) {
+    val shader = if (selected && !reduced) {
         Modifier.refract(gap.value, count, position) { lift.value }
     } else Modifier
     Box(
@@ -181,8 +179,7 @@ internal fun GlassTrack(
     }
 }
 
-/** Native shader scoped to a capsule-sized render node. Older devices use the same vector lighting. */
-@RequiresApi(33)
+/** Native shader scoped to a capsule-sized render node. */
 @Composable
 private fun Modifier.refract(
     insetDp: Float,

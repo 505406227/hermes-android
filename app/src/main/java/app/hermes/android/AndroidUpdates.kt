@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.os.Build
 import androidx.core.content.FileProvider
-import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,37 +99,32 @@ internal object AndroidUpdates {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private val flags get() = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    private val signingFlags
+        get() = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
 
-    @Suppress("DEPRECATION")
-    private fun signer(info: PackageInfo): String? {
-        val array = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
-        return array?.singleOrNull()?.toByteArray()?.toByteString()?.sha256()?.hex()
-    }
+    private fun signer(info: PackageInfo): String? =
+        info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()?.toByteString()?.sha256()?.hex()
 
-    @Suppress("DEPRECATION")
     fun signedByPublisher(app: Context): Boolean =
-        signer(app.packageManager.getPackageInfo(app.packageName, flags)) == Publisher
+        signer(app.packageManager.getPackageInfo(app.packageName, signingFlags)) == Publisher
 
-    @Suppress("DEPRECATION")
     fun accepts(app: Context, file: File, target: ClientRelease): Boolean {
         val manager = app.packageManager
         val current = try {
-            manager.getPackageInfo(app.packageName, flags)
+            manager.getPackageInfo(app.packageName, signingFlags)
         } catch (_: PackageManager.NameNotFoundException) {
             throw UpdateFailure(UpdateIssue.InstalledInfo)
         }
         val next = try {
-            manager.getPackageArchiveInfo(file.absolutePath, flags)
+            manager.getPackageArchiveInfo(file.absolutePath, signingFlags)
         } catch (failure: SecurityException) {
             throw failure
         } catch (_: RuntimeException) {
             throw UpdateFailure(UpdateIssue.Archive)
         } ?: throw UpdateFailure(UpdateIssue.Archive)
         val details = next.applicationInfo ?: throw UpdateFailure(UpdateIssue.AppInfo)
-        val nextCode = PackageInfoCompat.getLongVersionCode(next)
-        val currentCode = PackageInfoCompat.getLongVersionCode(current)
+        val nextCode = next.longVersionCode
+        val currentCode = current.longVersionCode
         if (next.packageName != app.packageName) throw UpdateFailure(UpdateIssue.Package)
         if (next.versionName != target.version) throw UpdateFailure(UpdateIssue.Version)
         if (nextCode != target.code) throw UpdateFailure(UpdateIssue.Build, actual = nextCode)

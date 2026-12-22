@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.ComponentName
+import android.content.pm.PackageManager
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -62,14 +63,18 @@ class InstallationTest {
                 .Intent(android.content.Intent.ACTION_MAIN)
                 .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
                 .setPackage(id)
-        assertEquals(1, manager.queryIntentActivities(launcher, 0).size)
-        val service = manager.getServiceInfo(ComponentName(context, app.hermes.android.gateway.GatewayService::class.java), 0)
+        assertEquals(1, manager.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0)).size)
+        val service =
+            manager.getServiceInfo(
+                ComponentName(context, app.hermes.android.gateway.GatewayService::class.java),
+                PackageManager.ComponentInfoFlags.of(0),
+            )
         assertFalse(service.exported)
         assertEquals(id, service.packageName)
         assertEquals(context.applicationInfo.uid, service.applicationInfo.uid)
         assertTrue(context.assets.open("runtime.tgz").use { it.read() == 0x1f })
         assertTrue(context.assets.open("omni.ja").use { it.read() >= 0 })
-        val provider = requireNotNull(manager.resolveContentProvider("$id.composer", 0))
+        val provider = requireNotNull(manager.resolveContentProvider("$id.composer", PackageManager.ComponentInfoFlags.of(0)))
         assertEquals(id, provider.packageName)
         assertFalse(provider.exported)
         assertEquals("https://github.com/505406227/hermes-android", context.getString(R.string.client_repository))

@@ -11,7 +11,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
-import androidx.core.content.ContextCompat
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -57,8 +56,10 @@ internal class SessionBubbleHost(
         val view = GuideBubble(context, ::close, ::edit)
         overlay = view
         if (runCatching {
-                ContextCompat.registerReceiver(
-                    app, lockReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED,
+                app.registerReceiver(
+                    lockReceiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    Context.RECEIVER_NOT_EXPORTED,
                 )
                 registered = true
                 view.show()

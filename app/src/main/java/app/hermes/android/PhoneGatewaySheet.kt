@@ -57,7 +57,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal fun DashboardSessions.phoneSettingsEntry(): List<SettingsServerEntry> {
-    if (!canUsePhone) return emptyList()
     val current =
         account
             ?.api
@@ -97,7 +96,6 @@ internal fun PhoneServerRow(
 
 private fun phoneFailure(reason: String) =
     when (reason) {
-        "system" -> "在本机运行需要 Android 14 或更高版本。"
         "storage" -> "可用空间不足，请至少留出 500 MB。"
         "archive" -> "准备失败，请检查手机剩余空间后重试。"
         "config" -> "未能保存，请检查接口地址、模型名和密钥。"
