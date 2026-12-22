@@ -1,0 +1,376 @@
+package app.hermes.android
+
+import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+import java.net.Proxy
+
+class GitClientTest {
+    private suspend fun withGitServer(block: suspend (MockWebServer, GitClient) -> Unit) {
+        val loopback = InetAddress.getLoopbackAddress()
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val http =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                .proxy(Proxy.NO_PROXY)
+                .dns(
+                    object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                    },
+                ).build()
+        MockWebServer().use { server ->
+            server.useHttps(serverKeys.sslSocketFactory(), false)
+            server.start(loopback, 0)
+            val origin = server.url("/").newBuilder().host("localhost").build()
+            val gitClient = GitClient(origin, http)
+            try {
+                block(server, gitClient)
+            } finally {
+                http.dispatcher.executorService.shutdown()
+                http.connectionPool.evictAll()
+            }
+        }
+    }
+
+    @Test
+    fun statusBranchesWorktreesAndDiscoveryCoverReadEndpoints() = runTest {
+        withGitServer { server, client ->
+            // 1. status
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"branch":"feat/demo","defaultBranch":"main","detached":false,"ahead":2,"behind":1,
+                        "staged":1,"unstaged":2,"untracked":1,"conflicted":0,"changed":3,"added":42,"removed":7,
+                        "files":[{"path":"src/App.kt","staged":true,"unstaged":false,"untracked":false,"conflicted":false}]}""",
+                ),
+            )
+            // 2. status null for non-repo
+            server.enqueue(MockResponse().setBody("null"))
+            // 3. gh-auth
+            server.enqueue(MockResponse().setBody("""{"available":true,"authenticated":true}"""))
+            // 4. github-pr
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"title":"Add diff view","state":"open","draft":false,"head_ref":"feat/demo","base_ref":"main","author":"alice","additions":10,"deletions":2,"changed_files":1}""",
+                ),
+            )
+            // 5. worktrees
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"worktrees":[{"path":"/repo","branch":"main","isMain":true,"detached":false,"locked":false},
+                        {"path":"/repo/.worktrees/wt1","branch":"feat/demo","isMain":false,"detached":false,"locked":true}]}""",
+                ),
+            )
+            // 6. branches
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"branches":[{"name":"main","checkedOut":true,"isDefault":true,"isRemote":false,"worktreePath":"/repo"},
+                        {"name":"origin/release","checkedOut":false,"isDefault":false,"isRemote":true,"worktreePath":null}]}""",
+                ),
+            )
+            // 7. base-branches
+            server.enqueue(
+                MockResponse().setBody("""{"branches":[{"name":"origin/main","isRemote":true,"isDefault":true}]}"""),
+            )
+            // 8. git-root + default-cwd
+            server.enqueue(MockResponse().setBody("""{"root":"/repo"}"""))
+            server.enqueue(MockResponse().setBody("""{"cwd":"/repo","branch":"feat/demo"}"""))
+
+            val status = client.getStatus("/repo")
+            assertNotNull(status)
+            assertEquals("feat/demo", status!!.branch)
+            assertEquals(2, status.ahead)
+            assertEquals(42, status.added)
+            assertEquals("src/App.kt", status.files.single().path)
+            assertEquals("/api/git/status?path=%2Frepo", server.takeRequest().path)
+
+            assertNull(client.getStatus("/tmp/not-a-repo"))
+            server.takeRequest()
+
+            val ghAuth = client.getGhAuthStatus(refresh = true)
+            assertTrue(ghAuth.available && ghAuth.authenticated)
+            assertEquals("/api/git/gh-auth?refresh=true", server.takeRequest().path)
+
+            val pr = client.getGitHubPrPreview("NousResearch", "hermes-agent", 42, profile = "default")
+            assertEquals("Add diff view", pr?.title)
+            val prReq = server.takeRequest()
+            assertTrue(prReq.path!!.startsWith("/api/git/github-pr?"))
+            assertTrue(prReq.path!!.contains("number=42"))
+
+            val worktrees = client.listWorktrees("/repo")
+            assertEquals(2, worktrees.size)
+            assertTrue(worktrees[1].locked)
+            assertEquals("/api/git/worktrees?path=%2Frepo", server.takeRequest().path)
+
+            val branches = client.listBranches("/repo")
+            assertEquals(2, branches.size)
+            assertTrue(branches[1].isRemote)
+            assertEquals("/api/git/branches?path=%2Frepo", server.takeRequest().path)
+
+            val bases = client.listBaseBranches("/repo")
+            assertEquals("origin/main", bases.single().name)
+            assertEquals("/api/git/base-branches?path=%2Frepo", server.takeRequest().path)
+
+            assertEquals("/repo", client.discoverGitRoot("/repo/src"))
+            assertEquals("/api/fs/git-root?path=%2Frepo%2Fsrc", server.takeRequest().path)
+
+            val def = client.getDefaultWorkspace("default")
+            assertEquals("/repo", def.cwd)
+            assertEquals("feat/demo", def.branch)
+            assertEquals("/api/fs/default-cwd?profile=default", server.takeRequest().path)
+        }
+    }
+
+    @Test
+    fun reviewDiffsCommitShipAndMutationsCoverRemainingEndpoints() = runTest {
+        withGitServer { server, client ->
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"files":[{"path":"a.kt","added":5,"removed":1,"status":"M","staged":false}],"base":"abc123"}""",
+                ),
+            )
+            server.enqueue(MockResponse().setBody("""{"diff":"@@ -1,1 +1,2 @@\n-old\n+new\n"}"""))
+            server.enqueue(MockResponse().setBody("""{"diff":"@@ -1,1 +1,1 @@\n-a\n+b\n"}"""))
+            server.enqueue(MockResponse().setBody("""{"diff":"+line","recent":"feat: init\nfix: bug"}"""))
+            server.enqueue(MockResponse().setBody("""{"sha":"deadbeef"}"""))
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"ghReady":true,"pr":{"url":"https://github.com/o/r/pull/9","state":"OPEN","number":9}}""",
+                ),
+            )
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"ghReady":true,"prs":[{"branch":"feat/x","draft":true,"number":9,"state":"open","title":"T","url":"https://github.com/o/r/pull/9"}]}""",
+                ),
+            )
+            server.enqueue(MockResponse().setBody("""{"ok":true}""")) // stage
+            server.enqueue(MockResponse().setBody("""{"ok":true}""")) // unstage
+            server.enqueue(MockResponse().setBody("""{"ok":true}""")) // revert
+            server.enqueue(MockResponse().setBody("""{"ok":true}""")) // commit
+            server.enqueue(MockResponse().setBody("""{"ok":true}""")) // push
+            server.enqueue(MockResponse().setBody("""{"url":"https://github.com/o/r/pull/10"}""")) // create-pr
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(507)
+                    .setBody("""{"detail":{"code":"worktree_low_disk","message":"low disk","free_bytes":100,"required_bytes":500}}"""),
+            )
+            server.enqueue(
+                MockResponse().setBody("""{"path":"/repo/.worktrees/wt2","branch":"hermes/wt2","repoRoot":"/repo"}"""),
+            )
+            server.enqueue(MockResponse().setBody("""{"removed":"/repo/.worktrees/wt2"}"""))
+            server.enqueue(MockResponse().setBody("""{"branch":"main"}"""))
+
+            val list = client.listReviewFiles("/repo", GitReviewScope.LAST_TURN, base = "abc123")
+            assertEquals("abc123", list.base)
+            assertEquals("a.kt", list.files.single().path)
+            assertTrue(server.takeRequest().path!!.contains("scope=lastTurn"))
+
+            val diff = client.getReviewDiff("/repo", "a.kt", GitReviewScope.UNCOMMITTED, staged = true)
+            assertTrue(diff.contains("+new"))
+            assertTrue(server.takeRequest().path!!.contains("staged=true"))
+
+            val headDiff = client.getFileDiffVsHead("/repo", "a.kt")
+            assertTrue(headDiff.contains("+b"))
+            assertTrue(server.takeRequest().path!!.startsWith("/api/git/file-diff?"))
+
+            val ctx = client.getCommitContext("/repo")
+            assertTrue(ctx.recent.contains("feat: init"))
+            server.takeRequest()
+
+            assertEquals("deadbeef", client.revParse("/repo", "HEAD"))
+            server.takeRequest()
+
+            val ship = client.getShipInfo("/repo")
+            assertTrue(ship.ghReady)
+            assertEquals(9, ship.pr?.number)
+            server.takeRequest()
+
+            val prList = client.listPrs("/repo", branches = listOf("feat/x"), numbers = listOf(9))
+            assertEquals(1, prList.prs.size)
+            val prListBody = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals("feat/x", prListBody.getJSONArray("branches").getString(0))
+            assertEquals(9, prListBody.getJSONArray("numbers").getInt(0))
+
+            assertTrue(client.stage("/repo", "a.kt"))
+            assertEquals("/api/git/review/stage", server.takeRequest().path)
+
+            assertTrue(client.unstage("/repo", "a.kt"))
+            assertEquals("/api/git/review/unstage", server.takeRequest().path)
+
+            assertTrue(client.revert("/repo", "a.kt"))
+            assertEquals("/api/git/review/revert", server.takeRequest().path)
+
+            assertTrue(client.commit("/repo", "feat: add tests", push = true))
+            val commitBody = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals("feat: add tests", commitBody.getString("message"))
+            assertTrue(commitBody.getBoolean("push"))
+
+            assertTrue(client.push("/repo"))
+            assertEquals("/api/git/review/push", server.takeRequest().path)
+
+            assertEquals("https://github.com/o/r/pull/10", client.createPr("/repo").url)
+            assertEquals("/api/git/review/create-pr", server.takeRequest().path)
+
+            val lowDisk = client.addWorktree("/repo", name = "wt2", branch = "hermes/wt2", base = "origin/main")
+            assertTrue(lowDisk is GitWorktreeAddResult.LowDisk)
+            assertEquals(100L, (lowDisk as GitWorktreeAddResult.LowDisk).freeBytes)
+            server.takeRequest()
+
+            val created = client.addWorktree("/repo", name = "wt2", ignoreDiskSpace = true)
+            assertTrue(created is GitWorktreeAddResult.Created)
+            assertEquals("hermes/wt2", (created as GitWorktreeAddResult.Created).branch)
+            val addBody = JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(addBody.getBoolean("ignoreDiskSpace"))
+
+            assertEquals("/repo/.worktrees/wt2", client.removeWorktree("/repo", "/repo/.worktrees/wt2", force = true))
+            val rmBody = JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(rmBody.getBoolean("force"))
+
+            assertEquals("main", client.switchBranch("/repo", "main"))
+            val swBody = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals("main", swBody.getString("branch"))
+        }
+    }
+
+    @Test
+    fun lastTurnClassifierDistinguishesUserEditsFromAgentEdits() {
+        val preTurn =
+            GitTurnSnapshot(
+                baseSha = "sha0",
+                capturedAtMs = 1000L,
+                preTurnFiles =
+                    mapOf(
+                        "user_only.kt" to GitTurnFileBaseline("user_only.kt", added = 4, removed = 1, status = "M", staged = false),
+                        "shared.kt" to GitTurnFileBaseline("shared.kt", added = 2, removed = 0, status = "M", staged = false),
+                    ),
+            )
+        val post =
+            listOf(
+                GitReviewFile("user_only.kt", added = 4, removed = 1, status = "M", staged = false),
+                GitReviewFile("shared.kt", added = 9, removed = 2, status = "M", staged = false),
+                GitReviewFile("agent_new.kt", added = 30, removed = 0, status = "?", staged = false),
+            )
+        val classified = classifyLastTurnChanges(preTurn, postUncommitted = post)
+        val byPath = classified.associateBy { it.file.path }
+
+        assertEquals(GitEditOrigin.AGENT_TURN, byPath["agent_new.kt"]?.origin)
+        assertEquals(30, byPath["agent_new.kt"]?.turnAddedDelta)
+
+        assertEquals(GitEditOrigin.MIXED_USER_AND_AGENT, byPath["shared.kt"]?.origin)
+        assertEquals(7, byPath["shared.kt"]?.turnAddedDelta)
+        assertEquals(2, byPath["shared.kt"]?.turnRemovedDelta)
+
+        assertEquals(GitEditOrigin.USER_PREEXISTING, byPath["user_only.kt"]?.origin)
+        assertEquals(0, byPath["user_only.kt"]?.turnAddedDelta)
+        assertEquals(0, byPath["user_only.kt"]?.turnRemovedDelta)
+
+        // Ordering puts AGENT_TURN first, then MIXED, then USER_PREEXISTING
+        assertEquals(listOf("agent_new.kt", "shared.kt", "user_only.kt"), classified.map { it.file.path })
+    }
+
+    @Test
+    fun unifiedDiffParserExtractsLineNumbersAndCommitDraftRespectsStyle() {
+        val raw =
+            """
+            diff --git a/app/Demo.kt b/app/Demo.kt
+            index 111..222 100644
+            --- a/app/Demo.kt
+            +++ b/app/Demo.kt
+            @@ -10,3 +10,4 @@ fun demo()
+             val keep = 1
+            -val old = 2
+            +val updated = 3
+            +val added = 4
+            """.trimIndent()
+        val sections = parseGitUnifiedDiff(raw)
+        assertEquals(1, sections.size)
+        val section = sections.single()
+        assertEquals("app/Demo.kt", section.displayPath)
+        assertEquals(2, section.addedCount)
+        assertEquals(1, section.removedCount)
+        assertFalse(section.isBinary)
+        val addedLines = section.lines.filter { it.type == GitUnifiedLineType.ADDED }
+        assertEquals(listOf(11, 12), addedLines.map { it.newLineNumber })
+        val removedLines = section.lines.filter { it.type == GitUnifiedLineType.REMOVED }
+        assertEquals(listOf(11), removedLines.map { it.oldLineNumber })
+
+        val draft =
+            generateDraftCommitMessage(
+                GitCommitContext(diff = raw, recent = "feat: previous change\nfix: another"),
+                listOf(GitReviewFile("app/Demo.kt", 2, 1, "M", false)),
+            )
+        assertEquals("chore: update Demo.kt", draft)
+    }
+
+    @Test
+    fun partiallyStagedFilesHaveUniqueKeysAndWriteGuardAbortsBeforeNetwork() = runTest {
+        val stagedRow = GitReviewFile("src/App.kt", added = 2, removed = 0, status = "M", staged = true)
+        val unstagedRow = GitReviewFile("src/App.kt", added = 3, removed = 1, status = "M", staged = false)
+        assertTrue(gitReviewRowKey(GitReviewScope.UNCOMMITTED, stagedRow) != gitReviewRowKey(GitReviewScope.UNCOMMITTED, unstagedRow))
+
+        val loopback = InetAddress.getLoopbackAddress()
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val http =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                .proxy(Proxy.NO_PROXY)
+                .dns(
+                    object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                    },
+                ).build()
+        MockWebServer().use { server ->
+            server.useHttps(serverKeys.sslSocketFactory(), false)
+            server.start(loopback, 0)
+            val origin = server.url("/").newBuilder().host("localhost").build()
+            val blockedGuard = NativeWriteGuard { throw ApiException("auth changed", 401) }
+            val guardedClient = GitClient(origin, http, writeGuard = blockedGuard)
+            try {
+                var aborted = false
+                try {
+                    guardedClient.commit("/repo", "feat: guarded")
+                } catch (e: ApiException) {
+                    aborted = e.httpCode == 401
+                }
+                assertTrue(aborted)
+                assertEquals(0, server.requestCount)
+
+                // Error messages redact host paths and secrets
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(400)
+                        .setBody("""{"detail":"failed at /home/alice/secret/repo with Bearer secret_token_1234567890"}"""),
+                )
+                val openClient = GitClient(origin, http)
+                var sanitizedMsg = ""
+                try {
+                    openClient.push("/repo")
+                } catch (e: GitOperationException) {
+                    sanitizedMsg = e.message.orEmpty()
+                }
+                assertFalse(sanitizedMsg.contains("/home/alice"))
+                assertFalse(sanitizedMsg.contains("secret_token_1234567890"))
+            } finally {
+                http.dispatcher.executorService.shutdown()
+                http.connectionPool.evictAll()
+            }
+        }
+    }
+}

@@ -1,0 +1,414 @@
+package app.hermes.android
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+
+@Immutable
+internal data class LogsViewerUiState(
+    val selectedFile: ServerLogFile = ServerLogFile.AGENT,
+    val levelFilter: LogLevelFilter = LogLevelFilter.ALL,
+    val componentFilter: String? = null,
+    val searchQuery: String = "",
+    val liveFollow: Boolean = true,
+    val entries: List<ParsedLogEntry> = emptyList(),
+    val availableComponents: List<String> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun LogsViewerScreen(
+    state: LogsViewerUiState,
+    isSplitPane: Boolean = false,
+    onSelectFile: (ServerLogFile) -> Unit = {},
+    onSelectLevel: (LogLevelFilter) -> Unit = {},
+    onSelectComponent: (String?) -> Unit = {},
+    onSearchChange: (String) -> Unit = {},
+    onToggleLiveFollow: (Boolean) -> Unit = {},
+    onRefresh: () -> Unit = {},
+    onCopyRedacted: (String) -> Unit = {},
+    onShareRedacted: (String) -> Unit = {},
+    onExportRedacted: (filename: String, content: String) -> Unit = { _, _ -> },
+    onAnalyzeWithAi: (promptDraft: String) -> Unit = {},
+    onOpenFailedTask: (taskRef: String) -> Unit = {},
+    onBack: () -> Unit = {},
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    BackHandler(enabled = !isSplitPane, onBack = onBack)
+
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val showJumpToLatest by remember(state.entries.size) {
+        derivedStateOf {
+            val total = state.entries.size
+            if (total == 0) {
+                false
+            } else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible < total - 2
+            }
+        }
+    }
+
+    LaunchedEffect(state.entries.size, state.liveFollow) {
+        if (state.liveFollow && state.entries.isNotEmpty()) {
+            listState.scrollToItem(state.entries.lastIndex)
+        }
+    }
+
+    val rootModifier =
+        if (isSplitPane) {
+            Modifier.fillMaxSize().background(scheme.surface)
+        } else {
+            Modifier
+                .fillMaxSize()
+                .background(scheme.surface)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+        }
+
+    Column(modifier = rootModifier) {
+        if (!isSplitPane) {
+            HermesPageTopBar(
+                title = "日志查看器",
+                onBack = onBack,
+                action = {
+                    HermesIconButton(
+                        icon = AppIconName.Refresh,
+                        contentDescription = "刷新日志",
+                        onClick = onRefresh,
+                        enabled = !state.loading,
+                    )
+                },
+            )
+        }
+
+        // Source chips: all 8 server log files + local Android logs
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ServerLogFile.entries.forEach { file ->
+                HermesFilterChip(
+                    label = file.displayName,
+                    selected = file == state.selectedFile,
+                    onClick = { onSelectFile(file) },
+                )
+            }
+        }
+
+        // Level filter chips: ALL | DEBUG | INFO | WARNING | ERROR
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            LogLevelFilter.entries.forEach { level ->
+                HermesFilterChip(
+                    label = level.label,
+                    selected = level == state.levelFilter,
+                    onClick = { onSelectLevel(level) },
+                )
+            }
+        }
+
+        // Component filter chips (auto-discovered from entries)
+        if (state.availableComponents.isNotEmpty()) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                HermesFilterChip(
+                    label = "全部组件",
+                    selected = state.componentFilter == null,
+                    onClick = { onSelectComponent(null) },
+                )
+                state.availableComponents.take(12).forEach { comp ->
+                    HermesFilterChip(
+                        label = comp,
+                        selected = state.componentFilter == comp,
+                        onClick = { onSelectComponent(comp) },
+                    )
+                }
+            }
+        }
+
+        // Search input + Live follow toggle
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("按关键词筛选（服务端最多扫描 2000 行）", fontSize = 12.sp) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("实时", fontSize = 10.sp, color = scheme.onSurfaceVariant)
+                Switch(checked = state.liveFollow, onCheckedChange = onToggleLiveFollow)
+            }
+        }
+
+        // Action bar: Copy / Share / Export / AI Analyze (all fail-closed redacted!)
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val hasLines = state.entries.isNotEmpty()
+            HermesButton(
+                text = "脱敏复制",
+                style = HermesButtonStyle.Tonal,
+                leadingIcon = AppIconName.Copy,
+                enabled = hasLines,
+                onClick = {
+                    val text = state.entries.joinToString("\n") { it.rawLine }
+                    onCopyRedacted(LocalLogRedactor.redactFailClosed(text, includeBanner = true))
+                },
+            )
+            HermesButton(
+                text = "脱敏分享",
+                style = HermesButtonStyle.Tonal,
+                leadingIcon = AppIconName.Share,
+                enabled = hasLines,
+                onClick = {
+                    val text = state.entries.joinToString("\n") { it.rawLine }
+                    onShareRedacted(LocalLogRedactor.redactFailClosed(text, includeBanner = true))
+                },
+            )
+            HermesButton(
+                text = "导出",
+                style = HermesButtonStyle.Tonal,
+                leadingIcon = AppIconName.Download,
+                enabled = hasLines,
+                onClick = {
+                    val text = state.entries.joinToString("\n") { it.rawLine }
+                    onExportRedacted(
+                        "hermes-${state.selectedFile.wireKey}-redacted.log",
+                        LocalLogRedactor.redactFailClosed(text, includeBanner = true),
+                    )
+                },
+            )
+            HermesButton(
+                text = "交给 AI 分析",
+                style = HermesButtonStyle.Primary,
+                leadingIcon = AppIconName.Sparkle,
+                enabled = hasLines,
+                onClick = {
+                    val focus =
+                        state.entries
+                            .filter { it.level == LogLevelFilter.ERROR || it.level == LogLevelFilter.WARNING }
+                            .ifEmpty { state.entries }
+                            .takeLast(60)
+                    onAnalyzeWithAi(formatLogEntriesForAiAnalysis(state.selectedFile, focus))
+                },
+            )
+        }
+
+        if (!state.error.isNullOrBlank()) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(semantic.dangerContainer)
+                        .padding(10.dp),
+            ) {
+                Text(state.error, color = semantic.onDangerContainer, fontSize = 12.sp)
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            RefreshableContent(
+                refreshing = state.loading,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (state.entries.isEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                    ) {
+                        EmptyStateArt(size = 96.dp)
+                        Text("当前筛选条件下暂无日志记录", color = scheme.onSurfaceVariant, fontSize = 13.sp)
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(items = state.entries, key = { "${state.selectedFile.wireKey}:${it.index}" }) { entry ->
+                            LogEntryCard(
+                                entry = entry,
+                                onOpenFailedTask = onOpenFailedTask,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showJumpToLatest) {
+                Box(
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp),
+                ) {
+                    HermesButton(
+                        text = "跳至最新",
+                        style = HermesButtonStyle.Primary,
+                        onClick = {
+                            scope.launch {
+                                if (state.entries.isNotEmpty()) {
+                                    listState.animateScrollToItem(state.entries.lastIndex)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogEntryCard(
+    entry: ParsedLogEntry,
+    onOpenFailedTask: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val (levelBg, levelFg) =
+        when (entry.level) {
+            LogLevelFilter.ERROR -> semantic.dangerContainer to semantic.onDangerContainer
+            LogLevelFilter.WARNING -> semantic.warningContainer to semantic.onWarningContainer
+            LogLevelFilter.INFO -> scheme.primaryContainer to scheme.onPrimaryContainer
+            LogLevelFilter.DEBUG,
+            LogLevelFilter.ALL,
+            -> scheme.surfaceContainerHigh to scheme.onSurfaceVariant
+        }
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(scheme.surfaceContainerLow)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .clip(CircleShape)
+                        .background(levelBg, CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(entry.level.label, color = levelFg, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            if (!entry.component.isNullOrBlank()) {
+                Text(
+                    text = entry.component,
+                    color = scheme.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            if (!entry.timestamp.isNullOrBlank()) {
+                Text(
+                    text = entry.timestamp,
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                )
+            }
+        }
+        Text(
+            text = entry.message,
+            color = scheme.onSurface,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+        )
+        if (!entry.relatedTaskRef.isNullOrBlank()) {
+            Text(
+                text = "查看关联任务 / 会话: ${entry.relatedTaskRef} →",
+                color = scheme.primary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable { onOpenFailedTask(entry.relatedTaskRef) }.padding(vertical = 2.dp),
+            )
+        }
+    }
+}
