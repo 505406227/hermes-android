@@ -1,0 +1,707 @@
+package app.hermes.android
+
+import android.content.ActivityNotFoundException
+import android.provider.Settings
+import androidx.health.connect.client.HealthConnectClient
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SystemIntegrationExtrasTest {
+    private val pkg = "app.hermes.android"
+
+    // -------------------------------------------------------------------------
+    // 1. SystemPermissionRouter & ON_RESUME Auto-Recheck
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun permissionRouterBuildsDirectSubpageIntentsWithExactTtsAllFilesAndFallbackOrder() {
+        val ttsPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.TTS_SETTINGS),
+            )
+        assertEquals(SystemPermissionRouter.ACTION_TTS_SETTINGS, ttsPlan.primary.action)
+        assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, ttsPlan.candidates[1].action)
+        assertEquals(Settings.ACTION_SETTINGS, ttsPlan.candidates[2].action)
+
+        val allFilesPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS),
+            )
+        assertEquals(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, allFilesPlan.primary.action)
+        assertEquals("package:$pkg", allFilesPlan.primary.dataUri)
+        assertEquals(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION, allFilesPlan.candidates[1].action)
+        assertTrue(allFilesPlan.candidates.last().isAppDetailsFallback)
+
+        val channelPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(
+                    destination = SystemPermissionDestination.NOTIFICATION_CHANNEL,
+                    channelId = "hermes_results",
+                ),
+            )
+        assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, channelPlan.primary.action)
+        assertEquals(pkg, channelPlan.primary.stringExtras[Settings.EXTRA_APP_PACKAGE])
+        assertEquals("hermes_results", channelPlan.primary.stringExtras[Settings.EXTRA_CHANNEL_ID])
+        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, channelPlan.candidates[1].action)
+
+        val healthPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+            )
+        assertEquals(SystemPermissionRouter.ACTION_MANAGE_HEALTH_PERMISSIONS, healthPlan.primary.action)
+        assertEquals(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS, healthPlan.candidates[1].action)
+
+        val exactAlarmPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.EXACT_ALARM),
+            )
+        assertEquals(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, exactAlarmPlan.primary.action)
+        assertEquals("package:$pkg", exactAlarmPlan.primary.dataUri)
+
+        val overlayPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.OVERLAY),
+            )
+        assertEquals(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, overlayPlan.primary.action)
+        assertEquals("package:$pkg", overlayPlan.primary.dataUri)
+
+        val unknownSourcesPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.UNKNOWN_APP_SOURCES),
+            )
+        assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, unknownSourcesPlan.primary.action)
+
+        val accessibilityPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(
+                    destination = SystemPermissionDestination.ACCESSIBILITY,
+                    accessibilityComponent = "$pkg/.PhoneAssistService",
+                ),
+            )
+        assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, accessibilityPlan.primary.action)
+        assertEquals(
+            "$pkg/.PhoneAssistService",
+            accessibilityPlan.primary.stringExtras[SystemPermissionRouter.EXTRA_ACCESSIBILITY_FRAGMENT_ARG_KEY],
+        )
+    }
+
+    @Test
+    fun permissionReturnCoordinatorAutoRechecksOnResumeAndIgnoresStickyInitialResume() {
+        val backingStatus =
+            mutableMapOf(
+                SystemPermissionDestination.ALL_FILES_ACCESS to SystemPermissionStatus.DENIED,
+                SystemPermissionDestination.OVERLAY to SystemPermissionStatus.GRANTED,
+                SystemPermissionDestination.TTS_SETTINGS to SystemPermissionStatus.MANUAL_VERIFICATION_ONLY,
+            )
+        val probe =
+            object : SystemPermissionProbe {
+                override fun check(request: SystemPermissionRequest): SystemPermissionStatus =
+                    backingStatus[request.destination] ?: SystemPermissionStatus.DENIED
+            }
+        val launchedPlans = mutableListOf<SystemPermissionIntentPlan>()
+        val launcher =
+            object : SystemPermissionLauncher {
+                override fun launch(plan: SystemPermissionIntentPlan): SystemPermissionLaunchResult {
+                    launchedPlans += plan
+                    return SystemPermissionLaunchResult.Launched(
+                        destination = plan.destination,
+                        matchedSpec = plan.primary,
+                        usedFallback = false,
+                    )
+                }
+            }
+        val coordinator = SystemPermissionReturnCoordinator(pkg, probe, launcher)
+        val allFilesReq = SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS)
+
+        // Sticky ON_RESUME before any launch produces no outcome
+        assertNull(coordinator.onLifecycleEvent(Lifecycle.Event.ON_RESUME))
+
+        val launch = coordinator.launch(allFilesReq)
+        assertTrue(launch is SystemPermissionLaunchResult.Launched)
+        assertEquals(1, launchedPlans.size)
+
+        // Sticky ON_RESUME without intervening ON_PAUSE does not consume pending launch
+        assertNull(coordinator.onLifecycleEvent(Lifecycle.Event.ON_RESUME))
+
+        // Real round-trip: ON_PAUSE -> user grants permission -> ON_RESUME
+        assertNull(coordinator.onLifecycleEvent(Lifecycle.Event.ON_PAUSE))
+        backingStatus[SystemPermissionDestination.ALL_FILES_ACCESS] = SystemPermissionStatus.GRANTED
+        val grantedOutcome = coordinator.onLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        assertEquals(
+            SystemPermissionReturnOutcome.GrantedNow(SystemPermissionDestination.ALL_FILES_ACCESS),
+            grantedOutcome,
+        )
+        assertEquals(
+            SystemPermissionStatus.GRANTED,
+            coordinator.statuses.value[SystemPermissionDestination.ALL_FILES_ACCESS],
+        )
+
+        // Revocation round-trip: GRANTED -> DENIED emits RevokedNow
+        val overlayReq = SystemPermissionRequest(SystemPermissionDestination.OVERLAY)
+        coordinator.launch(overlayReq)
+        coordinator.onLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        backingStatus[SystemPermissionDestination.OVERLAY] = SystemPermissionStatus.DENIED
+        assertEquals(
+            SystemPermissionReturnOutcome.RevokedNow(SystemPermissionDestination.OVERLAY),
+            coordinator.onLifecycleEvent(Lifecycle.Event.ON_RESUME),
+        )
+
+        // Cancelled pending launch emits no stale outcome
+        coordinator.launch(SystemPermissionRequest(SystemPermissionDestination.TTS_SETTINGS))
+        coordinator.onLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        coordinator.cancelPending()
+        assertNull(coordinator.onLifecycleEvent(Lifecycle.Event.ON_RESUME))
+    }
+
+    @Test
+    fun directLaunchFallsBackOnlyOnActivityNotFoundOrSecurityException() {
+        val plan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.TTS_SETTINGS),
+            )
+        val attempted = mutableListOf<String>()
+        val result =
+            launchPermissionPlanWithFallback(plan) { spec ->
+                attempted += spec.action
+                if (spec.action == SystemPermissionRouter.ACTION_TTS_SETTINGS) {
+                    throw ActivityNotFoundException("no tts activity")
+                }
+            }
+        assertTrue(result is SystemPermissionLaunchResult.Launched)
+        val launched = result as SystemPermissionLaunchResult.Launched
+        assertTrue(launched.usedFallback)
+        assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, launched.matchedSpec.action)
+        assertEquals(
+            listOf(SystemPermissionRouter.ACTION_TTS_SETTINGS, Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            attempted,
+        )
+
+        val allDenied =
+            launchPermissionPlanWithFallback(plan) {
+                throw SecurityException("denied")
+            }
+        assertTrue(allDenied is SystemPermissionLaunchResult.Failed)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. AgentProgressNotification & Relay GET /v1/activity
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun relayLiveActivityClientFetchesParsesHandles401403OversizedAndEnforcesHttps() =
+        runBlocking {
+            val server = MockWebServer()
+            server.start()
+            try {
+                val client = RelayLiveActivityClient()
+
+                // Reject plain HTTP on non-loopback host before network call
+                val rejectedHttp =
+                    client.fetchActivity(
+                        relayBaseUrl = "http://relay.example.com".toHttpUrl(),
+                        deviceToken = "token_1234567890abcdef1234567890abcdef",
+                    )
+                assertTrue(rejectedHttp is RelayLiveActivityFetchResult.Failure)
+
+                // Happy path matching relay/ledger.py exact response shape
+                val body =
+                    """
+                    {
+                      "v": 1,
+                      "now": 1766380000,
+                      "activities": [
+                        {
+                          "v": 1,
+                          "source": "mac-studio",
+                          "profile_key": "default",
+                          "seq": 12,
+                          "updated": 1766379995,
+                          "expires": 1766380300,
+                          "ttl_seconds": 300,
+                          "agents": [
+                            {
+                              "session_key": "sess-alpha",
+                              "started_at": 1766379900,
+                              "tool_calls": 4,
+                              "attention": "审批写入日历",
+                              "status": "tool"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+
+                val ok =
+                    client.fetchActivity(
+                        relayBaseUrl = server.url("/"),
+                        deviceToken = "tok_abcdef1234567890abcdef1234567890",
+                        deviceId = "dev1",
+                        profileKey = "default",
+                    )
+                val req = server.takeRequest()
+                assertEquals("Bearer tok_abcdef1234567890abcdef1234567890", req.getHeader("Authorization"))
+                assertEquals("/v1/activity?device=dev1&profile_key=default", req.path)
+                assertTrue(ok is RelayLiveActivityFetchResult.Success)
+                val envelope = (ok as RelayLiveActivityFetchResult.Success).envelope
+                assertEquals(1, envelope.activities.size)
+                val agent = envelope.activities.single().agents.single()
+                assertEquals(AgentLiveStage.TOOL, agent.status)
+                assertEquals(4, agent.toolCalls)
+                assertTrue(agent.attentionNeeded)
+                assertEquals("审批写入日历", agent.attentionLabel)
+
+                // 401 -> Unauthorized, 403 -> Revoked
+                server.enqueue(MockResponse().setResponseCode(401))
+                assertTrue(
+                    client.fetchActivity(server.url("/"), "tok_abcdef1234567890abcdef1234567890")
+                        is RelayLiveActivityFetchResult.Unauthorized,
+                )
+                server.enqueue(MockResponse().setResponseCode(403))
+                assertTrue(
+                    client.fetchActivity(server.url("/"), "tok_abcdef1234567890abcdef1234567890")
+                        is RelayLiveActivityFetchResult.Revoked,
+                )
+
+                // >32 KiB body rejected safely
+                server.enqueue(MockResponse().setResponseCode(200).setBody("x".repeat(40_000)))
+                assertTrue(
+                    client.fetchActivity(server.url("/"), "tok_abcdef1234567890abcdef1234567890")
+                        is RelayLiveActivityFetchResult.Failure,
+                )
+            } finally {
+                server.shutdown()
+            }
+        }
+
+    @Test
+    fun agentProgressProjectorMergesLocalAndRelayHonorsMonotonicSeqTtlAndApi34VsApi36Modes() {
+        var nowSec = 1_766_380_000L
+        val projector = AgentProgressProjector(nowEpochSecProvider = { nowSec })
+
+        val relaySeq10 =
+            RelayLiveActivityEnvelope(
+                version = 1,
+                serverNowEpochSec = nowSec,
+                activities =
+                    listOf(
+                        RelayLiveActivitySnapshot(
+                            version = 1,
+                            source = "host-1",
+                            profileKey = "default",
+                            seq = 10L,
+                            updatedEpochSec = nowSec,
+                            expiresEpochSec = nowSec + 120L,
+                            ttlSeconds = 120,
+                            agents =
+                                listOf(
+                                    RelayLiveActivityAgent(
+                                        sessionKey = "sess-remote",
+                                        profileKey = "default",
+                                        startedAtEpochSec = nowSec - 10L,
+                                        toolCalls = 3,
+                                        status = AgentLiveStage.TOOL,
+                                        attentionNeeded = false,
+                                    ),
+                                ),
+                        ),
+                    ),
+            )
+        projector.ingestRelayEnvelope(
+            relaySeq10,
+            serverOrigin = "https://hermes.test/",
+            accountId = "acct-1",
+            nowEpochSec = nowSec,
+        )
+
+        // Stale lower seq=9 from the same source must NOT overwrite seq=10
+        val staleSeq9 =
+            relaySeq10.copy(
+                activities =
+                    listOf(
+                        relaySeq10.activities.single().copy(
+                            seq = 9L,
+                            agents =
+                                listOf(
+                                    RelayLiveActivityAgent(
+                                        sessionKey = "sess-remote",
+                                        profileKey = "default",
+                                        startedAtEpochSec = nowSec - 20L,
+                                        toolCalls = 1,
+                                        status = AgentLiveStage.THINKING,
+                                        attentionNeeded = false,
+                                    ),
+                                ),
+                        ),
+                    ),
+            )
+        projector.ingestRelayEnvelope(
+            staleSeq9,
+            serverOrigin = "https://hermes.test",
+            accountId = "acct-1",
+            nowEpochSec = nowSec,
+        )
+
+        // Switching to a different account or server MUST NOT leak acct-1's relay snapshot
+        assertNull(
+            projector.project(
+                localRuns = emptyList(),
+                allowedProfiles = setOf("default"),
+                activeServerOrigin = "https://hermes.test",
+                activeAccountId = "acct-2",
+                apiLevel = 34,
+                nowEpochSec = nowSec,
+            ),
+        )
+        assertNull(
+            projector.project(
+                localRuns = emptyList(),
+                allowedProfiles = setOf("default"),
+                activeServerOrigin = "https://other.test",
+                activeAccountId = "acct-1",
+                apiLevel = 34,
+                nowEpochSec = nowSec,
+            ),
+        )
+
+        // Local active run + relay run combined on API 34 (baseline) vs API 36 (ProgressStyle Live Updates)
+        val localRun =
+            LocalAgentRunProgress(
+                serverOrigin = "https://hermes.test",
+                accountId = "acct-1",
+                profileKey = "default",
+                agentDisplayName = "Hermes",
+                sessionKey = "sess-local",
+                stage = AgentLiveStage.WRITING,
+                toolCalls = 2,
+                progressPercent = 80,
+                stoppable = true,
+            )
+
+        val api34Spec =
+            projector.project(
+                localRuns = listOf(localRun),
+                allowedProfiles = setOf("default"),
+                activeServerOrigin = "https://hermes.test",
+                activeAccountId = "acct-1",
+                apiLevel = 34,
+                nowEpochSec = nowSec,
+            )
+        assertNotNull(api34Spec)
+        assertEquals(2, api34Spec!!.activeCount)
+        assertEquals(5, api34Spec.totalToolCalls)
+        assertTrue(api34Spec.canStop)
+        assertFalse(api34Spec.useApi36ProgressStyle)
+        assertFalse(api34Spec.requestPromotedLiveUpdate)
+
+        val api36Spec =
+            projector.project(
+                localRuns = listOf(localRun),
+                allowedProfiles = setOf("default"),
+                activeServerOrigin = "https://hermes.test",
+                activeAccountId = "acct-1",
+                apiLevel = 36,
+                enablePromotedLiveUpdates = true,
+                nowEpochSec = nowSec,
+            )
+        assertNotNull(api36Spec)
+        assertTrue(api36Spec!!.useApi36ProgressStyle)
+        assertTrue(api36Spec.requestPromotedLiveUpdate)
+        assertEquals(3, api36Spec.segments.size)
+        assertTrue(api36Spec.shortCriticalText.length <= 20)
+
+        // Explicitly IDLE local state for "sess-remote" suppresses stale relay snapshot immediately
+        val localIdle = localRun.copy(sessionKey = "sess-remote", stage = AgentLiveStage.IDLE, stoppable = false)
+        assertNull(
+            projector.project(
+                localRuns = listOf(localIdle),
+                allowedProfiles = setOf("default"),
+                activeServerOrigin = "https://hermes.test",
+                activeAccountId = "acct-1",
+                apiLevel = 34,
+                nowEpochSec = nowSec,
+            ),
+        )
+
+        // After TTL expiry, relay snapshot is evicted cleanly -> null (dismisses notification)
+        nowSec += 200L
+        assertNull(projector.project(localRuns = emptyList(), apiLevel = 34, nowEpochSec = nowSec))
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. KeepAwakeController (Phone vs Remote Host Separation & Battery/Revoke Safety)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun keepAwakeControllerBoundsPhoneWakeLockEnforcesBatteryAndRevocationGuardsAndSeparatesRemoteHost() =
+        runBlocking {
+            val backend = FakePhoneKeepAwakeBackend()
+            var nowMs = 1_766_380_000_000L
+            val serverAGate = CompletableDeferred<RemoteHostKeepAwakeState>()
+            val remoteTransport =
+                object : RemoteHostKeepAwakeTransport {
+                    override suspend fun fetchStatus(serverOrigin: String): Result<RemoteHostKeepAwakeState> =
+                        if (serverOrigin == "https://server-a.test") {
+                            Result.success(serverAGate.await())
+                        } else {
+                            Result.success(
+                                RemoteHostKeepAwakeState(
+                                    serverOrigin = serverOrigin,
+                                    hostLabel = "Server B",
+                                    supported = true,
+                                    active = true,
+                                    mode = RemoteHostKeepAwakeMode.ACTIVE_RUNS_ONLY,
+                                    updatedAtMs = nowMs,
+                                ),
+                            )
+                        }
+
+                    override suspend fun setMode(
+                        serverOrigin: String,
+                        mode: RemoteHostKeepAwakeMode,
+                    ): Result<RemoteHostKeepAwakeState> =
+                        Result.success(
+                            RemoteHostKeepAwakeState(
+                                serverOrigin = serverOrigin,
+                                hostLabel = "Remote Host",
+                                supported = true,
+                                active = mode != RemoteHostKeepAwakeMode.DISABLED,
+                                mode = mode,
+                                updatedAtMs = nowMs,
+                            ),
+                        )
+                }
+
+            val controller =
+                KeepAwakeController(
+                    phoneBackend = backend,
+                    remoteTransport = remoteTransport,
+                    nowProvider = { nowMs },
+                )
+
+            // 1. Bounded timeout clamps excessive lease request to HARD_MAX_LEASE_MS (2h)
+            controller.updatePhonePolicy(
+                PhoneKeepAwakePolicy(
+                    mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING,
+                    maxLeaseDurationMs = 24L * 3_600_000L,
+                    minBatteryPercent = 15,
+                ),
+            )
+            val started = controller.onRunStarted("run-1", nowMs = nowMs)
+            assertTrue(started.cpuWakeLockHeld)
+            assertEquals(PhoneKeepAwakePolicy.HARD_MAX_LEASE_MS, backend.lastAcquiredTimeoutMs)
+            assertEquals(1, backend.acquireCount)
+            assertFalse(started.keepScreenOnFlag)
+
+            // 2. Low battery while discharging auto-releases wake-lock
+            backend.battery = BatteryStatusSnapshot(percent = 12, isCharging = false, isPowerSaveMode = false)
+            controller.onBatteryOrClockChanged(backend.battery, nowMs = nowMs + 5_000L)
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+            assertEquals(KeepAwakeReleaseReason.LOW_BATTERY, controller.state.value.phone.lastReleaseReason)
+            assertEquals(1, backend.releaseCount)
+
+            // 3. Charging at 12% allows wake-lock again for new run, and lease expiry releases it
+            backend.battery = BatteryStatusSnapshot(percent = 12, isCharging = true, isPowerSaveMode = false)
+            controller.onRunStarted("run-2", nowMs = nowMs + 10_000L)
+            assertTrue(controller.state.value.phone.cpuWakeLockHeld)
+            controller.onBatteryOrClockChanged(
+                backend.battery,
+                nowMs = nowMs + 10_000L + PhoneKeepAwakePolicy.HARD_MAX_LEASE_MS + 1L,
+            )
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+            assertEquals(KeepAwakeReleaseReason.LEASE_EXPIRED, controller.state.value.phone.lastReleaseReason)
+
+            // 4. Revocation immediately releases and blocks auto-reacquire on next run until explicit re-opt-in
+            backend.battery = BatteryStatusSnapshot(percent = 80, isCharging = false, isPowerSaveMode = false)
+            controller.onRunStarted("run-3", nowMs = nowMs)
+            assertTrue(controller.state.value.phone.cpuWakeLockHeld)
+            controller.onRevokedOrSignOut()
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+            assertEquals(KeepAwakeReleaseReason.REVOKED_OR_SIGNED_OUT, controller.state.value.phone.lastReleaseReason)
+
+            val afterRevoke = controller.onRunStarted("run-4", nowMs = nowMs + 1_000L)
+            assertFalse(afterRevoke.cpuWakeLockHeld)
+
+            // 5. Remote host keep-awake is completely decoupled from phone wake-lock + guards slow responses
+            val slowA = async { controller.refreshRemoteHostStatus("https://server-a.test") }
+            controller.bindServer("https://server-b.test", "Server B")
+            val stateB = controller.refreshRemoteHostStatus("https://server-b.test")
+            assertEquals("https://server-b.test", stateB.serverOrigin)
+            assertTrue(stateB.active)
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld) // Phone untouched!
+
+            // Late response from Server A must NOT overwrite Server B
+            serverAGate.complete(
+                RemoteHostKeepAwakeState(
+                    serverOrigin = "https://server-a.test",
+                    hostLabel = "Server A",
+                    supported = true,
+                    active = false,
+                    mode = RemoteHostKeepAwakeMode.DISABLED,
+                ),
+            )
+            slowA.await()
+            assertEquals("https://server-b.test", controller.state.value.remoteHost.serverOrigin)
+            assertTrue(controller.state.value.remoteHost.active)
+
+            // Setting remote host mode never touches phone wake-lock
+            val setRes =
+                controller.setRemoteHostMode(
+                    "https://server-b.test",
+                    RemoteHostKeepAwakeMode.ALWAYS_WHILE_GATEWAY_RUNNING,
+                )
+            assertTrue(setRes.isSuccess)
+            assertEquals(
+                RemoteHostKeepAwakeMode.ALWAYS_WHILE_GATEWAY_RUNNING,
+                controller.state.value.remoteHost.mode,
+            )
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+        }
+
+    @Test
+    fun keepAwakeControllerReleasesImmediatelyOnConcurrentRevocationToctou() {
+        lateinit var controller: KeepAwakeController
+        val backend =
+            object : PhoneKeepAwakeBackend {
+                var held = false
+                var releaseCount = 0
+
+                override fun acquirePartialCpuLock(timeoutMs: Long): Boolean {
+                    held = true
+                    // Simulate concurrent revocation arriving before acquire returns
+                    controller.onRevokedOrSignOut()
+                    return true
+                }
+
+                override fun releasePartialCpuLock() {
+                    held = false
+                    releaseCount++
+                }
+
+                override fun readBatteryStatus(): BatteryStatusSnapshot =
+                    BatteryStatusSnapshot(percent = 90, isCharging = false, isPowerSaveMode = false)
+            }
+        controller = KeepAwakeController(backend)
+        controller.updatePhonePolicy(PhoneKeepAwakePolicy(mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING))
+        controller.onRunStarted("run-race")
+        assertFalse("Wake-lock must be released immediately on concurrent revocation", backend.held)
+        assertTrue(backend.releaseCount >= 1)
+    }
+
+    @Test
+    fun keepAwakeControllerTracksConcurrentRunsAndRefusesStaleServerHijack() =
+        runBlocking {
+            val backend = FakePhoneKeepAwakeBackend()
+            val transport =
+                object : RemoteHostKeepAwakeTransport {
+                    var fetchCount = 0
+
+                    override suspend fun fetchStatus(serverOrigin: String): Result<RemoteHostKeepAwakeState> {
+                        fetchCount++
+                        return Result.success(
+                            RemoteHostKeepAwakeState(
+                                serverOrigin = serverOrigin,
+                                hostLabel = serverOrigin,
+                                supported = true,
+                                active = true,
+                                mode = RemoteHostKeepAwakeMode.ACTIVE_RUNS_ONLY,
+                            ),
+                        )
+                    }
+
+                    override suspend fun setMode(
+                        serverOrigin: String,
+                        mode: RemoteHostKeepAwakeMode,
+                    ): Result<RemoteHostKeepAwakeState> =
+                        Result.success(
+                            RemoteHostKeepAwakeState(
+                                serverOrigin = serverOrigin,
+                                hostLabel = serverOrigin,
+                                supported = true,
+                                active = mode != RemoteHostKeepAwakeMode.DISABLED,
+                                mode = mode,
+                            ),
+                        )
+                }
+            val controller = KeepAwakeController(backend, transport)
+            controller.updatePhonePolicy(
+                PhoneKeepAwakePolicy(mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING),
+            )
+
+            // Concurrent runs: stopping run-2 must NOT release wake-lock while run-1 is still active
+            controller.onRunStarted("run-1")
+            controller.onRunStarted("run-2")
+            assertEquals(2, controller.state.value.phone.activeRunCount)
+            assertTrue(controller.state.value.phone.cpuWakeLockHeld)
+
+            controller.onRunStopped("run-2")
+            assertEquals(1, controller.state.value.phone.activeRunCount)
+            assertEquals("run-1", controller.state.value.phone.activeRunId)
+            assertTrue(controller.state.value.phone.cpuWakeLockHeld)
+            assertEquals(0, backend.releaseCount)
+
+            controller.onRunStopped("run-1")
+            assertEquals(0, controller.state.value.phone.activeRunCount)
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+            assertEquals(1, backend.releaseCount)
+
+            // Stale server coroutine cannot hijack activeServerOrigin after bindServer(B)
+            controller.bindServer("https://server-b.test", "Server B")
+            controller.refreshRemoteHostStatus("https://server-b.test")
+            assertEquals("https://server-b.test", controller.state.value.remoteHost.serverOrigin)
+            assertEquals(1, transport.fetchCount)
+
+            val ignoredRefresh = controller.refreshRemoteHostStatus("https://server-a.test")
+            assertEquals("https://server-b.test", ignoredRefresh.serverOrigin)
+            assertEquals("https://server-b.test", controller.state.value.remoteHost.serverOrigin)
+            assertEquals(1, transport.fetchCount)
+
+            val rejectedSet =
+                controller.setRemoteHostMode(
+                    "https://server-a.test",
+                    RemoteHostKeepAwakeMode.ALWAYS_WHILE_GATEWAY_RUNNING,
+                )
+            assertTrue(rejectedSet.isFailure)
+            assertEquals("https://server-b.test", controller.state.value.remoteHost.serverOrigin)
+        }
+}
+
+private class FakePhoneKeepAwakeBackend : PhoneKeepAwakeBackend {
+    var battery = BatteryStatusSnapshot(percent = 90, isCharging = false, isPowerSaveMode = false)
+    var acquireCount = 0
+    var releaseCount = 0
+    var lastAcquiredTimeoutMs: Long? = null
+
+    override fun acquirePartialCpuLock(timeoutMs: Long): Boolean {
+        acquireCount++
+        lastAcquiredTimeoutMs = timeoutMs
+        return true
+    }
+
+    override fun releasePartialCpuLock() {
+        releaseCount++
+    }
+
+    override fun readBatteryStatus(): BatteryStatusSnapshot = battery
+}

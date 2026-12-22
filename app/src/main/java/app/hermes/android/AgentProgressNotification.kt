@@ -1,0 +1,702 @@
+package app.hermes.android
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.annotation.RequiresApi
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * Canonical upstream Live Activity / ongoing agent run stage matching `relay/ledger.py`
+ * (`ACTIVITY_STATUSES = {"thinking", "tool", "writing", "waiting", "idle"}`).
+ */
+internal enum class AgentLiveStage(
+    val wireValue: String,
+    val labelZh: String,
+    val shortChipZh: String,
+    val milestonePercent: Int,
+) {
+    THINKING("thinking", "思考中", "思考中", 25),
+    TOOL("tool", "执行工具", "调用工具", 55),
+    WRITING("writing", "生成回复", "回复中", 85),
+    WAITING("waiting", "等待处理", "待处理", 65),
+    IDLE("idle", "空闲", "空闲", 100),
+    ;
+
+    val isActive: Boolean
+        get() = this != IDLE
+
+    companion object {
+        fun fromWire(raw: String?): AgentLiveStage {
+            val norm = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return entries.firstOrNull { it.wireValue == norm } ?: THINKING
+        }
+    }
+}
+
+@Immutable
+internal data class RelayLiveActivityAgent(
+    val sessionKey: String,
+    val profileKey: String,
+    val startedAtEpochSec: Long,
+    val toolCalls: Int,
+    val status: AgentLiveStage,
+    val attentionNeeded: Boolean,
+    val attentionLabel: String? = null,
+)
+
+@Immutable
+internal data class RelayLiveActivitySnapshot(
+    val version: Int,
+    val source: String,
+    val profileKey: String,
+    val seq: Long,
+    val updatedEpochSec: Long,
+    val expiresEpochSec: Long,
+    val ttlSeconds: Int,
+    val agents: List<RelayLiveActivityAgent>,
+) {
+    fun isExpiredAt(nowEpochSec: Long): Boolean = nowEpochSec >= expiresEpochSec
+}
+
+@Immutable
+internal data class RelayLiveActivityEnvelope(
+    val version: Int,
+    val serverNowEpochSec: Long,
+    val activities: List<RelayLiveActivitySnapshot>,
+)
+
+/**
+ * Local active run input fed from in-app session / command center state.
+ */
+@Immutable
+internal data class LocalAgentRunProgress(
+    val serverOrigin: String,
+    val accountId: String,
+    val profileKey: String,
+    val agentDisplayName: String,
+    val sessionKey: String,
+    val stage: AgentLiveStage,
+    val toolCalls: Int = 0,
+    val attentionNeeded: Boolean = false,
+    val attentionLabel: String? = null,
+    val progressPercent: Int? = null,
+    val startedAtEpochSec: Long = 0L,
+    val stoppable: Boolean = true,
+)
+
+@Immutable
+internal data class AgentProgressJumpTarget(
+    val serverOrigin: String? = null,
+    val accountId: String? = null,
+    val profileKey: String,
+    val sessionKey: String,
+)
+
+@Immutable
+internal data class AgentProgressEntry(
+    val profileKey: String,
+    val agentLabel: String,
+    val sessionKey: String,
+    val stage: AgentLiveStage,
+    val toolCalls: Int,
+    val attentionNeeded: Boolean,
+    val attentionLabel: String? = null,
+    val progressPercent: Int? = null,
+    val fromRelay: Boolean,
+    val stoppable: Boolean,
+    val serverOrigin: String? = null,
+    val accountId: String? = null,
+)
+
+@Immutable
+internal data class AgentProgressSegmentSpec(
+    val stage: AgentLiveStage,
+    val length: Int,
+    val colorArgb: Int,
+)
+
+/**
+ * Privacy-safe, framework-independent projection driving both Android 14 (API 34–35) ongoing
+ * progress notifications and Android 16 (API 36+) `Notification.ProgressStyle` Live Updates.
+ */
+@Immutable
+internal data class AgentProgressNotificationSpec(
+    val title: String,
+    val text: String,
+    val shortCriticalText: String,
+    val activeCount: Int,
+    val totalToolCalls: Int,
+    val attentionCount: Int,
+    val leadStage: AgentLiveStage,
+    val progressPercent: Int,
+    val indeterminate: Boolean,
+    val segments: List<AgentProgressSegmentSpec>,
+    val milestonePoints: List<Int>,
+    val jumpTarget: AgentProgressJumpTarget,
+    val canStop: Boolean,
+    val useApi36ProgressStyle: Boolean,
+    val requestPromotedLiveUpdate: Boolean,
+)
+
+/**
+ * Parses `GET /v1/activity` responses from `relay/server.py` (`relay/ledger.py:325-370`) with
+ * strict bounds validation and TTL / monotonic sequence tracking.
+ */
+internal object RelayLiveActivityParser {
+    private const val MAX_AGENTS_PER_SNAPSHOT = 32
+
+    fun parseEnvelope(
+        rawJson: String,
+        fallbackNowEpochSec: Long = System.currentTimeMillis() / 1_000L,
+    ): RelayLiveActivityEnvelope {
+        val root = JSONObject(rawJson)
+        val version = root.optInt("v", 1)
+        val nowSec = root.optLong("now", fallbackNowEpochSec)
+        val list = root.optJSONArray("activities") ?: JSONArray()
+        val snapshots =
+            buildList {
+                for (i in 0 until list.length()) {
+                    val row = list.optJSONObject(i) ?: continue
+                    parseSnapshot(row)?.let(::add)
+                }
+            }
+        return RelayLiveActivityEnvelope(
+            version = version,
+            serverNowEpochSec = nowSec,
+            activities = snapshots,
+        )
+    }
+
+    private fun parseSnapshot(obj: JSONObject): RelayLiveActivitySnapshot? {
+        val source = obj.optString("source").trim()
+        val profileKey = obj.optString("profile_key").trim()
+        if (source.isEmpty() || profileKey.isEmpty()) return null
+        val seq = obj.optLong("seq", -1L)
+        val updated = obj.optLong("updated", 0L)
+        val expires = obj.optLong("expires", 0L)
+        val ttl = obj.optInt("ttl_seconds", 0)
+        if (seq < 0L || expires <= 0L || ttl <= 0) return null
+
+        val agentsArray = obj.optJSONArray("agents") ?: JSONArray()
+        val limit = minOf(agentsArray.length(), MAX_AGENTS_PER_SNAPSHOT)
+        val agents =
+            buildList {
+                for (index in 0 until limit) {
+                    val entry = agentsArray.optJSONObject(index) ?: continue
+                    val sessionKey = entry.optString("session_key").trim()
+                    if (sessionKey.isEmpty()) continue
+                    val entryProfile =
+                        entry.optString("profile_key").trim().ifEmpty { profileKey }
+                    val startedAt = entry.optLong("started_at", updated)
+                    val toolCalls = entry.optInt("tool_calls", 0).coerceAtLeast(0)
+                    val status = AgentLiveStage.fromWire(entry.optString("status"))
+                    val rawAttention = entry.opt("attention")
+                    val (attentionNeeded, attentionLabel) =
+                        when (rawAttention) {
+                            null, JSONObject.NULL -> false to null
+                            is Boolean -> rawAttention to if (rawAttention) "待确认" else null
+                            is String -> {
+                                val cleaned = rawAttention.trim().take(64)
+                                cleaned.isNotEmpty() to cleaned.ifEmpty { null }
+                            }
+                            else -> false to null
+                        }
+                    add(
+                        RelayLiveActivityAgent(
+                            sessionKey = sessionKey,
+                            profileKey = entryProfile,
+                            startedAtEpochSec = startedAt,
+                            toolCalls = toolCalls,
+                            status = status,
+                            attentionNeeded = attentionNeeded,
+                            attentionLabel = attentionLabel,
+                        ),
+                    )
+                }
+            }
+
+        return RelayLiveActivitySnapshot(
+            version = obj.optInt("v", 1),
+            source = source,
+            profileKey = profileKey,
+            seq = seq,
+            updatedEpochSec = updated,
+            expiresEpochSec = expires,
+            ttlSeconds = ttl,
+            agents = agents,
+        )
+    }
+}
+
+internal sealed interface RelayLiveActivityFetchResult {
+    data class Success(
+        val envelope: RelayLiveActivityEnvelope,
+    ) : RelayLiveActivityFetchResult
+
+    data object Unauthorized : RelayLiveActivityFetchResult
+
+    data object Revoked : RelayLiveActivityFetchResult
+
+    data class Failure(
+        val message: String,
+    ) : RelayLiveActivityFetchResult
+}
+
+/**
+ * Hardened `GET /v1/activity` reader matching `relay/server.py` (HTTPS-enforced except loopback
+ * test servers, redirects disabled, bounded 32 KiB body read, distinct 401/403 revocation states).
+ */
+internal class RelayLiveActivityClient(
+    baseClient: OkHttpClient = OkHttpClient(),
+) {
+    private val http: OkHttpClient =
+        baseClient
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+
+    suspend fun fetchActivity(
+        relayBaseUrl: HttpUrl,
+        deviceToken: String,
+        deviceId: String? = null,
+        installId: String? = null,
+        scopeId: String? = null,
+        profileKey: String? = null,
+    ): RelayLiveActivityFetchResult =
+        withContext(Dispatchers.IO) {
+            if (!isAllowedRelayUrl(relayBaseUrl)) {
+                return@withContext RelayLiveActivityFetchResult.Failure("中继地址必须使用 HTTPS")
+            }
+            val token = deviceToken.trim()
+            if (token.isEmpty()) {
+                return@withContext RelayLiveActivityFetchResult.Unauthorized
+            }
+            val urlBuilder = relayBaseUrl.newBuilder().addPathSegments("v1/activity")
+            deviceId?.takeIf(String::isNotBlank)?.let { urlBuilder.addQueryParameter("device", it) }
+            installId?.takeIf(String::isNotBlank)?.let { urlBuilder.addQueryParameter("install", it) }
+            scopeId?.takeIf(String::isNotBlank)?.let { urlBuilder.addQueryParameter("scope", it) }
+            profileKey?.takeIf(String::isNotBlank)?.let { urlBuilder.addQueryParameter("profile_key", it) }
+
+            val request =
+                Request
+                    .Builder()
+                    .url(urlBuilder.build())
+                    .header("Authorization", "Bearer $token")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+
+            try {
+                http.newCall(request).execute().use { response ->
+                    when (response.code) {
+                        401 -> RelayLiveActivityFetchResult.Unauthorized
+                        403 -> RelayLiveActivityFetchResult.Revoked
+                        in 200..299 -> {
+                            val source = response.body.source()
+                            if (source.request(MAX_ACTIVITY_BYTES + 1L)) {
+                                return@withContext RelayLiveActivityFetchResult.Failure("活动状态响应超出安全上限")
+                            }
+                            val text = source.readUtf8()
+                            val envelope = RelayLiveActivityParser.parseEnvelope(text)
+                            RelayLiveActivityFetchResult.Success(envelope)
+                        }
+                        else ->
+                            RelayLiveActivityFetchResult.Failure("暂时无法读取中继活动状态（${response.code}）")
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                RelayLiveActivityFetchResult.Failure("网络连接中断，未能读取实时活动状态")
+            } catch (_: Exception) {
+                RelayLiveActivityFetchResult.Failure("无法解析中继活动状态")
+            }
+        }
+
+    companion object {
+        private const val MAX_ACTIVITY_BYTES = 32_768L
+
+        internal fun isAllowedRelayUrl(url: HttpUrl): Boolean {
+            if (url.isHttps) return true
+            val host = url.host.lowercase(Locale.ROOT)
+            return host == "127.0.0.1" || host == "localhost" || host == "::1"
+        }
+    }
+}
+
+/**
+ * Merges local active runs and relay Live Activity snapshots with monotonic sequence ordering,
+ * expiry eviction, account/profile isolation, and API 34 vs API 36 notification projection.
+ */
+internal class AgentProgressProjector(
+    private val nowEpochSecProvider: () -> Long = { System.currentTimeMillis() / 1_000L },
+) {
+    private data class ScopedRelaySnapshot(
+        val normalizedOrigin: String,
+        val accountId: String,
+        val snapshot: RelayLiveActivitySnapshot,
+    )
+
+    private val lock = Any()
+    private val latestRelayByKey = linkedMapOf<String, ScopedRelaySnapshot>()
+
+    fun ingestRelayEnvelope(
+        envelope: RelayLiveActivityEnvelope,
+        serverOrigin: String = "",
+        accountId: String = "",
+        nowEpochSec: Long = maxOf(envelope.serverNowEpochSec, nowEpochSecProvider()),
+    ) {
+        val normOrigin = normalizeOrigin(serverOrigin)
+        val trimmedAccount = accountId.trim()
+        synchronized(lock) {
+            pruneExpiredLocked(nowEpochSec)
+            for (snapshot in envelope.activities) {
+                if (snapshot.isExpiredAt(nowEpochSec)) continue
+                // Match relay/ledger.py PK (install, profile_key): scoped per (origin, account, profile).
+                val key = "$normOrigin\u0000$trimmedAccount\u0000${snapshot.profileKey}"
+                val prev = latestRelayByKey[key]?.snapshot
+                // Reject stale lower-seq snapshots from the same source; newer source replaces cleanly.
+                if (prev != null &&
+                    !prev.isExpiredAt(nowEpochSec) &&
+                    prev.source == snapshot.source &&
+                    snapshot.seq < prev.seq
+                ) {
+                    continue
+                }
+                latestRelayByKey[key] = ScopedRelaySnapshot(normOrigin, trimmedAccount, snapshot)
+            }
+        }
+    }
+
+    fun clearRelayState(
+        serverOrigin: String? = null,
+        accountId: String? = null,
+    ) {
+        val normOrigin = serverOrigin?.let(::normalizeOrigin)
+        val trimmedAccount = accountId?.trim()
+        synchronized(lock) {
+            if (normOrigin == null && trimmedAccount == null) {
+                latestRelayByKey.clear()
+                return
+            }
+            val iterator = latestRelayByKey.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next().value
+                val originMatch = normOrigin == null || entry.normalizedOrigin == normOrigin
+                val accountMatch = trimmedAccount == null || entry.accountId == trimmedAccount
+                if (originMatch && accountMatch) iterator.remove()
+            }
+        }
+    }
+
+    fun project(
+        localRuns: List<LocalAgentRunProgress>,
+        allowedProfiles: Set<String>? = null,
+        activeServerOrigin: String? = null,
+        activeAccountId: String? = null,
+        apiLevel: Int = Build.VERSION.SDK_INT,
+        enablePromotedLiveUpdates: Boolean = true,
+        nowEpochSec: Long = nowEpochSecProvider(),
+    ): AgentProgressNotificationSpec? {
+        val normOrigin = activeServerOrigin?.trim()?.trimEnd('/')
+        val entriesByKey = linkedMapOf<String, AgentProgressEntry>()
+        val explicitlyIdleLocalKeys = mutableSetOf<String>()
+
+        // 1. Local active runs win over relay snapshots for identical (profileKey, sessionKey);
+        // explicitly idle local runs suppress stale relay snapshots until TTL expiry.
+        localRuns
+            .filter { run ->
+                (allowedProfiles == null || run.profileKey in allowedProfiles) &&
+                    (normOrigin == null || run.serverOrigin.trim().trimEnd('/') == normOrigin) &&
+                    (activeAccountId == null || run.accountId == activeAccountId)
+            }.forEach { run ->
+                val key = "${run.profileKey}\u0000${run.sessionKey}"
+                if (!run.stage.isActive && !run.attentionNeeded) {
+                    explicitlyIdleLocalKeys += key
+                } else {
+                    entriesByKey[key] =
+                        AgentProgressEntry(
+                            profileKey = run.profileKey,
+                            agentLabel = run.agentDisplayName.ifBlank { run.profileKey },
+                            sessionKey = run.sessionKey,
+                            stage = run.stage,
+                            toolCalls = run.toolCalls.coerceAtLeast(0),
+                            attentionNeeded = run.attentionNeeded,
+                            attentionLabel = run.attentionLabel,
+                            progressPercent = run.progressPercent?.coerceIn(0, 100),
+                            fromRelay = false,
+                            stoppable = run.stoppable && run.stage.isActive,
+                            serverOrigin = run.serverOrigin,
+                            accountId = run.accountId,
+                        )
+                }
+            }
+
+        // 2. Merge live non-expired relay snapshots scoped strictly to active server & account.
+        val liveRelay =
+            synchronized(lock) {
+                pruneExpiredLocked(nowEpochSec)
+                latestRelayByKey.values.filter { scoped ->
+                    (normOrigin == null || scoped.normalizedOrigin == normOrigin) &&
+                        (activeAccountId == null || scoped.accountId == activeAccountId.trim())
+                }
+            }
+        for (scoped in liveRelay) {
+            for (agent in scoped.snapshot.agents) {
+                if (!agent.status.isActive && !agent.attentionNeeded) continue
+                if (allowedProfiles != null && agent.profileKey !in allowedProfiles) continue
+                val key = "${agent.profileKey}\u0000${agent.sessionKey}"
+                if (key in entriesByKey || key in explicitlyIdleLocalKeys) continue
+                entriesByKey[key] =
+                    AgentProgressEntry(
+                        profileKey = agent.profileKey,
+                        agentLabel = agent.profileKey,
+                        sessionKey = agent.sessionKey,
+                        stage = agent.status,
+                        toolCalls = agent.toolCalls,
+                        attentionNeeded = agent.attentionNeeded,
+                        attentionLabel = agent.attentionLabel,
+                        progressPercent = null,
+                        fromRelay = true,
+                        stoppable = false,
+                        serverOrigin = scoped.normalizedOrigin.ifEmpty { activeServerOrigin },
+                        accountId = scoped.accountId.ifEmpty { activeAccountId },
+                    )
+            }
+        }
+
+        val entries = entriesByKey.values.toList()
+        if (entries.isEmpty()) return null
+
+        val attentionEntries = entries.filter { it.attentionNeeded }
+        val activeEntries = entries.filter { it.stage.isActive }
+        val totalToolCalls = entries.sumOf { it.toolCalls }
+        val lead = attentionEntries.firstOrNull() ?: activeEntries.firstOrNull() ?: entries.first()
+
+        val explicitProgress = entries.mapNotNull { it.progressPercent }
+        val hasExplicitProgress = explicitProgress.isNotEmpty()
+        val progressPercent =
+            if (hasExplicitProgress) {
+                explicitProgress.average().toInt().coerceIn(0, 100)
+            } else {
+                lead.stage.milestonePercent
+            }
+
+        val shortCriticalText =
+            when {
+                attentionEntries.isNotEmpty() -> "${attentionEntries.size} 待确认"
+                totalToolCalls > 0 && lead.stage == AgentLiveStage.TOOL -> "工具 ×$totalToolCalls"
+                activeEntries.size > 1 -> "${activeEntries.size} 运行中"
+                else -> lead.stage.shortChipZh
+            }.take(20)
+
+        // Privacy-safe notification text (never exposes message bodies or secret prompts).
+        val title =
+            when {
+                attentionEntries.isNotEmpty() && activeEntries.isNotEmpty() ->
+                    "Hermes · ${attentionEntries.size} 项待确认 · ${activeEntries.size} 个运行中"
+                attentionEntries.isNotEmpty() ->
+                    "Hermes · ${attentionEntries.size} 项等待处理"
+                activeEntries.size > 1 ->
+                    "Hermes · ${activeEntries.size} 个任务运行中"
+                else ->
+                    "Hermes · ${lead.agentLabel} ${lead.stage.labelZh}"
+            }
+
+        val textParts =
+            buildList {
+                add(lead.stage.labelZh)
+                if (totalToolCalls > 0) add("已调用 $totalToolCalls 次工具")
+                if (attentionEntries.isNotEmpty()) {
+                    add(lead.attentionLabel ?: "需要你确认后继续")
+                }
+                if (entries.size > 1) add("共 ${entries.size} 个活跃会话")
+            }
+
+        val useApi36 = apiLevel >= Build.VERSION_CODES.BAKLAVA
+        val segments =
+            listOf(
+                AgentProgressSegmentSpec(AgentLiveStage.THINKING, 30, COLOR_STAGE_THINKING),
+                AgentProgressSegmentSpec(AgentLiveStage.TOOL, 40, COLOR_STAGE_TOOL),
+                AgentProgressSegmentSpec(AgentLiveStage.WRITING, 30, COLOR_STAGE_WRITING),
+            )
+
+        return AgentProgressNotificationSpec(
+            title = title,
+            text = textParts.joinToString(" · "),
+            shortCriticalText = shortCriticalText,
+            activeCount = activeEntries.size,
+            totalToolCalls = totalToolCalls,
+            attentionCount = attentionEntries.size,
+            leadStage = lead.stage,
+            progressPercent = progressPercent,
+            indeterminate = !hasExplicitProgress && lead.stage != AgentLiveStage.WAITING,
+            segments = segments,
+            milestonePoints = listOf(30, 70),
+            jumpTarget =
+                AgentProgressJumpTarget(
+                    serverOrigin = lead.serverOrigin,
+                    accountId = lead.accountId,
+                    profileKey = lead.profileKey,
+                    sessionKey = lead.sessionKey,
+                ),
+            canStop = entries.any { it.stoppable },
+            useApi36ProgressStyle = useApi36,
+            requestPromotedLiveUpdate = useApi36 && enablePromotedLiveUpdates,
+        )
+    }
+
+    private fun pruneExpiredLocked(nowEpochSec: Long) {
+        val iterator = latestRelayByKey.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value.snapshot.isExpiredAt(nowEpochSec)) {
+                iterator.remove()
+            }
+        }
+    }
+
+    companion object {
+        private const val COLOR_STAGE_THINKING = 0xFF2768AA.toInt()
+        private const val COLOR_STAGE_TOOL = 0xFFC04D26.toInt()
+        private const val COLOR_STAGE_WRITING = 0xFF1F7A54.toInt()
+
+        private fun normalizeOrigin(origin: String): String = origin.trim().trimEnd('/')
+    }
+}
+
+/**
+ * Publishes or cancels the ongoing Hermes Agent Live Progress notification on Android 14+ (with
+ * opt-in Android 16 `Notification.ProgressStyle` Live Updates).
+ */
+internal class AgentProgressNotificationPublisher(
+    context: Context,
+) {
+    private val appContext = context.applicationContext
+
+    fun ensureChannel() {
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel =
+            NotificationChannel(CHANNEL_ID, "任务实时进度", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "显示正在运行的 Hermes Agent 阶段、工具调用计数和待处理状态"
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            }
+        manager.createNotificationChannel(channel)
+    }
+
+    fun publish(
+        spec: AgentProgressNotificationSpec?,
+        jumpIntent: PendingIntent? = null,
+        stopIntent: PendingIntent? = null,
+    ): Boolean {
+        if (spec == null) {
+            dismiss()
+            return false
+        }
+        val postGranted =
+            appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return false
+        if (!postGranted || !manager.areNotificationsEnabled()) return false
+
+        ensureChannel()
+        val notification = buildNotification(spec, jumpIntent, stopIntent)
+        manager.notify(NOTIFICATION_ID, notification)
+        return true
+    }
+
+    fun dismiss() {
+        runCatching {
+            appContext.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
+    }
+
+    internal fun buildNotification(
+        spec: AgentProgressNotificationSpec,
+        jumpIntent: PendingIntent?,
+        stopIntent: PendingIntent?,
+    ): Notification {
+        val builder =
+            Notification
+                .Builder(appContext, CHANNEL_ID)
+                .setSmallIcon(R.drawable.hermes_foreground)
+                .setContentTitle(spec.title)
+                .setContentText(spec.text)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setShowWhen(true)
+
+        if (jumpIntent != null) {
+            builder.setContentIntent(jumpIntent)
+        }
+        if (spec.canStop && stopIntent != null) {
+            builder.addAction(
+                Notification.Action
+                    .Builder(null, "停止", stopIntent)
+                    .build(),
+            )
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && spec.useApi36ProgressStyle) {
+            applyApi36ProgressStyle(builder, spec)
+        } else {
+            builder.setProgress(100, spec.progressPercent, spec.indeterminate)
+        }
+
+        return builder.build()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun applyApi36ProgressStyle(
+        builder: Notification.Builder,
+        spec: AgentProgressNotificationSpec,
+    ) {
+        val style =
+            Notification
+                .ProgressStyle()
+                .setStyledByProgress(true)
+                .setProgressIndeterminate(spec.indeterminate)
+                .setProgress(spec.progressPercent)
+        spec.segments.forEach { segment ->
+            style.addProgressSegment(
+                Notification.ProgressStyle.Segment(segment.length).setColor(segment.colorArgb),
+            )
+        }
+        spec.milestonePoints.forEach { pos ->
+            style.addProgressPoint(Notification.ProgressStyle.Point(pos))
+        }
+        builder.setStyle(style)
+        builder.setShortCriticalText(spec.shortCriticalText)
+        if (spec.requestPromotedLiveUpdate) {
+            builder.setRequestPromotedOngoing(true)
+        }
+    }
+
+    companion object {
+        internal const val CHANNEL_ID = "hermes_agent_live_progress"
+        internal const val NOTIFICATION_ID = 41082
+    }
+}
