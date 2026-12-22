@@ -1,5 +1,5 @@
 范围,组件,基线选中,官方稳定候选,中间正式版本,发布运行,调试运行,调试编译,单测运行,设备测试运行,官方分发
-Android ARM64,org.mozilla.geckoview:geckoview-arm64-v8a,162.0.20261214154921,162.0.20261218144139,,162.0.20261214154921,,,,,https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml
+Android ARM64,org.mozilla.geckoview:geckoview-arm64-v8a,162.0.20261218144139,162.0.20261218144139,,162.0.20261218144139,,,,,https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml
 Android 传递,androidx.activity:activity,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/activity/activity/maven-metadata.xml
 Android 传递,androidx.activity:activity-ktx,1.13.0,1.13.1,,1.13.0,1.13.0,,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/maven-metadata.xml
 Android 传递,androidx.annotation:annotation,1.11.0,1.11.0,,1.11.0,1.11.0,1.10.0,1.11.0,1.11.0,https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/maven-metadata.xml
@@ -85,11 +85,9 @@ Android 传递,androidx.lifecycle:lifecycle-livedata-core,2.11.0,2.11.1,,2.11.0,
 Android 传递,androidx.lifecycle:lifecycle-livedata-core-ktx,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-livedata-core-ktx/maven-metadata.xml
 Android 传递,androidx.lifecycle:lifecycle-process,2.11.0,2.11.1,,2.11.0,2.11.0,,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-process/maven-metadata.xml
 Android 传递,androidx.lifecycle:lifecycle-runtime,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime/maven-metadata.xml
-Android 传递,androidx.lifecycle:lifecycle-runtime-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-android/maven-metadata.xml
-Android 传递,androidx.lifecycle:lifecycle-runtime-compose,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose/maven-metadata.xml
-Android 传递,androidx.lifecycle:lifecycle-runtime-compose-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose-android/maven-metadata.xml
-Android 传递,androidx.lifecycle:lifecycle-runtime-ktx,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx/maven-metadata.xml
-Android 传递,androidx.lifecycle:lifecycle-runtime-ktx-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx-android/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-android,2.11.1,2.11.1,,2.11.1,2.11.1,2.11.1,2.11.1,2.11.1,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-android/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-compose-android,2.11.1,2.11.1,,2.11.1,2.11.1,2.11.1,2.11.1,2.11.1,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose-android/maven-metadata.xml
+Android 传递,androidx.lifecycle:lifecycle-runtime-ktx-android,2.11.1,2.11.1,,2.11.1,2.11.1,2.11.1,2.11.1,2.11.1,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx-android/maven-metadata.xml
 Android 传递,androidx.lifecycle:lifecycle-viewmodel,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel/maven-metadata.xml
 Android 传递,androidx.lifecycle:lifecycle-viewmodel-android,2.11.0,2.11.1,,2.11.0,2.11.0,2.10.0,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-android/maven-metadata.xml
 Android 传递,androidx.lifecycle:lifecycle-viewmodel-ktx,2.11.0,2.11.1,,2.11.0,2.11.0,,2.11.0,2.11.0,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-ktx/maven-metadata.xml
@@ -110,7 +108,6 @@ Android 传递,androidx.navigationevent:navigationevent-android,1.1.0,1.2.0,1.1.
 Android 传递,androidx.navigationevent:navigationevent-compose,1.1.0,1.2.0,1.1.1 1.1.2,1.1.0,1.1.0,1.0.0,1.1.0,1.1.0,https://dl.google.com/dl/android/maven2/androidx/navigationevent/navigationevent-compose/maven-metadata.xml
 Android 传递,androidx.navigationevent:navigationevent-compose-android,1.1.0,1.2.0,1.1.1 1.1.2,1.1.0,1.1.0,1.0.0,1.1.0,1.1.0,https://dl.google.com/dl/android/maven2/androidx/navigationevent/navigationevent-compose-android/maven-metadata.xml
 Android 传递,androidx.print:print,1.0.0,1.1.0,,1.0.0,1.0.0,,1.0.0,,https://dl.google.com/dl/android/maven2/androidx/print/print/maven-metadata.xml
-Android 传递,androidx.profileinstaller:profileinstaller,1.4.0,1.4.1,,1.4.0,1.4.0,,1.4.0,1.4.0,https://dl.google.com/dl/android/maven2/androidx/profileinstaller/profileinstaller/maven-metadata.xml
 Android 传递,androidx.resourceinspection:resourceinspection-annotation,1.0.1,1.0.1,,1.0.1,1.0.1,,1.0.1,,https://dl.google.com/dl/android/maven2/androidx/resourceinspection/resourceinspection-annotation/maven-metadata.xml
 Android 传递,androidx.savedstate:savedstate,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate/maven-metadata.xml
 Android 传递,androidx.savedstate:savedstate-android,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,1.5.0,https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-android/maven-metadata.xml
@@ -209,20 +206,25 @@ Android 传递,org.jspecify:jspecify,1.0.0,1.0.1,,1.0.0,1.0.0,1.0.0,1.0.0,1.0.0,
 Android 传递,org.yaml:snakeyaml,2.2,2.7,2.3 2.4 2.5 2.6,2.2,2.2,,2.2,,https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/maven-metadata.xml
 Android 传递,sh.calvin.reorderable:reorderable-android,3.1.0,3.1.0,,3.1.0,,,,,https://repo.maven.apache.org/maven2/sh/calvin/reorderable/reorderable-android/maven-metadata.xml
 Android 传递,sh.calvin.reorderable:reorderable-android-debug,3.1.0,3.1.0,,,3.1.0,3.1.0,3.1.0,,https://repo.maven.apache.org/maven2/sh/calvin/reorderable/reorderable-android-debug/maven-metadata.xml
-Android 直引,androidx.activity:activity-compose,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/maven-metadata.xml
+Android 直引,androidx.activity:activity-compose,1.13.1,1.13.1,,1.13.1,1.13.1,1.13.1,1.13.1,1.13.1,https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/maven-metadata.xml
 Android 直引,androidx.browser:browser,1.10.0,1.10.0,,1.10.0,1.10.0,1.10.0,1.10.0,,https://dl.google.com/dl/android/maven2/androidx/browser/browser/maven-metadata.xml
-Android 直引,androidx.compose.foundation:foundation,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation/maven-metadata.xml
+Android 直引,androidx.compose.foundation:foundation,1.13.1,1.13.1,,1.13.1,1.13.1,1.13.1,1.13.1,,https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation/maven-metadata.xml
 Android 直引,androidx.compose.material3:material3,1.5.0,1.5.0,,1.5.0,1.5.0,1.5.0,1.5.0,,https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3/maven-metadata.xml
-Android 直引,androidx.compose.ui:ui,1.13.0,1.13.1,,1.13.0,1.13.0,1.13.0,1.13.0,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui/maven-metadata.xml
-Android 直引,androidx.compose.ui:ui-test-junit4,1.13.0,1.13.1,,,,,,1.13.0,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-junit4/maven-metadata.xml
-Android 直引,androidx.compose.ui:ui-test-manifest,1.13.0,1.13.1,,,1.13.0,1.13.0,1.13.0,,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-manifest/maven-metadata.xml
-Android 直引,androidx.compose:compose-bom,2026.11.01,2026.12.00,,2026.11.01,2026.11.01,2026.11.01,2026.11.01,2026.11.01,https://dl.google.com/dl/android/maven2/androidx/compose/compose-bom/maven-metadata.xml
-Android 直引,androidx.core:core-ktx,1.19.1,1.20.0,,1.19.1,1.19.1,1.19.1,1.19.1,1.19.1,https://dl.google.com/dl/android/maven2/androidx/core/core-ktx/maven-metadata.xml
+Android 直引,androidx.compose.ui:ui,1.13.1,1.13.1,,1.13.1,1.13.1,1.13.1,1.13.1,1.13.1,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui/maven-metadata.xml
+Android 直引,androidx.compose.ui:ui-test-junit4,1.13.1,1.13.1,,,,,,1.13.1,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-junit4/maven-metadata.xml
+Android 直引,androidx.compose.ui:ui-test-manifest,1.13.1,1.13.1,,,1.13.1,1.13.1,1.13.1,,https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-test-manifest/maven-metadata.xml
+Android 直引,androidx.compose:compose-bom,2026.12.00,2026.12.00,,2026.12.00,2026.12.00,2026.12.00,2026.12.00,2026.12.00,https://dl.google.com/dl/android/maven2/androidx/compose/compose-bom/maven-metadata.xml
+Android 直引,androidx.core:core-ktx,1.20.0,1.20.0,,1.20.0,1.20.0,1.20.0,1.20.0,1.20.0,https://dl.google.com/dl/android/maven2/androidx/core/core-ktx/maven-metadata.xml
+Android 直引,androidx.health.connect:connect-client,1.1.0,1.1.0,,1.1.0,1.1.0,1.1.0,1.1.0,,https://dl.google.com/dl/android/maven2/androidx/health/connect/connect-client/maven-metadata.xml
+Android 直引,androidx.lifecycle:lifecycle-runtime-compose,2.11.1,2.11.1,,2.11.1,2.11.1,2.11.1,2.11.1,2.11.1,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose/maven-metadata.xml
+Android 直引,androidx.lifecycle:lifecycle-runtime-ktx,2.11.1,2.11.1,,2.11.1,2.11.1,2.11.1,2.11.1,2.11.1,https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx/maven-metadata.xml
+Android 直引,androidx.profileinstaller:profileinstaller,1.4.1,1.4.1,,1.4.1,1.4.1,1.4.1,1.4.1,1.4.1,https://dl.google.com/dl/android/maven2/androidx/profileinstaller/profileinstaller/maven-metadata.xml
 Android 直引,androidx.test.ext:junit,1.3.0,1.3.0,,,,,,1.3.0,https://dl.google.com/dl/android/maven2/androidx/test/ext/junit/maven-metadata.xml
 Android 直引,androidx.test:runner,1.7.0,1.7.0,,,,,,1.7.0,https://dl.google.com/dl/android/maven2/androidx/test/runner/maven-metadata.xml
+Android 直引,androidx.work:work-runtime-ktx,2.12.0,2.12.0,,2.12.0,2.12.0,2.12.0,2.12.0,,https://dl.google.com/dl/android/maven2/androidx/work/work-runtime-ktx/maven-metadata.xml
 Android 直引,com.caverock:androidsvg-aar,1.4,1.4,,1.4,1.4,1.4,1.4,,https://repo.maven.apache.org/maven2/com/caverock/androidsvg-aar/maven-metadata.xml
-Android 直引,com.google.android.gms:play-services-tasks,18.4.0,18.4.1,,18.4.0,18.4.0,18.4.0,18.4.0,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-tasks/maven-metadata.xml
-Android 直引,com.google.firebase:firebase-messaging,26.0.0,26.0.3,26.0.1 26.0.2,26.0.0,26.0.0,26.0.0,26.0.0,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-messaging/maven-metadata.xml
+Android 直引,com.google.android.gms:play-services-tasks,18.4.1,18.4.1,,18.4.1,18.4.1,18.4.1,18.4.1,,https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-tasks/maven-metadata.xml
+Android 直引,com.google.firebase:firebase-messaging,26.0.3,26.0.3,,26.0.3,26.0.3,26.0.3,26.0.3,,https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-messaging/maven-metadata.xml
 Android 直引,com.google.mlkit:text-recognition-chinese,16.0.1,16.0.1,,16.0.1,16.0.1,16.0.1,16.0.1,,https://dl.google.com/dl/android/maven2/com/google/mlkit/text-recognition-chinese/maven-metadata.xml
 Android 直引,com.squareup.okhttp3:mockwebserver,5.5.1,5.5.1,,,,,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/mockwebserver/maven-metadata.xml
 Android 直引,com.squareup.okhttp3:okhttp,5.5.1,5.5.1,,5.5.1,5.5.1,5.5.1,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/maven-metadata.xml
@@ -235,8 +237,8 @@ Android 直引,org.commonmark:commonmark-ext-task-list-items,0.33.0,0.33.0,,0.33
 Android 直引,org.jetbrains.kotlin:kotlin-stdlib,2.4.21,2.5.0,,2.4.21,2.4.21,2.4.21,2.4.21,2.4.21,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/maven-metadata.xml
 Android 直引,org.jetbrains.kotlinx:kotlinx-coroutines-android,1.11.0,1.11.0,,1.11.0,1.11.0,1.11.0,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/maven-metadata.xml
 Android 直引,org.jetbrains.kotlinx:kotlinx-coroutines-test,1.11.0,1.11.0,,,,,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-test/maven-metadata.xml
-Android 直引,org.json:json,20260814,20261213,,,,,20260814,,https://repo.maven.apache.org/maven2/org/json/json/maven-metadata.xml
-Android 直引,org.mozilla.geckoview:geckoview-x86_64,162.0.20261214154921,162.0.20261218144139,,162.0.20261214154921,162.0.20261214154921,162.0.20261214154921,162.0.20261214154921,,https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-x86_64/maven-metadata.xml
+Android 直引,org.json:json,20261213,20261213,,,,,20261213,,https://repo.maven.apache.org/maven2/org/json/json/maven-metadata.xml
+Android 直引,org.mozilla.geckoview:geckoview-x86_64,162.0.20261218144139,162.0.20261218144139,,162.0.20261218144139,162.0.20261218144139,162.0.20261218144139,162.0.20261218144139,,https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-x86_64/maven-metadata.xml
 Android 直引,sh.calvin.reorderable:reorderable,3.1.0,3.1.0,,3.1.0,3.1.0,3.1.0,3.1.0,,https://repo.maven.apache.org/maven2/sh/calvin/reorderable/reorderable/maven-metadata.xml
 Python documents,openpyxl,3.1.5,3.1.5,,,,,,,https://pypi.org/pypi/openpyxl/json
 Python documents,pypdf,6.21.4,7.4.2,7.0.0 7.0.1 7.1.0 7.1.1 7.2.0 7.3.0 7.3.1 7.4.0 7.4.1,,,,,,https://pypi.org/pypi/pypdf/json
@@ -336,11 +338,9 @@ Python 核心,websockets,15.0.1,17.4,16.0 16.1 16.1.1 17.0 17.0.1 17.1 17.2 17.3
 内置 Agent,NousResearch/hermes-agent,v1.0.8,v1.0.8,,,,,,,https://api.github.com/repos/NousResearch/hermes-agent/releases/latest
 技术候选,androidx.camera:camera-core,未直接引入,1.7.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/camera/camera-core/maven-metadata.xml
 技术候选,androidx.credentials:credentials,未直接引入,1.6.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/credentials/credentials/maven-metadata.xml
-技术候选,androidx.health.connect:connect-client,未直接引入,1.1.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/health/connect/connect-client/maven-metadata.xml
 技术候选,androidx.webkit:webkit,未直接引入,1.18.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/maven-metadata.xml
-技术候选,androidx.work:work-runtime,未直接引入,2.12.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/work/work-runtime/maven-metadata.xml
 构建环境,astral-sh/uv,0.11.21,0.14.0,,,,,,,https://api.github.com/repos/astral-sh/uv/releases/latest
-构建环境,com.android.tools.build:gradle,9.5.1,9.5.3,9.5.2,,,,,,https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml
+构建环境,com.android.tools.build:gradle,9.5.3,9.5.3,,,,,,,https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml
 构建环境,git-for-windows/git,v2.54.0.windows.1,v2.56.1.windows.2,,,,,,,https://api.github.com/repos/git-for-windows/git/releases/latest
 构建环境,org.jetbrains.kotlin:kotlin-gradle-plugin,2.4.21,2.5.0,,,,,,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml
 构建环境,org.jlleitschuh.gradle.ktlint:org.jlleitschuh.gradle.ktlint.gradle.plugin,14.2.0,15.0.1,15.0.0,,,,,,https://plugins.gradle.org/m2/org/jlleitschuh/gradle/ktlint/org.jlleitschuh.gradle.ktlint.gradle.plugin/maven-metadata.xml
