@@ -7,14 +7,14 @@
 
 ## 0. 版本基线与独立调查台账
 
-### 0.1 已锁定版本基线（五源审查完成 + 25 个独立验证提交已推 `origin/main`）
+### 0.1 已锁定版本基线（五源审查 + L06 原版实时协议联调 + 26 个验证提交已推 `origin/main`）
 
 | 维度 | 精确仓库 / 版本 / Commit SHA | 状态 | 备注 |
 | --- | --- | --- | --- |
 | 原始需求基线 | `docs/desktop-feature-parity.md` @ `501ce46` | 已锁定 | 不可变基准，覆盖 A–X、V.1–V.4、Ch.5–15、补充节 |
-| Android 公开主线 `main` | `505406227/hermes-android` `main` = `origin/main` @ **`2bdbc39`**（开工 `501ce46` + **25 个验证提交**） | 已推送（`#187`/`#210`/`#220`/`#223`） | 活跃工作树 `C:\Dev\mo-app-android-main`；`C:\Dev\mo-app-android` 未动 |
+| Android 公开主线 `main` | `505406227/hermes-android` `main` = `origin/main` @ **`73868f5`**（开工 `501ce46` + **26 个验证提交**） | 已推送（`#187`/`#210`/`#226`/`#235`） | 活跃工作树 `C:\Dev\mo-app-android-main`；`C:\Dev\mo-app-android` 未动 |
 | Android 远端已发基线 | `v1.0.8-47`（`c591d42`，2026-12-21T23:59Z）；本地 Tag 至 `v1.0.8-46`（`1404bb9`） | 已锁定（`#14`） | `c591d42` 为 `main` 祖先；历史 PR #1（`build/android14` `c4db5bd`）0 遗漏提交 |
-| Android 系统与工具链 | **API 34+ 唯一基线**（`592a860`）；JDK 25.0.4、Gradle 9.9.4、**AGP `9.5.3`**、Kotlin `2.4.21`、**Compose BOM `2026.12.00`**、WorkManager `2.12.0`、Health Connect `1.1.0`、GeckoView `162.0.2`、T6 `just-bash 3.6.5`/`turndown 7.2.5`（`d3efd6d`） | 已升级推送（`0954f09`/`d3efd6d`） | C 盘剩余 305+ GB；预构建载荷 `2c5fa94` 只读复用 |
+| Android 系统与工具链 | **API 34+ 唯一基线**（`592a860`）；JDK 25.0.4、Gradle 9.9.4、**AGP `9.5.3`**、Kotlin `2.4.21`、**Compose BOM `2026.12.00`**、WorkManager `2.12.0`、Health Connect `1.1.0`、GeckoView `162.0.2`、T6 `just-bash 3.6.5`/`turndown 7.2.5`（`d3efd6d`） | 已升级推送 + **双架构载荷已离线重建 PASS（`#235`）** | `x86_64`（91.6 MB）+ `arm64-v8a`（89.1 MB）过 `:app:phoneShell`/`verifyPrebuiltRuntime`/`embedRuntime`；干净 API 34 AVD `HermesApi34Verify` 已就绪 |
 | 上游 `NousResearch/hermes-agent` | **最新稳定版 `v1.0.8`**（Annotated Tag `23d9d59566e3` → Commit **`a6a705983d77be85fa50121eb5f7768f4f6c321d`**，2026-12-20T08:07Z） | 已锁定（`#26`/`#27`） | Core `1.0.6`、OpenRPC `1.3.2`（272 RPC / 21 server-req / 82 events）、48 FastAPI 路由、91 斜杠命令、37 内置提供商插件；`@cap-memory-mn` 正执行 L06 未打补丁实测（`#191`） |
 | 上游 `hermes-mobile-app-connector` | `NousResearch/hermes-official-plugins/hermes-mobile-app-connector` **`2.0.4`**（`protocol_version: 2`，Commit **`104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060`**，仓 HEAD `f8af1811`） | 已锁定（`#27`/`#41`） | 16 工具（14 队列 op）、9 grants、35 健康指标（12 写）、4 联系人字段、2 feature gates |
 | 上游官方模型提供商插件 | `NousResearch/hermes-official-plugins` @ `f8af18119e30`：`google` **`1.2.0`**（`gemini`+`google-ai-ultra`）、`claude-subscription-directsdk-experimental` **`0.5.7`** | 已锁定（`#27`） | Google Gemini 已剥离至官方 `google` 插件 |
@@ -26,21 +26,21 @@
 | --- | --- | --- | --- | --- |
 | 四路独立源码调查 | `@android-audit`(`#14`), `@tech-audit`(`#21`), `@upstream-desktop`(`#26`), `@upstream-connector`(`#27`) | 只读独立调查 | **全部完成并合并** | 全量锁定 Android 主线、技术栈、上游 `v1.0.8` 与连接器 `v2.0.4` 精确契约 |
 | **独立无清单盲审（第 1 轮）** | 零上下文独立子代理（`#41`） | **100% 无清单隔离** | **已完成并合并** | 独立检出 12 项高危增量（`BLIND-01`..`BLIND-12`），全部已进入实现与修复 |
-| 三路独立代码复核（Wave 1–3） | `@verifier-1` / `@verifier-2` / `@verifier-3` | 实现与审查分离 | **25/25 批已签发 `VERIFIED` 并推入 `origin/main`（`2bdbc39`）** | 1,228/1,228 JVM + 58/58 gateway Py + 30/30 relay Py **100% GREEN**；Card B(`#222`) / T7d(`#214`) / T1 许可(`#219`) / L05(`#218`/`#224`) 待合入 |
-| 高层真实环境验证（L05 / L06） | `@api34-cleanup`（L05 API 34 设备测试 `#192`/`#228`）、`@cap-memory-mn`（L06 原版 Hermes `v1.0.8` 联调 `#191`） | 隔离环境实测 | **进行中** | L05 2 套 10 项设备测试已获 `@verifier-3` **`CODE-CLEAN`**（`#228`）待编译跑机；另待 Card D 接线后执行 L07/L09/L10 |
+| 三路独立代码复核（Wave 1–3） | `@verifier-1` / `@verifier-2` / `@verifier-3` | 实现与审查分离 | **26/26 批已签发并推入 `origin/main`（`73868f5`）** | 1,228/1,228 JVM + 58/58 gateway Py + 30/30 relay Py **100% GREEN**；Card B(`#231`) / T7d(`#214`) / T1许可(`#219`) / L05(`#228`) 已 `CODE-CLEAN`；Card D 正修 `#234`/`#235` |
+| **高层真实环境验证（L05 / L06）** | `@api34-cleanup`（L05 API 34 设备测试 `#228`）、`@cap-memory-mn`（**L06 原版 Hermes `v1.0.8` 实时协议联调 `#233` 完成**） | 隔离环境实测 | **L06 第 1 轮完成（检出 17 项实测线协议偏差）；L05 AVD 就绪** | C/D/M/N/Cron/Messaging/Git/FS/Ops/Analytics/Audio读/LocalModels/WS SessionAuthority/Relay 实测全通；17 项实测偏差已建 **`DISC-17`..`DISC-20`** 并派发修复（`#236`–`#239`），待复测；L07/L09/L10 待接线后推进 |
 | 独立完整性复核（第 2 轮） | 待 Card D 接线与全部切片合入后启动 | 独立终审代理 | 待启动 | 满足任务书“至少两轮独立完整性复核”硬要求 |
 
 ---
 
 ## 1. 全局覆盖统计看板
 
-> **严格口径（第十二章）**：本表全部 **244 项**（原始基线 216 项 + 源码审计与演进增量 `DISC-01`..`DISC-16` 16 项 + 第 1 轮无清单盲审增量 `BLIND-01`..`BLIND-12` 12 项）**100%** 采用六种官方功能状态之一。
-> - **`已实现但仍待验证`**：代码已推入 `origin/main`（`2bdbc39`）、通过独立审查与 JVM/Python 单测，**且已接入真实生效链路**（待 ktlint/lint/L05–L10 实测）。
-> - **`部分实现`**：代码与单测已推入 `origin/main`（`2bdbc39`）且独立审查通过，**尚待 Card D（`#189`）或 Card B 接线（`#190`/`#222`）挂载至 `MainActivity.kt`/`AndroidManifest.xml`/用户主导航**（或含少量未收口子项）。
+> **严格口径（第十二章）**：本表全部 **248 项**（原始基线 216 项 + 源码审计、演进与 L06 实测增量 `DISC-01`..`DISC-20` 20 项 + 第 1 轮无清单盲审增量 `BLIND-01`..`BLIND-12` 12 项）**100%** 采用六种官方功能状态之一。
+> - **`已实现但仍待验证`**：代码已推入 `origin/main`（`73868f5`）、通过独立审查与 JVM/Python 单测，**且已接入真实生效链路**（待 ktlint/lint/L05–L10 实测）。
+> - **`部分实现`**：代码与单测已推入 `origin/main`（`73868f5`）且独立审查通过，**尚待 Card D（`#189`/`#234`）或 Card B 接线（`#190`/`#231`）挂载，或待修复 `#233` L06 实测检出的 17 项线协议偏差（`DISC-17..20`）**。
 > - **`尚未实现`**：仅剩 **10 项**非编码实测/升级项——`L-05`（真模型元素批注实测）、`Q-05`（隔离 Git 仓库验收执行）、`V4-01..07`（7 项真实模型自然语言验收）、`H-TECH-03`（T4 `targetSdk 34→35→36`）；**A–X 与 V.1–V.3 全部功能切片均已推入 `origin/main`（0 项未推送编码缺口）**。
-> - 当前 `完整实现且验收通过 = 0`（等待接线 + L05–L10 分层实测闭环）。
+> - 当前 `完整实现且验收通过 = 0`（等待接线 + L06 复测 + L05–L10 分层实测闭环）。
 
-| 模块 | 总数 | 完整实现且验收通过 | 已实现但仍待验证 | 部分实现 | 尚未实现 | 经证实的平台或上游限制 | 需要用户提供的外部资源或授权 | 主线推进状态（`origin/main` @ `2bdbc39`） |
+| 模块 | 总数 | 完整实现且验收通过 | 已实现但仍待验证 | 部分实现 | 尚未实现 | 经证实的平台或上游限制 | 需要用户提供的外部资源或授权 | 主线推进状态（`origin/main` @ `73868f5`） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | A. 登录、连接与服务器管理 | 12 | 0 | 4 | 8 | 0 | 0 | 0 | **已推 `f5df00c`+`8ba1740`**（12/12 PASS），Card D 接线中(`#189`) |
 | B. Account & Plan 账号与套餐 | 7 | 0 | 0 | 7 | 0 | 0 | 0 | **已推 `f5df00c`**（6/6 PASS），Card D 接线中(`#189`) |
@@ -74,9 +74,9 @@
 | H-RESTR 第八章限制复查 | 18 | 0 | 3 | 15 | 0 | 0 | 0 | `H-RESTR-01/02/06` 已在核心流解除(`8e234f8`)；Card B(`#222`)已完码待审，Card D 接线收口中 |
 | H-PROMPT 第六章提示词与自主性 | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 静态 PASS；`boot.py`(`4c3d72d`) + `folder.py`(`a30adc7`, 58/58 Py PASS) 均已推送 |
 | H-UX 第五章交互与 R15 性能 | 3 | 0 | 1 | 2 | 0 | 0 | 0 | **R15 已推 `e8ba564` (`已实现但仍待验证`)**；L05 R15 设备基准已完码(`#218`/`#224`) |
-| DISC 源码审计与演进增量 | 16 | 0 | 4 | 10 | 0 | 2 | 0 | 4 项已生效待验 + 10 项已推待接线 + 2 项经证实上游/平台限制 |
+| DISC 源码审计、演进与 L06 增量 | 20 | 0 | 4 | 14 | 0 | 2 | 0 | 4 项已生效待验 + 10 项已推待接线 + **4 项 L06 线协议修复中(`DISC-17..20`)** + 2 项上游/平台限制 |
 | BLIND 第 1 轮独立盲审增量 | 12 | 0 | 2 | 10 | 0 | 0 | 0 | `BLIND-04/07` 已生效待验；其余 10 项核心已推待 Card B/D 接线或 R8 评估 |
-| **合计** | **244** | **0** | **29** | **203** | **10** | **2** | **0** | **25 批验证提交已推 `origin/main` (`2bdbc39`)；1,228/1,228 JVM + 88/88 Python 100% GREEN** |
+| **合计** | **248** | **0** | **29** | **207** | **10** | **2** | **0** | **26 批已推 `origin/main` (`73868f5`)；1,228/1,228 JVM + 88/88 Py 100% GREEN；L06 第 1 轮完成（17 偏差修复中）** |
 
 ---
 
@@ -161,14 +161,14 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `A-01` | 多模式连接全景（本机/Dashboard/Gateway/Cloud/SSH/自托管/自定义）；关联 `R28` | 3 协议面 + 4 认证插件 + 私有网段确认 `http://` | API 34+ | **`f5df00c`+`8ba1740` 已推**（`GatewayConnectionClient/Screen`、`MultiServerAndCloudClient`、私有 HTTP），12/12 PASS | Card D 接入主导航与私有 HTTP 确认弹窗 + L05–L10 实测 | `已推待接线` / `部分实现` / P0 |
 | `A-02` | 身份与存储作用域严格隔离；关联 `R17` | 凭据独立命名空间，`public_registry()` 不泄密钥 | API 34+ 多账号 | `AccountStorageScope`/`NativeCredentialStore` 已接线，新模块全遵守 | 多账号/多站升级回归（L05/L09） | `已推待实测` / `已实现但仍待验证` / P0 |
-| `A-03` | 多服务器与多 Gateway 登记、编辑、删除与快速切换；关联 `R17, R28` | `/api/gateway-connections/*` CRUD + `/primary` + `/test` + `/oauth` | 多实例 | **`f5df00c` 已推**（`GatewayConnectionTest` 6/6 PASS） | Card D 挂载 `GatewayConnectionScreen` + 原版实测 | `已推待接线` / `部分实现` / P1 |
-| `A-04` | 单 Webapp 访问其他 Gateway（跨 Gateway 管理）；原需求 A | `/api/gateway-connections/*` + `/api/webapp-access/*` | Webapp / 多 GW | **`f5df00c` 已推**（`GatewayConnectionClient/Screen`） | Card D 挂载 + 多 Gateway 实测 | `已推待接线` / `部分实现` / P2 |
-| `A-05` | 默认/最近使用服务器与启动连接策略；原需求 A、五 | `POST /api/gateway-connections/{launch-mode,last-used}` + `GatewayLaunchResolver` | 冷启/重建 | **`f5df00c` 已推** | Card D 接入启动路由 + 冷启实测 | `已推待接线` / `部分实现` / P1 |
+| `A-03` | 多服务器与多 Gateway 登记、编辑、删除与快速切换；关联 `R17, R28` | `/api/gateway-connections/*` CRUD + `/primary` + `/test` + `/oauth`（仅 `webapp` 面挂载） | 多实例 | **`f5df00c` 已推**（6/6 PASS）；L06 检出 `kind="remote"`/`tokenSet`/404 面降级（`DISC-18`） | 修 `DISC-18`（`#237`）+ Card D 挂载 + L06 复测 | `L06修协议中` / `部分实现` / P1 |
+| `A-04` | 单 Webapp 访问其他 Gateway（跨 Gateway 管理）；原需求 A | `/api/gateway-connections/*` + `/api/webapp-access/*` | Webapp / 多 GW | **`f5df00c` 已推**（`GatewayConnectionClient/Screen`）；L06 证实仅 `ui_surface=="webapp"` 挂载 | 修 `DISC-18` + Card D 挂载 | `L06修协议中` / `部分实现` / P2 |
+| `A-05` | 默认/最近使用服务器与启动连接策略；原需求 A、五 | `POST /api/gateway-connections/{launch-mode,last-used}`（`last-used` 连字符 / `primary`） | 冷启/重建 | **`f5df00c` 已推**；L06 检出 `last_used`/`ask` 返 400（`DISC-18`） | 修 `DISC-18`（`#237`）+ Card D 接入启动路由 | `L06修协议中` / `部分实现` / P1 |
 | `A-06` | 连接状态、延迟、可用性、能力发现与服务端版本兼容；关联 `R10, R28` | `GET /api/status`、`runtime.describe.capabilities`、`POST .../test` | 全连接模式 | **`f5df00c`+`3e9ff77` 已推**（`HermesFeatures` 改能力标志 + 延迟探针） | Card D 接 UI + L06 实测 | `已推待接线` / `部分实现` / P1 |
 | `A-07` | 自动/手动重连、断线恢复、凭据更新、退登与移除；关联 `R06` | `/auth/native/refresh`、`/auth/logout`、`/api/auth/ws-ticket` | 全连接模式 | `HermesLoginProtocol`/`NativeGateway` 已接线 | 断网/改凭据/退登 L05–L09 实测 | `已推待实测` / `已实现但仍待验证` / P0 |
 | `A-08` | Nous 与适用 OAuth 原生登录（Custom Tabs / 回环回调自动返回）；原需求 A | `/auth/native/authorize` PKCE 回环 + 提供商 OAuth + Hosted Connectors OAuth | API 34+ Custom Tabs | `LoginTabs` + `f5df00c` + `4c3d72d` + `3f6ab8d` 已推 | Card D 统一接线 + 隔离 HTTPS 站点实测 | `已推待接线` / `部分实现` / P0 |
 | `A-09` | 外部登录异常、取消、拒绝、超时、旧回执、多账号、进程重建与降级；原需求 A | 拒绝旧 state、重建不存 PKCE、普通浏览器降级 | API 34+ | `LoginTabs` 已实现核心防护 | 隔离 HTTPS + 模拟器 + 真机全异常复测 | `已推待实测` / `已实现但仍待验证` / P0 |
-| `A-10` | SSH 连接接入（主机/端口/认证/隧道配置）；原需求 A、R | `GET/POST/DELETE /api/gateway-connections/{id}/ssh`、`GET /api/ssh/ownership` | 远端 SSH 主机 | **`f5df00c` 已推**（`GatewaySshConfigDialog`，零私钥上传） | Card D 挂载 + 隔离 SSH 主机实测 | `已推待接线` / `部分实现` / P2 |
+| `A-10` | SSH 连接接入（主机/端口/认证/隧道配置）；原需求 A、R | `GET/POST/DELETE /api/gateway-connections/{id}/ssh`（隧道状态/建连/断开）+ `/api/ssh/ownership` | 远端 SSH 主机 | **`f5df00c` 已推**；L06 检出 `/ssh` 实为隧道状态/启停语义（`DISC-18`） | 修 `DISC-18`（`#237`）+ Card D 挂载 + 隔离 SSH 实测 | `L06修协议中` / `部分实现` / P2 |
 | `A-11` | 官方 Cloud / Hosted Plan 实例发现、启动、令牌与连接；原需求 A、B | `/api/cloud/machines` + `/api/cloud/agents/{id}/{start,connect,token}` | 联网；可选 Nous | **`f5df00c` 已解除只读墙并推入**（`MultiServerAndCloudClient`） | Card D 挂载 + Cloud 隔离/外部实测 | `已推待接线` / `部分实现` / P1 |
 | `A-12` | 本机运行环境（Local Gateway）独立运行、配置继承与 1.0.0 兼容；关联 `R28` | 本机启停、无 Nous 独立运行、1.0.0 基础聊天 | ARM64/x86_64 | `PhoneGateway` + **`4c3d72d` 修复 `boot.py`**（57/57 Python PASS） | T6 重建双架构载荷 + 真机切换回归 | `已推待实测` / `已实现但仍待验证` / P1 |
 
@@ -334,7 +334,7 @@
 | `M-01` | 能力中心统一发现入口（保留 9 类真实机制）；原需求 M | 4 标签统一入口，各机制发现/配置/授权独立 | `BotCapabilitiesScreen` 重构已推 `ea81165` | Card D 注入远端管理客户端 | `已推待接线` / `部分实现` / P1 |
 | `M-02` | Skills 全生命周期管理（含 Hub 与写审批）；原需求 M | `/api/skills/*` CRUD/内容/锁/开关/Hub/审批 | `CapabilityManagementClient`（4/4 PASS）已推 `ea81165` | Card D 接线 + L06 实测 | `已推待接线` / `部分实现` / P1 |
 | `M-03` | MCP Servers 与 Tools/Toolsets 完整管理；原需求 M | `/api/mcp/servers/*` CRUD/test/OAuth/include-exclude/catalog + `/api/tools/toolsets/*` | `CapabilityManagementClient` + `BotCapabilitiesScreen` 已推 `ea81165` | Card D 接线 + 隔离 MCP 实测 | `已推待接线` / `部分实现` / P1 |
-| `M-04` | Plugins、Hosted Connectors 与服务端工具后端依赖安装；原需求 M | `/api/dashboard/[agent-]plugins/*` + `connectors.*`（12 RPC）+ `post-setup` | `PluginCenterScreen`(`ea81165`) + `HostedConnectorsScreen`(`3f6ab8d`, 2/2 PASS) 已推 | Card D 挂载 + L06 实测 | `已推待接线` / `部分实现` / P2 |
+| `M-04` | Plugins、Hosted Connectors 与服务端工具后端依赖安装；原需求 M | `/api/dashboard/[agent-]plugins/*` + `connectors.*`（12 RPC，须带 `owner:{"type":"account"}`）+ `post-setup` | `PluginCenterScreen`(`ea81165`) + `HostedConnectorsScreen`(`3f6ab8d`) 已推；L06 检出 `CapabilityManagementClient:1639` 缺 `owner`（`DISC-20`） | 修 `DISC-20`（`#238`）+ Card D 挂载 + L06 复测 | `L06修协议中` / `部分实现` / P2 |
 | `M-05` | Skill Curator 完整操作；原需求 M | `GET /api/curator`、`PUT .../paused`、`POST .../run`、归档恢复 | `SkillCuratorSheet.kt` 已推 `ea81165` | Card D 挂载 + L06 实测 | `已推待接线` / `部分实现` / P2 |
 
 ### N. 记忆、用户画像与 Star Map（`N-01`..`N-05`，已推 `ea81165`，10/10 PASS，待 Card D 接线）
@@ -354,7 +354,7 @@
 | `O-01` | Routines / Cron 全量 26 字段 CRUD 与调度参数；关联 `U09` | 移除 `allowItemWrites=false` + 全部 26 字段 + `blueprints/instantiate` | `8ba1740` 已推（`ScheduledTaskFullParityTest` 7/7 + `PausedCron*` 23/23 PASS） | Card D 核清 `MainActivity` 全部入口 + L06 实测 | `已推待接线` / `部分实现` / P0 |
 | `O-02` | 暂停创建与安全确认启用流程；关联 `U09` | 暂停草稿确认启用 + 8 类边界防重 | `8ba1740` 已推（23/23 单测 PASS） | 关调度隔离原版 8 类边界实测 | `已推待实测` / `部分实现` / P1 |
 | `O-03` | 多 Agent 定时任务聚合、搜索、按原归属操作与状态分类；原需求 O | 切换当前 Agent 仍按原所有者执行 | 已接线 + `8ba1740` 校验归属隔离 | L06 多 Agent 实测 | `已推待实测` / `已实现但仍待验证` / P1 |
-| `O-04` | 运行历史、收件箱联动、Webhook 自动化与稳定性；原需求 O | `runs`/`notepad`/`incidents` + `/api/webhooks/*`（含 `coalesce`） | `8ba1740`（解封收件箱与历史）+ `5bc1e04`（`VaultAndConfigClient` Webhooks CRUD 5/5 PASS）已推 | Card D 挂载 + 稳定性实测 | `已推待接线` / `部分实现` / P2 |
+| `O-04` | 运行历史、收件箱联动、Webhook 自动化与稳定性；原需求 O | `runs`/`notepad`/`incidents` + `/api/webhooks/*`（`subscriptions` 与 `prompt`/`secret`/`signature`） | `8ba1740`+`5bc1e04` 已推；L06 检出 Webhooks 字段偏差（`DISC-17`） | 修 `DISC-17`（`#236`）+ Card D 挂载 + L06 复测 | `L06修协议中` / `部分实现` / P2 |
 
 ### P. 消息渠道与第三方服务（`P-01`..`P-11`，已推 `00d5ad4`+`5bc1e04`，10/10 PASS，待 Card D 接线）
 
@@ -413,7 +413,7 @@
 
 | 编号 | 身份与来源 | 实际契约 | 主线现状（`5bc1e04`/`e818c5e`） | 剩余缺口 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- | --- | --- |
-| `U-01` | 语音输入/朗读、全双工 Live Voice（6 模式）、打断与直达 `TTS_SETTINGS`；关联 `R26` | `/api/audio/voice-live/*` + `INTERRUPTED_BARGE_IN` + `TTS_SETTINGS` | `LiveVoiceClient/CallScreen`（4/4 PASS）+ `SystemPermissionRouter` 已推 | Card D 挂载 + 修复 `ListeningViews.kt:183` | `已推待接线` / `部分实现` / P1 |
+| `U-01` | 语音输入/朗读、全双工 Live Voice（6 模式）、打断与直达 `TTS_SETTINGS`；关联 `R26` | `/api/audio/{tts,stt}-lease`（`lease`+`active`）、`voice-live/{status,session,release}`（`engine`/`release_id`/`selected`） | `LiveVoiceClient/CallScreen`+`SystemPermissionRouter` 已推；L06 检出 3 处线协议偏差（`DISC-19`） | 修 `DISC-19`（`#236`）+ Card D 挂载 + L06 复测 | `L06修协议中` / `部分实现` / P1 |
 | `U-02` | 桌面快捷方式、小组件与快捷设置磁贴；原需求 U | `ShortcutManager` + `TileService`（API 34 `PendingIntent`） | `SystemIntegrationShortcuts` + `HermesQuickTileService`（7/7 PASS）已推 `5bc1e04` | Card B 注册 Manifest + Card D 同步账号态 | `已推待接线` / `部分实现` / P2 |
 | `U-03` | 系统分享、选文（`PROCESS_TEXT`）、数字助理（`ASSIST`）与 `hermes://` 深链接；关联 `R25` | 失败关闭账号校验 + 安装/蓝图显式确认 | `ProcessTextActivity` + `HermesDeepLinks` 已推 `5bc1e04` | Card B 注册 Manifest + Card D 派发 Intent | `已推待接线` / `部分实现` / P1 |
 | `U-04` | 通知快捷回复、会话气泡与可选悬浮 Quick Entry/HUD；关联 `R04/05/12/26` | 持久化 `QuickReplyNonceStore` + pre-send TOCTOU 复验 | `NotificationQuickReplyReceiver` 已推 `5bc1e04` | Card B 注册 Manifest + Card D 接入 | `已推待接线` / `部分实现` / P1 |
@@ -455,7 +455,7 @@
 | `V3-01` | 三档文件访问范围（不允许 / 多 SAF 文件夹 / 所有文件访问）；关联 `R04` | 三档互斥 + Bot 级读写细化 + 撤权释放 URI | `MobileStorageAccess.kt` 已推 `937b9be` | Card B/D 接线 + 设备实测 | `已推待接线` / `部分实现` / P0 |
 | `V3-02` | 全应用系统授权页直达与返回自动检测；原需求 V.3 | 10 类系统直达目标（含 `TTS_SETTINGS`/`AllFiles`/Health Connect）+ `ON_RESUME` 自动复查 | **`e818c5e` 已推 `SystemPermissionRouter.kt`**（8/8 PASS） | Card D 接 `ListeningViews.kt:183` 及各设置入口 | `已推待接线` / `部分实现` / P0 |
 | `V3-03` | 多持久化 URI 目录管理与根目录边界；原需求 V.3 | 多 SAF 目录、降级释放写权、单独移除不扩大他目录 | `MultiFolderStorageManager` 已推 `937b9be` | Card D 接线 + 设备实测 | `已推待接线` / `部分实现` / P1 |
-| `V3-04` | 文件写入单件限制复查、原子性与异常恢复；关联 `R04` | 解除 6 MiB/单文件客户端硬上限，保留改名中断恢复 | `937b9be` + `8e234f8` 已推；`@connector-v2` 正更新 `folder.py:13`（`#206`） | 改名中断冷开真机实测 | `已推待接线` / `部分实现` / P1 |
+| `V3-04` | 文件写入单件限制复查、原子性与异常恢复；关联 `R04` | 解除 6 MiB/单文件客户端硬上限，保留改名中断恢复 | `937b9be` + `8e234f8` + **`a30adc7`**（`folder.py`）已推；双架构载荷已离线重建 PASS（`#235`） | 改名中断冷开真机实测 | `已推待接线` / `部分实现` / P1 |
 
 #### V.4 最低真实自然语言验收集（`V4-01`..`V4-07`）
 
@@ -484,7 +484,7 @@
 
 | 编号 | 身份与来源 | 主线现状（`51862ce`） | 剩余缺口 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- | --- |
-| `X-01` | 6 步渐进式首次启动 Onboarding；原需求 X | `OnboardingModels/Store/FlowScreen`（WS RPC + 单调修订）已推 `51862ce` | Card D 挂至首启流 + L05 测试 | `已推待接线` / `部分实现` / P1 |
+| `X-01` | 6 步渐进式首次启动 Onboarding；原需求 X | `OnboardingModels/Store/FlowScreen` 已推 `51862ce`；L06 检出 `onboarding.state` `null` 串与字段偏差（`DISC-20`） | 修 `DISC-20`（`#239`）+ Card D 挂首启流 + L05/L06 测试 | `L06修协议中` / `部分实现` / P1 |
 | `X-02` | 场景化 Feature Discovery（10 处触发、可跳过重看）；原需求 X | `FeatureDiscoveryOverlay`（遵守 `LocalReduceMotion`）已推 `51862ce` | Card D 挂载各场景锚点 | `已推待接线` / `部分实现` / P2 |
 | `X-03` | 新版本介绍（What's New）与引导重置；原需求 X | `WhatsNewSheet` + `OnboardingReplaySettingsSection` 已推 `51862ce` | Card D 挂载 | `已推待接线` / `部分实现` / P3 |
 
@@ -499,7 +499,7 @@
 | `H-TECH-01` | 依赖集中化、升级、新特性采纳与 CI；Ch.7 | **T1 已推 `0954f09`**（AGP `9.5.3`/Compose `2026.12.00`/WorkManager `2.12.0`/Health Connect `1.1.0`/ProfileInstaller `1.4.1`/CI）+ **T6 Pins 已推 `d3efd6d`**；T1 开源许可台账（`#217`/`#219`）与 T7d GPU 模糊（`#212`/`#214`）已获 `@verifier-1` **`CODE-CLEAN`** 待合入 | 合入 T7d + T1 许可；T2（Kotlin `2.5.0`+ktlint `15.0.1`）+ T5 接线 | `T1/T6已推` / `部分实现` / P0 |
 | `H-TECH-02` | Android 14（API 34+）唯一基线与 API <= 33 死代码清除；补充节 | **T0 全量 57 文件已推 `592a860`**（`@verifier-1` VERIFIED，`Api34BaselineTest` 4/4 + androidTest 编译 PASS） | ktlintCheck / lintDebug + API 34 模拟器回归 | `已推待实测` / `已实现但仍待验证` / P0 |
 | `H-TECH-03` | Android 15 / 16 渐进增强与分阶段 `targetSdk 34→35→36`；补充节 | API 36 `Notification.ProgressStyle` 已备于 `e818c5e`；`targetSdk` 仍 `34`（暂缓 37 待 `ACCESS_LOCAL_NETWORK`） | 执行 T4（`enableEdgeToEdge`/Predictive Back/`targetSdk 35→36`） | `已解锁待排期` / `尚未实现` / P1 |
-| `H-TECH-04` | 本机运行时双架构载荷重建与校验；handoff、`local-gateway.md` | `boot.py`（`4c3d72d`）与 `folder.py:11-13`（`a30adc7`，**58/58 Python PASS**）均已推入 `origin/main` | 离线重建 arm64/x86_64 载荷并跑 `verify_abi.py` 16 KiB 校验 | `源码就绪待重建` / `部分实现` / P1 |
+| `H-TECH-04` | 本机运行时双架构载荷重建与校验；handoff、`local-gateway.md` | `boot.py`（`4c3d72d`）+ `folder.py`（`a30adc7`，58/58 Py PASS）均已推；**`x86_64`（91.6 MB）+ `arm64-v8a`（89.1 MB）双架构载荷已在 `#235` 离线重建并通过 `:app:phoneShell` / `verifyPrebuiltRuntime` / `embedRuntime`** | 执行 `verify_abi.py` 16 KiB 校验与真机/模拟器启停回归 | `已重建待ABI校` / `部分实现` / P1 |
 
 ### 5.2 仓库历史与 PR 全量对账（`H-HIST-01`..`H-HIST-02`）
 
@@ -554,16 +554,16 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 历史参考（已发基线） | `v1.0.8-47` (`c591d42`) | `PASS` | `PASS` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `PASS`(旧版) | 仅作升级起点，不含全量对齐新能力 |
 | **已推批次 1–14** (`#187`) | `9745367..e818c5e` | `PASS`(三路审) | `PASS`(733文件) | `PASS`(14批全绿) | `PASS`(Mock/Py) | `UNV` | 进行中(`#191`) | `UNV` | `UNV` | `UNV` | `UNV` | 含 T0 `592a860`、T1 `0954f09`、A/B/C/D/F/L/M/N/O/W/X/i18n/LocalModels/BotScreen/Relay(30/30)/boot.py；ktlint/lint 排队中 |
-| **已推批次 15–25** (`#210`/`#220`/`#226`) | `e8ba564..2bdbc39` | `PASS`(三路审) | `PASS`(733文件) | `PASS`(1,228/1,228) | `PASS`(Mock/Py 88/88) | `CODE-CLEAN`(`#228`) | 进行中(`#191`) | `UNV` | `UNV` | `UNV` | `UNV` | 含 R15、I/J/P、G/H、Card A、V.1–V.4/T6、Card B 服务、K/U/Vault、`folder.py`(`a30adc7`)、Q/R/S/T(`2bdbc39`)；**全量 JVM+Py 100% GREEN** |
-| 待合入批次：Card B / T7d / T1许可 / L05 | `#222`/`#214`/`#219`/`#228` | T7d/T1/L05 `CODE-CLEAN`; Card B 修 4 项(`#227`) | 待统一批 | 待统一批 | 待统一批 | 待 API 34 跑 | 进行中(`#191`) | `UNV` | `UNV` | `UNV` | `UNV` | 等 Card D（`#189`）落笔与 Card B 修复后 `@integrator` 统一编译、ktlint、lintDebug 与推送 |
-| Card D 接线 (`#189`) | 进行中 | 编码中 | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | 接线完成后启动 API 34 模拟器、L06 联调、第 2 轮独立复核 |
+| **已推批次 15–26** (`#210`/`#226`/`#235`) | `e8ba564..73868f5` | `PASS`(三路审) | `PASS`(733文件) | `PASS`(1,228/1,228) | `PASS`(Mock/Py 88/88) | `CODE-CLEAN`(`#228`)+AVD就绪 | **第 1 轮完成(`#233`)** | `UNV` | `UNV` | `UNV` | `UNV` | 含 R15、I/J/P、G/H、Card A、V.1–V.4/T6、Card B 服务、K/U/Vault、`folder.py`(`a30adc7`)、Q/R/S/T(`2bdbc39`)、双架构载荷重建(`#235`) |
+| **L06 原版 `v1.0.8` + Relay 实测第 1 轮** (`#233`) | `v1.0.8` (`a6a70598`) + `relay/server.py` | `PASS` | `PASS` | `PASS` | `PASS` | `UNV` | **PARTIAL-PASS（17 偏差入 `DISC-17..20`）** | `UNV` | `UNV` | `UNV` | `UNV` | C/D/M/N/Cron/Messaging/Git/FS/Ops/Analytics/Audio读/LocalModels/WS SessionAuthority/Relay 实测全通；17 项实测线协议偏差已派修(`#236`–`#239`)，待第 2 轮 L06 复测清零；0 残留进程/临时文件 |
+| 待合入：Card B / Card D / T7d / T1许可 / L05 / L06修 | `#231`/`#234`/`#214`/`#219`/`#228`/`#236`–`#239` | Card B/T7d/T1/L05 `CODE-CLEAN`; Card D 修 6 项(`#234`/`#235`); L06 17 项修复中 | 编译检出 Card B 1 行 + Card D 签名待修(`#235`) | 待统一批 | 待统一批 | 待跑 `HermesApi34Verify` | 待 L06 复测 | `UNV` | `UNV` | `UNV` | `UNV` | 收口后 `@integrator` 统一跑全量单测、`ktlintCheck`、`lintDebug`、ARM64 `verify_abi.py` 与 API 34 模拟器 L05 |
 | `V4-01`..`V4-07` 自然语言集 | `8e234f8` 套件 | `PASS` | `PASS` | `PASS`(8/8) | `SYNTH`(真实执行器) | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | JVM 套件不能替代真实模型 L07 与真机 L09 终态验收 |
 
 ---
 
 ## 7. 独立调查与盲审增量发现区
 
-### 7.1 四路源码审计与演进增量（`DISC-01`..`DISC-16`）
+### 7.1 四路源码审计、演进与 L06 实测增量（`DISC-01`..`DISC-20`）
 
 | 发现编号 | 来源 | 关联编号 | 发现内容与证据 | 当前处置与提交 | 统一状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -583,6 +583,10 @@
 | `DISC-14` | `@upstream-desktop` (`#26`) | `P-06..11`, `U-01` | 21 内置 + 119 Catalog 渠道（含 `feishu`/`weixin`/`wecom`）+ 全双工 Live Voice | **`00d5ad4` + `5bc1e04` 已推**，待 Card D 接线 | `部分实现` |
 | `DISC-15` | `#26` & `#27` | `J-04`, `S-05`, `V1-10`, `U16` | `hermes serve` 侧车暂不发 `on_session_prompt`；`/activity` 32 Agent 快照；Debug Share 6h 删 | `/activity` 已推 `8ba1740`+`e818c5e`；Debug Share 已推 **`2bdbc39`**（待 Card D 接线） | `部分实现` |
 | `DISC-16` | `@web-comment-l` (`#106`/`#143`) | `E-01`, `E-09` | 12 类 Mermaid 全量支持（原仅 3 类）、隐私门控音视频/URL 富卡片与 >4KB 智能折叠粘贴 | **`713a99f` 已推**（8/8 PASS；Mermaid 生效，富卡片/智能粘贴待 Card D 接聊天页） | `部分实现` |
+| `DISC-17` | **L06 实测** (`#233`) | `O-04`, `P-10`, `S-02/03`, `BLIND-09` | **`VaultAndConfigClient.kt` 7 项实测线协议偏差**：`GET /api/env` 根 Map (`redacted_value`/`is_password`)、`POST /api/env/reveal` 须优先、`DELETE /api/env` JSON 体（非 `/{key}` 405）、`PUT /api/config` 须包 `{"config":...}`、`PUT /api/config/raw` 须 `{"yaml_text":...}`、`/ops/checkpoints` 读 `"sessions"`、`/webhooks` 读 `"subscriptions"` 并写 `prompt`/`secret`/`signature` | 已派 `@files-voice-sys-ku` 修复（`#236`），待实测复核 | `部分实现` |
+| `DISC-18` | **L06 实测** (`#233`) | `A-01/03/04/05/08/10` | **`GatewayConnectionClient.kt` 5 项实测线协议偏差**：`kind` 须 `"remote"`（禁 `"url"` 400）、`launchMode` 须 `"last-used"`/`"primary"`（禁 `"last_used"`/`"ask"` 400）、解析 camelCase `tokenSet`/`signedIn`/`userId`/数字 `expiresAt`、`oauth/complete` 发 `{"url":...}` 及 `/ssh` 隧道语义、非 `webapp` 面 404 优雅降级 | 已派 `@upstream-desktop` 修复（`#237`），待实测复核 | `部分实现` |
+| `DISC-19` | **L06 实测** (`#233`) | `U-01`, `DISC-14` | **`LiveVoiceClient.kt` 3 项实测线协议偏差**：`{tts,stt}-lease` 须 `{"lease","active"}`（非 `provider` 422）、`voice-live/session` 与 `/release` 须 `engine`/`release_id`、`voice-live/status` 须读 `"selected"` 与 `"engines"` 对象 | 已派 `@files-voice-sys-ku` 修复（`#236`），待实测复核 | `部分实现` |
+| `DISC-20` | **L06 实测** (`#233`) | `M-04`, `X-01`, `BLIND-03` | **其余 3 文件实测偏差**：(a) `CapabilityManagementClient:1639` `connectors.list` 缺 `owner:{"type":"account"}` 致 `4000`；(b) `Wave2WorkspaceController:342` Kanban 缓存键错写 `/api/kanban/boards`（实为 `GET /api/plugins/kanban/boards`）；(c) `OnboardingModels:534` `onboarding.state` `optString` 将 JSON `null` 读作 `"null"` | 已全部分派修复：(a) `@cap-memory-mn`(`#238`)、(b) `@unwire-cron-relay`(`#240`)、(c) `@tech-audit`(`#239`)，待 L06 第 2 轮复测 | `部分实现` |
 
 ### 7.2 第 1 轮独立无清单盲审增量发现（`BLIND-01`..`BLIND-12`，来源：`#41`）
 
