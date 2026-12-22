@@ -268,7 +268,13 @@ internal fun HostedConnectorsScreen(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     op.targets.firstNotNullOfOrNull { it.connectUrl }?.let { url ->
-                        Button(onClick = { openAuth(url) }) { Text("打开浏览器授权") }
+                        Button(
+                            onClick = {
+                                if (!openAuth(url)) {
+                                    error = "无法打开系统浏览器进行授权，请检查已安装的浏览器"
+                                }
+                            },
+                        ) { Text("打开浏览器授权") }
                     }
                     FilledTonalButton(
                         enabled = !busy,

@@ -10,11 +10,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -24,11 +25,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,7 +48,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -58,7 +58,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.util.Consumer
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -1856,9 +1855,20 @@ class MainActivity : ComponentActivity() {
         if (loginTabs.restore(savedInstanceState)) {
             Toast.makeText(this, "上次授权已中断。如未登录，请重新发起授权。", Toast.LENGTH_LONG).show()
         }
-        lifecycleScope.launch(Dispatchers.IO) { runCatching { PendingDownloads(applicationContext).recover() } }
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                PendingDownloads(applicationContext).recover()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort startup download recovery.
+            }
+        }
         // 窗口底色与系统栏跟主题偏好一致：键盘弹出 / 冷启动 / 转场都不会闪出错误底色
-        applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), systemDark(), themeV2Store.active.value))
+        applyWindowAppearance(
+            resolveWindowAppearance(this, visibleAppearance(), systemDark(), themeV2Store.active.value),
+            force = true,
+        )
         receiveSharedContent(intent, savedInstanceState?.getString("mo.shareDelivery"), savedInstanceState?.getString("mo.shareRecipient"))
         if (dashboard.account == null) {
             ResultReminders.take(intent, null)
@@ -2047,27 +2057,43 @@ class MainActivity : ComponentActivity() {
         val dark =
             (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
-        applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), dark, themeV2Store.active.value))
+        applyWindowAppearance(
+            resolveWindowAppearance(this, visibleAppearance(), dark, themeV2Store.active.value),
+            force = true,
+        )
     }
 
+    private var lastAppliedWindowAppearance: HermesWindowAppearance? = null
+
     /**
-     * 系统栏与窗口底色统一样式：与 Compose [HermesTheme] 解析出的 [HermesWindowAppearance] 保持同步。
+     * 系统栏与窗口底色统一样式：通过 AndroidX [enableEdgeToEdge] 与 Compose [HermesTheme]
+     * 解析出的 [HermesWindowAppearance] 保持同步，兼容 Android 14–16（targetSdk 36）全面屏与挖孔区。
      */
-    @Suppress("DEPRECATION")
-    private fun applyWindowAppearance(appearance: HermesWindowAppearance) {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.setBackgroundDrawable(ColorDrawable(appearance.backgroundArgb))
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.show(WindowInsetsCompat.Type.statusBars())
-        controller.isAppearanceLightStatusBars = appearance.lightStatusBars
-        controller.isAppearanceLightNavigationBars = appearance.lightNavigationBars
-        window.statusBarColor = appearance.statusBarArgb
-        window.navigationBarColor = appearance.navigationBarArgb
-        window.attributes =
-            window.attributes.apply {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    private fun applyWindowAppearance(
+        appearance: HermesWindowAppearance,
+        force: Boolean = false,
+    ) {
+        if (!force && lastAppliedWindowAppearance == appearance) return
+        lastAppliedWindowAppearance = appearance
+        val statusBarStyle =
+            if (appearance.lightStatusBars) {
+                SystemBarStyle.light(appearance.statusBarArgb, appearance.statusBarArgb)
+            } else {
+                SystemBarStyle.dark(appearance.statusBarArgb)
             }
+        val navigationBarStyle =
+            if (appearance.lightNavigationBars) {
+                SystemBarStyle.light(appearance.navigationBarArgb, appearance.navigationBarArgb)
+            } else {
+                SystemBarStyle.dark(appearance.navigationBarArgb)
+            }
+        enableEdgeToEdge(
+            statusBarStyle = statusBarStyle,
+            navigationBarStyle = navigationBarStyle,
+        )
+        window.setBackgroundDrawable(ColorDrawable(appearance.backgroundArgb))
+        WindowInsetsControllerCompat(window, window.decorView)
+            .show(WindowInsetsCompat.Type.statusBars())
     }
 
     private val updateChecks by lazy {
@@ -2112,7 +2138,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         networkWake?.let { callback ->
-            runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
+            try {
+                getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback)
+            } catch (_: Exception) {
+                // Best-effort startup download recovery.
+            }
         }
         networkWake = null
         super.onStop()
@@ -2506,12 +2536,26 @@ internal fun Root(
         }
     LaunchedEffect(attachmentStore, api, accountKey) {
         withContext(Dispatchers.IO) {
-            runCatching { api.sentPhotos()?.prune() }
+            try {
+                api.sentPhotos()?.prune()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort startup download recovery.
+            }
             synchronized(SharedContentInbox.transferLock) {
-                runCatching {
-                    LocalDataMigration(ctx).retainedAttachmentIds() +
-                        retainedComposerAttachmentIds(prefs.all) + groups.attachmentIds() + workgroupStore.attachmentIds()
-                }.onSuccess { attachmentStore.prune(it) }
+                val retained =
+                    try {
+                        LocalDataMigration(ctx).retainedAttachmentIds() +
+                            retainedComposerAttachmentIds(prefs.all) +
+                            groups.attachmentIds() +
+                            workgroupStore.attachmentIds()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                if (retained != null) attachmentStore.prune(retained)
             }
         }
     }
@@ -3487,7 +3531,13 @@ internal fun Root(
             native.admissionId == checkpoint.admissionId
         ) {
             // Losing a display-only receipt must never make a completed prompt eligible for resubmission.
-            runCatching { api.sentPhotos()?.remember(profile, stored, uploadSession, referenceRow, checkpoint, s.pendingText) }
+            try {
+                api.sentPhotos()?.remember(profile, stored, uploadSession, referenceRow, checkpoint, s.pendingText)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort startup download recovery.
+            }
         }
         if (originalFiles.isNotEmpty() && result.status == "completed" && (s.botProfile == null || s.botProfile == primaryBot)) {
             val reply = ChatMsg("assistant", turn.parts.toList(), result.assistantRowId, turn.startedAt, native.admissionId)
@@ -6057,10 +6107,16 @@ internal fun Root(
                                 .groupChanges
                                 .collect { hint ->
                                     groups.handleGroupChangeHint(hint)
-                                    if (hint.roomIds.isEmpty()) {
-                                        runCatching { groups.refreshRooms(profile) }
-                                    } else {
-                                        runCatching { groups.refreshRooms(profile, hint.roomIds) }
+                                    try {
+                                        if (hint.roomIds.isEmpty()) {
+                                            groups.refreshRooms(profile)
+                                        } else {
+                                            groups.refreshRooms(profile, hint.roomIds)
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        // Best-effort room refresh.
                                     }
                                 }
                         }

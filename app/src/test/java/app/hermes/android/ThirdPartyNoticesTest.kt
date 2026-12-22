@@ -16,8 +16,7 @@ class ThirdPartyNoticesTest {
         val geckoNotice =
             File(repoRoot, "app/src/main/assets/licenses/GeckoView.txt").readText(Charsets.UTF_8)
 
-        fun ver(key: String): String =
-            versions[key] ?: error("Missing '$key' in gradle/libs.versions.toml [versions]")
+        fun ver(key: String): String = versions[key] ?: error("Missing '$key' in libs.versions.toml")
 
         val expectedInNotices =
             listOf(
@@ -129,6 +128,58 @@ class ThirdPartyNoticesTest {
         assertFalse(
             "THIRD_PARTY_NOTICES.md should not mention removed Android 8 WebP reader",
             notices.contains("Android 8 的动图读取"),
+        )
+    }
+
+    @Test
+    fun t4TargetSdk36EdgeToEdgePredictiveBackAndFgsComplianceAreIntact() {
+        val repoRoot = locateRepoRoot()
+        val appGradle = File(repoRoot, "app/build.gradle.kts").readText(Charsets.UTF_8)
+        val manifest = File(repoRoot, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val mainActivity =
+            File(repoRoot, "app/src/main/java/app/hermes/android/MainActivity.kt")
+                .readText(Charsets.UTF_8)
+        val connectorSvc =
+            File(repoRoot, "app/src/main/java/app/hermes/android/MobileConnectorBackgroundService.kt")
+                .readText(Charsets.UTF_8)
+        val listeningSvc =
+            File(repoRoot, "app/src/main/java/app/hermes/android/ListeningService.kt")
+                .readText(Charsets.UTF_8)
+
+        assertTrue("minSdk must remain 34", appGradle.contains("minSdk = 34"))
+        assertTrue("targetSdk must be 36 (T4)", appGradle.contains("targetSdk = 36"))
+        assertFalse(
+            "targetSdk 37 is deferred for ACCESS_LOCAL_NETWORK",
+            appGradle.contains("targetSdk = 37"),
+        )
+        assertTrue(
+            "Predictive Back must be enabled in AndroidManifest.xml",
+            manifest.contains("android:enableOnBackInvokedCallback=\"true\""),
+        )
+        assertTrue(
+            "MainActivity must use enableEdgeToEdge",
+            mainActivity.contains("enableEdgeToEdge("),
+        )
+        assertFalse(
+            "MainActivity must not use deprecated window.statusBarColor",
+            mainActivity.contains("window.statusBarColor"),
+        )
+        assertFalse(
+            "MainActivity must not use deprecated window.navigationBarColor",
+            mainActivity.contains("window.navigationBarColor"),
+        )
+        assertFalse(
+            "MainActivity must not use deprecated LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES",
+            mainActivity.contains("LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES"),
+        )
+        assertTrue(
+            "MobileConnectorBackgroundService must handle API 35+ dataSync FGS onTimeout",
+            connectorSvc.contains("override fun onTimeout(") &&
+                connectorSvc.contains("ForegroundServiceStartNotAllowedException"),
+        )
+        assertTrue(
+            "ListeningService must pass explicit FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK",
+            listeningSvc.contains("ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK"),
         )
     }
 

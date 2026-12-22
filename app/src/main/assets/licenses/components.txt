@@ -29,7 +29,7 @@ AndroidX WorkManager 2.12.0 · Android Open Source Project
 https://developer.android.com/jetpack/androidx/releases/work#2.12.0
 AndroidX Health Connect 1.1.0 · Android Open Source Project
 https://developer.android.com/jetpack/androidx/releases/health
-Kotlin 2.4.21 及其协程 1.11.0、序列化、atomicfu 和注解组件 · JetBrains 与各项目贡献者
+Kotlin 2.5.0 及其协程 1.11.0、序列化、atomicfu 和注解组件 · JetBrains 与各项目贡献者
 https://github.com/JetBrains/kotlin
 OkHttp 5.5.1 / Okio 3.18.1 · Square 与各项目贡献者
 https://github.com/lysine-dev/okhttp/tree/parent-5.5.1

@@ -188,7 +188,7 @@ Android 传递,org.jetbrains.compose.ui:ui-unit,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1
 Android 传递,org.jetbrains.compose.ui:ui-util,1.7.0,1.13.0,1.7.1 1.7.3 1.8.0 1.8.1 1.8.2 1.9.0 1.9.1 1.9.2 1.9.3 1.10.0 1.10.1 1.10.2 1.10.3 1.11.0 1.11.1 1.12.0 1.12.1 1.12.2,1.7.0,1.7.0,,1.7.0,,https://repo.maven.apache.org/maven2/org/jetbrains/compose/ui/ui-util/maven-metadata.xml
 Android 传递,org.jetbrains.kotlin:kotlin-android-extensions-runtime,1.9.22,2.2.10,1.9.23 1.9.24 1.9.25 2.0.0 2.0.10 2.0.20 2.0.21 2.1.0 2.1.10 2.1.20 2.1.21 2.2.0,1.9.22,1.9.22,,1.9.22,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-android-extensions-runtime/maven-metadata.xml
 Android 传递,org.jetbrains.kotlin:kotlin-parcelize-runtime,1.9.22,2.5.0,1.9.23 1.9.24 1.9.25 2.0.0 2.0.10 2.0.20 2.0.21 2.1.0 2.1.10 2.1.20 2.1.21 2.2.0 2.2.10 2.2.20 2.2.21 2.3.0 2.3.10 2.3.20 2.3.21 2.4.0 2.4.10 2.4.20 2.4.21,1.9.22,1.9.22,,1.9.22,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-parcelize-runtime/maven-metadata.xml
-Android 传递,org.jetbrains.kotlin:kotlin-stdlib-common,2.4.21,2.5.0,,2.4.21,2.4.21,2.4.21,2.4.21,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-common/maven-metadata.xml
+Android 传递,org.jetbrains.kotlin:kotlin-stdlib-common,2.5.0,2.5.0,,2.5.0,2.5.0,2.5.0,2.5.0,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-common/maven-metadata.xml
 Android 传递,org.jetbrains.kotlin:kotlin-stdlib-jdk7,2.1.21,2.5.0,2.2.0 2.2.10 2.2.20 2.2.21 2.3.0 2.3.10 2.3.20 2.3.21 2.4.0 2.4.10 2.4.20 2.4.21,2.1.21,2.1.21,1.9.0,2.1.21,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/maven-metadata.xml
 Android 传递,org.jetbrains.kotlin:kotlin-stdlib-jdk8,2.1.21,2.5.0,2.2.0 2.2.10 2.2.20 2.2.21 2.3.0 2.3.10 2.3.20 2.3.21 2.4.0 2.4.10 2.4.20 2.4.21,2.1.21,2.1.21,1.9.0,2.1.21,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/maven-metadata.xml
 Android 传递,org.jetbrains.kotlinx:atomicfu,0.23.2,0.33.0,0.24.0 0.25.0 0.26.0 0.26.1 0.27.0 0.28.0 0.29.0 0.30.0 0.31.0 0.32.0 0.32.1,0.23.2,0.23.2,,0.23.2,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/atomicfu/maven-metadata.xml
@@ -234,7 +234,7 @@ Android 直引,org.commonmark:commonmark,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.3
 Android 直引,org.commonmark:commonmark-ext-gfm-strikethrough,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-gfm-strikethrough/maven-metadata.xml
 Android 直引,org.commonmark:commonmark-ext-gfm-tables,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-gfm-tables/maven-metadata.xml
 Android 直引,org.commonmark:commonmark-ext-task-list-items,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-task-list-items/maven-metadata.xml
-Android 直引,org.jetbrains.kotlin:kotlin-stdlib,2.4.21,2.5.0,,2.4.21,2.4.21,2.4.21,2.4.21,2.4.21,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/maven-metadata.xml
+Android 直引,org.jetbrains.kotlin:kotlin-stdlib,2.5.0,2.5.0,,2.5.0,2.5.0,2.5.0,2.5.0,2.5.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/maven-metadata.xml
 Android 直引,org.jetbrains.kotlinx:kotlinx-coroutines-android,1.11.0,1.11.0,,1.11.0,1.11.0,1.11.0,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/maven-metadata.xml
 Android 直引,org.jetbrains.kotlinx:kotlinx-coroutines-test,1.11.0,1.11.0,,,,,1.11.0,1.11.0,https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-test/maven-metadata.xml
 Android 直引,org.json:json,20261213,20261213,,,,,20261213,,https://repo.maven.apache.org/maven2/org/json/json/maven-metadata.xml
@@ -342,8 +342,8 @@ Python 核心,websockets,15.0.1,17.4,16.0 16.1 16.1.1 17.0 17.0.1 17.1 17.2 17.3
 构建环境,astral-sh/uv,0.11.21,0.14.0,,,,,,,https://api.github.com/repos/astral-sh/uv/releases/latest
 构建环境,com.android.tools.build:gradle,9.5.3,9.5.3,,,,,,,https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml
 构建环境,git-for-windows/git,v2.54.0.windows.1,v2.56.1.windows.2,,,,,,,https://api.github.com/repos/git-for-windows/git/releases/latest
-构建环境,org.jetbrains.kotlin:kotlin-gradle-plugin,2.4.21,2.5.0,,,,,,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml
-构建环境,org.jlleitschuh.gradle.ktlint:org.jlleitschuh.gradle.ktlint.gradle.plugin,14.2.0,15.0.1,15.0.0,,,,,,https://plugins.gradle.org/m2/org/jlleitschuh/gradle/ktlint/org.jlleitschuh.gradle.ktlint.gradle.plugin/maven-metadata.xml
+构建环境,org.jetbrains.kotlin:kotlin-gradle-plugin,2.5.0,2.5.0,,,,,,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml
+构建环境,org.jlleitschuh.gradle.ktlint:org.jlleitschuh.gradle.ktlint.gradle.plugin,15.0.1,15.0.1,15.0.0,,,,,,https://plugins.gradle.org/m2/org/jlleitschuh/gradle/ktlint/org.jlleitschuh.gradle.ktlint.gradle.plugin/maven-metadata.xml
 浏览器 Worker,diff,8.0.4,9.0.0,,,,,,,https://registry.npmjs.org/diff
 浏览器 Worker,just-bash,3.6.4,3.6.5,,,,,,,https://registry.npmjs.org/just-bash
 浏览器 Worker,sprintf-js,1.1.3,1.1.3,,,,,,,https://registry.npmjs.org/sprintf-js

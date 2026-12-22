@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -134,10 +135,12 @@ internal fun deleteServerTtsTempAudio(file: File?) = TemporaryUse.discard(file)
 internal fun cleanupServerTtsCache(cacheDir: File) {
     val dir = File(cacheDir, SERVER_TTS_CACHE_SUBDIR)
     if (!dir.exists() || !dir.isDirectory) return
-    runCatching {
+    try {
         dir.listFiles()?.forEach { file ->
             if (speechPlaybackName.matches(file.name)) TemporaryUse.discard(file)
         }
+    } catch (_: Exception) {
+        // Best-effort cleanup.
     }
 }
 
@@ -236,7 +239,11 @@ class ListeningService : Service() {
 
     private fun clearSpeechPlayback() {
         speechTimeout.cancel()
-        runCatching { removeRouteMonitor?.invoke() }
+        try {
+            removeRouteMonitor?.invoke()
+        } catch (_: Exception) {
+            // Best-effort cleanup.
+        }
         removeRouteMonitor = null
         livePlayer?.close()
         livePlayer = null
@@ -245,12 +252,36 @@ class ListeningService : Service() {
         val player = filePlayer
         filePlayer = null
         if (player != null) {
-            runCatching { player.setOnPreparedListener(null) }
-            runCatching { player.setOnCompletionListener(null) }
-            runCatching { player.setOnErrorListener(null) }
-            runCatching { if (player.isPlaying) player.stop() }
-            runCatching { player.reset() }
-            runCatching { player.release() }
+            try {
+                player.setOnPreparedListener(null)
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
+            try {
+                player.setOnCompletionListener(null)
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
+            try {
+                player.setOnErrorListener(null)
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
+            try {
+                if (player.isPlaying) player.stop()
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
+            try {
+                player.reset()
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
+            try {
+                player.release()
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
         }
         deleteServerTtsTempAudio(playbackFile)
         playbackFile = null
@@ -319,7 +350,11 @@ class ListeningService : Service() {
         val generation = intent?.listeningGeneration()
         if (generation == null || !ListeningQueue.acceptsGeneration(generation)) {
             if (intent?.action != PAUSE && !foreground) {
-                startForeground(NOTIFICATION, notification(false))
+                startForeground(
+                    NOTIFICATION,
+                    notification(false),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
                 stopForeground(STOP_FOREGROUND_DETACH)
             }
             if (!started || !ownsQueue(owner)) finishPlayback()
@@ -338,7 +373,11 @@ class ListeningService : Service() {
             return START_NOT_STICKY
         }
         if (intent.action == RESUME) ListeningQueue.resumeCurrent(id)
-        startForeground(NOTIFICATION, notification(ListeningQueue.playing))
+        startForeground(
+            NOTIFICATION,
+            notification(ListeningQueue.playing),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
         foreground = true
         when {
             current == null || !ListeningQueue.playing || !ListeningQueue.allowed(current.source) -> finishPlayback()
@@ -376,8 +415,16 @@ class ListeningService : Service() {
         enginePackage = null
         val previous = engine
         engine = null
-        runCatching { previous?.stop() }
-        runCatching { previous?.shutdown() }
+        try {
+            previous?.stop()
+        } catch (_: Exception) {
+            // Best-effort cleanup.
+        }
+        try {
+            previous?.shutdown()
+        } catch (_: Exception) {
+            // Best-effort cleanup.
+        }
     }
 
     private fun startEngine() {
@@ -541,7 +588,11 @@ class ListeningService : Service() {
             }
             watchLocalSpeech(owner, id, item, if (ListeningQueue.requiresHeadphones) 60_000L else 30_000L)
             if (!sameItem || item.position == 0) {
-                startForeground(NOTIFICATION, notification(true))
+                startForeground(
+                    NOTIFICATION,
+                    notification(true),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
             }
         } catch (_: RuntimeException) {
             ListeningQueue.fail("系统语音暂不可用", systemVoice = true)
@@ -571,7 +622,11 @@ class ListeningService : Service() {
         val expectedUtterance = "server-${++sequence}"
         utterance = expectedUtterance
         if (!sameItem || item.position == 0) {
-            startForeground(NOTIFICATION, notification(true))
+            startForeground(
+                NOTIFICATION,
+                notification(true),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
         }
         serverSynthJob =
             serviceScope.launch {
@@ -749,7 +804,11 @@ class ListeningService : Service() {
         if (!ready) releaseEngine() else runCatching { engine?.stop() }.onFailure { releaseEngine() }
         abandonFocus()
         if (foreground) {
-            startForeground(NOTIFICATION, notification(false))
+            startForeground(
+                NOTIFICATION,
+                notification(false),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
             stopForeground(STOP_FOREGROUND_DETACH)
             foreground = false
         }
