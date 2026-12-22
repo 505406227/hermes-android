@@ -100,7 +100,13 @@ internal object MobileConnectorWakeHandler {
         data: Map<String, String>,
         senderAuthorized: Boolean,
         scheduler: RelayWorkScheduler = AndroidWorkManagerScheduler(context),
-        bindingProvider: () -> ConnectorBackgroundBinding? = { MobileConnectorBackgroundRegistry.currentBinding() },
+        bindingProvider: () -> ConnectorBackgroundBinding? = {
+            MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(
+                context = context.applicationContext,
+                expectedDeviceId = data[EXTRA_CONNECTOR_WAKE_DEVICE_ID]?.trim()?.ifEmpty { null },
+                expectedProfile = data[EXTRA_CONNECTOR_WAKE_PROFILE]?.trim()?.ifEmpty { null },
+            )
+        },
         nudgeRunningService: () -> Boolean = { MobileConnectorBackgroundRegistry.nudgeRunning() },
         clockWallMs: () -> Long = System::currentTimeMillis,
     ): ConnectorWakeDispatchOutcome {
@@ -256,7 +262,12 @@ class MobileConnectorWakeWorker(
         val outcome =
             MobileConnectorWakeHandler.executeWakePass(
                 payload = payload,
-                binding = MobileConnectorBackgroundRegistry.currentBinding(),
+                binding =
+                    MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(
+                        context = applicationContext,
+                        expectedDeviceId = payload.deviceId,
+                        expectedProfile = payload.profile,
+                    ),
             )
         return when (outcome) {
             is ConnectorWakeRunResult.Processed -> Result.success()

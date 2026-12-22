@@ -55,6 +55,8 @@ internal fun MobileSharingPanel(profile: String?) {
 private enum class SharingOperation(
     val stopLabel: String,
 ) {
+    Pair("取消配对"),
+    ListenGrants("停止自主授权接收"),
     ListCalendars("取消读取"),
     Verify("取消核对"),
     Listen("停止接收"),
@@ -135,6 +137,12 @@ private class MobileConsent(
     val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
 )
 
+private class ForegroundActionConsent(
+    val request: MobileClaimedRequest,
+    val requireConfirmation: MobileGrantDecision.RequireConfirmation,
+    val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
+)
+
 private class SharingScope(
     val calendar: DeviceCalendar?,
     val location: Boolean,
@@ -168,6 +176,13 @@ internal fun MobileSharingControls(
     val phoneLock = remember(context) { AndroidPhoneLock(context) }
     val grantStore = remember(context) { MobileGrantStore.forContext(context) }
     val grantCoordinator = remember(grantStore) { MobileExecutionCoordinator(grantStore) }
+    val storageBackend = remember(context) { AndroidStorageGrantBackend(context) }
+    val folderManager = remember(storageBackend) { MultiFolderStorageManager(storageBackend) }
+    val folderOwner = account.storage.identity
+    val folderSiteKey = account.api.origin.toString().removeSuffix("/")
+    var grantedFolders by remember(account, profile) { mutableStateOf(emptyList<PersistedFolderGrant>()) }
+    var folderStatus by remember(account, profile) { mutableStateOf<String?>(null) }
+    var allFilesGranted by remember(context) { mutableStateOf(storageBackend.isAllFilesAccessGranted()) }
     val location = locationSource ?: remember(context) { LocalMobileLocationSource(context) }
     val consent = remember(account, profile) { MobileLocationConsent() }
     val chat = LocalMobileActions.current
@@ -200,27 +215,31 @@ internal fun MobileSharingControls(
     var readAfterGrant by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
     var pending by remember { mutableStateOf<MobileConsent?>(null) }
+    var pendingForegroundAction by remember { mutableStateOf<ForegroundActionConsent?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var userStopped by remember(account, profile) { mutableStateOf(false) }
+    var pairRevision by remember(account, profile) { mutableStateOf(0) }
 
-    fun currentSubject(): MobileGrantSubject? =
-        registration.deviceId?.let { deviceId ->
-            MobileGrantSubject(
-                serverOrigin = account.api.origin.toString().removeSuffix("/"),
-                accountIdentity = account.storage.identity,
-                deviceId = deviceId,
-                botProfile = profile,
-            )
-        }
+    fun currentSubject(): MobileGrantSubject? {
+        val deviceId = registration.deviceId?.takeIf { !registration.withdrawn } ?: return null
+        return MobileGrantSubject(
+            serverOrigin = account.api.origin.toString().removeSuffix("/"),
+            accountIdentity = account.storage.identity,
+            deviceId = deviceId,
+            botProfile = profile,
+        )
+    }
 
     fun stop(explicitUserStop: Boolean = false) {
         if (explicitUserStop) {
             userStopped = true
-            MobileConnectorBackgroundRegistry.clearBinding(currentSubject())
+            MobileConnectorBackgroundRegistry.clearBinding(currentSubject(), context = context)
             MobileConnectorBackgroundService.stop(context)
         }
         job?.cancel()
         pending = null
+        pendingForegroundAction?.decision?.complete(false)
+        pendingForegroundAction = null
         consent.cancel()
         selection = null
         replacing = null
@@ -231,8 +250,40 @@ internal fun MobileSharingControls(
         if (job != null) status = idleStatus()
     }
 
-    val hasPersistentGrant = hasPersistentGrant(grantStore, currentSubject())
-    val hasPersistentBgGrant = hasPersistentBackgroundGrant(grantStore, currentSubject())
+    val pairedSubject = remember(account, profile, pairRevision) { currentSubject() }
+    val hasActiveV2Grants = pairedSubject != null && grantStore.activeGrantsFor(pairedSubject).isNotEmpty()
+    val hasPersistentGrant = hasPersistentGrant(grantStore, pairedSubject)
+    val hasPersistentBgGrant = hasPersistentBackgroundGrant(grantStore, pairedSubject)
+
+    LaunchedEffect(account, profile, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val report = withContext(Dispatchers.IO) { folderManager.reconcile(folderOwner, profile) }
+            grantedFolders = report.activeFolders
+            allFilesGranted = report.allFilesAccessGranted
+        }
+    }
+
+    val folderPicker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "授权文件夹" } ?: "授权文件夹"
+                runCatching {
+                    folderManager.grantFolder(
+                        owner = folderOwner,
+                        profile = profile,
+                        treeUri = uri.toString(),
+                        label = label,
+                        writable = true,
+                        siteKey = folderSiteKey,
+                    )
+                }.onSuccess {
+                    grantedFolders = folderManager.listFolders(folderOwner, profile)
+                    folderStatus = "已授权文件夹「${it.label}」（可读写）"
+                }.onFailure {
+                    folderStatus = "无法持久化该文件夹权限，请重新选择。"
+                }
+            }
+        }
 
     DisposableEffect(lifecycle, account) {
         val detach =
@@ -257,7 +308,7 @@ internal fun MobileSharingControls(
                     availability = null
                     verifiedProfile = null
                     val handoff =
-                        operation == SharingOperation.Listen &&
+                        (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
                             shouldHandoffToBackgroundService(
                                 explicitlyStopped = userStopped,
                                 windowActive = job?.isActive == true,
@@ -278,7 +329,7 @@ internal fun MobileSharingControls(
             lock.close()
             lifecycle.removeObserver(observer)
             val handoff =
-                operation == SharingOperation.Listen &&
+                (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
                     shouldHandoffToBackgroundService(
                         explicitlyStopped = userStopped,
                         windowActive = job?.isActive == true,
@@ -381,6 +432,7 @@ internal fun MobileSharingControls(
         val withdrawPrevious = action == SharingOperation.WithdrawLegacy
         calendars = emptyList()
         status = when (action) {
+            SharingOperation.Pair -> "正在与服务器连接器配对本机…"
             SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> "正在撤销共享权限"
             else -> null
         }
@@ -401,7 +453,26 @@ internal fun MobileSharingControls(
                             grantCoordinator = grantCoordinator,
                             allowBackground = livePolicy.allowBackground,
                             allowScreenLocked = livePolicy.allowScreenLocked,
+                            grantDrivenListening = action == SharingOperation.ListenGrants,
+                            confirmForegroundAction = { req, requireConfirm ->
+                                val consentRequest = ForegroundActionConsent(req, requireConfirm)
+                                pendingForegroundAction = consentRequest
+                                try {
+                                    consentRequest.decision.await()
+                                } finally {
+                                    pendingForegroundAction = null
+                                }
+                            },
                         )
+                    if (action == SharingOperation.Pair) {
+                        val paired = session.pairDeviceForGrants()
+                        pairRevision++
+                        if (hasPersistentBackgroundGrant(grantStore, paired)) {
+                            runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+                        }
+                        status = "本机已配对（设备 ${paired.deviceId}），现在可直接配置细粒度自主授权。"
+                        return@launch
+                    }
                     if (action == SharingOperation.Verify) {
                         session.verifyPending()
                         status = idleStatus()
@@ -416,6 +487,7 @@ internal fun MobileSharingControls(
                             pending = null
                         }
                     }
+                    pairRevision++
                     status = idleStatus()
                 } catch (cancel: CancellationException) {
                     throw cancel
@@ -472,6 +544,22 @@ internal fun MobileSharingControls(
         if (receipts.hasPending && !registration.withdrawalPending) {
             OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
         } else if (!registration.withdrawalPending && availability?.readable == true) {
+            if (pairedSubject == null && availability == SharingAvailability.Ready) {
+                OutlinedButton(onClick = { start(SharingOperation.Pair) }) {
+                    Text("配对本机并开启细粒度自主授权")
+                }
+            } else if (pairedSubject != null) {
+                Text(
+                    "已配对设备：${pairedSubject.deviceId}（已支持按 V.2 细粒度策略自主执行与后台唤醒）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (hasActiveV2Grants && availability == SharingAvailability.Ready) {
+                    OutlinedButton(onClick = { start(SharingOperation.ListenGrants) }) {
+                        Text("按细粒度授权开始接收")
+                    }
+                }
+            }
             ProfileSettingSwitch(
                 title = "接收位置请求",
                 checked = includeLocation,
@@ -530,6 +618,48 @@ internal fun MobileSharingControls(
         }
         if (previous != null && !legacy.withdrawn) {
             TextButton(onClick = { showPrevious = true }) { Text("撤销旧版共享权限") }
+        }
+        SettingsSectionHeader("多目录文件访问授权")
+        val guidance = storageChannelGuidance(StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE)
+        Text(guidance.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        folderStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Row {
+            OutlinedButton(onClick = { folderPicker.launch(null) }) { Text("添加授权文件夹") }
+            TextButton(onClick = {
+                val launcher = AndroidSystemPermissionLauncher(context)
+                val plan =
+                    SystemPermissionRouter.planIntents(
+                        packageName = context.packageName,
+                        request = SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS),
+                    )
+                val result = launcher.launch(plan)
+                if (result is SystemPermissionLaunchResult.Failed) {
+                    folderStatus = result.reason
+                }
+            }) {
+                Text(if (allFilesGranted) "所有文件权限：已开启" else "前往所有文件权限")
+            }
+        }
+        for (folder in grantedFolders) {
+            Row {
+                Text(
+                    "${folder.label} · ${if (folder.writable) "读写" else "只读"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                if (folder.writable) {
+                    TextButton(onClick = {
+                        folderManager.downgradeFolderToReadOnly(folder.id)
+                        grantedFolders = folderManager.listFolders(folderOwner, profile)
+                        folderStatus = "已将「${folder.label}」降为只读"
+                    }) { Text("改只读") }
+                }
+                TextButton(onClick = {
+                    folderManager.revokeFolder(folder.id)
+                    grantedFolders = folderManager.listFolders(folderOwner, profile)
+                    folderStatus = "已撤销「${folder.label}」目录授权"
+                }) { Text("撤销") }
+            }
         }
         MobileReminderList(account, profile, verifiedProfile)
         MobilePushCheck(account, profile, availability == SharingAvailability.Ready) {
@@ -665,6 +795,21 @@ internal fun MobileSharingControls(
             },
             confirmButton = { TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) { Text("仅允许这次") } },
             dismissButton = { TextButton(onClick = { request.decision.complete(false) }) { Text("拒绝") } },
+        )
+    }
+    pendingForegroundAction?.let { fg ->
+        AlertDialog(
+            onDismissRequest = { fg.decision.complete(false) },
+            title = { Text("确认 $profile 执行手机操作？") },
+            text = {
+                Text("${account.api.origin.host} · ${fg.request.operation}\n\n${fg.requireConfirmation.detail}")
+            },
+            confirmButton = {
+                TextButton(onClick = { fg.decision.complete(true) }) { Text("允许本次") }
+            },
+            dismissButton = {
+                TextButton(onClick = { fg.decision.complete(false) }) { Text("拒绝") }
+            },
         )
     }
 }

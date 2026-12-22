@@ -833,6 +833,546 @@ class CardBManifestAndLifecycleTest {
             }
         }
 
+    @Test
+    fun foregroundDispatcherExecutesFullCalendarContactsAndAlarmsAutonomouslyAndPromptsWhenAlwaysAsk() =
+        runBlocking {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { 2_000L }
+            val coordinator = MobileExecutionCoordinator(store) { 2_000L }
+            val fgSubject = subject.copy(botProfile = "lab")
+
+            // Foreground-only AUTO_IN_SCOPE grants (allowBackground = false): full calendar details, contacts, alarms
+            store.upsert(
+                MobileCapabilityGrant(
+                    grantId = "fg-cal-full",
+                    subject = fgSubject,
+                    capability = MobileCapability.CALENDAR,
+                    allowedOperations = setOf(MobileOperationType.READ),
+                    dataScope =
+                        MobileDataScope(
+                            calendarIds = setOf("cal-work"),
+                            calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS,
+                        ),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    allowBackground = false,
+                    allowScreenLocked = false,
+                    createdAtWallMs = 1_000L,
+                ),
+            )
+            store.upsert(
+                MobileCapabilityGrant(
+                    grantId = "fg-contacts",
+                    subject = fgSubject,
+                    capability = MobileCapability.CONTACTS,
+                    allowedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(contactFields = setOf("phone")),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    allowBackground = false,
+                    allowScreenLocked = false,
+                    createdAtWallMs = 1_000L,
+                ),
+            )
+            store.upsert(
+                MobileCapabilityGrant(
+                    grantId = "fg-alarms",
+                    subject = fgSubject,
+                    capability = MobileCapability.REMINDERS,
+                    allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.DELETE),
+                    dataScope = MobileDataScope(allReminders = true),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    operationConfirmationOverrides = mapOf(MobileOperationType.DELETE to MobileConfirmationMode.ALWAYS_ASK),
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    allowBackground = false,
+                    allowScreenLocked = false,
+                    createdAtWallMs = 1_000L,
+                ),
+            )
+
+            val eventStart = Instant.parse("2026-06-01T09:00:00Z")
+            val eventEnd = Instant.parse("2026-06-01T10:00:00Z")
+            val calendarBackend =
+                object : CalendarProviderBackend {
+                    override fun hasReadPermission(): Boolean = true
+
+                    override fun hasWritePermission(): Boolean = false
+
+                    override fun listCalendars(includeReadOnly: Boolean): List<MobileCalendarInfo> = emptyList()
+
+                    override fun queryEvents(
+                        calendarIds: Set<String>,
+                        start: Instant,
+                        end: Instant,
+                        zone: ZoneId,
+                    ): List<MobileCalendarEventRecord> =
+                        listOf(
+                            MobileCalendarEventRecord(
+                                id = "ev-1",
+                                calendarId = "cal-work",
+                                title = "架构评审会",
+                                start = eventStart,
+                                end = eventEnd,
+                                location = "3F 会议室",
+                                notes = "带齐设计稿",
+                            ),
+                        )
+
+                    override fun getEventById(eventId: String): MobileCalendarEventRecord? = null
+
+                    override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord = error("unused")
+
+                    override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord = error("unused")
+
+                    override fun deleteEvent(eventId: String): Boolean = false
+                }
+            val contactsBackend =
+                object : ContactsProviderBackend {
+                    override fun hasReadPermission(): Boolean = true
+
+                    override fun searchContacts(
+                        query: String,
+                        limit: Int,
+                        fields: Set<String>,
+                    ): List<ContactRecord> =
+                        listOf(
+                            ContactRecord(
+                                id = "c-1",
+                                displayName = "张三",
+                                phones = listOf(ContactLabeledValue("13800138000", "mobile")),
+                                emails = listOf(ContactLabeledValue("hidden@example.com", "work")),
+                            ),
+                        )
+                }
+            val cancelledAlarms = mutableListOf<String>()
+            val alarmHandler =
+                object : MobileAlarmRequestHandler {
+                    override fun permitted(): Boolean = true
+
+                    override fun listAlarms(): JSONObject = JSONObject().put("alarms", org.json.JSONArray())
+
+                    override fun createAlarm(action: MobileAction.Alarm): JSONObject =
+                        JSONObject().put("id", "alarm-1").put("label", action.label)
+
+                    override fun startTimer(action: MobileAction.Timer): JSONObject =
+                        JSONObject().put("id", "timer-1").put("seconds", action.seconds)
+
+                    override fun cancelAlarm(id: String): JSONObject {
+                        cancelledAlarms += id
+                        return JSONObject().put("id", id).put("cancelled", true)
+                    }
+                }
+            val dispatcher =
+                MobileBackgroundRequestDispatcher(
+                    subject = fgSubject,
+                    store = store,
+                    coordinator = coordinator,
+                    calendarExecutor = MobileCalendarExecutor(calendarBackend),
+                    remindersExecutor = MobileRemindersExecutor(InMemoryMobileRemindersStore()),
+                    contactsExecutor = MobileContactsExecutor(contactsBackend),
+                    healthExecutor = MobileHealthConnectExecutor(stubHealthBackend()),
+                    locationSource = stubLocationSource(),
+                    calendarReadPermitted = { true },
+                    calendarWritePermitted = { false },
+                    contactsReadPermitted = { true },
+                    availableCalendarIds = { setOf("cal-work") },
+                    clockWallMs = { 2_000L },
+                    alarmHandler = alarmHandler,
+                )
+
+            // 1. Foreground calendar.events with FULL_DETAILS returns full title & location with 0 prompts
+            val calOutcome =
+                dispatcher.executeWithDecision(
+                    request =
+                        MobileClaimedRequest(
+                            id = "fg-cal-1",
+                            profile = "lab",
+                            deviceId = "dev_phone_1",
+                            operation = "calendar.events",
+                            arguments =
+                                JSONObject()
+                                    .put("start", "2026-06-01T08:00:00Z")
+                                    .put("end", "2026-06-01T12:00:00Z"),
+                            status = "running",
+                            createdAt = 1.0,
+                            expiresAt = 300.0,
+                            lease = "a".repeat(32),
+                        ),
+                    screenUnlocked = true,
+                    inForeground = true,
+                )
+            assertTrue(calOutcome is MobileDispatchOutcome.Executed)
+            val calPayload = (calOutcome as MobileDispatchOutcome.Executed).payload
+            assertEquals("succeeded", calPayload.status)
+            val events = (calPayload.data as JSONObject).getJSONArray("events")
+            assertEquals("架构评审会", events.getJSONObject(0).getString("title"))
+            assertEquals("3F 会议室", events.getJSONObject(0).getString("location"))
+
+            // 2. Foreground contacts.search strips ungranted email field and succeeds with 0 prompts
+            val contactsOutcome =
+                dispatcher.executeWithDecision(
+                    request =
+                        MobileClaimedRequest(
+                            id = "fg-con-1",
+                            profile = "lab",
+                            deviceId = "dev_phone_1",
+                            operation = "contacts.search",
+                            arguments = JSONObject().put("query", "张"),
+                            status = "running",
+                            createdAt = 2.0,
+                            expiresAt = 300.0,
+                            lease = "b".repeat(32),
+                        ),
+                    screenUnlocked = true,
+                    inForeground = true,
+                )
+            assertTrue(contactsOutcome is MobileDispatchOutcome.Executed)
+            val contactRow =
+                ((contactsOutcome as MobileDispatchOutcome.Executed).payload.data as JSONObject)
+                    .getJSONArray("contacts")
+                    .getJSONObject(0)
+            assertEquals("张三", contactRow.getString("name"))
+            assertTrue(contactRow.has("phones"))
+            assertFalse(contactRow.has("emails"))
+
+            // 3. Foreground timers.start succeeds with 0 prompts
+            val timerOutcome =
+                dispatcher.executeWithDecision(
+                    request =
+                        MobileClaimedRequest(
+                            id = "fg-timer-1",
+                            profile = "lab",
+                            deviceId = "dev_phone_1",
+                            operation = "timers.start",
+                            arguments = JSONObject().put("duration_seconds", 90).put("label", "泡茶"),
+                            status = "running",
+                            createdAt = 3.0,
+                            expiresAt = 300.0,
+                            lease = "c".repeat(32),
+                        ),
+                    screenUnlocked = true,
+                    inForeground = true,
+                )
+            assertTrue(timerOutcome is MobileDispatchOutcome.Executed)
+            assertEquals("succeeded", (timerOutcome as MobileDispatchOutcome.Executed).payload.status)
+
+            // 4. ALWAYS_ASK override on DELETE yields NeedsConfirmation in foreground, Denied in background
+            val cancelReq =
+                MobileClaimedRequest(
+                    id = "fg-cancel-1",
+                    profile = "lab",
+                    deviceId = "dev_phone_1",
+                    operation = "alarms.cancel",
+                    arguments = JSONObject().put("id", "alarm-1"),
+                    status = "running",
+                    createdAt = 4.0,
+                    expiresAt = 300.0,
+                    lease = "d".repeat(32),
+                )
+            val bgCancel = dispatcher.executeWithDecision(cancelReq, screenUnlocked = true, inForeground = false)
+            assertTrue(bgCancel is MobileDispatchOutcome.Denied)
+            assertTrue(cancelledAlarms.isEmpty())
+
+            val fgCancel = dispatcher.executeWithDecision(cancelReq, screenUnlocked = true, inForeground = true)
+            assertTrue(fgCancel is MobileDispatchOutcome.NeedsConfirmation)
+            val needsConfirm = fgCancel as MobileDispatchOutcome.NeedsConfirmation
+            val confirmed =
+                dispatcher.executeConfirmedForeground(cancelReq, needsConfirm.accessRequest, needsConfirm.decision.grant)
+            assertEquals("succeeded", confirmed.status)
+            assertEquals(listOf("alarm-1"), cancelledAlarms)
+        }
+
+    @Test
+    fun coldStartBindingRecoveryRestoresFromMetadataAndKeystoreAfterProcessDeathAndFailsClosedOnRevoke() =
+        runBlocking {
+            val metaStorage = InMemoryConnectorBindingMetadataStorage()
+            val metaStore = ConnectorBindingMetadataStore(metaStorage)
+            val grantStore = MobileGrantStore(InMemoryMobileGrantStorage()) { 2_000L }
+            val coldSubject = subject.copy(botProfile = "lab")
+            grantStore.upsert(
+                grant("bg-rem", MobileCapability.REMINDERS, allowBackground = true, allowScreenLocked = true)
+                    .copy(subject = coldSubject),
+            )
+            val lock = FakePhoneLock(initialUnlocked = true)
+            val remindersStore = InMemoryMobileRemindersStore()
+            val secretToken = "s".repeat(43)
+            val keystoreBinding = MobileBinding("dev_phone_1", secretToken)
+
+            try {
+                // 1. Persist non-sensitive metadata on attach — verify ZERO tokens/secrets persisted
+                val dummyTransport =
+                    object : ConnectorBackgroundTransport {
+                        override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
+
+                        override suspend fun claimPending(): List<MobileClaimedRequest> = emptyList()
+
+                        override suspend fun executeAndSubmit(
+                            request: MobileClaimedRequest,
+                            screenUnlocked: Boolean,
+                        ): ConnectorBackgroundExecResult = ConnectorBackgroundExecResult.Completed
+                    }
+                val initialBinding =
+                    ConnectorBackgroundBinding(
+                        subject = coldSubject,
+                        deviceId = "dev_phone_1",
+                        store = grantStore,
+                        coordinator = MobileExecutionCoordinator(grantStore) { 2_000L },
+                        transport = dummyTransport,
+                        phoneLock = lock,
+                    )
+                MobileConnectorBackgroundRegistry.attachBinding(initialBinding, metadataStore = metaStore)
+                val persistedRaw = requireNotNull(metaStorage.read())
+                assertFalse("Device token must NEVER be persisted in metadata", secretToken in persistedRaw)
+                assertTrue("dev_phone_1" in persistedRaw)
+
+                // 2. Simulate OS process death (wipe in-memory registry ONLY while persisted metadata survives)
+                MobileConnectorBackgroundRegistry.clearBinding(clearPersisted = false)
+                assertNull(MobileConnectorBackgroundRegistry.currentBinding())
+                assertTrue(metaStore.load() != null)
+
+                // 3. Cold-start FCM wake restores binding via metadata + Keystore + MobileGrantStore & executes!
+                withDashboardTestApi { server, api ->
+                    val client = api.mobileConnector("lab")
+                    val req =
+                        MobileClaimedRequest(
+                            id = "cold-wake-1",
+                            profile = "lab",
+                            deviceId = "dev_phone_1",
+                            operation = "reminders.create",
+                            arguments = JSONObject().put("title", "冷启动提醒"),
+                            status = "running",
+                            createdAt = 1.0,
+                            expiresAt = 300.0,
+                            lease = "9".repeat(32),
+                        )
+                    val restored =
+                        MobileConnectorBackgroundRegistry.restoreBindingFromPersistedMeta(
+                            metadataStore = metaStore,
+                            grantStore = grantStore,
+                            accountOrigin = coldSubject.serverOrigin,
+                            accountIdentity = coldSubject.accountIdentity,
+                            registrationWithdrawnOrPending = false,
+                            deviceBindingResolver = { profile ->
+                                if (profile == "lab") keystoreBinding else null
+                            },
+                            phoneLock = lock,
+                            transportBuilder = { s, b, st, coord, cals ->
+                                val dispatcher =
+                                    MobileBackgroundRequestDispatcher(
+                                        subject = s,
+                                        store = st,
+                                        coordinator = coord,
+                                        calendarExecutor = MobileCalendarExecutor(stubCalendarBackend()),
+                                        remindersExecutor = MobileRemindersExecutor(remindersStore),
+                                        contactsExecutor = MobileContactsExecutor(stubContactsBackend()),
+                                        healthExecutor = MobileHealthConnectExecutor(stubHealthBackend()),
+                                        locationSource = stubLocationSource(),
+                                        calendarReadPermitted = { false },
+                                        calendarWritePermitted = { false },
+                                        contactsReadPermitted = { false },
+                                        availableCalendarIds = cals,
+                                        clockWallMs = { 2_000L },
+                                    )
+                                dispatcher.asBackgroundTransport(client, b)
+                            },
+                            expectedDeviceId = "dev_phone_1",
+                            expectedProfile = "lab",
+                            clockWallMs = { 2_000L },
+                        )
+                    assertTrue(restored != null)
+
+                    // Dispatch wake & execute cold-start pass over MockWebServer
+                    val scheduler = RecordingWorkScheduler()
+                    val dispatchOut =
+                        MobileConnectorWakeHandler.dispatch(
+                            payload = ConnectorWakePayload("dev_phone_1", profile = "lab"),
+                            scheduler = scheduler,
+                            bindingProvider = { restored },
+                            nudgeRunningService = { false },
+                            clockWallMs = { 2_000L },
+                        )
+                    assertEquals(
+                        ConnectorWakeDispatchOutcome.EnqueuedExpeditedWorker("hermes.connector.wake.dev_phone_1"),
+                        dispatchOut,
+                    )
+
+                    server.dispatcher =
+                        object : okhttp3.mockwebserver.Dispatcher() {
+                            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                                when {
+                                    request.path!!.contains("/pending") -> {
+                                        val row =
+                                            JSONObject()
+                                                .put("id", req.id)
+                                                .put("profile", "lab")
+                                                .put("device_id", "dev_phone_1")
+                                                .put("operation", req.operation)
+                                                .put("arguments", req.arguments)
+                                                .put("status", "running")
+                                                .put("created_at", 1.0)
+                                                .put("expires_at", 300.0)
+                                                .put("lease", req.lease)
+                                                .put("result", JSONObject.NULL)
+                                        jsonResponse(JSONObject().put("requests", org.json.JSONArray().put(row)).toString())
+                                    }
+                                    request.path!!.contains("/results/") -> {
+                                        val posted = JSONObject(request.body.readUtf8()).getJSONObject("result")
+                                        val record =
+                                            JSONObject()
+                                                .put("id", req.id)
+                                                .put("profile", "lab")
+                                                .put("device_id", "dev_phone_1")
+                                                .put("operation", req.operation)
+                                                .put("arguments", req.arguments)
+                                                .put("status", posted.getString("status"))
+                                                .put("created_at", 1.0)
+                                                .put("expires_at", 300.0)
+                                                .put("result", posted)
+                                        jsonResponse(record.toString())
+                                    }
+                                    else -> MockResponse().setResponseCode(404)
+                                }
+                        }
+
+                    val runRes =
+                        MobileConnectorWakeHandler.executeWakePass(
+                            payload = ConnectorWakePayload("dev_phone_1", profile = "lab"),
+                            binding = restored,
+                            clockWallMs = { 2_000L },
+                        )
+                    assertEquals(ConnectorWakeRunResult.Processed(1), runRes)
+                    assertEquals(listOf("冷启动提醒"), remindersStore.allItems().map { it.title })
+                }
+
+                // 4. Fail-closed checks: cross-account mismatch, missing Keystore key, and revocation wipe metadata
+                MobileConnectorBackgroundRegistry.clearBinding(clearPersisted = false)
+                assertNull(
+                    MobileConnectorBackgroundRegistry.restoreBindingFromPersistedMeta(
+                        metadataStore = metaStore,
+                        grantStore = grantStore,
+                        accountOrigin = coldSubject.serverOrigin,
+                        accountIdentity = "different-account",
+                        registrationWithdrawnOrPending = false,
+                        deviceBindingResolver = { keystoreBinding },
+                        phoneLock = lock,
+                        transportBuilder = { _, _, _, _, _ -> dummyTransport },
+                        clockWallMs = { 2_000L },
+                    ),
+                )
+                assertNull(
+                    MobileConnectorBackgroundRegistry.restoreBindingFromPersistedMeta(
+                        metadataStore = metaStore,
+                        grantStore = grantStore,
+                        accountOrigin = coldSubject.serverOrigin,
+                        accountIdentity = coldSubject.accountIdentity,
+                        registrationWithdrawnOrPending = false,
+                        deviceBindingResolver = { null },
+                        phoneLock = lock,
+                        transportBuilder = { _, _, _, _, _ -> dummyTransport },
+                        clockWallMs = { 2_000L },
+                    ),
+                )
+
+                // Calling clearBinding(subject) WITHOUT context/metadataStore still clears persisted metadata!
+                MobileConnectorBackgroundRegistry.attachBinding(initialBinding, metadataStore = metaStore)
+                assertTrue(metaStore.load() != null)
+                MobileConnectorBackgroundRegistry.clearBinding(coldSubject)
+                assertNull(metaStore.load())
+
+                // Re-attach then revoke background grant -> fails closed AND wipes persisted metadata immediately
+                MobileConnectorBackgroundRegistry.attachBinding(initialBinding, metadataStore = metaStore)
+                MobileConnectorBackgroundRegistry.clearBinding(clearPersisted = false)
+                grantStore.revokeSubject(coldSubject, nowWallMs = 3_000L)
+                assertNull(
+                    MobileConnectorBackgroundRegistry.restoreBindingFromPersistedMeta(
+                        metadataStore = metaStore,
+                        grantStore = grantStore,
+                        accountOrigin = coldSubject.serverOrigin,
+                        accountIdentity = coldSubject.accountIdentity,
+                        registrationWithdrawnOrPending = false,
+                        deviceBindingResolver = { keystoreBinding },
+                        phoneLock = lock,
+                        transportBuilder = { _, _, _, _, _ -> dummyTransport },
+                        clockWallMs = { 3_000L },
+                    ),
+                )
+                assertNull(metaStore.load())
+            } finally {
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+            }
+        }
+
+    @Test
+    fun legacyForegroundHandlesOperationMatchesCalendarAndLocationIndependently() {
+        // Location-only session must NEVER route calendar.events into legacy requireNotNull(calendar)
+        assertFalse(
+            legacyForegroundHandlesOperation(
+                hasActions = false,
+                hasCalendar = false,
+                hasLocation = true,
+                operation = "calendar.events",
+            ),
+        )
+        assertTrue(
+            legacyForegroundHandlesOperation(
+                hasActions = false,
+                hasCalendar = false,
+                hasLocation = true,
+                operation = "location.current",
+            ),
+        )
+        // Calendar-only session must NEVER swallow location.current without prompting
+        assertFalse(
+            legacyForegroundHandlesOperation(
+                hasActions = false,
+                hasCalendar = true,
+                hasLocation = false,
+                operation = "location.current",
+            ),
+        )
+        assertTrue(
+            legacyForegroundHandlesOperation(
+                hasActions = false,
+                hasCalendar = true,
+                hasLocation = false,
+                operation = "calendar.events",
+            ),
+        )
+        // Grant-driven session (no legacy calendar/location/actions) delegates ALL ops to V.2 foreground confirmation
+        assertFalse(
+            legacyForegroundHandlesOperation(
+                hasActions = false,
+                hasCalendar = false,
+                hasLocation = false,
+                operation = "calendar.events",
+            ),
+        )
+        assertFalse(
+            legacyForegroundHandlesOperation(
+                hasActions = false,
+                hasCalendar = false,
+                hasLocation = false,
+                operation = "reminders.create",
+            ),
+        )
+        // Action session handles only legacy action operations
+        assertTrue(
+            legacyForegroundHandlesOperation(
+                hasActions = true,
+                hasCalendar = false,
+                hasLocation = false,
+                operation = "alarms.create",
+            ),
+        )
+        assertFalse(
+            legacyForegroundHandlesOperation(
+                hasActions = true,
+                hasCalendar = false,
+                hasLocation = false,
+                operation = "contacts.search",
+            ),
+        )
+    }
+
     private fun stubCalendarBackend(): CalendarProviderBackend =
         object : CalendarProviderBackend {
             override fun hasReadPermission(): Boolean = false

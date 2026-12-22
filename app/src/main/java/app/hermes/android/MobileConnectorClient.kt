@@ -25,6 +25,15 @@ internal fun supportsMobileActions(version: String) = version == "2.0.3" || vers
 internal fun supportsMobileActions(setup: MobileSetupInfo): Boolean =
     setup.protocolVersion == MOBILE_CONNECTOR_PROTOCOL_VERSION && setup.pluginVersion != "2.0.2"
 
+internal fun MobileClaimedRequest.toMobileTask(): MobileTask =
+    MobileTask(
+        id = id,
+        lease = lease,
+        operation = operation,
+        arguments = arguments,
+        expiresAt = expiresAt,
+    )
+
 internal fun ConnectorWireRegistration.toMobileDeviceRegistration(
     binding: MobileBinding,
     deviceName: String = "Hermes Android",
