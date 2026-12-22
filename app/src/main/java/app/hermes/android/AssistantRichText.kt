@@ -1,9 +1,11 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
+import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableCell
 import org.commonmark.ext.gfm.tables.TableRow
+import org.commonmark.ext.task.list.items.TaskListItemMarker
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.BulletList
 import org.commonmark.node.Code
@@ -23,8 +25,20 @@ import org.commonmark.node.SoftLineBreak
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.Text
 import org.commonmark.node.ThematicBreak
+import org.commonmark.parser.IncludeSourceSpans
+import org.commonmark.parser.Parser
 import java.net.URI
 
+private const val INLINE_CHECKPOINT_MIN_LENGTH = 192
+
+internal val assistantInlineSpanParser: Parser =
+    Parser
+        .builder()
+        .extensions(assistantMarkdownExtensions)
+        .includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES)
+        .build()
+
+@Immutable
 internal data class AssistantInlineStyle(
     val strong: Boolean = false,
     val emphasis: Boolean = false,
@@ -33,6 +47,7 @@ internal data class AssistantInlineStyle(
     val strikethrough: Boolean = false,
 )
 
+@Immutable
 internal data class AssistantRun(
     val text: String,
     val style: AssistantInlineStyle = AssistantInlineStyle(),
@@ -53,7 +68,8 @@ internal data class AssistantMarkdownImage(
 )
 
 /** GFM 表格。[rowEnds] 是表头和每个数据行在原文里的结束位置，流式显示时只露出已到齐的行。 */
-internal class AssistantTable(
+@Immutable
+internal data class AssistantTable(
     val header: List<List<AssistantRun>>,
     val rows: List<List<List<AssistantRun>>>,
     val rightAligned: List<Boolean>,
@@ -62,8 +78,16 @@ internal class AssistantTable(
     val columns: Int get() = header.size
 
     fun visibleRows(visible: Int): Int = rowEnds.drop(1).count { it <= visible }
+
+    fun shift(offset: Int): AssistantTable =
+        if (offset == 0) {
+            this
+        } else {
+            copy(rowEnds = rowEnds.map { it + offset })
+        }
 }
 
+@Immutable
 internal data class AssistantRichBlock(
     val lineStart: Int,
     val start: Int,
@@ -81,6 +105,7 @@ internal data class AssistantRichBlock(
     val standaloneImageOnly: Boolean = false,
     val mathBlock: LatexBlockExpression? = null,
     val externalRefs: List<ExternalPreviewRef> = emptyList(),
+    val hasLinks: Boolean = runs.any { it.style.url != null || "://" in it.text },
 ) {
     fun visibleRuns(
         source: String,
@@ -94,16 +119,440 @@ internal data class AssistantRichBlock(
             // delimiters, entity references and link labels whose destinations have not arrived.
             else -> visibleProseRuns(source.substring(lineStart, visible))
         }
+
+    fun shift(offset: Int): AssistantRichBlock =
+        if (offset == 0) {
+            this
+        } else {
+            copy(
+                lineStart = lineStart + offset,
+                start = start + offset,
+                end = end + offset,
+                table = table?.shift(offset),
+            )
+        }
 }
 
 /** The full block already owns its previews and images. A partial paragraph only needs its inline runs. */
 internal fun visibleProseRuns(fragment: String): List<AssistantRun> {
+    if (fragment.isBlank()) return emptyList()
     val tree = assistantMarkdownParser.parse(fragment)
     val only = tree.firstChild
     if ((only is Paragraph || only is Heading) && only.next == null && only.sourceSpans.isNotEmpty()) {
         return inlineRuns(only)
     }
     return assistantRichBlocks(fragment, tree).flatMap { it.runs }
+}
+
+/**
+ * Incrementally maintains inline runs for a single growing paragraph/block fragment during
+ * frame-by-frame reveal (`visible` advancing every 16ms) without reparsing the entire prefix:
+ * 1. Plain safe-character appends extend the trailing plain run in O(delta) with zero CommonMark parse.
+ * 2. Long paragraphs (>= 192 chars) seal verified closed inline prefixes so syntax characters near
+ *    the tail only reparse the short unsealed suffix rather than the full paragraph.
+ * Any edit, rewind, reference definition, or structural ambiguity falls back to the exact full parse.
+ */
+internal class IncrementalProseRuns {
+    private var lastFragment: String = ""
+    private var lastRuns: List<AssistantRun> = emptyList()
+    private var canFastAppend: Boolean = false
+    private var sealedEnd: Int = 0
+    private var sealedRuns: List<AssistantRun> = emptyList()
+
+    internal var fastAppendHits: Int = 0
+        private set
+    internal var sealedTailParses: Int = 0
+        private set
+    internal var fullParses: Int = 0
+        private set
+    internal var totalParsedChars: Long = 0L
+        private set
+
+    fun runsFor(fragment: String): List<AssistantRun> {
+        if (fragment == lastFragment) return lastRuns
+        if (fragment.isBlank()) {
+            reset(fragment, emptyList())
+            return emptyList()
+        }
+        val old = lastFragment
+        if (old.isNotEmpty() && fragment.length > old.length && fragment.startsWith(old)) {
+            val deltaStart = old.length
+            if (canFastAppend &&
+                lastRuns.isNotEmpty() &&
+                lastRuns.last().style == PlainInlineStyle &&
+                isSafeTailChar(old[old.lastIndex]) &&
+                isSafePlainInlineDelta(fragment, deltaStart, fragment.length)
+            ) {
+                val updated = appendPlainRun(lastRuns, fragment.substring(deltaStart))
+                lastFragment = fragment
+                lastRuns = updated
+                fastAppendHits++
+                return updated
+            }
+            if (sealedEnd > 0 && sealedEnd < fragment.length && canParseWithSealedPrefix(fragment, sealedEnd)) {
+                val tail = fragment.substring(sealedEnd)
+                val tailTree = parseTailForCheckpoints(tail)
+                val only = tailTree.firstChild
+                if ((only is Paragraph || only is Heading) && only.next == null && only.sourceSpans.isNotEmpty()) {
+                    val tailRuns = inlineRuns(only)
+                    val merged = mergeRuns(sealedRuns, tailRuns)
+                    sealedTailParses++
+                    totalParsedChars += tail.length
+                    lastFragment = fragment
+                    lastRuns = merged
+                    canFastAppend = only is Paragraph && merged.lastOrNull()?.style == PlainInlineStyle && isSafeTailChar(fragment.last())
+                    if (only is Paragraph) {
+                        advanceInlineSeal(fragment, only, sealedEnd)
+                    } else {
+                        sealedEnd = 0
+                        sealedRuns = emptyList()
+                    }
+                    return merged
+                }
+            }
+        }
+        return parseFull(fragment)
+    }
+
+    private fun parseFull(fragment: String): List<AssistantRun> {
+        fullParses++
+        totalParsedChars += fragment.length
+        val useInlineSpans = fragment.length >= INLINE_CHECKPOINT_MIN_LENGTH && isEligibleForInlineSeal(fragment)
+        val tree = (if (useInlineSpans) assistantInlineSpanParser else assistantMarkdownParser).parse(fragment)
+        val only = tree.firstChild
+        val runs =
+            if ((only is Paragraph || only is Heading) && only.next == null && only.sourceSpans.isNotEmpty()) {
+                inlineRuns(only)
+            } else {
+                assistantRichBlocks(fragment, tree).flatMap { it.runs }
+            }
+        lastFragment = fragment
+        lastRuns = runs
+        canFastAppend =
+            (only is Paragraph || only is Heading) &&
+                only.next == null &&
+                only.sourceSpans.isNotEmpty() &&
+                runs.lastOrNull()?.style == PlainInlineStyle &&
+                isSafeTailChar(fragment.last())
+        sealedEnd = 0
+        sealedRuns = emptyList()
+        if (useInlineSpans && only is Paragraph && only.next == null && only.sourceSpans.isNotEmpty()) {
+            advanceInlineSeal(fragment, only, baseOffset = 0)
+        }
+        return runs
+    }
+
+    private fun parseTailForCheckpoints(tail: String): Node =
+        if (tail.length >= INLINE_CHECKPOINT_MIN_LENGTH && isEligibleForInlineSeal(tail)) {
+            assistantInlineSpanParser.parse(tail)
+        } else {
+            assistantMarkdownParser.parse(tail)
+        }
+
+    private fun advanceInlineSeal(
+        fragment: String,
+        paragraph: Paragraph,
+        baseOffset: Int,
+    ) {
+        val boundary = findInlineSealBoundary(fragment, paragraph, baseOffset) ?: return
+        if (boundary.offset <= sealedEnd) return
+        sealedRuns = if (baseOffset == 0) boundary.runs else mergeRuns(sealedRuns, boundary.runs)
+        sealedEnd = boundary.offset
+    }
+
+    private fun reset(
+        fragment: String,
+        runs: List<AssistantRun>,
+    ) {
+        lastFragment = fragment
+        lastRuns = runs
+        canFastAppend = false
+        sealedEnd = 0
+        sealedRuns = emptyList()
+    }
+}
+
+internal class InlineSealBoundary(
+    val offset: Int,
+    val runs: List<AssistantRun>,
+)
+
+internal fun isEligibleForInlineSeal(text: String): Boolean =
+    '\r' !in text && "]:" !in text && '|' !in text && '<' !in text && "```" !in text && "~~~" !in text
+
+internal fun canParseWithSealedPrefix(
+    fragment: String,
+    sealedEnd: Int,
+): Boolean {
+    if (sealedEnd < 2 || sealedEnd >= fragment.length) return false
+    if (!isSafeStartOfTail(fragment[sealedEnd])) return false
+    // Reject if the newly appended tail contains a reference link def, carriage return, table pipe, or bare HTML/fence.
+    for (i in sealedEnd until fragment.length) {
+        val c = fragment[i]
+        if (c == '\r' || c == '|' || c == '<') return false
+        if (c == ']' && i + 1 < fragment.length && fragment[i + 1] == ':') return false
+        if (c == '`' && i + 2 < fragment.length && fragment[i + 1] == '`' && fragment[i + 2] == '`') return false
+        if (c == '~' && i + 2 < fragment.length && fragment[i + 1] == '~' && fragment[i + 2] == '~') return false
+    }
+    return true
+}
+
+/**
+ * Walks top-level inline children of a single [Paragraph] parsed with [IncludeSourceSpans.BLOCKS_AND_INLINES]
+ * to find the furthest safe offset where all earlier delimiters are closed, no earlier plain `Text`
+ * contains an unmatched syntax trigger, and the character immediately after the split cannot start
+ * a new block construct or attach to a preceding delimiter.
+ */
+internal fun findInlineSealBoundary(
+    fullText: String,
+    paragraph: Paragraph,
+    baseOffset: Int,
+): InlineSealBoundary? {
+    val accumulated = mutableListOf<AssistantRun>()
+    var bestOffset = -1
+    var bestRunCount = 0
+    var bestTailPrefixRun: AssistantRun? = null
+    var child = paragraph.firstChild
+    while (child != null) {
+        val spans = child.sourceSpans
+        if (spans.isEmpty()) break
+        val childStart = baseOffset + spans.first().inputIndex
+        val childEnd = baseOffset + spans.last().let { it.inputIndex + it.length }
+        if (childStart < baseOffset || childEnd > fullText.length) break
+
+        if (child is Text) {
+            val literal = child.literal
+            // Only inspect inside a Text node if its literal matches raw source (no entity/escape/line-trim distortion).
+            val rawLength = childEnd - childStart
+            val rawExact = rawLength == literal.length && fullText.regionMatches(childStart, literal, 0, rawLength)
+            if (rawExact) {
+                var safePrefixLen = 0
+                while (safePrefixLen < literal.length && !isPotentialInlineDelimiter(literal[safePrefixLen])) {
+                    safePrefixLen++
+                }
+                // Look for the furthest safe split point strictly inside the delimiter-free prefix of this Text node.
+                for (localIdx in safePrefixLen - 1 downTo 1) {
+                    val splitOffset = childStart + localIdx
+                    if (splitOffset < fullText.length &&
+                        isInlineSealSeparator(fullText[splitOffset - 1]) &&
+                        isSafeStartOfTail(fullText[splitOffset])
+                    ) {
+                        // Do not seal the final 32 chars so active streaming punctuation stays together.
+                        if (fullText.length - splitOffset >= 32) {
+                            bestOffset = splitOffset
+                            bestRunCount = accumulated.size
+                            bestTailPrefixRun = AssistantRun(literal.substring(0, localIdx), PlainInlineStyle)
+                            break
+                        }
+                    }
+                }
+                if (safePrefixLen < literal.length) {
+                    // Encountered an unmatched literal delimiter (e.g. stray `*`, `_`, `[`, `$`) — stop sealing here.
+                    break
+                }
+            } else {
+                // Entity/escape/collapsed literal: cannot split inside, and stop if it contains any trigger.
+                if (literal.any(::isPotentialInlineDelimiter)) break
+            }
+            appendCoalescedRun(accumulated, literal, PlainInlineStyle)
+        } else if (child is SoftLineBreak || child is HardLineBreak) {
+            appendCoalescedRun(accumulated, "\n", PlainInlineStyle)
+            if (childEnd < fullText.length &&
+                fullText.length - childEnd >= 32 &&
+                isInlineSealSeparator(fullText[childEnd - 1]) &&
+                isSafeStartOfTail(fullText[childEnd])
+            ) {
+                bestOffset = childEnd
+                bestRunCount = accumulated.size
+                bestTailPrefixRun = null
+            }
+        } else if (
+            child is StrongEmphasis ||
+            child is Emphasis ||
+            child is Code ||
+            child is Link ||
+            child is Strikethrough
+        ) {
+            // Links with images or complex nested HTML should not be sealed across when external refs/images matter;
+            // we only collect inline runs here.
+            val runs = inlineRunsForNode(child)
+            for (run in runs) {
+                appendCoalescedRun(accumulated, run.text, run.style)
+            }
+        } else {
+            // Image, HtmlInline, TaskListItemMarker, or custom node: stop sealing conservatively.
+            break
+        }
+        child = child.next
+    }
+    if (bestOffset <= baseOffset) return null
+    val sealed =
+        buildList(bestRunCount + if (bestTailPrefixRun != null) 1 else 0) {
+            for (i in 0 until bestRunCount) add(accumulated[i])
+            if (bestTailPrefixRun != null) {
+                appendCoalescedRun(this, bestTailPrefixRun.text, bestTailPrefixRun.style)
+            }
+        }
+    return InlineSealBoundary(bestOffset, sealed)
+}
+
+private fun isPotentialInlineDelimiter(c: Char): Boolean =
+    when (c) {
+        '*', '_', '`', '[', ']', '(', ')', '!', '~', '<', '>', '&', '\\', '$', '|', '#' -> true
+        else -> false
+    }
+
+private fun isInlineSealSeparator(c: Char): Boolean =
+    c == ' ' || c == '\n' || c == '。' || c == '，' || c == '；' || c == '！' || c == '？' || c == '、'
+
+private fun isSafeStartOfTail(c: Char): Boolean =
+    (c in 'A'..'Z') || (c in 'a'..'z') || (c.code >= 0x80 && !c.isWhitespace() && c != '\uFFFD' && !c.isLowSurrogate())
+
+internal fun isSafeTailChar(c: Char): Boolean =
+    (c in 'A'..'Z') ||
+        (c in 'a'..'z') ||
+        (c in '0'..'9') ||
+        c == ',' ||
+        c == '?' ||
+        (c.code >= 0x80 && !c.isWhitespace() && c != '\uFFFD' && !c.isHighSurrogate())
+
+/**
+ * True when appending `source[start until end]` onto a safe tail character cannot change
+ * CommonMark block structure, inline delimiters, HTML entities, links, or trailing whitespace trimming.
+ */
+internal fun isSafePlainInlineDelta(
+    source: String,
+    start: Int,
+    end: Int,
+): Boolean {
+    if (start >= end) return false
+    if (!isSafeTailChar(source[end - 1])) return false
+    for (i in start until end) {
+        val c = source[i]
+        if (c == ' ') continue
+        if (!isSafeTailChar(c)) return false
+    }
+    return true
+}
+
+internal fun appendPlainRun(
+    runs: List<AssistantRun>,
+    delta: String,
+): List<AssistantRun> {
+    if (delta.isEmpty()) return runs
+    val out = ArrayList<AssistantRun>(runs.size + 1)
+    if (runs.isNotEmpty() && runs.last().style == PlainInlineStyle) {
+        for (i in 0 until runs.lastIndex) out.add(runs[i])
+        out.add(AssistantRun(runs.last().text + delta, PlainInlineStyle))
+    } else {
+        out.addAll(runs)
+        out.add(AssistantRun(delta, PlainInlineStyle))
+    }
+    return out
+}
+
+internal fun mergeRuns(
+    prefix: List<AssistantRun>,
+    suffix: List<AssistantRun>,
+): List<AssistantRun> {
+    if (prefix.isEmpty()) return suffix
+    if (suffix.isEmpty()) return prefix
+    val out = ArrayList<AssistantRun>(prefix.size + suffix.size)
+    out.addAll(prefix)
+    val first = suffix.first()
+    if (out.last().style == first.style) {
+        out[out.lastIndex] = AssistantRun(out.last().text + first.text, first.style)
+        for (i in 1 until suffix.size) out.add(suffix[i])
+    } else {
+        out.addAll(suffix)
+    }
+    return out
+}
+
+private val PlainInlineStyle = AssistantInlineStyle()
+
+/**
+ * Zero-CommonMark fast path for pure plain-text messages (one or more paragraphs separated by
+ * blank lines with no Markdown syntax triggers, no leading/trailing ASCII spaces on any line,
+ * no ordered-list openers, and no URLs). Returns `null` on any potential Markdown construct so
+ * the full CommonMark parser handles it identically.
+ */
+internal fun tryParsePlainProseBlocks(source: String): List<AssistantRichBlock>? {
+    val n = source.length
+    if (n == 0) return emptyList()
+    // Fast single-pass verification + paragraph range extraction.
+    val blocks = mutableListOf<AssistantRichBlock>()
+    var i = 0
+    while (i < n && source[i] == '\n') i++
+    if (i == n) return emptyList()
+
+    while (i < n) {
+        val paraStart = i
+        var lineStart = i
+        var paraEnd = i
+        while (i < n) {
+            val c = source[i]
+            if (c == '\n') {
+                if (i > lineStart && source[i - 1] == ' ') return null
+                paraEnd = i
+                i++
+                if (i < n && source[i] == '\n') {
+                    // Blank line closes paragraph.
+                    while (i < n && source[i] == '\n') i++
+                    break
+                }
+                lineStart = i
+                continue
+            }
+            if (!isPlainProseChar(c)) return null
+            if (i == lineStart) {
+                if (c == ' ') return null
+                if (c in '0'..'9' && looksLikeOrderedListStart(source, i, n)) return null
+            }
+            if (c == ':' && i + 2 < n && source[i + 1] == '/' && source[i + 2] == '/') return null
+            i++
+            paraEnd = i
+        }
+        if (paraEnd > paraStart) {
+            if (source[paraEnd - 1] == ' ') return null
+            val text = if (paraStart == 0 && paraEnd == n) source else source.substring(paraStart, paraEnd)
+            blocks +=
+                AssistantRichBlock(
+                    lineStart = paraStart,
+                    start = paraStart,
+                    end = paraEnd,
+                    runs = listOf(AssistantRun(text, PlainInlineStyle)),
+                    plainSource = true,
+                    hasLinks = false,
+                )
+        }
+    }
+    return blocks
+}
+
+private fun isPlainProseChar(c: Char): Boolean {
+    if (c < ' ') return false
+    return when (c) {
+        '*', '_', '`', '[', ']', '<', '>', '#', '~', '\\', '&', '$', '|', '!', '=', '-', '+' -> false
+        else -> true
+    }
+}
+
+private fun looksLikeOrderedListStart(
+    source: String,
+    start: Int,
+    length: Int,
+): Boolean {
+    var j = start
+    var digits = 0
+    while (j < length && source[j] in '0'..'9' && digits < 9) {
+        j++
+        digits++
+    }
+    if (digits == 0 || j >= length) return false
+    val delim = source[j]
+    if (delim != '.' && delim != ')') return false
+    return j + 1 == length || source[j + 1] == ' ' || source[j + 1] == '\n' || source[j + 1] == '\t'
 }
 
 internal fun safeAssistantUrl(value: String): String? {
@@ -182,6 +631,27 @@ internal fun classifyAssistantImage(
     }
 }
 
+private fun startsWithLatexBlockDelimiter(
+    source: String,
+    start: Int,
+    end: Int,
+): Boolean {
+    var i = start
+    while (i < end && source[i].isWhitespace()) i++
+    if (i + 1 >= end) return false
+    val first = source[i]
+    val second = source[i + 1]
+    return (first == '$' && second == '$') || (first == '\\' && second == '[')
+}
+
+private fun mayContainExternalPreviewUrl(runs: List<AssistantRun>): Boolean {
+    for (run in runs) {
+        if (run.style.code) continue
+        if (run.style.url != null || run.text.contains("https://", ignoreCase = true)) return true
+    }
+    return false
+}
+
 internal fun assistantRichBlocks(
     source: String,
     document: Node = assistantMarkdownParser.parse(source),
@@ -207,26 +677,36 @@ internal fun assistantRichBlocks(
             }
         val standaloneImageOnly = extractedImages.isNotEmpty() && isStandaloneImageNode(node)
         val mathBlock =
-            if (node is Paragraph && extractedImages.isEmpty() && !quoted && listDepth == 0) {
+            if (node is Paragraph &&
+                extractedImages.isEmpty() &&
+                !quoted &&
+                listDepth == 0 &&
+                startsWithLatexBlockDelimiter(source, start, end)
+            ) {
                 parseStandaloneLatexBlock(source.substring(start, end))
             } else {
                 null
             }
         val externalRefs =
-            if (node is IndentedCodeBlock || node is HtmlBlock) {
+            if (node is IndentedCodeBlock || node is HtmlBlock || !mayContainExternalPreviewUrl(runs)) {
                 emptyList()
             } else {
                 extractExternalPreviewRefs(runs)
             }
-        val hasSpecialSyntax =
-            extractedImages.isNotEmpty() ||
-                mathBlock != null ||
-                externalRefs.isNotEmpty() ||
-                runs.any { it.style.strikethrough || '$' in it.text || "\\(" in it.text || "~~" in it.text }
+        var hasSpecialSyntax = extractedImages.isNotEmpty() || mathBlock != null || externalRefs.isNotEmpty()
+        var hasLinks = false
+        for (run in runs) {
+            if (!hasLinks && (run.style.url != null || "://" in run.text)) hasLinks = true
+            if (!hasSpecialSyntax &&
+                (run.style.strikethrough || '$' in run.text || "\\(" in run.text || "~~" in run.text)
+            ) {
+                hasSpecialSyntax = true
+            }
+        }
         val simple =
             !hasSpecialSyntax &&
                 runs.singleOrNull()?.let { run ->
-                    run.style == AssistantInlineStyle() &&
+                    run.style == PlainInlineStyle &&
                         run.text.length == end - start &&
                         source.regionMatches(start, run.text, 0, run.text.length)
                 } == true
@@ -245,6 +725,7 @@ internal fun assistantRichBlocks(
                 standaloneImageOnly = standaloneImageOnly,
                 mathBlock = mathBlock,
                 externalRefs = externalRefs,
+                hasLinks = hasLinks,
             )
     }
 
@@ -288,6 +769,7 @@ internal fun assistantRichBlocks(
                 quoted = quoted,
                 listDepth = listDepth,
                 table = AssistantTable(header, rows, aligns, ends),
+                hasLinks = false,
             )
     }
 
@@ -356,13 +838,11 @@ private fun readTaskListExtensionMarker(listItem: Node): Boolean? {
     val first = listItem.firstChild ?: return null
     val markerNode =
         when {
-            first.javaClass.simpleName == "TaskListItemMarker" -> first
-            first is Paragraph && first.firstChild?.javaClass?.simpleName == "TaskListItemMarker" -> first.firstChild
+            first is TaskListItemMarker -> first
+            first is Paragraph && first.firstChild is TaskListItemMarker -> first.firstChild as TaskListItemMarker
             else -> null
         } ?: return null
-    return runCatching {
-        markerNode.javaClass.getMethod("isChecked").invoke(markerNode) as? Boolean
-    }.getOrNull()
+    return markerNode.isChecked
 }
 
 private fun applyFallbackTaskCheckbox(
@@ -409,48 +889,99 @@ private fun extractNodePlainText(root: Node): String =
         }
     }
 
-private fun inlineRuns(
+private fun appendCoalescedRun(
+    out: MutableList<AssistantRun>,
+    text: String,
+    style: AssistantInlineStyle,
+) {
+    if (text.isEmpty()) return
+    val prev = out.lastOrNull()
+    if (prev != null && prev.style == style) {
+        out[out.lastIndex] = AssistantRun(prev.text + text, style)
+    } else {
+        out.add(AssistantRun(text, style))
+    }
+}
+
+private fun inlineRunsForNode(node: Node): List<AssistantRun> {
+    val style =
+        when (node) {
+            is StrongEmphasis -> PlainInlineStyle.copy(strong = true)
+            is Emphasis -> PlainInlineStyle.copy(emphasis = true)
+            is Code -> PlainInlineStyle.copy(code = true)
+            is Link -> PlainInlineStyle.copy(url = safeAssistantUrl(node.destination))
+            is Strikethrough -> PlainInlineStyle.copy(strikethrough = true)
+            else -> PlainInlineStyle
+        }
+    val literal =
+        when (node) {
+            is Text -> node.literal
+            is Code -> node.literal
+            is HtmlInline -> node.literal
+            is HardLineBreak, is SoftLineBreak -> "\n"
+            else -> null
+        }
+    if (literal != null) return listOf(AssistantRun(literal, style))
+    val out = mutableListOf<AssistantRun>()
+    val pending = ArrayDeque<Pair<Node, AssistantInlineStyle>>()
+    node.firstChild?.let { pending.addLast(it to style) }
+    collectInlineRuns(pending, out, images = null)
+    return out
+}
+
+internal fun inlineRuns(
     root: Node,
     images: MutableList<AssistantMarkdownImage>? = null,
-): List<AssistantRun> =
-    buildList {
-        val pending = ArrayDeque<Pair<Node, AssistantInlineStyle>>()
-        root.firstChild?.let { pending.addLast(it to AssistantInlineStyle()) }
-        while (pending.isNotEmpty()) {
-            val (node, inherited) = pending.removeLast()
-            node.next?.let { pending.addLast(it to inherited) }
-            if (node.javaClass.simpleName == "TaskListItemMarker") {
-                continue
+): List<AssistantRun> {
+    val out = mutableListOf<AssistantRun>()
+    val pending = ArrayDeque<Pair<Node, AssistantInlineStyle>>()
+    root.firstChild?.let { pending.addLast(it to PlainInlineStyle) }
+    collectInlineRuns(pending, out, images)
+    return out
+}
+
+private fun collectInlineRuns(
+    pending: ArrayDeque<Pair<Node, AssistantInlineStyle>>,
+    out: MutableList<AssistantRun>,
+    images: MutableList<AssistantMarkdownImage>?,
+) {
+    while (pending.isNotEmpty()) {
+        val (node, inherited) = pending.removeLast()
+        node.next?.let { pending.addLast(it to inherited) }
+        if (node is TaskListItemMarker) {
+            continue
+        }
+        if (node is Image && images != null) {
+            images += classifyAssistantImage(extractNodePlainText(node), node.destination.orEmpty())
+        }
+        val style =
+            when (node) {
+                is StrongEmphasis -> inherited.copy(strong = true)
+                is Emphasis -> inherited.copy(emphasis = true)
+                is Code -> inherited.copy(code = true)
+                is Link -> inherited.copy(url = safeAssistantUrl(node.destination))
+                is Strikethrough -> inherited.copy(strikethrough = true)
+                else -> inherited
             }
-            if (node is Image && images != null) {
-                images += classifyAssistantImage(extractNodePlainText(node), node.destination.orEmpty())
+        val literal =
+            when (node) {
+                is Text -> node.literal
+                is Code -> node.literal
+                is HtmlInline -> node.literal
+                is HardLineBreak, is SoftLineBreak -> "\n"
+                else -> null
             }
-            val style =
-                when {
-                    node is StrongEmphasis -> inherited.copy(strong = true)
-                    node is Emphasis -> inherited.copy(emphasis = true)
-                    node is Code -> inherited.copy(code = true)
-                    node is Link -> inherited.copy(url = safeAssistantUrl(node.destination))
-                    node.javaClass.simpleName == "Strikethrough" -> inherited.copy(strikethrough = true)
-                    else -> inherited
-                }
-            val literal =
-                when (node) {
-                    is Text -> node.literal
-                    is Code -> node.literal
-                    is HtmlInline -> node.literal
-                    is HardLineBreak, is SoftLineBreak -> "\n"
-                    else -> null
-                }
-            if (literal == null) {
-                node.firstChild?.let { pending.addLast(it to style) }
-            } else if (node is Text && !style.code && !style.strikethrough && "~~" in literal) {
-                addAll(splitFallbackStrikethrough(literal, style))
-            } else {
-                add(AssistantRun(literal, style))
+        if (literal == null) {
+            node.firstChild?.let { pending.addLast(it to style) }
+        } else if (node is Text && !style.code && !style.strikethrough && "~~" in literal) {
+            for (split in splitFallbackStrikethrough(literal, style)) {
+                appendCoalescedRun(out, split.text, split.style)
             }
+        } else {
+            appendCoalescedRun(out, literal, style)
         }
     }
+}
 
 /**
  * Lightweight GFM strikethrough (`~~text~~`) fallback when the optional CommonMark strikethrough

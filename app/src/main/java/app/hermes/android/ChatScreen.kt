@@ -533,8 +533,15 @@ internal fun ChatScreen(
     }
 
     LaunchedEffect(session, reading) {
-        snapshotFlow { Triple(reading.revision, scrollState.maxValue, scrollState.isScrollInProgress) }.collect { (_, max, moving) ->
-            if (moving || following.value || requestedSource != null || max == Int.MAX_VALUE) return@collect
+        snapshotFlow {
+            if (following.value || requestedSource != null) {
+                null
+            } else {
+                Triple(reading.revision, scrollState.maxValue, scrollState.isScrollInProgress)
+            }
+        }.collect { state ->
+            val (_, max, moving) = state ?: return@collect
+            if (moving || max == Int.MAX_VALUE) return@collect
             val wanted = session.readingPosition?.let(reading::restore) ?: return@collect
             scrollState.dispatchRawDelta((wanted.coerceIn(0, max) - scrollState.value).toFloat())
         }
@@ -1110,191 +1117,229 @@ internal fun ChatScreen(
                                 SubagentLines(p, bottomRoundSubagentState)
                             }
 
+                            val renderSlice =
+                                rememberTranscriptRenderSlice(
+                                    sessionKey = session.key,
+                                    timeline = timeline,
+                                    readingPosition = session.readingPosition,
+                                    revealRowId = sourceToReveal?.resolvedRow(session) ?: sourceToReveal?.rowId,
+                                    reopenedReplyRowId = (end as? ReopenedTranscriptEnd.Reply)?.rowId,
+                                    scrollState = scrollState,
+                                    following = following.value,
+                                    ensureAnchorBeforePrepend = {
+                                        session.readingPosition != null ||
+                                            reading.capture(scrollState.value, scrollState.viewportSize)?.also {
+                                                session.readingPosition = it
+                                            } != null
+                                    },
+                                )
                             var previousRole: String? = null
-                            timeline.forEachIndexed { idx, entry ->
-                                // Mapping a new history page creates new wrappers, even for unchanged rows.
-                                // Preserve a stored row only while all its content and source metadata agree.
-                                val row = if (entry.message.serverId == null) entry else remember(entry) { entry }
+                            for (prevIdx in renderSlice.window.startIndex - 1 downTo 0) {
+                                val prevMsg = timeline[prevIdx].message
+                                if (folds.getOrNull(prevIdx)?.isVisible(prevMsg.parts) == false) continue
+                                if (prevMsg.role == "assistant" && prevMsg.parts.isNotEmpty() && prevMsg.parts.all { it is Part.Subagent }) {
+                                    continue
+                                }
+                                previousRole = prevMsg.role
+                                break
+                            }
+                            for (idx in renderSlice.window.range) {
+                                val entry = timeline[idx]
                                 val fold = folds.getOrNull(idx)
                                 val m = entry.message
-                                if (fold?.isVisible(m.parts) == false) return@forEachIndexed
+                                if (fold?.isVisible(m.parts) == false) continue
                                 // Skip synthetic history-only rows whose sole visible parts were inline subagents
                                 if (m.role == "assistant" && m.parts.isNotEmpty() && m.parts.all { it is Part.Subagent }) {
-                                    return@forEachIndexed
+                                    continue
                                 }
-                                if (previousRole != null) {
-                                    val gap = if (previousRole == "user" && m.role == "assistant") 5.dp else 10.dp
-                                    Spacer(Modifier.height(gap))
-                                }
-                                previousRole = m.role
-                                val local = m.takeIf { m.sentAt == 0L && m.serverId == null }
-                                val sentAt =
-                                    stream?.let {
-                                        val time = it.userMessage?.sentAt
-                                        if (m.serverId != null && time != null && time > 0L && it.ownsInput(m)) time else null
-                                    }
-                                val position =
-                                    if (local != null) {
-                                        entry.readingRow()
+                                val spacerGap =
+                                    if (previousRole != null) {
+                                        if (previousRole == "user" && m.role == "assistant") 5.dp else 10.dp
                                     } else {
-                                        remember(row, sentAt) {
-                                            val anchor = row.readingRow()
-                                            if (sentAt == null) anchor else anchor.copy(time = sentAt)
-                                        }
+                                        null
                                     }
-                                val hasRunningTool = entry !== completeTimeline[idx]
-                                val files = replyFiles[idx]
-                                val next = followingMessages[idx]
-                                val isLastAssistant = idx == lastCompletedAssistantIndex
-                                val editTarget = if (m.role == "user") m.serverId?.let(rewindById::get) else null
-                                val editable = editTarget?.message == m
-                                val userSubsequentTurns = editTarget?.subsequentTurns ?: 0
-                                val latest = isLastAssistant && next == null
-                                val document = if (m.role == "assistant") {
-                                    val rowKey = m.serverId?.toString() ?: m.nativeAdmissionId ?: "local-${m.sentAt}"
-                                    val conversation = session.historySessionId ?: session.key
-                                    PreviewMessage(
-                                        "chat:${session.botProfile}:${conversation.length}:$conversation:$rowKey",
-                                        fresh = latest && m.sentAt == previewTurn && m.completedReply,
-                                        latest = latest,
-                                        typing = composing,
-                                    )
-                                } else {
-                                    null
-                                }
-                                ReadingMessage(reading, position, document) {
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .hermesEnter(local != null && m.role == "user")
-                                            .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier),
-                                    ) {
-                                        m.replyTo?.let { ReplyHeader(it, session, onReplyJump) }
-                                        val branchable =
-                                            !minimal &&
-                                                row.historyIndex != null &&
-                                                !session.directoryViewOnly &&
-                                                !session.directoryLegacy &&
-                                                isForkBoundary(next, liveAfter = live != null)
-                                        val forking = m.serverId != null && m.serverId == forkingRow
-                                        val showRegenerate =
-                                            !minimal &&
-                                                isLastAssistant &&
-                                                canRegenerateLast &&
-                                                live == null &&
-                                                !session.directoryViewOnly &&
-                                                onRegenerateLast != null &&
-                                                findPrecedingUserForRegenerate(session.messages, m) != null
-                                        val canEditThisUser =
-                                            canBeginRewrite &&
-                                                ((canEditResend && onEditResend != null) || onRewriteAsNew != null) &&
-                                                live == null &&
-                                                !session.directoryViewOnly &&
-                                                !session.showingPreview &&
-                                                session.forkPreview.isEmpty() &&
-                                                locationSharingRoom == null &&
-                                                m !== visibleCachedMatch &&
-                                                editable &&
-                                                (
-                                                    canEditResend ||
-                                                        m.attachmentIds.isEmpty() &&
-                                                        m.attachmentNames.isEmpty() &&
-                                                        m.replyTo == null
-                                                )
-                                        val rowId = m.serverId
-                                        val rowReactions = rowId?.let(reactionsByRowId::get).orEmpty()
-                                        val rowPendingReaction = rowId?.let(pendingReactionByRowId::get)
-                                        val rowMoaRefs = rowId?.let(moaReferencesByRowId::get).orEmpty()
-                                        val rowMoaAgg = rowId?.let(moaAggregatorByRowId::get).orEmpty()
-
-                                        MinimalMessageContainer(
-                                            p = p,
-                                            m = m,
-                                            files = files,
-                                            fold = fold,
-                                            references = references,
-                                            sent = if (references == null) null else session.referencesFor(m),
-                                            onRetry = onRetry,
-                                            onTogglePart = { partIndex ->
-                                                val tool = m.parts.getOrNull(partIndex) as? Part.Tool
-                                                if (tool != null && live != null && hasRunningTool) {
-                                                    val source = live.parts.indexOfFirst {
-                                                        it is Part.Tool && it.callId == tool.callId && it.name == tool.name
-                                                    }
-                                                    if (source >= 0) live.toggleDetail(source, displayChoice)
-                                                } else onTogglePart(row, partIndex)
-                                            },
-                                            onTapMessage = { if (currentDock.open) currentDock.close() },
-                                            messageAttachments = messageAttachments,
-                                            toolFullOutputs = toolFullOutputs,
-                                            onLoadToolFullOutput = onLoadToolFullOutput,
-                                            externalPreviews = externalPreviews,
-                                            onRequestExternalPreview = onRequestExternalPreview,
-                                            onEditResendRequest =
-                                                if (canEditThisUser) {
-                                                    {
-                                                        beginRewrite(
-                                                            InlineRewrite(
-                                                                m.structuredSearchText ?: m.plainText,
-                                                                message = m,
-                                                                originalReply = m.rewriteReply(session),
-                                                                revision = session.appliedHistory,
-                                                                rewind = canEditResend && onEditResend != null,
-                                                                laterTurns = userSubsequentTurns,
-                                                            ),
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            onWorkgroupProposal = reviewWorkgroup
-                                                ?.takeIf { row.historyIndex != null && m !== visibleCachedMatch }
-                                                ?.let { open -> { plan -> open(m, plan) } },
-                                            listeningSession = session.historySessionId?.let { profileSessionKey(session.botProfile, it) },
-                                            listeningProfile = assistantProfile,
-                                            onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
-                                            onFillReply =
-                                                fillReply?.takeIf {
+                                previousRole = m.role
+                                key(renderSlice.rowKeys[idx]) {
+                                    // Mapping a new history page creates new wrappers, even for unchanged rows.
+                                    // Preserve a stored row only while all its content and source metadata agree.
+                                    val row = if (entry.message.serverId == null) entry else remember(entry) { entry }
+                                    if (spacerGap != null) {
+                                        Spacer(Modifier.height(spacerGap))
+                                    }
+                                    val local = m.takeIf { m.sentAt == 0L && m.serverId == null }
+                                    val sentAt =
+                                        stream?.let {
+                                            val time = it.userMessage?.sentAt
+                                            if (m.serverId != null && time != null && time > 0L && it.ownsInput(m)) time else null
+                                        }
+                                    val position =
+                                        if (local != null) {
+                                            entry.readingRow()
+                                        } else {
+                                            remember(row, sentAt) {
+                                                val anchor = row.readingRow()
+                                                if (sentAt == null) anchor else anchor.copy(time = sentAt)
+                                            }
+                                        }
+                                    val hasRunningTool = entry !== completeTimeline[idx]
+                                    val files = replyFiles[idx]
+                                    val next = followingMessages[idx]
+                                    val isLastAssistant = idx == lastCompletedAssistantIndex
+                                    val editTarget = if (m.role == "user") m.serverId?.let(rewindById::get) else null
+                                    val editable = editTarget?.message == m
+                                    val userSubsequentTurns = editTarget?.subsequentTurns ?: 0
+                                    val latest = isLastAssistant && next == null
+                                    val document =
+                                        if (m.role == "assistant") {
+                                            val rowKey = m.serverId?.toString() ?: m.nativeAdmissionId ?: "local-${m.sentAt}"
+                                            val conversation = session.historySessionId ?: session.key
+                                            PreviewMessage(
+                                                "chat:${session.botProfile}:${conversation.length}:$conversation:$rowKey",
+                                                fresh = latest && m.sentAt == previewTurn && m.completedReply,
+                                                latest = latest,
+                                                typing = composing,
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                    ReadingMessage(reading, position, document) {
+                                        Column(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .hermesEnter(local != null && m.role == "user")
+                                                .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier),
+                                        ) {
+                                            m.replyTo?.let { ReplyHeader(it, session, onReplyJump) }
+                                            val branchable =
+                                                !minimal &&
                                                     row.historyIndex != null &&
-                                                        m !== visibleCachedMatch &&
-                                                        !session.directoryViewOnly &&
-                                                        !session.directoryLegacy &&
-                                                        !session.showingPreview &&
-                                                        !session.previewUnavailable &&
-                                                        locationSharingRoom == null &&
-                                                        session.hostedRoomKey == null
-                                                },
-                                            onBranch = if (branchable) ({ onBranch(m) }) else null,
-                                            forkBusy = forking,
-                                            onOpenBranches = if (minimal) null else onOpenBranches,
-                                            onRegenerate = if (showRegenerate && !regenerateBusy) ({ onRegenerateLast(m) }) else null,
-                                            reactions = rowReactions,
-                                            pendingReaction = rowPendingReaction,
-                                            allowReactions =
-                                                canReactToMessage(
-                                                    rowId,
-                                                    !minimal && allowReactions && onToggleReaction != null,
-                                                ),
-                                            onToggleReaction =
-                                                if (!minimal && rowId != null && onToggleReaction != null) {
-                                                    { emoji ->
-                                                        val toggle = toggleOptimisticUserReaction(rowReactions, emoji)
-                                                        if (toggle != null) {
-                                                            onToggleReaction(rowId, toggle.wireEmoji)
-                                                        }
+                                                    !session.directoryViewOnly &&
+                                                    !session.directoryLegacy &&
+                                                    isForkBoundary(next, liveAfter = live != null)
+                                            val forking = m.serverId != null && m.serverId == forkingRow
+                                            val showRegenerate =
+                                                !minimal &&
+                                                    isLastAssistant &&
+                                                    canRegenerateLast &&
+                                                    live == null &&
+                                                    !session.directoryViewOnly &&
+                                                    onRegenerateLast != null &&
+                                                    findPrecedingUserForRegenerate(session.messages, m) != null
+                                            val canEditThisUser =
+                                                canBeginRewrite &&
+                                                    ((canEditResend && onEditResend != null) || onRewriteAsNew != null) &&
+                                                    live == null &&
+                                                    !session.directoryViewOnly &&
+                                                    !session.showingPreview &&
+                                                    session.forkPreview.isEmpty() &&
+                                                    locationSharingRoom == null &&
+                                                    m !== visibleCachedMatch &&
+                                                    editable &&
+                                                    (
+                                                        canEditResend ||
+                                                            m.attachmentIds.isEmpty() &&
+                                                            m.attachmentNames.isEmpty() &&
+                                                            m.replyTo == null
+                                                    )
+                                            val rowId = m.serverId
+                                            val rowReactions = rowId?.let(reactionsByRowId::get).orEmpty()
+                                            val rowPendingReaction = rowId?.let(pendingReactionByRowId::get)
+                                            val rowMoaRefs = rowId?.let(moaReferencesByRowId::get).orEmpty()
+                                            val rowMoaAgg = rowId?.let(moaAggregatorByRowId::get).orEmpty()
+
+                                            MinimalMessageContainer(
+                                                p = p,
+                                                m = m,
+                                                files = files,
+                                                fold = fold,
+                                                references = references,
+                                                sent = if (references == null) null else session.referencesFor(m),
+                                                onRetry = onRetry,
+                                                onTogglePart = { partIndex ->
+                                                    val tool = m.parts.getOrNull(partIndex) as? Part.Tool
+                                                    if (tool != null && live != null && hasRunningTool) {
+                                                        val source =
+                                                            live.parts.indexOfFirst {
+                                                                it is Part.Tool && it.callId == tool.callId && it.name == tool.name
+                                                            }
+                                                        if (source >= 0) live.toggleDetail(source, displayChoice)
+                                                    } else {
+                                                        onTogglePart(row, partIndex)
                                                     }
-                                                } else {
-                                                    null
                                                 },
-                                            moaReferences = rowMoaRefs,
-                                            onOpenMoaReferences =
-                                                if (rowMoaRefs.isNotEmpty()) {
-                                                    ({ moaSheetTarget = rowMoaRefs to rowMoaAgg })
-                                                } else {
-                                                    null
-                                                },
-                                        )
-                                        if (subagentReply != null && m.serverId == subagentReply) renderSubagents()
+                                                onTapMessage = { if (currentDock.open) currentDock.close() },
+                                                messageAttachments = messageAttachments,
+                                                toolFullOutputs = toolFullOutputs,
+                                                onLoadToolFullOutput = onLoadToolFullOutput,
+                                                externalPreviews = externalPreviews,
+                                                onRequestExternalPreview = onRequestExternalPreview,
+                                                onEditResendRequest =
+                                                    if (canEditThisUser) {
+                                                        {
+                                                            beginRewrite(
+                                                                InlineRewrite(
+                                                                    m.structuredSearchText ?: m.plainText,
+                                                                    message = m,
+                                                                    originalReply = m.rewriteReply(session),
+                                                                    revision = session.appliedHistory,
+                                                                    rewind = canEditResend && onEditResend != null,
+                                                                    laterTurns = userSubsequentTurns,
+                                                                ),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onWorkgroupProposal =
+                                                    reviewWorkgroup
+                                                        ?.takeIf { row.historyIndex != null && m !== visibleCachedMatch }
+                                                        ?.let { open -> { plan -> open(m, plan) } },
+                                                listeningSession = session.historySessionId?.let { profileSessionKey(session.botProfile, it) },
+                                                listeningProfile = assistantProfile,
+                                                onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
+                                                onFillReply =
+                                                    fillReply?.takeIf {
+                                                        row.historyIndex != null &&
+                                                            m !== visibleCachedMatch &&
+                                                            !session.directoryViewOnly &&
+                                                            !session.directoryLegacy &&
+                                                            !session.showingPreview &&
+                                                            !session.previewUnavailable &&
+                                                            locationSharingRoom == null &&
+                                                            session.hostedRoomKey == null
+                                                    },
+                                                onBranch = if (branchable) ({ onBranch(m) }) else null,
+                                                forkBusy = forking,
+                                                onOpenBranches = if (minimal) null else onOpenBranches,
+                                                onRegenerate = if (showRegenerate && !regenerateBusy) ({ onRegenerateLast(m) }) else null,
+                                                reactions = rowReactions,
+                                                pendingReaction = rowPendingReaction,
+                                                allowReactions =
+                                                    canReactToMessage(
+                                                        rowId,
+                                                        !minimal && allowReactions && onToggleReaction != null,
+                                                    ),
+                                                onToggleReaction =
+                                                    if (!minimal && rowId != null && onToggleReaction != null) {
+                                                        { emoji ->
+                                                            val toggle = toggleOptimisticUserReaction(rowReactions, emoji)
+                                                            if (toggle != null) {
+                                                                onToggleReaction(rowId, toggle.wireEmoji)
+                                                            }
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                moaReferences = rowMoaRefs,
+                                                onOpenMoaReferences =
+                                                    if (rowMoaRefs.isNotEmpty()) {
+                                                        ({ moaSheetTarget = rowMoaRefs to rowMoaAgg })
+                                                    } else {
+                                                        null
+                                                    },
+                                            )
+                                            if (subagentReply != null && m.serverId == subagentReply) renderSubagents()
+                                        }
                                     }
                                 }
                             }

@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -55,6 +57,13 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+@Immutable
+internal data class ExternalPreviewBundle(
+    val previews: Map<String, ExternalIssuePreviewData>,
+    val onRequest: ((ExternalPreviewRef) -> Unit)?,
+    val allowedKeys: Set<String>?,
+)
+
 @Composable
 internal fun AssistantProseBlock(
     p: Palette,
@@ -64,9 +73,7 @@ internal fun AssistantProseBlock(
     linksReady: Boolean,
     allowTableExport: Boolean,
     sourceOffset: Int = 0,
-    externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
-    onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
-    allowedExternalRefKeys: Set<String>? = null,
+    previewBundle: ExternalPreviewBundle? = null,
 ) {
     block.table?.let {
         Column {
@@ -103,25 +110,23 @@ internal fun AssistantProseBlock(
     var page by remember { mutableStateOf<String?>(null) }
     // A single unstyled paragraph needs the same selectable Text and reading anchor,
     // but no span builder, list layout, image column or link handler.
-    if (page == null && block.plainSource && block.heading == 0 && !block.quoted && block.listDepth == 0) {
+    if (page == null && block.plainSource && !block.hasLinks && block.heading == 0 && !block.quoted && block.listDepth == 0) {
         val plain = block.runs.single().text
-        if ("://" !in plain) {
-            val readingText = rememberReadingText(sourceOffset + block.start)
-            Text(
-                text = if (partialSource == null) plain else partialSource.substring(block.start, visible),
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = if (block.start == 0) 0.dp else 3.dp)
-                        .then(readingText?.modifier ?: Modifier),
-                onTextLayout = readingText?.onLayout ?: {},
-                color = p.ink,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.Normal,
-                lineHeight = 24.sp,
-            )
-            return
-        }
+        val readingText = rememberReadingText(sourceOffset + block.start)
+        Text(
+            text = if (partialSource == null) plain else partialSource.substring(block.start, visible),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (block.start == 0) 0.dp else 3.dp)
+                    .then(readingText?.modifier ?: Modifier),
+            onTextLayout = readingText?.onLayout ?: {},
+            color = p.ink,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Normal,
+            lineHeight = 24.sp,
+        )
+        return
     }
     val context = LocalContext.current
     val openExternalUrl: (String) -> Unit =
@@ -147,13 +152,14 @@ internal fun AssistantProseBlock(
         return
     }
 
+    val incrementalRuns = remember(block.start) { IncrementalProseRuns() }
     val runs =
         if (partialSource == null) {
             block.runs
         } else if (!block.plainSource) {
             // A receipt can extend the unread suffix without changing the text on screen.
             val fragment = partialSource.substring(block.lineStart, visible)
-            remember(fragment) { visibleProseRuns(fragment) }
+            remember(fragment) { incrementalRuns.runsFor(fragment) }
         } else {
             remember(block, partialSource, visible) { block.visibleRuns(partialSource, visible) }
         }
@@ -165,9 +171,10 @@ internal fun AssistantProseBlock(
             2 -> 18.sp
             else -> 16.5.sp
         }
+    val incrementalText = remember(block.start) { IncrementalAnnotatedText() }
     val text =
         remember(runs, p, linksReady, fontSize, openExternalUrl) {
-            assistantAnnotatedText(runs, p, linksReady, fontSize, openExternalUrl)
+            incrementalText.build(runs, p, linksReady, fontSize, openExternalUrl)
         }
     val quoted =
         if (block.quoted) {
@@ -252,6 +259,9 @@ internal fun AssistantProseBlock(
         page?.let { WebsitePreview(p, it) { page = null } }
         val refsReady = visible >= block.end && block.externalRefs.isNotEmpty()
         if (refsReady) {
+            val allowedExternalRefKeys = previewBundle?.allowedKeys
+            val externalPreviews = previewBundle?.previews.orEmpty()
+            val onRequestExternalPreview = previewBundle?.onRequest
             val activeRefs =
                 remember(block.externalRefs, allowedExternalRefKeys) {
                     if (allowedExternalRefKeys == null) {
@@ -412,13 +422,15 @@ internal fun AssistantSafeImageCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        if (subtitle != null) Text(
-            text = subtitle,
-                color = p.ink2,
-                style = typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    color = p.ink2,
+                    style = typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         FilledTonalButton(
             onClick = { onOpenBrowser(safeUrl) },
@@ -435,6 +447,120 @@ internal fun AssistantSafeImageCard(
     }
 }
 
+/**
+ * Incrementally caches the built [AnnotatedString] prefix for unchanged leading runs of a single
+ * streaming paragraph so earlier inline LaTeX formulas, URLs, and spans are formatted once instead
+ * of on every 16ms reveal frame.
+ */
+internal class IncrementalAnnotatedText {
+    private var lastRuns: List<AssistantRun> = emptyList()
+    private var lastPalette: Palette? = null
+    private var lastLinksReady: Boolean = false
+    private var lastFontSize: TextUnit = TextUnit.Unspecified
+    private var lastOpen: ((String) -> Unit)? = null
+    private var prefixCount: Int = 0
+    private var prefixAnnotated: AnnotatedString = AnnotatedString("")
+    private var lastAnnotated: AnnotatedString = AnnotatedString("")
+
+    internal var exactHits: Int = 0
+        private set
+    internal var prefixReuseHits: Int = 0
+        private set
+    internal var fullBuilds: Int = 0
+        private set
+
+    fun build(
+        runs: List<AssistantRun>,
+        p: Palette,
+        linksReady: Boolean,
+        baseFontSize: TextUnit,
+        open: (String) -> Unit,
+    ): AnnotatedString {
+        val sameConfig =
+            lastPalette == p &&
+                lastLinksReady == linksReady &&
+                lastFontSize == baseFontSize &&
+                lastOpen === open
+        if (sameConfig && runs == lastRuns) {
+            exactHits++
+            return lastAnnotated
+        }
+        if (sameConfig && lastRuns.isNotEmpty() && runs.size > lastRuns.size && sharesRunPrefix(runs, lastRuns, lastRuns.size)) {
+            val built =
+                buildAnnotatedString {
+                    append(lastAnnotated)
+                    appendAssistantRuns(runs, lastRuns.size, runs.size, p, linksReady, baseFontSize, open)
+                }
+            prefixReuseHits++
+            updateCache(runs, p, linksReady, baseFontSize, open, built, sameConfig = true)
+            return built
+        }
+        if (sameConfig && prefixCount > 0 && runs.size >= prefixCount && sharesRunPrefix(runs, lastRuns, prefixCount)) {
+            val built =
+                buildAnnotatedString {
+                    append(prefixAnnotated)
+                    appendAssistantRuns(runs, prefixCount, runs.size, p, linksReady, baseFontSize, open)
+                }
+            prefixReuseHits++
+            updateCache(runs, p, linksReady, baseFontSize, open, built, sameConfig = true)
+            return built
+        }
+        fullBuilds++
+        val built = assistantAnnotatedText(runs, p, linksReady, baseFontSize, open)
+        updateCache(runs, p, linksReady, baseFontSize, open, built, sameConfig = sameConfig)
+        return built
+    }
+
+    private fun updateCache(
+        runs: List<AssistantRun>,
+        p: Palette,
+        linksReady: Boolean,
+        baseFontSize: TextUnit,
+        open: (String) -> Unit,
+        built: AnnotatedString,
+        sameConfig: Boolean,
+    ) {
+        val nextPrefixCount = (runs.size - 1).coerceAtLeast(0)
+        if (nextPrefixCount == 0) {
+            prefixCount = 0
+            prefixAnnotated = AnnotatedString("")
+        } else if (sameConfig && prefixCount > 0 && nextPrefixCount >= prefixCount && sharesRunPrefix(runs, lastRuns, prefixCount)) {
+            if (nextPrefixCount > prefixCount) {
+                prefixAnnotated =
+                    buildAnnotatedString {
+                        append(prefixAnnotated)
+                        appendAssistantRuns(runs, prefixCount, nextPrefixCount, p, linksReady, baseFontSize, open)
+                    }
+                prefixCount = nextPrefixCount
+            }
+        } else {
+            prefixAnnotated =
+                buildAnnotatedString {
+                    appendAssistantRuns(runs, 0, nextPrefixCount, p, linksReady, baseFontSize, open)
+                }
+            prefixCount = nextPrefixCount
+        }
+        lastRuns = runs
+        lastPalette = p
+        lastLinksReady = linksReady
+        lastFontSize = baseFontSize
+        lastOpen = open
+        lastAnnotated = built
+    }
+}
+
+private fun sharesRunPrefix(
+    current: List<AssistantRun>,
+    previous: List<AssistantRun>,
+    count: Int,
+): Boolean {
+    if (current.size < count || previous.size < count) return false
+    for (i in 0 until count) {
+        if (current[i] != previous[i]) return false
+    }
+    return true
+}
+
 internal fun assistantAnnotatedText(
     runs: List<AssistantRun>,
     p: Palette,
@@ -449,8 +575,21 @@ internal fun assistantAnnotatedText(
     baseFontSize: TextUnit,
     open: (String) -> Unit,
 ) = buildAnnotatedString {
+    appendAssistantRuns(runs, 0, runs.size, p, linksReady, baseFontSize, open)
+}
+
+private fun AnnotatedString.Builder.appendAssistantRuns(
+    runs: List<AssistantRun>,
+    fromIndex: Int,
+    toIndex: Int,
+    p: Palette,
+    linksReady: Boolean,
+    baseFontSize: TextUnit,
+    open: (String) -> Unit,
+) {
     val plain = AssistantInlineStyle()
-    for ((text, style) in runs) {
+    for (index in fromIndex until toIndex) {
+        val (text, style) = runs[index]
         // Unstyled runs inherit Text's appearance. Avoid a redundant Android span for each one.
         if (style == plain && (!linksReady || "://" !in text) && '$' !in text && "\\(" !in text) {
             append(text)

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import org.commonmark.node.Node
 import kotlin.math.max
 
 /** A receipt can contain one word or several pages. Its arrival never changes the reading clock. */
@@ -7,7 +8,10 @@ internal class ReplyPace {
     private var previousNanos = 0L
     private var credit = 0.0
 
-    fun step(frameNanos: Long, pending: Int): Int {
+    fun step(
+        frameNanos: Long,
+        pending: Int,
+    ): Int {
         if (pending <= 0) {
             previousNanos = 0L
             credit = 0.0
@@ -35,7 +39,9 @@ internal fun String.revealEnd(limit: Int): Int {
         if (!joined && point !in 0x1F3FB..0x1F3FF && point !in 0xFE00..0xFE0F &&
             Character.getType(point) != Character.NON_SPACING_MARK.toInt() &&
             Character.getType(point) != Character.COMBINING_SPACING_MARK.toInt()
-        ) break
+        ) {
+            break
+        }
         end += Character.charCount(point)
     }
     return end
@@ -46,7 +52,10 @@ internal fun String.revealEnd(limit: Int): Int {
  * or different line endings can move every offset even when all the words are identical.
  * If visible words were corrected, apply the correction in place, never replay them.
  */
-internal fun String.reconciledReplyEnd(previous: String, visible: Int): Int {
+internal fun String.reconciledReplyEnd(
+    previous: String,
+    visible: Int,
+): Int {
     val read = visible.coerceIn(0, previous.length)
     if (read == 0 || isEmpty()) return 0
     if (this == previous) return read
@@ -71,16 +80,102 @@ internal fun String.reconciledReplyEnd(previous: String, visible: Int): Int {
     return revealEnd(end)
 }
 
+private const val DOCUMENT_SCAN_CACHE_CAPACITY = 8
+private const val DOCUMENT_SCAN_CACHE_MAX_CHARS = 65_536
+
+private val recentDocumentScans =
+    object : LinkedHashMap<String, List<MessageDocument>>(DOCUMENT_SCAN_CACHE_CAPACITY + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MessageDocument>>?): Boolean =
+            size > DOCUMENT_SCAN_CACHE_CAPACITY
+    }
+
+/**
+ * Zero-allocation prefilter matching [messageDocuments]: when there is no `<` anywhere in [source],
+ * only an explicit HTML/SVG code fence language can produce a [MessageDocument]. Non-HTML code
+ * fences (e.g. `kotlin`, `python`, `json`, `bash`) skip CommonMark parsing completely during reveal.
+ */
+internal fun mayContainMessageDocument(source: String): Boolean {
+    if ('<' in source) return true
+    val n = source.length
+    var i = 0
+    while (i < n) {
+        val lineEnd = source.indexOf('\n', i).let { if (it < 0) n else it }
+        var p = i
+        // Skip optional leading spaces/blockquote markers so indented or quoted fences are still detected.
+        while (p < lineEnd && (source[p] == ' ' || source[p] == '>' || source[p] == '\t')) p++
+        if (p + 2 < lineEnd) {
+            val marker = source[p]
+            if ((marker == '`' || marker == '~') && source[p + 1] == marker && source[p + 2] == marker) {
+                while (p < lineEnd && source[p] == marker) p++
+                while (p < lineEnd && (source[p] == ' ' || source[p] == '\t')) p++
+                val infoStart = p
+                while (p < lineEnd && !source[p].isWhitespace() && source[p] != ';') p++
+                if (isExplicitDocumentFenceLanguage(source, infoStart, p)) return true
+            }
+        }
+        i = lineEnd + 1
+    }
+    return false
+}
+
+private fun isExplicitDocumentFenceLanguage(
+    source: String,
+    start: Int,
+    end: Int,
+): Boolean {
+    val len = end - start
+    return when (len) {
+        3 ->
+            source.regionMatches(start, "htm", 0, 3, ignoreCase = true) ||
+                source.regionMatches(start, "svg", 0, 3, ignoreCase = true)
+        4 -> source.regionMatches(start, "html", 0, 4, ignoreCase = true)
+        5 ->
+            source.regionMatches(start, "html5", 0, 5, ignoreCase = true) ||
+                source.regionMatches(start, "xhtml", 0, 5, ignoreCase = true)
+        9 -> source.regionMatches(start, "text/html", 0, 9, ignoreCase = true)
+        13 -> source.regionMatches(start, "image/svg+xml", 0, 13, ignoreCase = true)
+        21 -> source.regionMatches(start, "application/xhtml+xml", 0, 21, ignoreCase = true)
+        else -> false
+    }
+}
+
+/**
+ * Shares recent [messageDocuments] results between [DocumentReveal] (during `withFrameNanos`)
+ * and [parseMessageParts] (during composition) so HTML/SVG replies never run a duplicate full
+ * CommonMark parse on the same frame.
+ */
+internal fun cachedMessageDocuments(
+    source: String,
+    parsed: Node? = null,
+): List<MessageDocument> {
+    if (!mayContainMessageDocument(source)) return emptyList()
+    if (source.length <= DOCUMENT_SCAN_CACHE_MAX_CHARS) {
+        synchronized(recentDocumentScans) {
+            recentDocumentScans[source]?.let { return it }
+        }
+    }
+    val docs = messageDocuments(source, parsed)
+    if (source.length <= DOCUMENT_SCAN_CACHE_MAX_CHARS) {
+        synchronized(recentDocumentScans) {
+            recentDocumentScans[source] = docs
+        }
+    }
+    return docs
+}
+
 /** One page is one visual event. Keep the surrounding prose on its normal reading clock. */
 internal class DocumentReveal {
     private var text: String? = null
     private var documents: List<MessageDocument> = emptyList()
 
-    fun end(body: String, limit: Int): Int {
+    fun end(
+        body: String,
+        limit: Int,
+    ): Int {
         val end = body.revealEnd(limit)
         if (end == body.length || end == 0) return end
-        if (body !== text) {
-            documents = messageDocuments(body)
+        if (body !== text && body != text) {
+            documents = cachedMessageDocuments(body)
             text = body
         }
         return documents.firstOrNull { end > it.start && end < it.end }?.end ?: end
