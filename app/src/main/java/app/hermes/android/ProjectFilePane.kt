@@ -193,6 +193,18 @@ internal fun ProjectFilePane(
                             }
                         }
                     }
+                    is ProjectContent.Binary -> {
+                        Text(
+                            text = "${loaded.name} · ${loaded.mimeType.ifBlank { "二进制文件" }} · ${formatArtifactSize(loaded.byteSize)}",
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "此文件为非纯文本，请在工作区文件浏览器中下载或打开。",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     null -> Unit
                 }
             }

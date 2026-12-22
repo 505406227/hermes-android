@@ -14,7 +14,7 @@ private const val MAX_LIBRARY_PAYLOAD_CHARS: Int = 64_000
 private const val MAX_MERMAID_ARTIFACT_CHARS: Int = 40_000
 
 internal val plainHttpsUrlRegex = Regex("""(?i)https?://[^\s<>"'`)\]}，。！？；：]+""")
-private val forbiddenArtifactUrlTokens = listOf("/api/files", "/api/fs", "media:", "file:", "javascript:", "data:", "content:")
+private val forbiddenArtifactUrlTokens = listOf("media:", "file:", "javascript:", "data:", "content:")
 private val repeatedSlashRegex = Regex("""/+""")
 private val svgExternalHrefPattern =
     Regex("""(?i)\b(?:xlink:)?href\s*=\s*(?:"(?!#)[^"]*"|'(?!#)[^']*')""")
@@ -26,8 +26,8 @@ private val svgForbiddenBlockPattern =
     Regex(
         """(?is)<(?:script|foreignObject)\b[^>]*>.*?</(?:script|foreignObject)>|<(?:script|foreignObject)\b[^>]*/?>|<!(?:DOCTYPE|ENTITY)\b[^>]*>""",
     )
-private val forbiddenApiFileUrlPattern =
-    Regex("""(?i)(?:https?://[^\s"'<>)]*)?/api/(?:files|fs|%66iles|%66s)(?:[/?#][^\s"'<>)]*|\b)""")
+private val workspaceApiFilePathRegex =
+    Regex("""(?i)^(?:/p/[^/]+)?/api/(?:files|fs)(?:/|$)""")
 
 private val temporaryAccessParameter =
     Regex(
@@ -35,9 +35,9 @@ private val temporaryAccessParameter =
     )
 
 /**
- * Validates that a link is a pure public `https://` URL with no userinfo, no control characters,
- * and no host-file / `/api/files*` / `/api/fs*` / `MEDIA:` path patterns (checked on both raw
- * and percent-decoded `uri.path`).
+ * Validates that a link is a clean `https://` URL (including authenticated Hermes
+ * `/api/files/{op}` and `/api/fs/{op}` workspace artifact routes) with no userinfo,
+ * no path traversal, no control characters, no secret query tokens, and no dangerous schemes.
  */
 internal fun isSafeLibraryHttpsUrl(rawUrl: String): String? {
     val trimmed = rawUrl.trim().trimEnd('.', ',', ';', ')', ']')
@@ -56,9 +56,6 @@ internal fun isSafeLibraryHttpsUrl(rawUrl: String): String? {
     fun hasForbiddenPath(path: String): Boolean {
         if (".." in path || '\\' in path || path.any { it.isISOControl() }) return true
         val collapsed = repeatedSlashRegex.replace(path, "/")
-        if (collapsed.startsWith("/api/files") || collapsed.startsWith("/api/fs")) return true
-        if ("/api/files/" in collapsed || collapsed.endsWith("/api/files")) return true
-        if ("/api/fs/" in collapsed || collapsed.endsWith("/api/fs")) return true
         return forbiddenArtifactUrlTokens.any { it in collapsed }
     }
 
@@ -69,10 +66,30 @@ internal fun isSafeLibraryHttpsUrl(rawUrl: String): String? {
     return trimmed
 }
 
+/**
+ * Returns true if [rawUrl] refers to a valid Hermes workspace file endpoint
+ * (`/api/files/{op}` or `/api/fs/{op}`, optionally profile-prefixed `/p/{profile}/api/...`)
+ * without path traversal or embedded credentials.
+ */
+internal fun isWorkspaceApiFileUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.length > 2048 || '\\' in trimmed || ".." in trimmed) return false
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    if (uri.rawUserInfo != null) return false
+    if (listOfNotNull(uri.query, uri.fragment).any(temporaryAccessParameter::containsMatchIn)) return false
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != null && scheme != "https" && scheme != "http") return false
+    val rawPath = repeatedSlashRegex.replace(uri.rawPath.orEmpty(), "/")
+    val decodedPath = repeatedSlashRegex.replace(uri.path.orEmpty(), "/")
+    if (".." in rawPath || ".." in decodedPath || '\\' in decodedPath) return false
+    return workspaceApiFilePathRegex.containsMatchIn(rawPath) &&
+        workspaceApiFilePathRegex.containsMatchIn(decodedPath)
+}
+
 internal fun sanitizeLibraryTextPayload(raw: String): String {
     if (raw.isBlank()) return ""
-    val noApiFiles = forbiddenApiFileUrlPattern.replace(raw, "[路径已隐藏]")
-    val publicText = plainHttpsUrlRegex.replace(noApiFiles) { isSafeLibraryHttpsUrl(it.value) ?: "[链接已隐藏]" }
+    val publicText = plainHttpsUrlRegex.replace(raw) { isSafeLibraryHttpsUrl(it.value) ?: "[链接已隐藏]" }
     return sanitizeFreeTextHostPaths(publicText).take(MAX_LIBRARY_PAYLOAD_CHARS)
 }
 
@@ -87,7 +104,6 @@ internal fun sanitizeLibrarySvgPayload(raw: String): String {
     cleaned = svgExternalHrefPattern.replace(cleaned, "")
     cleaned = svgExternalCssUrlPattern.replace(cleaned, "none")
     cleaned = svgCssImportPattern.replace(cleaned, "")
-    cleaned = forbiddenApiFileUrlPattern.replace(cleaned, "[路径已隐藏]")
     cleaned = sanitizeLibraryTextPayload(cleaned)
     return librarySvgRoot.replace(cleaned) { root ->
         hiddenNamespace.replace(root.value) { match ->
@@ -490,7 +506,8 @@ private fun SafeLibraryArtifact.isManualEntry(): Boolean {
 
 /**
  * Account-isolated incremental artifact library keeping up to ~30 recent sessions.
- * Never indexes host filesystem paths, `MEDIA:`, `/api/files*`, or `/api/fs*`.
+ * Supports diagrams, tables, verified links, deliveries, and workspace `/api/files` / `/api/fs`
+ * artifacts while redacting raw secrets and dangerous URI schemes.
  */
 internal class LibraryArtifactIndex internal constructor(
     private val prefs: SharedPreferences,
@@ -761,6 +778,53 @@ internal class LibraryArtifactIndex internal constructor(
         }
     }
 
+    /**
+     * Indexes a workspace file artifact fetched via `/api/files/{op}` or `/api/fs/{op}`
+     * with opaque hash-scoped identity and provenance metadata.
+     */
+    fun indexWorkspaceFileArtifact(
+        profile: String,
+        sessionId: String,
+        sessionTitle: String,
+        path: String,
+        fileName: String,
+        mimeType: String = "application/octet-stream",
+        sizeBytes: Long = 0L,
+        serverLabel: String = "",
+        timestampMs: Long = System.currentTimeMillis(),
+    ): SafeLibraryArtifact? {
+        if (!nativeProfileName.matches(profile) || sessionId.isBlank() || path.isBlank()) return null
+        val safeName = safeAttachmentBasename(fileName) ?: return null
+        val digest = phoneTextDigest("$profile\u0000$sessionId\u0000$path").take(24)
+        val payload = "workspace:$digest"
+        val id = artifactHashId(sessionId, LibraryArtifactKind.ATTACHMENT, payload)
+        val safeTitle = sanitizeLibraryTextPayload(sessionTitle).ifBlank { "会话" }.take(120)
+        val originLabel = serverLabel.trim().take(48)
+        val subtitleParts =
+            buildList {
+                if (originLabel.isNotEmpty()) add(originLabel)
+                add(mimeType.trim().ifEmpty { "文件" }.take(48))
+                if (sizeBytes > 0L) add(formatArtifactSize(sizeBytes))
+            }
+        val item =
+            SafeLibraryArtifact(
+                id = id,
+                kind = LibraryArtifactKind.ATTACHMENT,
+                title = safeName,
+                subtitle = subtitleParts.joinToString(" · "),
+                payloadText = payload,
+                safeHttpsUrl = null,
+                sessionId = sessionId,
+                profile = profile,
+                sessionTitle = safeTitle,
+                timestampMs = timestampMs,
+            ).withSource()
+        return synchronized(lock) {
+            if (recordLocked(item)) trimAndPersistLocked()
+            items[item.id]
+        }
+    }
+
     fun indexHostedGroupAttachments(
         room: HostedGroupRoom,
         event: HostedGroupEvent,
@@ -980,14 +1044,14 @@ internal class LibraryArtifactIndex internal constructor(
                             (
                                 trimmedPayload.startsWith("local:") ||
                                     trimmedPayload.startsWith("group:") ||
-                                    trimmedPayload.startsWith("delivery:")
+                                    trimmedPayload.startsWith("delivery:") ||
+                                    trimmedPayload.startsWith("workspace:")
                             ) &&
                                 '/' !in trimmedPayload &&
                                 '\\' !in trimmedPayload &&
                                 ".." !in trimmedPayload &&
                                 !trimmedPayload.contains("MEDIA:", ignoreCase = true) &&
-                                !trimmedPayload.contains("file://", ignoreCase = true) &&
-                                !forbiddenApiFileUrlPattern.containsMatchIn(trimmedPayload)
+                                !trimmedPayload.contains("file://", ignoreCase = true)
                         if (picture != null) {
                             if (trimmedPayload.isNotEmpty()) continue
                             ""
