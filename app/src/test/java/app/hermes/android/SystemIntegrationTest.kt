@@ -632,4 +632,16 @@ class SystemIntegrationTest {
         assertTrue(revokedScheduled.isEmpty())
         assertNull(prefs.getString(futureAlarmId, null))
     }
+
+    @Test
+    fun specialPermissionProbeDegradesToUnavailableOnSecurityException() {
+        assertEquals(SystemPermissionStatus.GRANTED, probeSpecialPermissionSafely { true })
+        assertEquals(SystemPermissionStatus.DENIED, probeSpecialPermissionSafely { false })
+        assertEquals(
+            SystemPermissionStatus.UNAVAILABLE_ON_DEVICE,
+            probeSpecialPermissionSafely {
+                throw SecurityException("Need to declare android.permission.REQUEST_INSTALL_PACKAGES to call this api")
+            },
+        )
+    }
 }
