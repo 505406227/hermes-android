@@ -593,7 +593,10 @@ internal class GitClient(
             return GitWorktreeAddResult.LowDisk(
                 message = sanitizeGitErrorText(rawMessage),
                 freeBytes = detail?.nativeInteger("free_bytes") ?: detail?.nativeInteger("freeBytes"),
-                requiredBytes = detail?.nativeInteger("required_bytes") ?: detail?.nativeInteger("requiredBytes"),
+                requiredBytes =
+                    detail?.nativeInteger("need_bytes")
+                        ?: detail?.nativeInteger("required_bytes")
+                        ?: detail?.nativeInteger("requiredBytes"),
             )
         }
         if (statusCode !in 200..299) {

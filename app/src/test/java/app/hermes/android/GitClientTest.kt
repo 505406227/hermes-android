@@ -166,7 +166,18 @@ class GitClientTest {
             server.enqueue(
                 MockResponse()
                     .setResponseCode(507)
-                    .setBody("""{"detail":{"code":"worktree_low_disk","message":"low disk","free_bytes":100,"required_bytes":500}}"""),
+                    .setBody(
+                        """{"detail":{"code":"worktree_low_disk","message":"low disk","path":"/repo/.worktrees",""" +
+                            """"free_bytes":100,"need_bytes":2147483648,"checkout_bytes":512,"floor_bytes":2147482624}}""",
+                    ),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(507)
+                    .setBody(
+                        """{"detail":{"code":"worktree_low_disk","message":"low disk legacy",""" +
+                            """"free_bytes":100,"required_bytes":500}}""",
+                    ),
             )
             server.enqueue(
                 MockResponse().setBody("""{"path":"/repo/.worktrees/wt2","branch":"hermes/wt2","repoRoot":"/repo"}"""),
@@ -228,6 +239,13 @@ class GitClientTest {
             val lowDisk = client.addWorktree("/repo", name = "wt2", branch = "hermes/wt2", base = "origin/main")
             assertTrue(lowDisk is GitWorktreeAddResult.LowDisk)
             assertEquals(100L, (lowDisk as GitWorktreeAddResult.LowDisk).freeBytes)
+            assertEquals(2147483648L, lowDisk.requiredBytes)
+            server.takeRequest()
+
+            val lowDiskLegacy = client.addWorktree("/repo", name = "wt2", branch = "hermes/wt2", base = "origin/main")
+            assertTrue(lowDiskLegacy is GitWorktreeAddResult.LowDisk)
+            assertEquals(100L, (lowDiskLegacy as GitWorktreeAddResult.LowDisk).freeBytes)
+            assertEquals(500L, lowDiskLegacy.requiredBytes)
             server.takeRequest()
 
             val created = client.addWorktree("/repo", name = "wt2", ignoreDiskSpace = true)
