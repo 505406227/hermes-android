@@ -4,6 +4,72 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import org.json.JSONObject
 
+private const val BOTS_UI_META_NAMESPACE = "hermes-bots"
+private val customHexAccentPattern = Regex("^custom:#[0-9a-fA-F]{6}$")
+private val rawHexAccentPattern = Regex("^#[0-9a-fA-F]{6}$")
+
+internal val OFFICIAL_AGENT_ACCENT_SWATCHES: List<String> =
+    listOf("mono", "green", "cyan", "nous", "violet", "pink", "red", "orange")
+
+internal data class BotProfileUiPreferences(
+    val title: String = "",
+    val hidden: Boolean = false,
+    val sortOrder: Int? = null,
+    val accentColor: String? = null,
+)
+
+internal fun normalizeAgentAccentColor(raw: String?): String? {
+    val clean = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val lower = clean.lowercase()
+    if (lower in OFFICIAL_AGENT_ACCENT_SWATCHES) return lower
+    if (customHexAccentPattern.matches(clean)) return "custom:${clean.substringAfter(':').uppercase()}"
+    if (rawHexAccentPattern.matches(clean)) return "custom:${clean.uppercase()}"
+    return null
+}
+
+internal fun parseBotUiPreferences(summary: BotProfileSummary): BotProfileUiPreferences =
+    parseBotUiPreferencesJson(summary.botMetadata, fallbackTitle = summary.title)
+
+internal fun parseBotUiPreferencesJson(
+    rawMetadata: String?,
+    fallbackTitle: String = "",
+): BotProfileUiPreferences {
+    val json = rawMetadata?.takeIf(String::isNotBlank)?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val title = (json?.opt("title") as? String)?.trim().orEmpty().ifBlank { fallbackTitle }
+    val hidden = json?.opt("hidden") as? Boolean ?: false
+    val sortOrder =
+        when (val rawOrder = json?.opt("sort_order")) {
+            is Int -> rawOrder
+            is Long -> rawOrder.toInt()
+            is Number -> rawOrder.toInt()
+            else -> null
+        }
+    val accent = normalizeAgentAccentColor(json?.opt("accent_color") as? String)
+    return BotProfileUiPreferences(
+        title = title,
+        hidden = hidden,
+        sortOrder = sortOrder,
+        accentColor = accent,
+    )
+}
+
+internal fun sortBotProfileIds(
+    profileIds: List<String>,
+    preferencesById: Map<String, BotProfileUiPreferences>,
+    includeHidden: Boolean = false,
+): List<String> {
+    val indexed = profileIds.withIndex().toList()
+    return indexed
+        .filter { (_, id) -> includeHidden || preferencesById[id]?.hidden != true }
+        .sortedWith(
+            compareBy<IndexedValue<String>>(
+                { preferencesById[it.value]?.sortOrder == null },
+                { preferencesById[it.value]?.sortOrder ?: Int.MAX_VALUE },
+                { it.index },
+            ),
+        ).map { it.value }
+}
+
 internal data class BotProfileDetails(
     val summary: BotProfileSummary,
     val description: String,
@@ -106,6 +172,57 @@ internal class BotProfileClient(
         if (applied?.has("ui_meta_conflicts") == true) throw BotProfileProblem("称呼已在别处更改，请刷新后核对")
         if (!result.optBoolean("ok") || applied?.optBoolean(field.key) != true) throw BotProfileProblem("未能保存" + field.label + "，请刷新核对")
         return null
+    }
+
+    /** Compare-and-swap update of Agent UI preferences (`hidden`, `sort_order`, `accent_color`, `title`). */
+    suspend fun saveUiPreferences(
+        summary: BotProfileSummary,
+        mutate: (JSONObject) -> Unit,
+    ) {
+        val expected = summary.revision ?: throw BotProfileProblem("请先刷新资料，再修改 Agent 显示设置")
+        val values = summary.botMetadata?.takeIf(String::isNotBlank)?.let(::JSONObject) ?: JSONObject()
+        mutate(values)
+        val params =
+            JSONObject()
+                .put("name", summary.name)
+                .put("ui_meta", JSONObject().put(BOTS_UI_META_NAMESPACE, values))
+                .put("ui_meta_expected_revisions", JSONObject().put(BOTS_UI_META_NAMESPACE, expected))
+        val result = call(summary.name, "profiles.configure", params)
+        val applied = result.optJSONObject("applied")
+        if (applied?.has("ui_meta_conflicts") == true) {
+            throw BotProfileProblem("Agent 显示设置已在别处更改，请刷新后核对")
+        }
+        if (!result.optBoolean("ok") || applied?.optBoolean("ui_meta") != true) {
+            throw BotProfileProblem("未能保存 Agent 显示设置，请刷新核对")
+        }
+    }
+
+    suspend fun setHidden(
+        summary: BotProfileSummary,
+        hidden: Boolean,
+    ) {
+        saveUiPreferences(summary) { meta ->
+            if (hidden) meta.put("hidden", true) else meta.remove("hidden")
+        }
+    }
+
+    suspend fun setSortOrder(
+        summary: BotProfileSummary,
+        sortOrder: Int?,
+    ) {
+        saveUiPreferences(summary) { meta ->
+            if (sortOrder == null) meta.remove("sort_order") else meta.put("sort_order", sortOrder)
+        }
+    }
+
+    suspend fun setAccentColor(
+        summary: BotProfileSummary,
+        accentColor: String?,
+    ) {
+        val normalized = accentColor?.let { normalizeAgentAccentColor(it) ?: throw BotProfileProblem("不支持的强调色格式") }
+        saveUiPreferences(summary) { meta ->
+            if (normalized == null) meta.remove("accent_color") else meta.put("accent_color", normalized)
+        }
     }
 
     suspend fun avatar(profile: String): ByteArray? {

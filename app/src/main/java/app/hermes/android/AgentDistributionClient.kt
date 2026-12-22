@@ -1,0 +1,1817 @@
+package app.hermes.android
+
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+private const val MAX_PROFILE_HTTP_BYTES: Long = 2L * 1024L * 1024L
+private const val MAX_ARCHIVE_DOWNLOAD_BYTES: Long = 32L * 1024L * 1024L
+private const val MAX_TAR_ENTRY_BYTES: Int = 16 * 1024 * 1024
+internal const val MAX_TAR_TOTAL_BYTES: Long = 64L * 1024L * 1024L
+internal const val MAX_TAR_ENTRIES: Int = 4096
+private const val TAR_BLOCK_SIZE: Int = 512
+
+internal const val DISTRIBUTION_MANIFEST_FILENAME: String = "distribution.yaml"
+internal const val DESKTOP_OVERLAY_FILENAME: String = "desktop.json"
+
+internal val DEFAULT_EXPORT_EXCLUDE_ROOT_NAMES: Set<String> =
+    setOf(
+        "auth.json",
+        ".env",
+        "state.db",
+        "state.db-wal",
+        "state.db-shm",
+        "hermes_state.db",
+        "response_store.db",
+        "response_store.db-wal",
+        "response_store.db-shm",
+        "gateway.pid",
+        "gateway_state.json",
+        "processes.json",
+        "gateway-connections.json",
+        "gateway-connection-tokens.json",
+        "hermes-agent",
+        ".worktrees",
+        "profiles",
+        "bin",
+        "node_modules",
+        ".hermes-runtime",
+        "config.yaml.lock",
+    )
+
+internal val PERSONAL_DATA_ROOT_NAMES: Set<String> =
+    setOf("memories", "sessions", "plans", "workspace", "home", "backups", "cache", "local")
+
+internal val DEFAULT_DISTRIBUTION_OWNED_PATHS: List<String> =
+    listOf("SOUL.md", "config.yaml", "mcp.json", "skills", "cron", DISTRIBUTION_MANIFEST_FILENAME)
+
+private val gatewayConnectionStoreRegex = Regex("^gateway-connections?(?:-tokens)?\\.json(?:\\..+)?$", RegexOption.IGNORE_CASE)
+private val stateDbRegex = Regex("^(?:state|response_store|hermes_state)\\.db(?:[-.].+)?$", RegexOption.IGNORE_CASE)
+private val exportScrubSuffixes: Set<String> =
+    setOf(
+        ".md",
+        ".txt",
+        ".yaml",
+        ".yml",
+        ".json",
+        ".jsonl",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".conf",
+        ".py",
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".css",
+        ".html",
+        ".xml",
+        ".csv",
+    )
+private val exportScrubNames: Set<String> = setOf(".cursorrules")
+
+private val secretTokenPatterns: List<Regex> =
+    listOf(
+        Regex("""sk-ant-[A-Za-z0-9_-]{12,}"""),
+        Regex("""sk-or-v1-[A-Za-z0-9_-]{16,}"""),
+        Regex("""sk-[A-Za-z0-9_-]{20,}"""),
+        Regex("""(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"""),
+        Regex("""xox[baprs]-[A-Za-z0-9-]{10,}"""),
+        Regex("""AIza[0-9A-Za-z_-]{30,}"""),
+        Regex("""AKIA[0-9A-Z]{16}"""),
+        Regex("""glpat-[A-Za-z0-9_-]{16,}"""),
+        Regex("""hf_[A-Za-z0-9]{20,}"""),
+        Regex("""\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"""),
+        Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"""),
+        Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@[^\s'"`<>]+"""),
+    )
+
+private val secretAssignmentLineRegex =
+    Regex(
+        """(?m)^([ \t]*(?:["']?[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?header)["']?)[ \t]*[:=][ \t]*)(["']?)([^#\r\n"']+)(\2)([ \t]*(?:#.*)?)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+private val versionOpRegex = Regex("""^\s*(>=|<=|==|!=|>|<)\s*(.+?)\s*$""")
+
+internal enum class AgentExportFormat(
+    val label: String,
+) {
+    PROFILE_ARCHIVE_TAR_GZ("官方 Profile 归档 (.tar.gz)"),
+    DISTRIBUTION_YAML_BUNDLE("可分享分发包 (distribution.yaml)"),
+}
+
+@Immutable
+internal data class AgentExportSelection(
+    val format: AgentExportFormat = AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ,
+    val includePersona: Boolean = true,
+    val includeConfig: Boolean = true,
+    val includeMcp: Boolean = true,
+    val includeSkills: Boolean = true,
+    val includeCron: Boolean = true,
+    val includeDesktopOverlay: Boolean = true,
+    // Strictly explicit opt-in: personal memory, user profile, and sessions default to false.
+    val includePersonalMemory: Boolean = false,
+    val includeUserProfile: Boolean = false,
+    val includeSessions: Boolean = false,
+)
+
+@Immutable
+internal data class DistributionEnvRequirement(
+    val name: String,
+    val description: String = "",
+    val required: Boolean = true,
+    val defaultValue: String? = null,
+)
+
+@Immutable
+internal data class DistributionManifest(
+    val name: String,
+    val version: String = "0.1.0",
+    val description: String = "",
+    val hermesRequires: String = "",
+    val author: String = "",
+    val license: String = "",
+    val envRequires: List<DistributionEnvRequirement> = emptyList(),
+    val distributionOwned: List<String> = DEFAULT_DISTRIBUTION_OWNED_PATHS,
+    val source: String = "",
+    val installedAt: String = "",
+)
+
+@Immutable
+internal data class DesktopAppearanceOverlay(
+    val theme: String? = null,
+    val accentColor: String? = null,
+    val layout: String? = null,
+    val avatarEmoji: String? = null,
+    val extraJson: String? = null,
+) {
+    fun toJsonString(): String {
+        val obj = extraJson?.takeIf(String::isNotBlank)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+        theme?.takeIf(String::isNotBlank)?.let { obj.put("theme", it) }
+        accentColor?.takeIf(String::isNotBlank)?.let { obj.put("accent_color", it) }
+        layout?.takeIf(String::isNotBlank)?.let { obj.put("layout", it) }
+        avatarEmoji?.takeIf(String::isNotBlank)?.let { obj.put("avatar_emoji", it) }
+        return obj.toString(2)
+    }
+}
+
+@Immutable
+internal data class AgentProfileEntry(
+    val name: String,
+    val isDefault: Boolean,
+    val model: String?,
+    val provider: String?,
+    val hasEnv: Boolean,
+    val skillCount: Int,
+    val gatewayRunning: Boolean,
+    val description: String,
+    val descriptionAuto: Boolean,
+    val displayName: String,
+    val botTitle: String,
+    val uiPreferences: BotProfileUiPreferences,
+    val distributionName: String?,
+    val distributionVersion: String?,
+    val distributionSource: String?,
+    val hasAlias: Boolean,
+) {
+    val label: String get() = botTitle.ifBlank { uiPreferences.title.ifBlank { displayName.ifBlank { name } } }
+}
+
+@Immutable
+internal data class UnfinishedProfileDelete(
+    val name: String,
+    val message: String,
+)
+
+@Immutable
+internal data class AgentProfileListSnapshot(
+    val profiles: List<AgentProfileEntry>,
+    val unfinishedDeletes: List<UnfinishedProfileDelete> = emptyList(),
+)
+
+@Immutable
+internal data class ProfileRenameResult(
+    val name: String,
+    val displayName: String? = null,
+)
+
+@Immutable
+internal data class ProfileDeleteResult(
+    val ok: Boolean,
+    val identitySettled: Boolean = true,
+    val settlementPending: Boolean = false,
+    val retryCommand: String? = null,
+)
+
+@Immutable
+internal data class ProfileSoulDocument(
+    val content: String,
+    val exists: Boolean,
+)
+
+@Immutable
+internal data class ProfileDescribeAutoResult(
+    val ok: Boolean,
+    val reason: String? = null,
+    val description: String = "",
+    val descriptionAuto: Boolean = false,
+)
+
+@Immutable
+internal data class ProfileActiveState(
+    val active: String,
+    val current: String,
+)
+
+@Immutable
+internal data class VersionCheckResult(
+    val compatible: Boolean,
+    val requiredSpec: String,
+    val currentVersion: String,
+    val message: String? = null,
+)
+
+@Immutable
+internal data class EnvDependencyStatus(
+    val requirement: DistributionEnvRequirement,
+    val satisfied: Boolean,
+)
+
+@Immutable
+internal data class ScrubReport(
+    val includedFiles: List<String>,
+    val excludedFiles: List<String>,
+    val scrubbedFiles: List<String>,
+    val secretsScrubbedCount: Int,
+)
+
+internal data class ScrubbedArchiveResult(
+    val archiveBytes: ByteArray,
+    val report: ScrubReport,
+)
+
+internal data class DistributionBundleExport(
+    val manifestYaml: String,
+    val envTemplate: String,
+    val desktopOverlayJson: String?,
+    val archiveBytes: ByteArray,
+    val report: ScrubReport,
+)
+
+@Immutable
+internal data class AgentImportPreview(
+    val format: AgentExportFormat,
+    val inferredName: String,
+    val targetName: String,
+    val nameConflict: Boolean,
+    val reservedNameRejected: Boolean,
+    val symlinkRejected: Boolean,
+    val multiRootRejected: Boolean = false,
+    val unsafePathsRejected: List<String>,
+    val manifest: DistributionManifest?,
+    val desktopOverlay: DesktopAppearanceOverlay?,
+    val containsPersonalMemory: Boolean,
+    val containsUserProfile: Boolean,
+    val containsSessions: Boolean,
+    val containsCronJobs: Boolean,
+    val includedEntries: List<String>,
+    val scrubbedOrBlockedEntries: List<String>,
+    val versionCheck: VersionCheckResult,
+    val envDependencies: List<EnvDependencyStatus>,
+    val warnings: List<String>,
+) {
+    val missingRequiredEnvVars: List<String>
+        get() = envDependencies.filter { it.requirement.required && !it.satisfied }.map { it.requirement.name }
+
+    val canImport: Boolean
+        get() =
+            !reservedNameRejected &&
+                !symlinkRejected &&
+                !multiRootRejected &&
+                unsafePathsRejected.isEmpty() &&
+                versionCheck.compatible &&
+                nativeProfileName.matches(targetName)
+}
+
+@Immutable
+internal data class ProfileImportOutcome(
+    val name: String,
+    val desktopOverlay: DesktopAppearanceOverlay? = null,
+)
+
+@Immutable
+internal data class PostImportVerification(
+    val profileName: String,
+    val verified: Boolean,
+    val profilePresent: Boolean,
+    val soulReadable: Boolean,
+    val desktopOverlay: DesktopAppearanceOverlay?,
+    val missingRequiredEnvVars: List<String>,
+    val issues: List<String>,
+)
+
+internal object AgentExportScrubber {
+    fun shouldScrubFile(relativePath: String): Boolean {
+        val clean = relativePath.trim().trimStart('/')
+        val fileName = clean.substringAfterLast('/')
+        val lowerName = fileName.lowercase()
+        if (fileName in exportScrubNames) return true
+        if (lowerName.endsWith(".env.example") || lowerName.startsWith("config.yaml.")) return true
+        val dot = lowerName.lastIndexOf('.')
+        if (dot <= 0) return false
+        return lowerName.substring(dot) in exportScrubSuffixes
+    }
+
+    fun isMandatorySecretOrRuntimePath(parts: List<String>): Boolean {
+        if (parts.isEmpty()) return true
+        val first = parts.first()
+        val firstLower = first.lowercase()
+        if (first in DEFAULT_EXPORT_EXCLUDE_ROOT_NAMES || firstLower == "config.yaml.lock") return true
+        if (gatewayConnectionStoreRegex.matches(first) || stateDbRegex.matches(first)) return true
+        // Never allow auth.json or .env at any nested depth.
+        for (segment in parts) {
+            val lower = segment.lowercase()
+            if (lower == ".env" || lower == "auth.json" || lower.endsWith(".key") || lower == "credentials.json") {
+                return true
+            }
+            if (gatewayConnectionStoreRegex.matches(segment) || stateDbRegex.matches(segment)) {
+                return true
+            }
+        }
+        // Under cron/, only cron/jobs.json is shareable; all sibling runtime state is excluded.
+        if (first == "cron" && parts.size >= 2 && parts[1] != "jobs.json") return true
+        // Under skills/, dot-bookkeeping files (.hub, .usage.json, locks) are runtime-owned.
+        if (first == "skills" && parts.size == 2 && parts[1].startsWith(".")) return true
+        return false
+    }
+
+    fun isAllowedBySelection(
+        parts: List<String>,
+        selection: AgentExportSelection,
+    ): Boolean {
+        if (isMandatorySecretOrRuntimePath(parts)) return false
+        val first = parts.first()
+        val rel = parts.joinToString("/")
+        return when {
+            first == "SOUL.md" -> selection.includePersona
+            first == "config.yaml" -> selection.includeConfig
+            first == "mcp.json" -> selection.includeMcp
+            first == "skills" -> selection.includeSkills
+            first == "cron" -> selection.includeCron && (parts.size == 1 || parts[1] == "jobs.json")
+            first == DESKTOP_OVERLAY_FILENAME -> selection.includeDesktopOverlay
+            first == DISTRIBUTION_MANIFEST_FILENAME -> true
+            first == ".env.template" || first == ".env.EXAMPLE" -> true
+            rel.equals("memories/MEMORY.md", ignoreCase = true) || first == "MEMORY.md" -> selection.includePersonalMemory
+            rel.equals("memories/USER.md", ignoreCase = true) || first == "USER.md" -> selection.includeUserProfile
+            first == "memories" -> selection.includePersonalMemory
+            first == "sessions" -> selection.includeSessions
+            first in PERSONAL_DATA_ROOT_NAMES -> false
+            selection.format == AgentExportFormat.DISTRIBUTION_YAML_BUNDLE -> true
+            else -> true
+        }
+    }
+
+    /** Masks every `{"encoding": ..., "value": "<non-empty>"}` secret envelope to `"***"`. */
+    fun maskSecretEnvelopesJson(text: String): Pair<String, Int> {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return text to 0
+        val parsed =
+            try {
+                StrictJsonReader(trimmed).read()
+            } catch (_: Exception) {
+                return text to 0
+            }
+        var count = 0
+
+        fun walk(node: Any?): Any? =
+            when (node) {
+                is JSONArray -> {
+                    val out = JSONArray()
+                    for (i in 0 until node.length()) {
+                        out.put(walk(node.opt(i)))
+                    }
+                    out
+                }
+                is JSONObject -> {
+                    val keys = node.keys().asSequence().toSet()
+                    val rawVal = node.opt("value")
+                    if (keys == setOf("encoding", "value") && rawVal is String && rawVal.isNotEmpty() && rawVal != "***") {
+                        count++
+                        JSONObject().put("encoding", node.opt("encoding")).put("value", "***")
+                    } else {
+                        val out = JSONObject()
+                        for (key in keys) {
+                            out.put(key, walk(node.opt(key)))
+                        }
+                        out
+                    }
+                }
+                else -> node
+            }
+
+        val masked = walk(parsed)
+        if (count == 0) return text to 0
+        val rendered =
+            when (masked) {
+                is JSONObject -> masked.toString(2)
+                is JSONArray -> masked.toString(2)
+                else -> text
+            }
+        return rendered to count
+    }
+
+    /** Scrubs secret envelopes, API tokens, bearer headers, URL credentials, and key=value secrets. */
+    fun redactSecretsText(text: String): Pair<String, Int> {
+        var total = 0
+        val (envelopeMasked, envelopeCount) = maskSecretEnvelopesJson(text)
+        total += envelopeCount
+        var current = envelopeMasked
+        for (pattern in secretTokenPatterns) {
+            current =
+                pattern.replace(current) { match ->
+                    total++
+                    if (match.value.startsWith("Bearer ", ignoreCase = true)) "Bearer ***" else "***"
+                }
+        }
+        current =
+            secretAssignmentLineRegex.replace(current) { match ->
+                val prefix = match.groupValues[1]
+                val quote = match.groupValues[2]
+                val rawValue = match.groupValues[3].trim()
+                val trailingComment = match.groupValues[5]
+                val safePlaceholder =
+                    rawValue.isEmpty() ||
+                        rawValue == "***" ||
+                        rawValue == "null" ||
+                        rawValue == "true" ||
+                        rawValue == "false" ||
+                        rawValue.startsWith("\${") ||
+                        rawValue.startsWith("$") ||
+                        rawValue.startsWith("<")
+                if (safePlaceholder) {
+                    match.value
+                } else {
+                    total++
+                    "$prefix$quote***$quote$trailingComment"
+                }
+            }
+        return current to total
+    }
+}
+
+internal data class TarArchiveEntry(
+    val path: String,
+    val typeFlag: Byte,
+    val bytes: ByteArray,
+)
+
+internal object TarGzCodec {
+    private const val TYPE_FILE: Byte = '0'.code.toByte()
+    private const val TYPE_ALT_FILE: Byte = 0
+    private const val TYPE_HARDLINK: Byte = '1'.code.toByte()
+    private const val TYPE_SYMLINK: Byte = '2'.code.toByte()
+    private const val TYPE_DIR: Byte = '5'.code.toByte()
+    private const val TYPE_PAX_EXT: Byte = 'x'.code.toByte()
+    private const val TYPE_PAX_GLOBAL: Byte = 'g'.code.toByte()
+    private const val TYPE_GNU_LONGNAME: Byte = 'L'.code.toByte()
+
+    fun isLink(typeFlag: Byte): Boolean = typeFlag == TYPE_SYMLINK || typeFlag == TYPE_HARDLINK
+
+    fun isDirectory(typeFlag: Byte): Boolean = typeFlag == TYPE_DIR
+
+    fun isRegularFile(typeFlag: Byte): Boolean = typeFlag == TYPE_FILE || typeFlag == TYPE_ALT_FILE
+
+    fun readTarGz(
+        gzipBytes: ByteArray,
+        maxEntries: Int = MAX_TAR_ENTRIES,
+        maxTotalBytes: Long = MAX_TAR_TOTAL_BYTES,
+    ): List<TarArchiveEntry> {
+        val entries = mutableListOf<TarArchiveEntry>()
+        var totalDecompressedBytes = 0L
+        GZIPInputStream(ByteArrayInputStream(gzipBytes)).use { gzip ->
+            val header = ByteArray(TAR_BLOCK_SIZE)
+            var nextPathOverride: String? = null
+            while (true) {
+                val read = readFully(gzip, header)
+                if (read == 0) break
+                if (read < TAR_BLOCK_SIZE) throw IOException("Truncated tar header")
+                if (header.all { it == 0.toByte() }) break
+                val name = readCString(header, 0, 100)
+                val prefix = readCString(header, 345, 155)
+                val rawPath =
+                    nextPathOverride ?: if (prefix.isNotEmpty()) "$prefix/$name" else name
+                nextPathOverride = null
+                val size = parseOctalLong(header, 124, 12)
+                if (size < 0 || size > MAX_TAR_ENTRY_BYTES) {
+                    throw IOException("Tar entry exceeds size limit: $rawPath")
+                }
+                totalDecompressedBytes += size
+                if (totalDecompressedBytes > maxTotalBytes) {
+                    throw IOException("Tar archive exceeds decompressed byte limit ($maxTotalBytes bytes)")
+                }
+                val typeFlag = header[156]
+                val payload = ByteArray(size.toInt())
+                if (size > 0 && readFully(gzip, payload) < size) {
+                    throw IOException("Truncated tar payload for $rawPath")
+                }
+                val pad = ((TAR_BLOCK_SIZE - (size % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE).toInt()
+                if (pad > 0) {
+                    val skipBuf = ByteArray(pad)
+                    readFully(gzip, skipBuf)
+                }
+                when (typeFlag) {
+                    TYPE_GNU_LONGNAME -> {
+                        nextPathOverride = payload.decodeToString().trimEnd('\u0000')
+                    }
+                    TYPE_PAX_EXT -> {
+                        nextPathOverride = parsePaxPath(payload.decodeToString())
+                    }
+                    TYPE_PAX_GLOBAL -> Unit
+                    else -> {
+                        if (entries.size >= maxEntries) {
+                            throw IOException("Tar archive exceeds entry count limit ($maxEntries)")
+                        }
+                        entries.add(TarArchiveEntry(path = rawPath, typeFlag = typeFlag, bytes = payload))
+                    }
+                }
+            }
+        }
+        return entries
+    }
+
+    fun writeTarGz(entries: List<TarArchiveEntry>): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { gzip ->
+            for (entry in entries) {
+                val pathBytes = entry.path.encodeToByteArray()
+                if (pathBytes.size > 100) {
+                    writeHeader(gzip, "././@LongLink", pathBytes.size.toLong() + 1L, TYPE_GNU_LONGNAME)
+                    val longPayload = pathBytes + byteArrayOf(0)
+                    gzip.write(longPayload)
+                    writePadding(gzip, longPayload.size.toLong())
+                }
+                val isDir = isDirectory(entry.typeFlag)
+                val payload = if (isDir) ByteArray(0) else entry.bytes
+                writeHeader(gzip, entry.path.take(100), payload.size.toLong(), entry.typeFlag)
+                if (payload.isNotEmpty()) {
+                    gzip.write(payload)
+                    writePadding(gzip, payload.size.toLong())
+                }
+            }
+            gzip.write(ByteArray(TAR_BLOCK_SIZE * 2))
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeHeader(
+        out: GZIPOutputStream,
+        name: String,
+        size: Long,
+        typeFlag: Byte,
+    ) {
+        val header = ByteArray(TAR_BLOCK_SIZE)
+        writeAscii(header, 0, 100, name)
+        writeOctal(header, 100, 8, if (typeFlag == TYPE_DIR) 0x1EDL else 0x1A4L) // 0755 or 0644
+        writeOctal(header, 108, 8, 0L)
+        writeOctal(header, 116, 8, 0L)
+        writeOctal(header, 124, 12, size)
+        writeOctal(header, 136, 12, System.currentTimeMillis() / 1000L)
+        for (i in 148 until 156) header[i] = ' '.code.toByte()
+        header[156] = typeFlag
+        writeAscii(header, 257, 6, "ustar\u0000")
+        writeAscii(header, 263, 2, "00")
+        var checksum = 0
+        for (b in header) checksum += (b.toInt() and 0xFF)
+        writeOctal(header, 148, 8, checksum.toLong())
+        out.write(header)
+    }
+
+    private fun writePadding(
+        out: GZIPOutputStream,
+        size: Long,
+    ) {
+        val rem = (size % TAR_BLOCK_SIZE).toInt()
+        if (rem != 0) out.write(ByteArray(TAR_BLOCK_SIZE - rem))
+    }
+
+    private fun writeAscii(
+        buf: ByteArray,
+        offset: Int,
+        len: Int,
+        value: String,
+    ) {
+        val bytes = value.encodeToByteArray()
+        val count = minOf(bytes.size, len)
+        bytes.copyInto(buf, destinationOffset = offset, startIndex = 0, endIndex = count)
+    }
+
+    private fun writeOctal(
+        buf: ByteArray,
+        offset: Int,
+        len: Int,
+        value: Long,
+    ) {
+        val octal = value.toString(8).padStart(len - 1, '0').takeLast(len - 1)
+        writeAscii(buf, offset, len - 1, octal)
+        buf[offset + len - 1] = 0
+    }
+
+    private fun readFully(
+        input: GZIPInputStream,
+        target: ByteArray,
+    ): Int {
+        var total = 0
+        while (total < target.size) {
+            val n = input.read(target, total, target.size - total)
+            if (n < 0) break
+            total += n
+        }
+        return total
+    }
+
+    private fun readCString(
+        buf: ByteArray,
+        offset: Int,
+        length: Int,
+    ): String {
+        var end = offset
+        val limit = minOf(offset + length, buf.size)
+        while (end < limit && buf[end] != 0.toByte()) end++
+        return buf.decodeToString(offset, end)
+    }
+
+    private fun parseOctalLong(
+        buf: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Long {
+        val text = readCString(buf, offset, length).trim()
+        if (text.isEmpty()) return 0L
+        return text.toLongOrNull(8) ?: throw IOException("Invalid tar octal field")
+    }
+
+    private fun parsePaxPath(paxText: String): String? {
+        for (line in paxText.lineSequence()) {
+            val space = line.indexOf(' ')
+            if (space <= 0) continue
+            val kv = line.substring(space + 1)
+            if (kv.startsWith("path=")) {
+                return kv.removePrefix("path=")
+            }
+        }
+        return null
+    }
+}
+
+internal fun parseSemverTriple(version: String): Triple<Int, Int, Int>? {
+    val clean = version.trim().removePrefix("v").substringBefore('-').substringBefore('+')
+    if (clean.isEmpty()) return null
+    val parts = clean.split('.')
+    if (parts.isEmpty() || parts.size > 3) return null
+    val nums = parts.map { it.toIntOrNull() ?: return null }
+    return Triple(nums.getOrElse(0) { 0 }, nums.getOrElse(1) { 0 }, nums.getOrElse(2) { 0 })
+}
+
+internal fun compareSemver(
+    a: Triple<Int, Int, Int>,
+    b: Triple<Int, Int, Int>,
+): Int =
+    when {
+        a.first != b.first -> a.first.compareTo(b.first)
+        a.second != b.second -> a.second.compareTo(b.second)
+        else -> a.third.compareTo(b.third)
+    }
+
+internal fun checkHermesVersionRequirement(
+    spec: String,
+    currentVersion: String,
+): VersionCheckResult {
+    val trimmed = spec.trim()
+    if (trimmed.isEmpty()) {
+        return VersionCheckResult(compatible = true, requiredSpec = "", currentVersion = currentVersion)
+    }
+    val match = versionOpRegex.matchEntire(trimmed)
+    val op = match?.groupValues?.get(1) ?: ">="
+    val targetRaw = match?.groupValues?.get(2) ?: trimmed
+    val current = parseSemverTriple(currentVersion)
+    val target = parseSemverTriple(targetRaw)
+    if (current == null || target == null) {
+        return VersionCheckResult(
+            compatible = false,
+            requiredSpec = trimmed,
+            currentVersion = currentVersion,
+            message = "无法解析版本约束：$trimmed（当前版本 $currentVersion）",
+        )
+    }
+    val cmp = compareSemver(current, target)
+    val ok =
+        when (op) {
+            ">=" -> cmp >= 0
+            "<=" -> cmp <= 0
+            "==" -> cmp == 0
+            "!=" -> cmp != 0
+            ">" -> cmp > 0
+            "<" -> cmp < 0
+            else -> false
+        }
+    return VersionCheckResult(
+        compatible = ok,
+        requiredSpec = trimmed,
+        currentVersion = currentVersion,
+        message = if (ok) null else "此分发包需要 Hermes $op$targetRaw，当前版本为 $currentVersion",
+    )
+}
+
+/** Parses upstream `distribution.yaml` (`hermes_cli/profile_distribution.py::DistributionManifest`). */
+internal fun parseDistributionYaml(yamlText: String): DistributionManifest {
+    var name = ""
+    var version = "0.1.0"
+    var description = ""
+    var hermesRequires = ""
+    var author = ""
+    var license = ""
+    var source = ""
+    var installedAt = ""
+    val envRequires = mutableListOf<DistributionEnvRequirement>()
+    val distOwned = mutableListOf<String>()
+
+    var section: String? = null
+    var pendingEnvName: String? = null
+    var pendingEnvDesc = ""
+    var pendingEnvReq = true
+    var pendingEnvDefault: String? = null
+
+    fun flushEnv() {
+        val envName = pendingEnvName?.trim().orEmpty()
+        if (envName.isNotEmpty()) {
+            envRequires.add(
+                DistributionEnvRequirement(
+                    name = envName,
+                    description = pendingEnvDesc,
+                    required = pendingEnvReq,
+                    defaultValue = pendingEnvDefault,
+                ),
+            )
+        }
+        pendingEnvName = null
+        pendingEnvDesc = ""
+        pendingEnvReq = true
+        pendingEnvDefault = null
+    }
+
+    fun unquoteYamlScalar(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith('\'') && trimmed.endsWith('\'')))) {
+            return trimmed.substring(1, trimmed.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+        }
+        return trimmed
+    }
+
+    for (rawLine in yamlText.removePrefix("\uFEFF").lineSequence()) {
+        val stripped = rawLine.trim()
+        if (stripped.isEmpty() || stripped.startsWith("#")) continue
+        val indent = rawLine.indexOfFirst { it != ' ' && it != '\t' }.coerceAtLeast(0)
+        if (indent == 0 && !stripped.startsWith("-")) {
+            flushEnv()
+            val colon = stripped.indexOf(':')
+            if (colon <= 0) continue
+            val key = stripped.substring(0, colon).trim()
+            val value = unquoteYamlScalar(stripped.substring(colon + 1))
+            when (key) {
+                "name" -> {
+                    name = value
+                    section = null
+                }
+                "version" -> {
+                    version = value.ifBlank { "0.1.0" }
+                    section = null
+                }
+                "description" -> {
+                    description = value
+                    section = null
+                }
+                "hermes_requires" -> {
+                    hermesRequires = value
+                    section = null
+                }
+                "author" -> {
+                    author = value
+                    section = null
+                }
+                "license" -> {
+                    license = value
+                    section = null
+                }
+                "source" -> {
+                    source = value
+                    section = null
+                }
+                "installed_at" -> {
+                    installedAt = value
+                    section = null
+                }
+                "env_requires" -> section = "env_requires"
+                "distribution_owned" -> section = "distribution_owned"
+                else -> section = null
+            }
+        } else if (section == "distribution_owned" && stripped.startsWith("-")) {
+            val item = unquoteYamlScalar(stripped.removePrefix("-")).trim().trim('/')
+            if (item.isNotEmpty()) distOwned.add(item)
+        } else if (section == "env_requires") {
+            if (stripped.startsWith("-")) {
+                flushEnv()
+                val rest = stripped.removePrefix("-").trim()
+                val colon = rest.indexOf(':')
+                if (colon > 0) {
+                    val key = rest.substring(0, colon).trim()
+                    val value = unquoteYamlScalar(rest.substring(colon + 1))
+                    when (key) {
+                        "name" -> pendingEnvName = value
+                        "description" -> pendingEnvDesc = value
+                        "required" -> pendingEnvReq = value.lowercase() != "false"
+                        "default" -> pendingEnvDefault = value
+                    }
+                }
+            } else {
+                val colon = stripped.indexOf(':')
+                if (colon > 0) {
+                    val key = stripped.substring(0, colon).trim()
+                    val value = unquoteYamlScalar(stripped.substring(colon + 1))
+                    when (key) {
+                        "name" -> pendingEnvName = value
+                        "description" -> pendingEnvDesc = value
+                        "required" -> pendingEnvReq = value.lowercase() != "false"
+                        "default" -> pendingEnvDefault = value
+                    }
+                }
+            }
+        }
+    }
+    flushEnv()
+    require(name.isNotBlank()) { "$DISTRIBUTION_MANIFEST_FILENAME 缺少必填字段 name" }
+    return DistributionManifest(
+        name = name,
+        version = version,
+        description = description,
+        hermesRequires = hermesRequires,
+        author = author,
+        license = license,
+        envRequires = envRequires,
+        distributionOwned = distOwned.ifEmpty { DEFAULT_DISTRIBUTION_OWNED_PATHS },
+        source = source,
+        installedAt = installedAt,
+    )
+}
+
+internal fun renderDistributionYaml(manifest: DistributionManifest): String {
+    fun quote(value: String): String {
+        val needsQuote =
+            value.isEmpty() ||
+                value.any { it in ":#{}[]&*!|>'\"%@`\n\r" } ||
+                value.startsWith(" ") ||
+                value.endsWith(" ")
+        return if (needsQuote) "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"" else value
+    }
+
+    return buildString {
+        appendLine("name: ${quote(manifest.name)}")
+        appendLine("version: ${quote(manifest.version.ifBlank { "0.1.0" })}")
+        if (manifest.description.isNotBlank()) appendLine("description: ${quote(manifest.description)}")
+        if (manifest.hermesRequires.isNotBlank()) appendLine("hermes_requires: ${quote(manifest.hermesRequires)}")
+        if (manifest.author.isNotBlank()) appendLine("author: ${quote(manifest.author)}")
+        if (manifest.license.isNotBlank()) appendLine("license: ${quote(manifest.license)}")
+        if (manifest.envRequires.isNotEmpty()) {
+            appendLine("env_requires:")
+            for (req in manifest.envRequires) {
+                appendLine("  - name: ${quote(req.name)}")
+                if (req.description.isNotBlank()) appendLine("    description: ${quote(req.description)}")
+                if (!req.required) appendLine("    required: false")
+                if (req.defaultValue != null) appendLine("    default: ${quote(req.defaultValue)}")
+            }
+        }
+        if (manifest.distributionOwned.isNotEmpty()) {
+            appendLine("distribution_owned:")
+            for (owned in manifest.distributionOwned) {
+                appendLine("  - ${quote(owned)}")
+            }
+        }
+        if (manifest.source.isNotBlank()) appendLine("source: ${quote(manifest.source)}")
+        if (manifest.installedAt.isNotBlank()) appendLine("installed_at: ${quote(manifest.installedAt)}")
+    }
+}
+
+internal fun renderDistributionEnvTemplate(manifest: DistributionManifest): String =
+    buildString {
+        appendLine("# Environment variables required by this Hermes distribution.")
+        appendLine("# Copy to `.env` and fill in your own values before running.")
+        appendLine()
+        for (req in manifest.envRequires) {
+            if (req.description.isNotBlank()) appendLine("# ${req.description}")
+            val defaultVal = req.defaultValue ?: ""
+            if (req.required) {
+                appendLine("# (required)")
+                appendLine("${req.name}=$defaultVal")
+            } else {
+                appendLine("# (optional)")
+                appendLine("# ${req.name}=$defaultVal")
+            }
+            appendLine()
+        }
+    }.trimEnd() + "\n"
+
+internal fun parseDesktopOverlayJson(raw: JSONObject?): DesktopAppearanceOverlay? {
+    if (raw == null) return null
+    return DesktopAppearanceOverlay(
+        theme = (raw.opt("theme") as? String)?.trim()?.takeIf(String::isNotEmpty),
+        accentColor = normalizeAgentAccentColor(raw.opt("accent_color") as? String ?: raw.opt("accentColor") as? String),
+        layout = (raw.opt("layout") as? String)?.trim()?.takeIf(String::isNotEmpty),
+        avatarEmoji = (raw.opt("avatar_emoji") as? String)?.trim()?.takeIf(String::isNotEmpty),
+        extraJson = raw.toString(),
+    )
+}
+
+internal fun scrubProfileArchive(
+    tarGzBytes: ByteArray,
+    selection: AgentExportSelection,
+    extraRootFiles: Map<String, String> = emptyMap(),
+    fallbackRootName: String = "agent",
+): ScrubbedArchiveResult {
+    val rawEntries = TarGzCodec.readTarGz(tarGzBytes)
+    val included = mutableListOf<String>()
+    val excluded = mutableListOf<String>()
+    val scrubbed = mutableListOf<String>()
+    var secretsCount = 0
+    val outputEntries = mutableListOf<TarArchiveEntry>()
+
+    // Only recognize a shared root container directory when every normalized entry lives under one
+    // common top-level directory (never treat a flat root file like `SOUL.md` as a root prefix).
+    val normalizedAll =
+        rawEntries.mapNotNull { entry ->
+            if (TarGzCodec.isLink(entry.typeFlag)) {
+                null
+            } else {
+                normalizeTarPath(entry.path)?.let { it to entry }
+            }
+        }
+    val hasFlatRootFile =
+        normalizedAll.any { (clean, entry) ->
+            val segs = clean.split('/').filter(String::isNotEmpty)
+            segs.size == 1 && !TarGzCodec.isDirectory(entry.typeFlag)
+        }
+    val distinctFirstSegments =
+        normalizedAll
+            .mapNotNull { (clean, _) -> clean.split('/').firstOrNull(String::isNotEmpty) }
+            .distinct()
+    val detectedRootPrefix: String? =
+        if (!hasFlatRootFile && distinctFirstSegments.size == 1) distinctFirstSegments.single() else null
+    val outputRoot = detectedRootPrefix ?: fallbackRootName.trim().takeIf { nativeProfileName.matches(it) } ?: "agent"
+
+    for (entry in rawEntries) {
+        val clean = normalizeTarPath(entry.path)
+        if (clean == null) {
+            excluded.add(entry.path)
+            continue
+        }
+        if (TarGzCodec.isLink(entry.typeFlag)) {
+            excluded.add(clean)
+            continue
+        }
+        val segments = clean.split('/').filter(String::isNotEmpty)
+        if (segments.isEmpty()) continue
+        val relativeParts =
+            if (detectedRootPrefix != null) {
+                if (segments.size == 1 && TarGzCodec.isDirectory(entry.typeFlag)) {
+                    outputEntries.add(entry.copy(path = "$outputRoot/"))
+                    continue
+                }
+                segments.drop(1)
+            } else {
+                segments
+            }
+        if (relativeParts.isEmpty()) continue
+        val relPath = relativeParts.joinToString("/")
+        if (!AgentExportScrubber.isAllowedBySelection(relativeParts, selection)) {
+            excluded.add(relPath)
+            continue
+        }
+        val normalizedOutPath = "$outputRoot/$relPath"
+        if (TarGzCodec.isDirectory(entry.typeFlag)) {
+            outputEntries.add(entry.copy(path = normalizedOutPath.trimEnd('/') + "/"))
+            continue
+        }
+        var finalBytes = entry.bytes
+        if (TarGzCodec.isRegularFile(entry.typeFlag) && AgentExportScrubber.shouldScrubFile(relPath)) {
+            val decoded =
+                try {
+                    Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(entry.bytes)).toString()
+                } catch (_: CharacterCodingException) {
+                    null
+                }
+            if (decoded != null) {
+                val (cleanText, count) = AgentExportScrubber.redactSecretsText(decoded)
+                if (count > 0 || cleanText != decoded) {
+                    finalBytes = cleanText.encodeToByteArray()
+                    scrubbed.add(relPath)
+                    secretsCount += count
+                }
+            }
+        }
+        included.add(relPath)
+        outputEntries.add(entry.copy(path = normalizedOutPath, bytes = finalBytes))
+    }
+
+    for ((fileName, rawContent) in extraRootFiles) {
+        val safeName = fileName.trim().trimStart('/')
+        if (safeName.isEmpty() || ".." in safeName || '/' in safeName) continue
+        if (AgentExportScrubber.isMandatorySecretOrRuntimePath(listOf(safeName))) continue
+        val (cleanText, count) = AgentExportScrubber.redactSecretsText(rawContent)
+        if (count > 0) {
+            scrubbed.add(safeName)
+            secretsCount += count
+        }
+        val fullPath = "$outputRoot/$safeName"
+        outputEntries.removeAll { it.path == fullPath }
+        outputEntries.add(TarArchiveEntry(fullPath, '0'.code.toByte(), cleanText.encodeToByteArray()))
+        if (safeName !in included) included.add(safeName)
+    }
+
+    return ScrubbedArchiveResult(
+        archiveBytes = TarGzCodec.writeTarGz(outputEntries),
+        report = ScrubReport(included, excluded, scrubbed, secretsCount),
+    )
+}
+
+internal fun inspectTarGzForImport(
+    tarGzBytes: ByteArray,
+    existingProfiles: Set<String>,
+    targetNameOverride: String? = null,
+    currentHermesVersion: String = BuildConfig.VERSION_NAME,
+    availableEnvKeys: Set<String> = emptySet(),
+): AgentImportPreview {
+    val entries = TarGzCodec.readTarGz(tarGzBytes)
+    val unsafePaths = mutableListOf<String>()
+    var symlinkFound = false
+    val containerRoots = LinkedHashSet<String>()
+    var hasFlatRootFiles = false
+    val parsedEntries = mutableListOf<Pair<List<String>, TarArchiveEntry>>()
+
+    for (entry in entries) {
+        if (TarGzCodec.isLink(entry.typeFlag)) {
+            symlinkFound = true
+            continue
+        }
+        val normalized = normalizeTarPath(entry.path)
+        if (normalized == null) {
+            unsafePaths.add(entry.path)
+            continue
+        }
+        val parts = normalized.split('/').filter(String::isNotEmpty)
+        if (parts.isEmpty()) continue
+        if (parts.size == 1 && !TarGzCodec.isDirectory(entry.typeFlag)) {
+            hasFlatRootFiles = true
+        } else {
+            containerRoots.add(parts.first())
+        }
+        parsedEntries.add(parts to entry)
+    }
+
+    val singleContainerRoot = !hasFlatRootFiles && containerRoots.size == 1
+    val multiRootRejected = containerRoots.size > 1 || (hasFlatRootFiles && containerRoots.isNotEmpty())
+    val included = mutableListOf<String>()
+    val blocked = mutableListOf<String>()
+    if (symlinkFound) {
+        entries.filter { TarGzCodec.isLink(it.typeFlag) }.forEach { blocked.add(it.path) }
+    }
+    var manifestText: String? = null
+    var desktopText: String? = null
+    var hasPersonalMemory = false
+    var hasUserProfile = false
+    var hasSessions = false
+    var hasCron = false
+
+    for ((parts, entry) in parsedEntries) {
+        val relParts =
+            if (singleContainerRoot) {
+                if (parts.size == 1) continue
+                parts.drop(1)
+            } else {
+                parts
+            }
+        if (relParts.isEmpty()) continue
+        val relPath = relParts.joinToString("/")
+        if (AgentExportScrubber.isMandatorySecretOrRuntimePath(relParts)) {
+            blocked.add(relPath)
+            continue
+        }
+        if (TarGzCodec.isDirectory(entry.typeFlag)) continue
+        included.add(relPath)
+        when {
+            relPath == DISTRIBUTION_MANIFEST_FILENAME -> manifestText = entry.bytes.decodeToString()
+            relPath == DESKTOP_OVERLAY_FILENAME -> desktopText = entry.bytes.decodeToString()
+            relPath.equals("memories/MEMORY.md", ignoreCase = true) || relPath == "MEMORY.md" -> hasPersonalMemory = true
+            relPath.equals("memories/USER.md", ignoreCase = true) || relPath == "USER.md" -> hasUserProfile = true
+            relParts.first() == "sessions" -> hasSessions = true
+            relPath == "cron/jobs.json" -> hasCron = true
+        }
+    }
+
+    val manifest = manifestText?.let { runCatching { parseDistributionYaml(it) }.getOrNull() }
+    val desktopOverlay =
+        desktopText?.let { raw ->
+            runCatching { parseDesktopOverlayJson(StrictJsonReader(raw).read() as? JSONObject) }.getOrNull()
+        }
+    val inferredName = manifest?.name ?: containerRoots.firstOrNull().orEmpty()
+    val targetName = (targetNameOverride?.trim()?.takeIf(String::isNotEmpty) ?: inferredName).lowercase()
+    val reservedRejected = targetName == "default" || targetName in setOf("current", "all") || !nativeProfileName.matches(targetName)
+    val versionCheck = checkHermesVersionRequirement(manifest?.hermesRequires.orEmpty(), currentHermesVersion)
+    val envDeps =
+        manifest?.envRequires.orEmpty().map { req ->
+            EnvDependencyStatus(req, satisfied = req.name in availableEnvKeys || req.defaultValue != null)
+        }
+    val warnings =
+        buildList {
+            if (multiRootRejected) {
+                add("归档包含多个顶层目录或混杂根级文件（${containerRoots.joinToString(", ")}），官方要求单一顶层目录")
+            }
+            if (symlinkFound) add("检测到符号链接或硬链接，已按安全策略拒绝导入")
+            if (unsafePaths.isNotEmpty()) add("检测到不安全路径（绝对路径或路径穿越），已拒绝导入")
+            if (reservedRejected) add("不能导入为保留或无效名称「$targetName」（禁止覆盖 default）")
+            if (targetName in existingProfiles) add("已存在同名 Agent「$targetName」，请更换导入名称或先删除旧 Agent")
+            if (blocked.isNotEmpty()) add("已自动拦截 ${blocked.size} 项敏感或运行态文件（如 auth.json / .env / 数据库）")
+            if (hasCron) add("包含定时任务（cron/jobs.json），导入后将默认保持暂停，需核对后启用")
+            if (hasPersonalMemory || hasUserProfile || hasSessions) add("该归档包含个人数据（记忆/画像/会话），导入前请确认来源可信")
+            if (!versionCheck.compatible) versionCheck.message?.let(::add)
+        }
+    return AgentImportPreview(
+        format = if (manifest != null) AgentExportFormat.DISTRIBUTION_YAML_BUNDLE else AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ,
+        inferredName = inferredName,
+        targetName = targetName,
+        nameConflict = targetName in existingProfiles,
+        reservedNameRejected = reservedRejected,
+        symlinkRejected = symlinkFound,
+        multiRootRejected = multiRootRejected,
+        unsafePathsRejected = unsafePaths,
+        manifest = manifest,
+        desktopOverlay = desktopOverlay,
+        containsPersonalMemory = hasPersonalMemory,
+        containsUserProfile = hasUserProfile,
+        containsSessions = hasSessions,
+        containsCronJobs = hasCron,
+        includedEntries = included,
+        scrubbedOrBlockedEntries = blocked,
+        versionCheck = versionCheck,
+        envDependencies = envDeps,
+        warnings = warnings,
+    )
+}
+
+internal fun inspectDistributionYamlForImport(
+    yamlText: String,
+    bundledFiles: Map<String, String> = emptyMap(),
+    existingProfiles: Set<String>,
+    targetNameOverride: String? = null,
+    currentHermesVersion: String = BuildConfig.VERSION_NAME,
+    availableEnvKeys: Set<String> = emptySet(),
+): AgentImportPreview {
+    val manifest = parseDistributionYaml(yamlText)
+    val targetName = (targetNameOverride?.trim()?.takeIf(String::isNotEmpty) ?: manifest.name).lowercase()
+    val reservedRejected = targetName == "default" || targetName in setOf("current", "all") || !nativeProfileName.matches(targetName)
+    val versionCheck = checkHermesVersionRequirement(manifest.hermesRequires, currentHermesVersion)
+    val envDeps =
+        manifest.envRequires.map { req ->
+            EnvDependencyStatus(req, satisfied = req.name in availableEnvKeys || req.defaultValue != null)
+        }
+    val included = mutableListOf(DISTRIBUTION_MANIFEST_FILENAME)
+    val blocked = mutableListOf<String>()
+    val unsafePaths = mutableListOf<String>()
+    var desktopOverlay: DesktopAppearanceOverlay? = null
+    var hasCron = false
+    for ((rawPath, content) in bundledFiles) {
+        val clean = normalizeTarPath(rawPath)
+        if (clean == null) {
+            unsafePaths.add(rawPath)
+            continue
+        }
+        val parts = clean.split('/').filter(String::isNotEmpty)
+        if (AgentExportScrubber.isMandatorySecretOrRuntimePath(parts) || parts.firstOrNull() in PERSONAL_DATA_ROOT_NAMES) {
+            blocked.add(clean)
+            continue
+        }
+        if (clean !in included) included.add(clean)
+        if (clean == DESKTOP_OVERLAY_FILENAME) {
+            desktopOverlay = runCatching { parseDesktopOverlayJson(StrictJsonReader(content).read() as? JSONObject) }.getOrNull()
+        }
+        if (clean == "cron/jobs.json") hasCron = true
+    }
+    val warnings =
+        buildList {
+            if (reservedRejected) add("不能导入为保留或无效名称「$targetName」（禁止覆盖 default）")
+            if (targetName in existingProfiles) add("已存在同名 Agent「$targetName」，导入将更新分发包文件或请指定新名称")
+            if (unsafePaths.isNotEmpty()) add("检测到不安全路径，已拒绝导入")
+            if (blocked.isNotEmpty()) add("分发包规范已拦截 ${blocked.size} 项私密或个人目录文件")
+            if (hasCron) add("包含定时任务（cron/jobs.json），导入后默认暂停")
+            if (!versionCheck.compatible) versionCheck.message?.let(::add)
+        }
+    return AgentImportPreview(
+        format = AgentExportFormat.DISTRIBUTION_YAML_BUNDLE,
+        inferredName = manifest.name,
+        targetName = targetName,
+        nameConflict = targetName in existingProfiles,
+        reservedNameRejected = reservedRejected,
+        symlinkRejected = false,
+        unsafePathsRejected = unsafePaths,
+        manifest = manifest,
+        desktopOverlay = desktopOverlay,
+        containsPersonalMemory = false,
+        containsUserProfile = false,
+        containsSessions = false,
+        containsCronJobs = hasCron,
+        includedEntries = included,
+        scrubbedOrBlockedEntries = blocked,
+        versionCheck = versionCheck,
+        envDependencies = envDeps,
+        warnings = warnings,
+    )
+}
+
+private fun normalizeTarPath(raw: String): String? {
+    val trimmed = raw.trim().replace('\\', '/')
+    if (trimmed.isEmpty() || trimmed.startsWith('/') || trimmed.contains('\u0000')) return null
+    if (Regex("^[A-Za-z]:").containsMatchIn(trimmed)) return null
+    val parts = trimmed.split('/')
+    val clean = mutableListOf<String>()
+    for (part in parts) {
+        when (part) {
+            "", "." -> continue
+            ".." -> return null
+            else -> clean.add(part)
+        }
+    }
+    return clean.joinToString("/").takeIf(String::isNotEmpty)
+}
+
+/**
+ * Full REST client for Hermes `v1.0.8` Agent Lifecycle (`/api/profiles/{name}`) and Official Distribution
+ * Export/Import (`.tar.gz` Profile Archive + `distribution.yaml` shareable bundle).
+ */
+internal class AgentDistributionClient(
+    private val origin: HttpUrl,
+    client: OkHttpClient,
+    private val beforeWrite: () -> Unit = {},
+) {
+    init {
+        val loopback = origin.host in setOf("127.0.0.1", "localhost", "::1")
+        require((origin.isHttps || loopback) && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
+        require(origin.username.isEmpty() && origin.password.isEmpty())
+    }
+
+    private val http =
+        client
+            .newBuilder()
+            .cache(null)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+    private fun requireProfileName(name: String): String {
+        val clean = name.trim()
+        if (!nativeProfileName.matches(clean)) {
+            throw ApiException("无效的 Agent ID：$clean", 400)
+        }
+        return clean
+    }
+
+    private fun profileUrl(
+        name: String,
+        vararg suffix: String,
+    ): HttpUrl {
+        val clean = requireProfileName(name)
+        val builder =
+            requireNotNull(origin.resolve("/api/profiles"))
+                .newBuilder()
+                .addPathSegment(clean)
+        for (segment in suffix) {
+            builder.addPathSegment(segment)
+        }
+        return builder.build()
+    }
+
+    suspend fun listProfiles(): AgentProfileListSnapshot {
+        val url = requireNotNull(origin.resolve("/api/profiles"))
+        val json = executeJson(url, method = "GET") as? JSONObject ?: throw ApiException("Agent 列表格式无效", 502)
+        val rows = json.optJSONArray("profiles") ?: JSONArray()
+        val profiles =
+            buildList {
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val name = (row.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
+                    val uiMeta = row.optJSONObject("ui_meta")
+                    val botsMeta = uiMeta?.optJSONObject("hermes-bots")?.toString()
+                    val displayName = (row.opt("display_name") as? String).orEmpty()
+                    val botTitle = (row.opt("bot_title") as? String).orEmpty()
+                    add(
+                        AgentProfileEntry(
+                            name = name,
+                            isDefault = row.optBoolean("is_default", name == "default"),
+                            model = (row.opt("model") as? String)?.takeIf(String::isNotBlank),
+                            provider = (row.opt("provider") as? String)?.takeIf(String::isNotBlank),
+                            hasEnv = row.optBoolean("has_env", false),
+                            skillCount = row.optInt("skill_count", 0).coerceAtLeast(0),
+                            gatewayRunning = row.optBoolean("gateway_running", false),
+                            description = (row.opt("description") as? String).orEmpty(),
+                            descriptionAuto = row.optBoolean("description_auto", false),
+                            displayName = displayName,
+                            botTitle = botTitle,
+                            uiPreferences = parseBotUiPreferencesJson(botsMeta, fallbackTitle = botTitle),
+                            distributionName = (row.opt("distribution_name") as? String)?.takeIf(String::isNotBlank),
+                            distributionVersion = (row.opt("distribution_version") as? String)?.takeIf(String::isNotBlank),
+                            distributionSource = (row.opt("distribution_source") as? String)?.takeIf(String::isNotBlank),
+                            hasAlias = row.optBoolean("has_alias", false),
+                        ),
+                    )
+                }
+            }
+        val unfinishedArr = json.optJSONArray("unfinished_deletes") ?: JSONArray()
+        val unfinished =
+            buildList {
+                for (i in 0 until unfinishedArr.length()) {
+                    val row = unfinishedArr.optJSONObject(i) ?: continue
+                    val name = (row.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
+                    val message = sanitizeFreeTextHostPaths((row.opt("message") as? String).orEmpty())
+                    add(UnfinishedProfileDelete(name = name, message = message))
+                }
+            }
+        return AgentProfileListSnapshot(profiles = profiles, unfinishedDeletes = unfinished)
+    }
+
+    suspend fun getActiveProfile(): ProfileActiveState {
+        val url = requireNotNull(origin.resolve("/api/profiles/active"))
+        val json = executeJson(url, method = "GET") as? JSONObject ?: throw ApiException("活跃 Agent 状态格式无效", 502)
+        return ProfileActiveState(
+            active = (json.opt("active") as? String)?.takeIf(String::isNotBlank) ?: "default",
+            current = (json.opt("current") as? String)?.takeIf(String::isNotBlank) ?: "default",
+        )
+    }
+
+    suspend fun setActiveProfile(name: String): String {
+        val clean = requireProfileName(name)
+        val url = requireNotNull(origin.resolve("/api/profiles/active"))
+        val json = executeJson(url, method = "POST", body = JSONObject().put("name", clean)) as? JSONObject
+        return (json?.opt("active") as? String)?.takeIf(String::isNotBlank) ?: clean
+    }
+
+    suspend fun renameProfile(
+        name: String,
+        newName: String,
+    ): ProfileRenameResult {
+        val cleanName = requireProfileName(name)
+        val cleanNew = newName.trim()
+        if (cleanNew.isEmpty()) throw ApiException("请输入新的名称", 400)
+        if (cleanName != "default" && !nativeProfileName.matches(cleanNew.lowercase())) {
+            throw ApiException("新 ID 需为 1-64 位小写字母、数字、连字符或下划线，以字母或数字开头", 400)
+        }
+        val json =
+            executeJson(
+                profileUrl(cleanName),
+                method = "PATCH",
+                body = JSONObject().put("new_name", cleanNew),
+            ) as? JSONObject ?: throw ApiException("重命名回执无效", 502)
+        if (json.opt("ok") != true) throw ApiException("未能完成重命名", 502)
+        return ProfileRenameResult(
+            name = (json.opt("name") as? String)?.takeIf(String::isNotBlank) ?: cleanNew.lowercase(),
+            displayName = (json.opt("display_name") as? String)?.takeIf(String::isNotBlank),
+        )
+    }
+
+    suspend fun deleteProfile(name: String): ProfileDeleteResult {
+        val clean = requireProfileName(name)
+        if (clean == "default") throw ApiException("默认 Agent（default）不可删除", 400)
+        val json = executeJson(profileUrl(clean), method = "DELETE") as? JSONObject ?: throw ApiException("删除回执无效", 502)
+        return ProfileDeleteResult(
+            ok = json.opt("ok") == true,
+            identitySettled = json.opt("identity_settled") != false,
+            settlementPending = json.optBoolean("settlement_pending", false),
+            retryCommand = (json.opt("retry_command") as? String)?.takeIf(String::isNotBlank),
+        )
+    }
+
+    suspend fun getSoul(name: String): ProfileSoulDocument {
+        val json = executeJson(profileUrl(name, "soul"), method = "GET") as? JSONObject ?: throw ApiException("无法读取 SOUL.md", 502)
+        return ProfileSoulDocument(
+            content = (json.opt("content") as? String).orEmpty(),
+            exists = json.optBoolean("exists", false),
+        )
+    }
+
+    suspend fun updateSoul(
+        name: String,
+        content: String,
+    ) {
+        val json =
+            executeJson(
+                profileUrl(name, "soul"),
+                method = "PUT",
+                body = JSONObject().put("content", content),
+            ) as? JSONObject
+        if (json?.opt("ok") != true) throw ApiException("保存 SOUL.md 失败", 502)
+    }
+
+    suspend fun updateDescription(
+        name: String,
+        description: String,
+    ): String {
+        val json =
+            executeJson(
+                profileUrl(name, "description"),
+                method = "PUT",
+                body = JSONObject().put("description", description.trim()),
+            ) as? JSONObject ?: throw ApiException("保存简介失败", 502)
+        if (json.opt("ok") != true) throw ApiException("保存简介失败", 502)
+        return (json.opt("description") as? String).orEmpty()
+    }
+
+    suspend fun updateModel(
+        name: String,
+        provider: String,
+        model: String,
+    ) {
+        val cleanProvider = provider.trim()
+        val cleanModel = model.trim()
+        if (cleanProvider.isEmpty() || cleanModel.isEmpty()) {
+            throw ApiException("请填写完整的服务商与模型名称", 400)
+        }
+        val json =
+            executeJson(
+                profileUrl(name, "model"),
+                method = "PUT",
+                body = JSONObject().put("provider", cleanProvider).put("model", cleanModel),
+            ) as? JSONObject
+        if (json?.opt("ok") != true) throw ApiException("保存默认模型失败", 502)
+    }
+
+    suspend fun describeAuto(
+        name: String,
+        overwrite: Boolean = false,
+    ): ProfileDescribeAutoResult {
+        val json =
+            executeJson(
+                profileUrl(name, "describe-auto"),
+                method = "POST",
+                body = JSONObject().put("overwrite", overwrite),
+            ) as? JSONObject ?: throw ApiException("自动生成简介失败", 502)
+        return ProfileDescribeAutoResult(
+            ok = json.optBoolean("ok", false),
+            reason = (json.opt("reason") as? String)?.takeIf(String::isNotBlank),
+            description = (json.opt("description") as? String).orEmpty(),
+            descriptionAuto = json.optBoolean("description_auto", false),
+        )
+    }
+
+    suspend fun getDesktopOverlay(name: String): DesktopAppearanceOverlay? {
+        val json = executeJson(profileUrl(name, "desktop-overlay"), method = "GET") as? JSONObject ?: return null
+        if (!json.optBoolean("exists", false)) return null
+        return parseDesktopOverlayJson(json.optJSONObject("desktop"))
+    }
+
+    /** Triggers server-side export (`POST /api/profiles/{name}/export`), returning sanitized archive path handle. */
+    suspend fun exportProfileToServer(
+        name: String,
+        output: String = "",
+        extraFiles: Map<String, String> = emptyMap(),
+    ): String {
+        val body = JSONObject()
+        if (output.isNotBlank()) body.put("output", output.trim())
+        if (extraFiles.isNotEmpty()) {
+            val extras = JSONObject()
+            for ((k, v) in extraFiles) {
+                if (AgentExportScrubber.isMandatorySecretOrRuntimePath(listOf(k))) continue
+                val (cleanText, _) = AgentExportScrubber.redactSecretsText(v)
+                extras.put(k, cleanText)
+            }
+            body.put("extra_files", extras)
+        }
+        val json = executeJson(profileUrl(name, "export"), method = "POST", body = body) as? JSONObject
+            ?: throw ApiException("导出回执格式无效", 502)
+        if (json.opt("ok") != true) throw ApiException("导出 Agent 失败", 502)
+        return (json.opt("archive") as? String)?.takeIf(String::isNotBlank) ?: throw ApiException("导出结果缺少归档路径", 502)
+    }
+
+    /**
+     * Downloads official `.tar.gz` archive via `POST /api/profiles/{name}/export/download` and applies
+     * client-side defense-in-depth secret scrubbing (`auth.json`/`.env`/`***`) + explicit personal-data filtering.
+     */
+    suspend fun downloadProfileArchive(
+        name: String,
+        selection: AgentExportSelection = AgentExportSelection(),
+        desktopOverlay: DesktopAppearanceOverlay? = null,
+        extraFiles: Map<String, String> = emptyMap(),
+    ): ScrubbedArchiveResult {
+        val requestExtras = LinkedHashMap<String, String>()
+        if (selection.includeDesktopOverlay && desktopOverlay != null) {
+            requestExtras[DESKTOP_OVERLAY_FILENAME] = desktopOverlay.toJsonString()
+        }
+        for ((k, v) in extraFiles) {
+            if (!AgentExportScrubber.isMandatorySecretOrRuntimePath(listOf(k))) {
+                requestExtras[k] = AgentExportScrubber.redactSecretsText(v).first
+            }
+        }
+        val body = JSONObject()
+        if (requestExtras.isNotEmpty()) {
+            val extrasObj = JSONObject()
+            requestExtras.forEach { (k, v) -> extrasObj.put(k, v) }
+            body.put("extra_files", extrasObj)
+        }
+        val rawBytes = executeBinaryPost(profileUrl(name, "export", "download"), body)
+        return scrubProfileArchive(rawBytes, selection, extraRootFiles = requestExtras, fallbackRootName = name)
+    }
+
+    /**
+     * Builds a shareable `distribution.yaml` bundle (strictly excluding personal memories/sessions
+     * unless explicitly enabled in a `.tar.gz` archive; distribution bundle always enforces shareable scope).
+     */
+    suspend fun exportDistributionBundle(
+        name: String,
+        manifest: DistributionManifest,
+        selection: AgentExportSelection = AgentExportSelection(format = AgentExportFormat.DISTRIBUTION_YAML_BUNDLE),
+        desktopOverlay: DesktopAppearanceOverlay? = null,
+    ): DistributionBundleExport {
+        val shareableSelection =
+            selection.copy(
+                format = AgentExportFormat.DISTRIBUTION_YAML_BUNDLE,
+                includePersonalMemory = false,
+                includeUserProfile = false,
+                includeSessions = false,
+            )
+        val manifestYaml = renderDistributionYaml(manifest)
+        val envTemplate = renderDistributionEnvTemplate(manifest)
+        val extras =
+            buildMap {
+                put(DISTRIBUTION_MANIFEST_FILENAME, manifestYaml)
+                if (manifest.envRequires.isNotEmpty()) put(".env.template", envTemplate)
+                if (shareableSelection.includeDesktopOverlay && desktopOverlay != null) {
+                    put(DESKTOP_OVERLAY_FILENAME, desktopOverlay.toJsonString())
+                }
+            }
+        val scrubbed = downloadProfileArchive(name, shareableSelection, desktopOverlay = desktopOverlay, extraFiles = extras)
+        return DistributionBundleExport(
+            manifestYaml = manifestYaml,
+            envTemplate = envTemplate,
+            desktopOverlayJson = desktopOverlay?.takeIf { shareableSelection.includeDesktopOverlay }?.toJsonString(),
+            archiveBytes = scrubbed.archiveBytes,
+            report = scrubbed.report,
+        )
+    }
+
+    suspend fun importProfileArchive(
+        archivePath: String,
+        overrideName: String? = null,
+    ): ProfileImportOutcome {
+        val cleanArchive = archivePath.trim()
+        if (cleanArchive.isEmpty()) throw ApiException("请提供待导入的归档路径", 400)
+        val cleanOverride = overrideName?.trim()?.takeIf(String::isNotEmpty)
+        if (cleanOverride != null) {
+            if (cleanOverride.equals("default", ignoreCase = true)) {
+                throw ApiException("禁止导入并覆盖默认 Agent（default）", 400)
+            }
+            requireProfileName(cleanOverride.lowercase())
+        }
+        val body =
+            JSONObject().put("archive", cleanArchive).apply {
+                if (cleanOverride != null) put("name", cleanOverride.lowercase())
+            }
+        val url = requireNotNull(origin.resolve("/api/profiles/import"))
+        val json = executeJson(url, method = "POST", body = body) as? JSONObject ?: throw ApiException("导入回执格式无效", 502)
+        if (json.opt("ok") != true) throw ApiException("导入 Agent 失败", 502)
+        val importedName = (json.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: throw ApiException("导入结果缺少 Agent 名称", 502)
+        return ProfileImportOutcome(
+            name = importedName,
+            desktopOverlay = parseDesktopOverlayJson(json.optJSONObject("desktop")),
+        )
+    }
+
+    /** Verifies an imported Agent is registered, readable, and checks required env dependencies. */
+    suspend fun verifyImportedProfile(
+        name: String,
+        expectSoul: Boolean = false,
+        requiredEnvVars: List<DistributionEnvRequirement> = emptyList(),
+        availableEnvKeys: Set<String> = emptySet(),
+    ): PostImportVerification {
+        val clean = requireProfileName(name)
+        val issues = mutableListOf<String>()
+        val listed = runCatching { listProfiles() }.getOrNull()
+        val entry = listed?.profiles?.firstOrNull { it.name == clean }
+        val profilePresent = entry != null
+        if (!profilePresent) issues.add("Agent「$clean」未出现在服务器名单中")
+
+        val soulResult = runCatching { getSoul(clean) }.getOrNull()
+        val soulReadable = soulResult != null && (!expectSoul || soulResult.exists)
+        if (!soulReadable) {
+            issues.add(if (expectSoul) "未能读取导入的 SOUL.md 角色设定" else "无法访问该 Agent 的配置目录")
+        }
+
+        val overlay = runCatching { getDesktopOverlay(clean) }.getOrNull()
+        val missingEnv =
+            requiredEnvVars
+                .filter { it.required && it.name !in availableEnvKeys && it.defaultValue == null }
+                .map { it.name }
+        if (missingEnv.isNotEmpty()) {
+            issues.add("仍缺少必需环境变量：${missingEnv.joinToString(", ")}")
+        }
+        return PostImportVerification(
+            profileName = clean,
+            verified = profilePresent && soulReadable && missingEnv.isEmpty(),
+            profilePresent = profilePresent,
+            soulReadable = soulReadable,
+            desktopOverlay = overlay,
+            missingRequiredEnvVars = missingEnv,
+            issues = issues,
+        )
+    }
+
+    suspend fun importAndVerifyProfile(
+        archivePath: String,
+        overrideName: String? = null,
+        expectSoul: Boolean = false,
+        requiredEnvVars: List<DistributionEnvRequirement> = emptyList(),
+        availableEnvKeys: Set<String> = emptySet(),
+    ): PostImportVerification {
+        val outcome = importProfileArchive(archivePath, overrideName)
+        val verification = verifyImportedProfile(outcome.name, expectSoul, requiredEnvVars, availableEnvKeys)
+        return if (verification.desktopOverlay == null && outcome.desktopOverlay != null) {
+            verification.copy(desktopOverlay = outcome.desktopOverlay)
+        } else {
+            verification
+        }
+    }
+
+    private suspend fun executeJson(
+        url: HttpUrl,
+        method: String,
+        body: JSONObject? = null,
+    ): Any {
+        val write = method != "GET"
+        val requestBody =
+            if (write && (body != null || method in setOf("POST", "PUT", "PATCH"))) {
+                OneShotRequestBody((body?.toString() ?: "{}").encodeToByteArray(), "application/json".toMediaType())
+            } else {
+                null
+            }
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-store")
+                .method(method, requestBody)
+                .apply { if (write) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite)) }
+                .build()
+        if (write) beforeWrite()
+        return suspendCancellableCoroutine { cont ->
+            val call = http.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) {
+                        if (e is NativeWriteGuardAbortedException) {
+                            cont.resumeWith(Result.failure(e.originalCause))
+                            return
+                        }
+                        cont.resumeWith(Result.failure(ApiException("网络或服务暂不可用", retryable = true, maybeAccepted = write)))
+                    }
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        val result =
+                            runCatching {
+                                response.use { res ->
+                                    if (!res.isSuccessful) {
+                                        val detail = extractErrorDetail(res)
+                                        throw ApiException(
+                                            detail ?: httpMessage(res.code),
+                                            httpCode = res.code,
+                                            retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
+                                            maybeAccepted = write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                                        )
+                                    }
+                                    val source = res.body.source()
+                                    if (res.body.contentLength() > MAX_PROFILE_HTTP_BYTES || source.request(MAX_PROFILE_HTTP_BYTES + 1)) {
+                                        throw ApiException("服务器返回数据超出大小限制", 503, retryable = true)
+                                    }
+                                    val raw =
+                                        Charsets.UTF_8
+                                            .newDecoder()
+                                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                                            .toString()
+                                    if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
+                                }
+                            }
+                        cont.resumeWith(result)
+                    }
+                },
+            )
+        }
+    }
+
+    private suspend fun executeBinaryPost(
+        url: HttpUrl,
+        body: JSONObject,
+    ): ByteArray {
+        val requestBody = OneShotRequestBody(body.toString().encodeToByteArray(), "application/json".toMediaType())
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .header("Accept", "application/gzip, application/octet-stream")
+                .header("Cache-Control", "no-store")
+                .post(requestBody)
+                .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite))
+                .build()
+        beforeWrite()
+        return suspendCancellableCoroutine { cont ->
+            val call = http.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) {
+                        if (e is NativeWriteGuardAbortedException) {
+                            cont.resumeWith(Result.failure(e.originalCause))
+                            return
+                        }
+                        cont.resumeWith(Result.failure(ApiException("下载导出归档失败，请稍后重试", retryable = true)))
+                    }
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        val result =
+                            runCatching {
+                                response.use { res ->
+                                    if (!res.isSuccessful) {
+                                        val detail = extractErrorDetail(res)
+                                        throw ApiException(detail ?: httpMessage(res.code), httpCode = res.code)
+                                    }
+                                    val source = res.body.source()
+                                    if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
+                                        source.request(MAX_ARCHIVE_DOWNLOAD_BYTES + 1)
+                                    ) {
+                                        throw ApiException("导出归档超过 32 MiB 限制", 413)
+                                    }
+                                    source.readByteArray()
+                                }
+                            }
+                        cont.resumeWith(result)
+                    }
+                },
+            )
+        }
+    }
+
+    private fun extractErrorDetail(response: Response): String? {
+        val raw =
+            runCatching {
+                val src = response.body.source()
+                src.request(16_384)
+                src.buffer.clone().readByteArray().decodeToString()
+            }.getOrNull() ?: return null
+        val json = runCatching { StrictJsonReader(raw).read() as? JSONObject }.getOrNull() ?: return null
+        val detail =
+            when (val d = json.opt("detail")) {
+                is String -> d
+                is JSONObject -> (d.opt("message") as? String) ?: (d.opt("code") as? String)
+                else -> (json.opt("error") as? String) ?: (json.opt("message") as? String)
+            }?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        return sanitizeFreeTextHostPaths(detail).take(300)
+    }
+}
