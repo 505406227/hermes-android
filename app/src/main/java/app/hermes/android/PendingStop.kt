@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 
 internal const val STOP_UNKNOWN = "本机待发已暂停，远端停止结果待核对。不会自动再次停止。"
@@ -218,3 +219,206 @@ internal fun SessionState.stillBeforeSubmission(turn: LiveTurn): Boolean =
         nativePending?.maybeAccepted == false &&
         nativePending?.admissionId.isNullOrBlank() &&
         turn.native?.admissionId.isNullOrBlank()
+
+// ============================================================================
+// 4-Tier Stop Granularity (Card A): Current Turn vs Goal/Task vs Process vs Subagent
+// ============================================================================
+
+internal enum class StopGranularityTier(
+    val title: String,
+    val scopeNote: String,
+) {
+    CURRENT_TURN(
+        title = "仅停止当前回复",
+        scopeNote = "中断正在生成的这一轮回答，保留目标状态与后台子代理。",
+    ),
+    ENTIRE_GOAL_OR_TASK(
+        title = "停止整个目标 / 循环任务",
+        scopeNote = "暂停当前目标并中断本轮回复，防止自动续跑下一轮。",
+    ),
+    BACKGROUND_PROCESS(
+        title = "终止后台进程",
+        scopeNote = "只结束指定的后台命令进程，不打断主对话或其他子代理。",
+    ),
+    SPECIFIC_SUBAGENT(
+        title = "停止指定子代理",
+        scopeNote = "仅中止选中的子代理执行，主对话及其他子代理继续运行。",
+    ),
+}
+
+@Immutable
+internal data class ActiveStopSubagent(
+    val subagentId: String,
+    val label: String,
+    val status: String = "running",
+)
+
+@Immutable
+internal data class ActiveStopProcess(
+    val processId: String,
+    val commandPreview: String,
+    val running: Boolean = true,
+)
+
+@Immutable
+internal data class StopRpcStep(
+    val method: String,
+    val params: JSONObject,
+)
+
+@Immutable
+internal data class GranularStopTarget(
+    val id: String,
+    val tier: StopGranularityTier,
+    val title: String,
+    val subtitle: String,
+    val sessionId: String,
+    val targetEntityId: String? = null,
+    val requiresConfirmation: Boolean = false,
+    val holdQueue: Boolean = false,
+    val steps: List<StopRpcStep>,
+)
+
+/**
+ * Builds the exact ordered RPC steps for each of the 4 stop tiers so users can
+ * precisely stop (1) the current turn, (2) an entire active goal/task,
+ * (3) one specific background process (or all processes with explicit confirmation),
+ * or (4) one specific subagent without collateral interruption.
+ */
+internal fun buildGranularStopTargets(
+    sessionId: String,
+    turnRunning: Boolean,
+    executionGeneration: Long? = null,
+    holdQueueOnTurnStop: Boolean = true,
+    activeGoal: SessionGoalSnapshot? = null,
+    activeProcesses: List<ActiveStopProcess> = emptyList(),
+    activeSubagents: List<ActiveStopSubagent> = emptyList(),
+): List<GranularStopTarget> {
+    val cleanSid = sessionId.trim()
+    if (cleanSid.isEmpty()) return emptyList()
+    val targets = mutableListOf<GranularStopTarget>()
+
+    if (turnRunning) {
+        val interruptParams =
+            JSONObject()
+                .put("session_id", cleanSid)
+                .put("hold_queue", holdQueueOnTurnStop)
+                .apply {
+                    if (executionGeneration != null && executionGeneration >= 0L) {
+                        put("execution_generation", executionGeneration)
+                    }
+                }
+        targets +=
+            GranularStopTarget(
+                id = "turn:$cleanSid",
+                tier = StopGranularityTier.CURRENT_TURN,
+                title = StopGranularityTier.CURRENT_TURN.title,
+                subtitle =
+                    if (holdQueueOnTurnStop) {
+                        "立即中断当前回复并暂停排队中的后续输入"
+                    } else {
+                        "立即中断当前回复，保留队列自动继续"
+                    },
+                sessionId = cleanSid,
+                requiresConfirmation = false,
+                holdQueue = holdQueueOnTurnStop,
+                steps = listOf(StopRpcStep("session.interrupt", interruptParams)),
+            )
+    }
+
+    val goalObj = activeGoal?.goal
+    if (goalObj != null && goalObj.status == "active") {
+        val steps = mutableListOf<StopRpcStep>()
+        steps += StopRpcStep("session.control", GoalChange(activeGoal, GoalAction.Pause).params(cleanSid))
+        if (turnRunning) {
+            val interruptParams =
+                JSONObject()
+                    .put("session_id", cleanSid)
+                    .put("hold_queue", true)
+                    .apply {
+                        if (executionGeneration != null && executionGeneration >= 0L) {
+                            put("execution_generation", executionGeneration)
+                        }
+                    }
+            steps += StopRpcStep("session.interrupt", interruptParams)
+        }
+        targets +=
+            GranularStopTarget(
+                id = "goal:$cleanSid:${activeGoal.revision}",
+                tier = StopGranularityTier.ENTIRE_GOAL_OR_TASK,
+                title = "停止目标：${goalObj.title.take(28)}",
+                subtitle = "暂停目标自动续跑${if (turnRunning) "并中止当前轮次" else ""}，进度和历史均会保留",
+                sessionId = cleanSid,
+                targetEntityId = activeGoal.revision,
+                requiresConfirmation = true,
+                holdQueue = true,
+                steps = steps,
+            )
+    }
+
+    val runningProcs = activeProcesses.filter { it.running && it.processId.isNotBlank() }
+    for (proc in runningProcs) {
+        val cleanPid = proc.processId.trim()
+        targets +=
+            GranularStopTarget(
+                id = "proc:$cleanSid:$cleanPid",
+                tier = StopGranularityTier.BACKGROUND_PROCESS,
+                title = "结束进程 · ${proc.commandPreview.trim().ifBlank { cleanPid }.take(32)}",
+                subtitle = "仅向后台进程 $cleanPid 发送终止信号（process.kill）",
+                sessionId = cleanSid,
+                targetEntityId = cleanPid,
+                requiresConfirmation = false,
+                steps =
+                    listOf(
+                        StopRpcStep(
+                            "process.kill",
+                            JSONObject()
+                                .put("session_id", cleanSid)
+                                .put("process_id", cleanPid),
+                        ),
+                    ),
+            )
+    }
+    if (runningProcs.size >= 2) {
+        targets +=
+            GranularStopTarget(
+                id = "proc-all:$cleanSid",
+                tier = StopGranularityTier.BACKGROUND_PROCESS,
+                title = "结束全部后台进程（${runningProcs.size} 个）",
+                subtitle = "调用 process.stop 终止当前服务所有受管后台进程",
+                sessionId = cleanSid,
+                requiresConfirmation = true,
+                steps = listOf(StopRpcStep("process.stop", JSONObject())),
+            )
+    }
+
+    val runningSubagents =
+        activeSubagents.filter {
+            it.subagentId.isNotBlank() &&
+                it.status.lowercase() !in setOf("completed", "failed", "cancelled", "stopped", "interrupted")
+        }
+    for (sub in runningSubagents) {
+        val cleanSub = sub.subagentId.trim()
+        targets +=
+            GranularStopTarget(
+                id = "subagent:$cleanSid:$cleanSub",
+                tier = StopGranularityTier.SPECIFIC_SUBAGENT,
+                title = "停止子代理 · ${sub.label.trim().ifBlank { cleanSub }.take(32)}",
+                subtitle = "仅中止该子代理（subagent.interrupt），不影响主对话",
+                sessionId = cleanSid,
+                targetEntityId = cleanSub,
+                requiresConfirmation = false,
+                steps =
+                    listOf(
+                        StopRpcStep(
+                            "subagent.interrupt",
+                            JSONObject()
+                                .put("session_id", cleanSid)
+                                .put("subagent_id", cleanSub),
+                        ),
+                    ),
+            )
+    }
+
+    return targets
+}
