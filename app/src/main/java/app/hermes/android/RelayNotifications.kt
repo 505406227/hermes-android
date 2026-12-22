@@ -66,18 +66,48 @@ internal object RelayNotifications {
         token: String,
         prompt: Boolean,
         durationMillis: Long,
-    ): Notification =
-        Notification
-            .Builder(context, if (prompt) PROMPT_NOTICE_CHANNEL else ResultReminders.CHANNEL)
-            .setSmallIcon(R.drawable.ic_comment)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(if (prompt) "有新的私聊请求待处理" else "有新的任务结果")
-            .setContentIntent(requireNotNull(handle(context, token, PendingIntent.FLAG_CANCEL_CURRENT)))
-            .setVisibility(Notification.VISIBILITY_SECRET)
-            .setOnlyAlertOnce(true)
-            .setTimeoutAfter(durationMillis)
-            .setAutoCancel(true)
-            .build()
+        quickReply: QuickReplyBinding? = null,
+    ): Notification {
+        val builder =
+            Notification
+                .Builder(context, if (prompt) PROMPT_NOTICE_CHANNEL else ResultReminders.CHANNEL)
+                .setSmallIcon(R.drawable.ic_comment)
+                .setContentTitle(context.getString(R.string.app_name))
+                .setContentText(if (prompt) "有新的私聊请求待处理" else "有新的任务结果")
+                .setContentIntent(requireNotNull(handle(context, token, PendingIntent.FLAG_CANCEL_CURRENT)))
+                .setVisibility(Notification.VISIBILITY_SECRET)
+                .setOnlyAlertOnce(true)
+                .setTimeoutAfter(durationMillis)
+                .setAutoCancel(true)
+        if (!prompt && quickReply != null) {
+            builder.addAction(NotificationQuickReplySupport.buildQuickReplyAction(context, quickReply))
+        }
+        return builder.build()
+    }
+
+    private fun resolveQuickReplyBinding(
+        context: Context,
+        item: RelayItem,
+        token: String,
+    ): QuickReplyBinding? {
+        if (!isEligibleRelayEventForQuickReply(item.event)) return null
+        val appContext = context.applicationContext
+        val account = DashboardSessions.get(appContext).account ?: return null
+        if (!account.api.hasSession()) return null
+        val store = PushRelayStore(appContext)
+        val registration = store.latest(item.device) ?: return null
+        return resolveRelayQuickReplyBinding(
+            event = item.event,
+            registration = registration,
+            registrationCurrent = store.current(registration),
+            registrationBelongsToAccount = registration.belongsTo(account),
+            accountIdentity = account.storage.identity,
+            origin = account.api.origin.toString(),
+            profilePermitted = { profile -> account.permitsNotice(appContext, profile) },
+            notificationTag = token,
+            notificationId = ID,
+        )
+    }
 
     fun post(
         context: Context,
@@ -88,7 +118,6 @@ internal object RelayNotifications {
         val channel = if (prompt) PROMPT_NOTICE_CHANNEL else ResultReminders.CHANNEL
         val seconds = item.until - System.currentTimeMillis() / 1000L
         if (seconds !in 1..86400L || !notificationAvailable(context, channel)) return false
-        val notification = notification(context, token, prompt, seconds * 1000L)
         val manager =
             runCatching {
                 requireNotNull(context.getSystemService(NotificationManager::class.java)).apply {
@@ -101,6 +130,8 @@ internal object RelayNotifications {
                     )
                 }
             }.getOrNull() ?: return false
+        val quickReply = if (prompt) null else resolveQuickReplyBinding(context, item, token)
+        val notification = notification(context, token, prompt, seconds * 1000L, quickReply)
         // An exception once we entered notify() may be a lost Binder reply.
         manager.notify(token, ID, notification)
         return true
