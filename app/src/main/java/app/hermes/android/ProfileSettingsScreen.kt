@@ -1,5 +1,12 @@
 package app.hermes.android
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -17,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -44,10 +52,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -189,6 +199,127 @@ internal fun resolveConsolidatedServerEntries(
     )
 }
 
+@Immutable
+internal data class AgentQuickPanelNavigationActions(
+    val onNewChat: ((String) -> Unit)? = null,
+    val onSwitchModel: ((String) -> Unit)? = null,
+    val onOpenTasks: ((String) -> Unit)? = null,
+    val onOpenMemory: ((String) -> Unit)? = null,
+    val onOpenCapabilities: ((String) -> Unit)? = null,
+    val onOpenStats: ((String) -> Unit)? = null,
+    val onOpenSettings: ((String) -> Unit)? = null,
+)
+
+internal val LocalAgentDistributionClient =
+    staticCompositionLocalOf<AgentDistributionClient?> { null }
+
+internal val LocalBotProfileClient =
+    staticCompositionLocalOf<BotProfileClient?> { null }
+
+internal val LocalAgentQuickPanelActions =
+    staticCompositionLocalOf<AgentQuickPanelNavigationActions?> { null }
+
+internal class PendingAgentArchiveExport(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+)
+
+@Immutable
+internal data class ResolvedBotManagementCallbacks(
+    val onNewChat: ((String) -> Unit)?,
+    val onSwitchModel: ((String) -> Unit)?,
+    val onOpenTasks: ((String) -> Unit)?,
+    val onOpenMemory: ((String) -> Unit)?,
+    val onOpenCapabilities: ((String) -> Unit)?,
+    val onOpenStats: ((String) -> Unit)?,
+    val onSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)?,
+)
+
+internal fun sanitizeExportArchiveFileName(
+    rawFileName: String,
+    mimeType: String = "application/gzip",
+): String {
+    val isYaml = mimeType.contains("yaml", ignoreCase = true)
+    val defaultSuffix = if (isYaml) ".yaml" else ".tar.gz"
+    val fallback = if (isYaml) "distribution.yaml" else "agent-export.tar.gz"
+    val leaf =
+        rawFileName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .trim()
+    val cleaned =
+        buildString {
+            for (ch in leaf) {
+                when {
+                    ch.code < 0x20 || ch == '\u007f' -> Unit
+                    ch in "<>:\"|?*" -> append('-')
+                    ch.isWhitespace() -> append('-')
+                    else -> append(ch)
+                }
+            }
+        }.replace("..", ".")
+            .trimStart('.', '-')
+            .trimEnd('-')
+    if (cleaned.isEmpty()) return fallback
+    val lower = cleaned.lowercase()
+    val hasAllowedExt =
+        if (isYaml) {
+            lower.endsWith(".yaml") || lower.endsWith(".yml")
+        } else {
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".gz")
+        }
+    val withExt = if (hasAllowedExt) cleaned else "$cleaned$defaultSuffix"
+    if (withExt.length <= 96) return withExt
+    val suffix =
+        when {
+            lower.endsWith(".tar.gz") -> ".tar.gz"
+            lower.endsWith(".yaml") -> ".yaml"
+            lower.endsWith(".yml") -> ".yml"
+            lower.endsWith(".tgz") -> ".tgz"
+            lower.endsWith(".gz") -> ".gz"
+            else -> defaultSuffix
+        }
+    val stem = withExt.removeSuffix(suffix).take((96 - suffix.length).coerceAtLeast(1)).trimEnd('-', '.')
+    return (stem.ifEmpty { "agent-export" }) + suffix
+}
+
+internal fun saveAgentArchiveBytesToUri(
+    context: Context,
+    uri: Uri,
+    bytes: ByteArray,
+): Result<Int> =
+    runCatching {
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+            out.flush()
+        } ?: error("无法打开所选目标文件")
+        bytes.size
+    }
+
+internal fun resolveBotManagementCallbacks(
+    quickActions: AgentQuickPanelNavigationActions?,
+    explicitOnOpenTasks: ((String) -> Unit)? = null,
+    explicitOnOpenMemory: ((String) -> Unit)? = null,
+    explicitOnOpenStats: ((String) -> Unit)? = null,
+    explicitOnSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
+    defaultOnNewChat: ((String) -> Unit)? = null,
+    defaultOnSwitchModel: ((String) -> Unit)? = null,
+    defaultOnOpenMemory: ((String) -> Unit)? = null,
+    defaultOnOpenCapabilities: ((String) -> Unit)? = null,
+    defaultOnOpenStats: ((String) -> Unit)? = null,
+    defaultOnSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
+): ResolvedBotManagementCallbacks =
+    ResolvedBotManagementCallbacks(
+        onNewChat = quickActions?.onNewChat ?: defaultOnNewChat,
+        onSwitchModel = quickActions?.onSwitchModel ?: defaultOnSwitchModel,
+        onOpenTasks = explicitOnOpenTasks ?: quickActions?.onOpenTasks,
+        onOpenMemory = explicitOnOpenMemory ?: quickActions?.onOpenMemory ?: defaultOnOpenMemory,
+        onOpenCapabilities = quickActions?.onOpenCapabilities ?: defaultOnOpenCapabilities,
+        onOpenStats = explicitOnOpenStats ?: quickActions?.onOpenStats ?: defaultOnOpenStats,
+        onSaveExportedArchive = explicitOnSaveExportedArchive ?: defaultOnSaveExportedArchive,
+    )
+
 @Composable
 internal fun ProfileSettingsScreen(
     store: BotProfileStore,
@@ -255,8 +386,57 @@ internal fun ProfileSettingsScreen(
     storage: StorageAccess? = null,
     onMessageBot: ((String, Boolean) -> Unit)? = null,
     creationModels: ((String) -> BotCreationCatalog)? = null,
+    distributionClient: AgentDistributionClient? = LocalAgentDistributionClient.current,
+    profileClient: BotProfileClient? = LocalBotProfileClient.current,
+    onSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
+    onOpenAgentTasks: ((String) -> Unit)? = null,
+    onOpenAgentMemory: ((String) -> Unit)? = null,
+    onOpenAgentStats: ((String) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val exportScope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val localMemoryClient = LocalMemoryEditorClient.current
+    val phoneApi = LocalPhoneApi.current?.takeIf { it.phone?.identity != null }
+    val quickPanelActions = LocalAgentQuickPanelActions.current
+    var pendingArchiveExport by remember { mutableStateOf<PendingAgentArchiveExport?>(null) }
+    val saveArchiveLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+            val pending = pendingArchiveExport
+            pendingArchiveExport = null
+            if (pending == null || uri == null) return@rememberLauncherForActivityResult
+            exportScope.launch {
+                val result =
+                    try {
+                        withContext(Dispatchers.IO) {
+                            saveAgentArchiveBytesToUri(context, uri, pending.bytes)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    }
+                result
+                    .onSuccess { written ->
+                        Toast
+                            .makeText(
+                                context,
+                                "已保存 ${pending.fileName}（$written 字节）",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                    }.onFailure { err ->
+                        Toast
+                            .makeText(
+                                context,
+                                "保存归档失败：${err.message ?: "无法写入文件"}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                    }
+            }
+        }
+    LaunchedEffect(store.loginExpired, store.directoryDenied) {
+        if (store.loginExpired || store.directoryDenied) {
+            pendingArchiveExport = null
+        }
+    }
     val reducedMotion = rememberReducedMotion()
     val expandEnter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(160))
     val expandExit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140)) + shrinkVertically(tween(140))
@@ -349,8 +529,21 @@ internal fun ProfileSettingsScreen(
 
     when (page) {
         "usage" -> {
-            if (usageOwner == null || usage == null) {
-                LaunchedEffect(Unit) { page = "" }
+            val usageBack = { page = if (fromManagement) "bots" else "" }
+            val awaitingProfileSync =
+                onSelectedProfileChange != null &&
+                    analyticsOwner != null &&
+                    usage != null &&
+                    !store.loginExpired &&
+                    !store.directoryDenied &&
+                    activeProfile != null &&
+                    analyticsOwner.profile != activeProfile
+            if (awaitingProfileSync) {
+                ProfileSettingsLayout("用量统计", usageBack) {
+                    SettingsProgress()
+                }
+            } else if (usageOwner == null || usage == null) {
+                LaunchedEffect(Unit) { usageBack() }
             } else {
                 val days = usage.selectedDays(usageOwner)
                 childStates.SaveableStateProvider("usage:${usageOwner.profile}:${usageOwner.grant}:${usageOwner.auth}") {
@@ -360,7 +553,7 @@ internal fun ProfileSettingsScreen(
                         onRefresh = {
                             usage.prepare(usageOwner, online = store.directoryVerified, forceDays = days, onUnauthorized = onUnauthorized)
                         },
-                        onBack = { page = "" },
+                        onBack = usageBack,
                     )
                 }
             }
@@ -419,11 +612,89 @@ internal fun ProfileSettingsScreen(
                 preferences = themePreferences,
             )
         "bots" -> childStates.SaveableStateProvider("bots") {
+            val managementCallbacks =
+                resolveBotManagementCallbacks(
+                    quickActions = quickPanelActions,
+                    explicitOnOpenTasks = onOpenAgentTasks,
+                    explicitOnOpenMemory = onOpenAgentMemory,
+                    explicitOnOpenStats = onOpenAgentStats,
+                    explicitOnSaveExportedArchive = onSaveExportedArchive,
+                    defaultOnNewChat = onMessageBot?.let { open -> { target -> open(target, true) } },
+                    defaultOnSwitchModel = { target ->
+                        selectedProfile = target
+                        fromManagement = true
+                        onSelectedProfileChange?.invoke(target)
+                        page = "bot"
+                    },
+                    defaultOnOpenMemory =
+                        if (localMemoryClient != null ||
+                            (phoneApi != null && "default" in store.directory?.profiles.orEmpty())
+                        ) {
+                            { target ->
+                                selectedProfile = target
+                                fromManagement = true
+                                onSelectedProfileChange?.invoke(target)
+                                page = "memory"
+                            }
+                        } else {
+                            null
+                        },
+                    defaultOnOpenCapabilities =
+                        if (showCapabilities) {
+                            { target ->
+                                selectedProfile = target
+                                fromManagement = true
+                                onSelectedProfileChange?.invoke(target)
+                                onRefreshCapabilities?.invoke(target, false)
+                                page = "capabilities"
+                            }
+                        } else {
+                            null
+                        },
+                    defaultOnOpenStats =
+                        if (usage != null &&
+                            analyticsOwner != null &&
+                            !store.loginExpired &&
+                            !store.directoryDenied
+                        ) {
+                            { target ->
+                                if (onSelectedProfileChange != null || target == analyticsOwner.profile) {
+                                    selectedProfile = target
+                                    fromManagement = true
+                                    onSelectedProfileChange?.invoke(target)
+                                    page = "usage"
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    defaultOnSaveExportedArchive = { rawFileName, mimeType, bytes ->
+                        val safeName = sanitizeExportArchiveFileName(rawFileName, mimeType)
+                        pendingArchiveExport = PendingAgentArchiveExport(safeName, mimeType, bytes)
+                        try {
+                            saveArchiveLauncher.launch(safeName)
+                        } catch (_: ActivityNotFoundException) {
+                            pendingArchiveExport = null
+                            Toast
+                                .makeText(context, "当前设备未找到可用的文件保存应用", Toast.LENGTH_SHORT)
+                                .show()
+                        }
+                    },
+                )
             BotManagementScreen(
                 store = store,
                 preferences = preferences,
                 creator = botCreator,
                 creationModels = creationModels,
+                distributionClient = distributionClient,
+                profileClient = profileClient,
+                onNewChat = managementCallbacks.onNewChat,
+                onSwitchModel = managementCallbacks.onSwitchModel,
+                onOpenTasks = managementCallbacks.onOpenTasks,
+                onOpenMemory = managementCallbacks.onOpenMemory,
+                onOpenCapabilities = managementCallbacks.onOpenCapabilities,
+                onOpenStats = managementCallbacks.onOpenStats,
+                onSaveExportedArchive = managementCallbacks.onSaveExportedArchive,
                 onBack = { page = "" },
                 onSelect = {
                     selectedProfile = it
@@ -432,6 +703,52 @@ internal fun ProfileSettingsScreen(
                     page = "bot"
                 },
             )
+        }
+        "memory" -> {
+            val memoryBack = { page = if (fromManagement) "bots" else "" }
+            val pageMemoryClient =
+                remember(localMemoryClient, phoneApi, activeProfile) {
+                    localMemoryClient ?: phoneApi?.takeIf { activeProfile == "default" }?.capabilities?.memoryEditor()
+                }
+            BackHandler(onBack = memoryBack)
+            if (activeProfile == null ||
+                pageMemoryClient == null ||
+                store.loginExpired ||
+                !canDisplayBotProfile(activeProfile, store.directory, store.directoryVerified, store.directoryDenied)
+            ) {
+                ProfileSettingsLayout("记忆与用户画像", memoryBack) {
+                    Text("当前 Bot 的记忆暂不可用", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                childStates.SaveableStateProvider("memory:$activeProfile:${store.avatarGrant(activeProfile)}") {
+                    MemoryEditorScreen(
+                        profile = activeProfile,
+                        client = pageMemoryClient,
+                        onOpenStarMap = { page = "starmap" },
+                        onBack = memoryBack,
+                    )
+                }
+            }
+        }
+        "starmap" -> {
+            val pageMemoryClient =
+                remember(localMemoryClient, phoneApi, activeProfile) {
+                    localMemoryClient ?: phoneApi?.takeIf { activeProfile == "default" }?.capabilities?.memoryEditor()
+                }
+            if (activeProfile == null ||
+                pageMemoryClient == null ||
+                store.loginExpired ||
+                !canDisplayBotProfile(activeProfile, store.directory, store.directoryVerified, store.directoryDenied)
+            ) {
+                LaunchedEffect(Unit) { page = if (fromManagement) "bots" else "" }
+            } else {
+                StarMapScreen(
+                    profile = activeProfile,
+                    label = activeProfileLabel,
+                    client = pageMemoryClient,
+                    onBack = { page = "memory" },
+                )
+            }
         }
         "bot" ->
             key(selectedProfile) {
@@ -458,10 +775,11 @@ internal fun ProfileSettingsScreen(
                 )
             }
         "capabilities" -> {
+            val capabilitiesBack = { page = if (fromManagement) "bots" else "" }
             if (activeProfile == null || !showCapabilities || store.loginExpired ||
                 !canDisplayBotProfile(activeProfile, store.directory, store.directoryVerified, store.directoryDenied)
             ) {
-                ProfileSettingsLayout("Bot 能力", { page = "" }) {
+                ProfileSettingsLayout("Bot 能力", capabilitiesBack) {
                     Text("当前 Bot 暂不可用", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
@@ -473,7 +791,7 @@ internal fun ProfileSettingsScreen(
                         label = activeProfileLabel,
                         snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
                         onRefresh = readAgain,
-                        onBack = { page = "" },
+                        onBack = capabilitiesBack,
                     )
                 }
             }
@@ -772,13 +1090,19 @@ internal fun ProfileSettingsScreen(
                 SettingsSectionHeader("Bot")
                 SettingsSegmentedGroup {
                     val count = if (showCapabilities) 3 else 2
-                    SettingsHomeRow("Bot 管理", R.drawable.ic_robot, 0, count) { page = "bots" }
+                    SettingsHomeRow("Bot 管理", R.drawable.ic_robot, 0, count) {
+                        fromManagement = false
+                        page = "bots"
+                    }
                     SettingsHomeRow("Bot 资料", R.drawable.ic_account, 1, count, value = activeProfileLabel) {
                         fromManagement = false
                         page = "bot"
                     }
                     if (showCapabilities) {
-                        SettingsHomeRow("Bot 能力", R.drawable.ic_tool, 2, count) { page = "capabilities" }
+                        SettingsHomeRow("Bot 能力", R.drawable.ic_tool, 2, count) {
+                            fromManagement = false
+                            page = "capabilities"
+                        }
                     }
                 }
 
@@ -800,7 +1124,16 @@ internal fun ProfileSettingsScreen(
                 val sessionRows =
                     listOfNotNull(
                         onOpenArchive?.let { Triple("已归档", R.drawable.ic_archive, it) },
-                        usageOwner?.let { Triple("用量统计", R.drawable.ic_analytics, { page = "usage" }) },
+                        usageOwner?.let {
+                            Triple(
+                                "用量统计",
+                                R.drawable.ic_analytics,
+                                {
+                                    fromManagement = false
+                                    page = "usage"
+                                },
+                            )
+                        },
                     )
                 if (sessionRows.isNotEmpty()) {
                     SettingsSectionHeader("会话")
