@@ -53,6 +53,9 @@ internal fun ParitySettingsHubScreen(
     onOpenRoute: (ParityRoute) -> Unit,
     onOpenCommandPalette: () -> Unit,
     onBack: () -> Unit,
+    onReplayOnboarding: (() -> Unit)? = null,
+    onReplayDiscoveryTips: (() -> Unit)? = null,
+    onOpenWhatsNew: (() -> Unit)? = null,
 ) {
     var search by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf<ParityRouteGroup?>(null) }
@@ -111,6 +114,13 @@ internal fun ParitySettingsHubScreen(
                     }
                 }
             }
+        }
+        if (onReplayOnboarding != null && onReplayDiscoveryTips != null && onOpenWhatsNew != null) {
+            OnboardingReplaySettingsSection(
+                onReplayOnboarding = onReplayOnboarding,
+                onReplayDiscoveryTips = onReplayDiscoveryTips,
+                onOpenWhatsNew = onOpenWhatsNew,
+            )
         }
     }
 }

@@ -1993,7 +1993,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receiveParityIntent(intent: Intent?) {
-        val expectedHash = parityAccountHash(dashboard.account?.storage?.identity ?: dashboard.account?.storage?.key)
+        val activeIdentity = dashboard.account?.storage?.identity ?: dashboard.account?.storage?.key
+        val expectedHash = activeIdentity?.takeIf(String::isNotBlank)?.let(::externalHandoffAccountHash)
         extractParityInboundAction(intent, expectedHash)?.let { action ->
             pendingParityAction = action
         }
@@ -2046,7 +2047,7 @@ class MainActivity : ComponentActivity() {
         val dark =
             (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
-        applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), dark))
+        applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), dark, themeV2Store.active.value))
     }
 
     /**
@@ -2244,6 +2245,21 @@ internal fun Root(
             )
         }
     val parity = rememberParityRootState(ctx, api, accountKey)
+    val agentDistributionClient =
+        remember(api.origin, accountKey) {
+            runCatching { AgentDistributionClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
+        }
+    val botProfileClient =
+        remember(api, accountKey) {
+            BotProfileClient(api.nativeGateway::callProfile)
+        }
+    val subagentControlClient =
+        remember(api, accountKey) {
+            SubagentControlClient { prof, method, params ->
+                api.nativeGateway.callParityTool(prof, method, params)
+            }
+        }
+    var latestProjects by remember(accountKey) { mutableStateOf<List<ProjectListing>>(emptyList()) }
     val accountLibrary =
         remember(wave2, groups) {
             val generation = state.authGeneration
@@ -3541,6 +3557,20 @@ internal fun Root(
         s.nativePending = null
         s.observedNative = null
         applyRunEnded(s, turn, result.status, result.error, System.currentTimeMillis())
+        if (refusal != null || result.status == "error" || !result.error.isNullOrBlank()) {
+            parity.errorRecoveryController.presentError(
+                ErrorSignal(
+                    throwable = refusal,
+                    httpStatus = (refusal as? ApiException)?.httpCode,
+                    rawMessage = result.error ?: refusal?.message,
+                    isStreamingPhase = native.admissionId.isNotBlank(),
+                    serverOrigin = api.origin.toString().trimEnd('/'),
+                    accountId = accountKey,
+                    botProfile = s.botProfile,
+                    sessionId = s.sessionId ?: s.key,
+                ),
+            )
+        }
         if (canDisplayProfile(s.botProfile)) resultInbox.captureTurn(s, turn, result)
         if (result.status == "completed" &&
             result.storageIssue == null &&
@@ -6814,7 +6844,10 @@ internal fun Root(
             forkLinks.any { it.childSessionId == qualified || it.parentSessionId == qualified || it.parentAlias == qualified }
         }
 
-    fun startFork(message: ChatMsg) {
+    fun startFork(
+        message: ChatMsg,
+        initialDraft: String? = null,
+    ) {
         val auth = state.authGeneration
         forkAction.start(
             state.appScope,
@@ -6843,7 +6876,10 @@ internal fun Root(
                 if (child.messages.isEmpty() && child.appliedHistory == null) {
                     child.forkPreview = forkPreview(session.displayHistory, destination.sourceRowIds)
                 }
-                openWorkspaceSession(id, destination.watermark, session.botProfile)
+                val cleanDraft = initialDraft?.takeIf(String::isNotBlank)
+                if (!openWorkspaceSession(id, destination.watermark, session.botProfile, draft = cleanDraft) && cleanDraft != null) {
+                    openWorkspaceSession(id, destination.watermark, session.botProfile)
+                }
             },
             onFailure = { error ->
                 if (error is ApiException && error.httpCode == 401) handle401(auth) else state.hint = parallelError(error)
@@ -7355,6 +7391,7 @@ internal fun Root(
                     required = navigation.page == HomePage.Projects || navigation.projectFilter != null,
                     onUnauthorized = { handle401(uiAuth) },
                 )
+            SideEffect { latestProjects = catalog.entries }
             val widget = rememberWorkspaceWidgetEnabled(activity, dashboardAccount)
             val showFeed = navigation.page != HomePage.Chat
             val feed =
@@ -8244,7 +8281,20 @@ internal fun Root(
                                         },
                                         onUnauthorized = ::handle401,
                                     )
-                                SplitSecondaryPane.ANALYTICS ->
+                                SplitSecondaryPane.ANALYTICS -> {
+                                    val splitMetrics =
+                                        SessionLiveMetrics(
+                                            model =
+                                                activeParamState?.model?.ifBlank { null }
+                                                    ?: activeContextSummary?.model?.ifBlank { null },
+                                            activeProfile = activeChatProfile ?: primaryBot,
+                                            reasoningEffort = activeParamState?.reasoningEffort,
+                                            cacheReadTokens = activeContextSummary?.cacheReadTokens,
+                                            cacheHitRate = activeParamState?.promptCacheHitPercent?.let { it / 100.0 },
+                                            contextUsedTokens = activeContextSummary?.usedTokens,
+                                            contextWindowTokens = activeContextSummary?.maxTokens,
+                                            tokensPerSecond = activeContextSummary?.tokensPerSecond,
+                                        )
                                     ParityAnalyticsSplitPane(
                                         wave2 = wave2,
                                         profile = activeChatProfile ?: primaryBot,
@@ -8253,7 +8303,11 @@ internal fun Root(
                                         isSplitPane = true,
                                         onBack = closePane,
                                         onUnauthorized = ::handle401,
+                                        accountKey = accountKey,
+                                        authorizedBots = authorizedBotPairs,
+                                        liveMetrics = splitMetrics,
                                     )
+                                }
                                 SplitSecondaryPane.ROUTINES_INBOX ->
                                     ParityRoutinesInboxSplitPane(
                                         sprint = sprint,
@@ -8282,49 +8336,64 @@ internal fun Root(
                                         fun stillCurrent() = state.authGeneration == uiAuth && state.logged &&
                                             state.current === session && canDisplayProfile(profile) && !isSessionDenied(session) &&
                                             parent == (session.sessionId ?: session.key) && !session.previewUnavailable
-                                        SubagentHistoryPane(
-                                            session = session,
-                                            profile = profile,
-                                            roster = splitSubagentRoster,
-                                            worktrees = splitWorktrees,
-                                            controller = sprint,
-                                            sessionActions =
-                                                if (isPrivateAuthority && !minimal && !session.sessionId.isNullOrBlank()) {
-                                                    {
-                                                        SessionActivityControls(
-                                                            sprint,
-                                                            session,
-                                                            profile,
-                                                            uiAuth,
-                                                            prefs,
-                                                            ::handle401,
-                                                            features = wave2.hermesFeatures(api),
-                                                            onGoalStarted = {
-                                                                if (stillCurrent()) {
-                                                                    historyLoader.requestSessionHistory(session, force = true)
-                                                                    observeDirectorySession(session)
-                                                                }
-                                                            },
-                                                            current = { stillCurrent() && canChat(profile) },
-                                                        )
+                                        CompositionLocalProvider(
+                                            LocalSubagentControlClient provides subagentControlClient,
+                                            LocalTeammateTargetOpener provides { wait ->
+                                                if (wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)) {
+                                                    botPreferences.select(wait.targetProfile)
+                                                    nextProfile = wait.targetProfile
+                                                    state.nextBot = nextRoute()
+                                                    newChat()
+                                                }
+                                            },
+                                        ) {
+                                            SubagentHistoryPane(
+                                                session = session,
+                                                profile = profile,
+                                                roster = splitSubagentRoster,
+                                                worktrees = splitWorktrees,
+                                                controller = sprint,
+                                                sessionActions =
+                                                    if (isPrivateAuthority && !minimal && !session.sessionId.isNullOrBlank()) {
+                                                        {
+                                                            SessionActivityControls(
+                                                                sprint,
+                                                                session,
+                                                                profile,
+                                                                uiAuth,
+                                                                prefs,
+                                                                ::handle401,
+                                                                features = wave2.hermesFeatures(api),
+                                                                onGoalStarted = {
+                                                                    if (stillCurrent()) {
+                                                                        historyLoader.requestSessionHistory(session, force = true)
+                                                                        observeDirectorySession(session)
+                                                                    }
+                                                                },
+                                                                current = { stillCurrent() && canChat(profile) },
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                load = { part ->
+                                                    if (stillCurrent() &&
+                                                        part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true
+                                                    ) {
+                                                        sprint.loadSubagentThread(profile, parent, part, uiAuth, ::handle401)
                                                     }
-                                                } else {
-                                                    null
                                                 },
-                                            load = { part ->
-                                                if (stillCurrent() && part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true) {
-                                                    sprint.loadSubagentThread(profile, parent, part, uiAuth, ::handle401)
-                                                }
-                                            },
-                                            page = { sid, offset ->
-                                                if (stillCurrent()) {
-                                                    historyLoader.loadHistoryPage(profileSessionKey(profile, sid), offset)
-                                                        .takeIf { stillCurrent() }
-                                                } else {
-                                                    null
-                                                }
-                                            },
-                                        )
+                                                page = { sid, offset ->
+                                                    if (stillCurrent()) {
+                                                        historyLoader
+                                                            .loadHistoryPage(profileSessionKey(profile, sid), offset)
+                                                            .takeIf { stillCurrent() }
+                                                    } else {
+                                                        null
+                                                    }
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                                 SplitSecondaryPane.CRON -> {
@@ -8751,10 +8820,94 @@ internal fun Root(
                                                 if (canEditTarget(session)) session.appendToDraft(text)
                                             },
                                         )
+                                        val currentSessionHistoryError = session.historyError
+                                        LaunchedEffect(currentSessionHistoryError, session.key) {
+                                            val errText = currentSessionHistoryError?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+                                            parity.errorRecoveryController.presentError(
+                                                ErrorSignal(
+                                                    rawMessage = errText,
+                                                    serverOrigin = api.origin.toString().trimEnd('/'),
+                                                    accountId = accountKey,
+                                                    botProfile = session.botProfile,
+                                                    sessionId = session.sessionId ?: session.key,
+                                                ),
+                                            )
+                                        }
+                                        val activeChatBotKey = activeChatProfile ?: primaryBot ?: "default"
+                                        val activeChatSid = session.sessionId ?: session.key
+                                        val activeTimelineBookmarks =
+                                            remember(accountKey, activeChatBotKey, activeChatSid, parity.activeChatOverlay) {
+                                                runCatching {
+                                                    val bStore = ConversationTimelineBookmarkStore(ctx, accountKey)
+                                                    val bScope = TimelineBookmarkScope(accountKey, activeChatBotKey, activeChatSid)
+                                                    bStore.bookmarksFor(bScope)
+                                                }.getOrDefault(emptySet())
+                                            }
+                                        val activeChatLiveMetrics =
+                                            SessionLiveMetrics(
+                                                model =
+                                                    activeParamState?.model?.ifBlank { null }
+                                                        ?: activeContextSummary?.model?.ifBlank { null }
+                                                        ?: sprint.modelCatalogs[activeChatBotKey]?.currentModel?.ifBlank { null },
+                                                activeProfile = activeChatBotKey,
+                                                reasoningEffort = activeParamState?.reasoningEffort,
+                                                cacheReadTokens = activeContextSummary?.cacheReadTokens,
+                                                cacheHitRate = activeParamState?.promptCacheHitPercent?.let { it / 100.0 },
+                                                contextUsedTokens = activeContextSummary?.usedTokens,
+                                                contextWindowTokens = activeContextSummary?.maxTokens,
+                                                tokensPerSecond = activeContextSummary?.tokensPerSecond,
+                                            )
+                                        val chatLegacySlashCaps =
+                                            if (currentRoom == null && showSessionHistory) {
+                                                buildSlashCommandCapabilities(
+                                                    isPrivateSession = true,
+                                                    isReadOnly = session.directoryViewOnly,
+                                                    isSessionAuthority = isPrivateAuthority,
+                                                    hasSessionId = session.sessionId != null,
+                                                    isStreaming = session.live?.finished == false,
+                                                    params = sessionChoices?.state ?: activeParamState,
+                                                    routeIssue = privateIssue,
+                                                    contextAvailable = openContextUsage != null,
+                                                    contextIssue = activeParamState?.contextIssue,
+                                                    hasRewindableUserMessage =
+                                                        authoritativeHistoryCurrent &&
+                                                            findLastRewindableUserMessage(session.messages) != null,
+                                                    canBackground = true,
+                                                    canMoa = true,
+                                                    supportedWorkflowCommands = WAVE2_SAFE_WORKFLOW_DISPATCH_NAMES,
+                                                    handoffPlatforms = activeHandoffPlatforms,
+                                                )
+                                            } else {
+                                                null
+                                            }
+                                        val chatUpstreamSlashCaps = chatLegacySlashCaps?.let { UpstreamSlashCapabilities(legacy = it) }
                                         CompositionLocalProvider(
                                             LocalCapabilityManagementClient provides parity.capabilityClient,
                                             LocalMemoryEditorClient provides parity.memoryClient,
                                             LocalWebPreviewHost provides parity.webPreviewHost,
+                                            LocalAgentDistributionClient provides agentDistributionClient,
+                                            LocalBotProfileClient provides botProfileClient,
+                                            LocalSubagentControlClient provides subagentControlClient,
+                                            LocalAgentQuickPanelActions provides
+                                                AgentQuickPanelNavigationActions(
+                                                    onNewChat = { target -> openBotDraft(target, uiAuth) },
+                                                    onSwitchModel = { parity.openRoute(ParityRoute.ModelAdvanced) },
+                                                    onOpenTasks = { target ->
+                                                        workspace = HermesWorkspace.Schedule(sourceProfile = target)
+                                                    },
+                                                    onOpenMemory = { parity.openRoute(ParityRoute.MemoryEditor) },
+                                                    onOpenCapabilities = { parity.openRoute(ParityRoute.Plugins) },
+                                                    onOpenStats = { parity.openRoute(ParityRoute.Analytics) },
+                                                    onOpenSettings = { target -> workspace = HermesWorkspace.Settings(profile = target) },
+                                                ),
+                                            LocalTeammateTargetOpener provides { wait ->
+                                                if (wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)) {
+                                                    botPreferences.select(wait.targetProfile)
+                                                    nextProfile = wait.targetProfile
+                                                    state.nextBot = nextRoute()
+                                                    newChat()
+                                                }
+                                            },
                                             LocalNativeApprovalWithReason provides { turn, part, choice, reason ->
                                                 answerNativeApproval(scope, session, turn, part, choice, reason)
                                             },
@@ -9459,7 +9612,184 @@ internal fun Root(
                                                 onRequestExternalPreview = { ref ->
                                                     wave2.requestExternalPreview(ref, activeChatProfile ?: primaryBot, uiAuth, ::handle401)
                                                 },
-                                                onOpenBranches = if (forkContext != null) ::showForkComparison else null,
+                                                onOpenBranches = {
+                                                    if (forkContext != null) {
+                                                        showForkComparison()
+                                                    } else {
+                                                        parity.openChatOverlay(ParityChatOverlay.BranchSwitcher)
+                                                    }
+                                                },
+                                                onOpenTimelineSheet = { parity.openChatOverlay(ParityChatOverlay.Timeline) },
+                                                onTimelineJumpToNode = { node ->
+                                                    val plan =
+                                                        parity.timelineNavigator.planJump(
+                                                            sessionKey = session.key,
+                                                            node = node,
+                                                            remoteEntries = emptyList(),
+                                                            hasMoreEarlierHistory = !session.noMore,
+                                                            currentReadingPosition = session.readingPosition,
+                                                        )
+                                                    when (plan) {
+                                                        is TimelineJumpPlan.RevealLoaded -> {
+                                                            requestedLocation = plan.location
+                                                            if (plan.shouldLoadEarlierHistory) {
+                                                                historyLoader.requestSessionHistory(session, force = false)
+                                                            }
+                                                        }
+                                                        is TimelineJumpPlan.LoadAndRevealRemote -> {
+                                                            historyLoader.requestSessionHistory(session, force = true)
+                                                            requestedLocation = TimelineLocation(session.key, plan.aroundRowId)
+                                                        }
+                                                    }
+                                                },
+                                                timelineBookmarkedIds = activeTimelineBookmarks,
+                                                questionsOnlyReadingMode = parity.timelineNavigator.questionsOnlyReadingMode,
+                                                onExitQuestionsOnly = { parity.timelineNavigator.questionsOnlyReadingMode = false },
+                                                onOpenInlineEditModal = { msg ->
+                                                    parity.openChatOverlay(ParityChatOverlay.InlineEdit(msg))
+                                                },
+                                                statusBarConfig = parity.activeChatStatusBarConfig,
+                                                liveMetrics = activeChatLiveMetrics,
+                                                onOpenAnalytics = { parity.openRoute(ParityRoute.Analytics) },
+                                                upstreamSlashCapabilities = chatUpstreamSlashCaps,
+                                                onUpstreamSlashCommand = { spec ->
+                                                    val issue = chatUpstreamSlashCaps?.issueFor(spec.id) ?: spec.issue
+                                                    if (issue != null) {
+                                                        session.queueNotice = issue.reason
+                                                    } else {
+                                                        when (spec.id) {
+                                                            UpstreamSlashCommandId.Btw -> session.input = "/btw "
+                                                            UpstreamSlashCommandId.Bg -> session.input = "/bg "
+                                                            UpstreamSlashCommandId.Moa -> session.input = "/moa "
+                                                            UpstreamSlashCommandId.Goal -> session.input = "/goal "
+                                                            UpstreamSlashCommandId.Loop -> session.input = "/loop "
+                                                            UpstreamSlashCommandId.Plan -> session.input = "/plan "
+                                                            UpstreamSlashCommandId.Refine -> session.input = "/refine "
+                                                            UpstreamSlashCommandId.Steer -> {
+                                                                session.input = ""
+                                                                parity.openChatOverlay(ParityChatOverlay.QueueAndStop)
+                                                            }
+                                                            UpstreamSlashCommandId.Queue -> {
+                                                                session.input = ""
+                                                                parity.openChatOverlay(ParityChatOverlay.QueueAndStop)
+                                                            }
+                                                            UpstreamSlashCommandId.Stop -> {
+                                                                session.input = ""
+                                                                parity.showFourTierStop = true
+                                                            }
+                                                            UpstreamSlashCommandId.Discard -> {
+                                                                session.input = ""
+                                                                session.saveComposer(session.queue.discardWaiting(), "")
+                                                            }
+                                                            UpstreamSlashCommandId.New -> {
+                                                                session.input = ""
+                                                                newChat()
+                                                            }
+                                                            UpstreamSlashCommandId.Model,
+                                                            UpstreamSlashCommandId.Reasoning,
+                                                            -> {
+                                                                session.input = ""
+                                                                if (openModelParameters != null) {
+                                                                    openModelParameters()
+                                                                } else {
+                                                                    parity.openRoute(ParityRoute.ModelAdvanced)
+                                                                }
+                                                            }
+                                                            UpstreamSlashCommandId.Fast -> {
+                                                                session.input = ""
+                                                                toggleFastMode?.invoke()
+                                                            }
+                                                            UpstreamSlashCommandId.Context -> {
+                                                                session.input = ""
+                                                                openContextUsage?.invoke()
+                                                            }
+                                                            UpstreamSlashCommandId.Compact -> {
+                                                                session.input = ""
+                                                                compactActiveSession?.invoke()
+                                                            }
+                                                            UpstreamSlashCommandId.Undo -> {
+                                                                session.input = ""
+                                                                if (activeChatProfile != null) {
+                                                                    sprint.undoLastTurn(
+                                                                        session = session,
+                                                                        profile = activeChatProfile,
+                                                                        authGen = uiAuth,
+                                                                        onRewindConfirmed = { tid, headId ->
+                                                                            applyLocalRewind(session, tid, headId)
+                                                                        },
+                                                                        onReloadHistory = {
+                                                                            historyLoader.requestSessionHistory(session, force = true)
+                                                                        },
+                                                                        onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
+                                                                        onUnauthorized = ::handle401,
+                                                                        expectedHistoryFingerprint = currentHistoryFingerprint,
+                                                                    )
+                                                                }
+                                                            }
+                                                            UpstreamSlashCommandId.Rewind -> {
+                                                                session.input = ""
+                                                                val lastUser = findLastRewindableUserMessage(session.messages)
+                                                                if (lastUser != null) {
+                                                                    parity.openChatOverlay(ParityChatOverlay.InlineEdit(lastUser))
+                                                                } else {
+                                                                    session.queueNotice = "当前没有可回退的用户消息"
+                                                                }
+                                                            }
+                                                            UpstreamSlashCommandId.Retry -> {
+                                                                session.input = ""
+                                                                if (session.live?.native?.recoveryAction != null) {
+                                                                    retryLast(session)
+                                                                } else {
+                                                                    retryHistory(session)
+                                                                }
+                                                            }
+                                                            UpstreamSlashCommandId.Branch -> {
+                                                                session.input = ""
+                                                                parity.openChatOverlay(ParityChatOverlay.BranchSwitcher)
+                                                            }
+                                                            UpstreamSlashCommandId.Journey -> {
+                                                                session.input = ""
+                                                                parity.openRoute(ParityRoute.StarMap)
+                                                            }
+                                                            UpstreamSlashCommandId.Status -> {
+                                                                session.input = ""
+                                                                parity.openRoute(ParityRoute.SystemDiagnostics)
+                                                            }
+                                                            UpstreamSlashCommandId.History -> {
+                                                                session.input = ""
+                                                                parity.openChatOverlay(ParityChatOverlay.InputHistory)
+                                                            }
+                                                            UpstreamSlashCommandId.Agents -> {
+                                                                session.input = ""
+                                                                parity.openRoute(ParityRoute.CommandCenter)
+                                                            }
+                                                            UpstreamSlashCommandId.Save -> {
+                                                                session.input = ""
+                                                                transcriptRequest = TranscriptRequest(TranscriptTool.Share)
+                                                            }
+                                                            UpstreamSlashCommandId.Rollback -> {
+                                                                session.input = ""
+                                                                parity.openRoute(ParityRoute.VaultAndConfig(VaultConfigTab.CHECKPOINTS))
+                                                            }
+                                                            UpstreamSlashCommandId.Palette,
+                                                            UpstreamSlashCommandId.Help,
+                                                            -> {
+                                                                session.input = ""
+                                                                parity.commandPaletteController.open()
+                                                            }
+                                                            UpstreamSlashCommandId.Handoff -> {
+                                                                session.input = ""
+                                                                parity.openRoute(ParityRoute.MessagingChannels)
+                                                            }
+                                                            UpstreamSlashCommandId.Title,
+                                                            UpstreamSlashCommandId.Timestamps,
+                                                            -> {
+                                                                session.input = ""
+                                                                parity.openChatOverlay(ParityChatOverlay.Timeline)
+                                                            }
+                                                        }
+                                                    }
+                                                },
                                             )
                                         }
                                     }
@@ -9855,6 +10185,27 @@ internal fun Root(
                 LocalCapabilityManagementClient provides parity.capabilityClient,
                 LocalMemoryEditorClient provides parity.memoryClient,
                 LocalWebPreviewHost provides parity.webPreviewHost,
+                LocalAgentDistributionClient provides agentDistributionClient,
+                LocalBotProfileClient provides botProfileClient,
+                LocalSubagentControlClient provides subagentControlClient,
+                LocalAgentQuickPanelActions provides
+                    AgentQuickPanelNavigationActions(
+                        onNewChat = { target -> openBotDraft(target, pageAuth) },
+                        onSwitchModel = { parity.openRoute(ParityRoute.ModelAdvanced) },
+                        onOpenTasks = { target -> workspace = HermesWorkspace.Schedule(sourceProfile = target) },
+                        onOpenMemory = { parity.openRoute(ParityRoute.MemoryEditor) },
+                        onOpenCapabilities = { parity.openRoute(ParityRoute.Plugins) },
+                        onOpenStats = { parity.openRoute(ParityRoute.Analytics) },
+                        onOpenSettings = { target -> workspace = HermesWorkspace.Settings(profile = target) },
+                    ),
+                LocalTeammateTargetOpener provides { wait ->
+                    if (wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)) {
+                        botPreferences.select(wait.targetProfile)
+                        nextProfile = wait.targetProfile
+                        state.nextBot = nextRoute()
+                        newChat()
+                    }
+                },
             ) {
                 WorkspaceLayer(
                     workspace,
@@ -10480,6 +10831,32 @@ internal fun Root(
                 session = state.current,
                 directorySessions = state.directory.sessions(),
             )
+        val parityStopSubagents =
+            sprint.subagentRosters[parityBot]
+                .orEmpty()
+                .filterNot { sprint.isPhysicalSessionDenied(parityBot, it.sessionId) }
+                .map { item ->
+                    ActiveStopSubagent(
+                        subagentId = item.subagentId,
+                        label = item.goal.ifBlank { item.subagentId },
+                        status = item.status,
+                    )
+                }
+        val parityStopProcesses =
+            wave2.backgroundTasksBySession[state.current.key]
+                .orEmpty()
+                .map { bg ->
+                    ActiveStopProcess(
+                        processId = bg.taskId,
+                        commandPreview = bg.prompt,
+                        running = bg.pending,
+                    )
+                }
+        val parityWorkgroups =
+            groups.rooms.filter { canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+        val parityCurrentModel =
+            sprint.sessionParameters[state.current.key]?.model?.ifBlank { null }
+                ?: sprint.modelCatalogs[parityBot]?.currentModel?.ifBlank { null }
         ParityRootOverlaysHost(
             parity = parity,
             api = api,
@@ -10505,6 +10882,13 @@ internal fun Root(
             onConsumeInboundAction = { activity.pendingParityAction = null },
             uiAuth = state.authGeneration,
             online = profiles.directoryVerified,
+            workgroupRooms = parityWorkgroups,
+            projects = latestProjects,
+            capabilitySnapshots = capabilitySnapshots,
+            libraryArtifacts = accountLibrary.visible,
+            currentModelLabel = parityCurrentModel,
+            activeSubagents = parityStopSubagents,
+            activeProcesses = parityStopProcesses,
             onInsertDraft = { text ->
                 if (canEditTarget(state.current)) state.current.appendToDraft(text)
             },
@@ -10518,6 +10902,97 @@ internal fun Root(
             },
             onJumpToTimelineRow = { rowId ->
                 if (rowId != null) requestedLocation = TimelineLocation(state.current.key, rowId)
+            },
+            onRestoreReadingPosition = { pos ->
+                state.current.readingPosition = pos
+                pos.candidates.firstOrNull()?.row?.server?.let { rid ->
+                    requestedLocation = TimelineLocation(state.current.key, rid)
+                }
+            },
+            onLoadEarlierHistory = {
+                historyLoader.requestSessionHistory(state.current, force = true)
+            },
+            onSearchInConversation = { query ->
+                if (query.isNotBlank()) {
+                    historyLoader.requestSessionHistory(state.current, force = false)
+                    val match =
+                        state.current.displayHistory.lastOrNull {
+                            it.plainText.contains(query, ignoreCase = true)
+                        }
+                    match?.serverId?.let { rid ->
+                        requestedLocation = TimelineLocation(state.current.key, rid)
+                    }
+                }
+            },
+            onExecuteInlineEdit = { targetMsg, newText ->
+                val target = state.current
+                val pBot = target.botProfile?.takeIf(::canDisplayProfile) ?: parityBot
+                val sid = target.sessionId
+                val rowId = targetMsg.serverId
+                if (!sid.isNullOrBlank() && rowId != null && rowId > 0L) {
+                    val splitCheck =
+                        runCatching {
+                            splitCanonicalRewindAndSubmit(
+                                params =
+                                    JSONObject()
+                                        .put("session_id", sid)
+                                        .put("text", newText)
+                                        .put("truncate_before_row_id", rowId),
+                                expectedRevision = target.messages.size.toLong().coerceAtLeast(0L),
+                                expectedGeneration = (target.live?.native?.generation ?: 0L).coerceAtLeast(0L),
+                            )
+                        }.getOrNull()
+                    if (splitCheck?.rewindMutationParams != null) {
+                        val fp =
+                            target.historySessionId
+                                ?.takeIf(String::isNotBlank)
+                                ?.let { hsid -> historyLoader.fingerprint(profileSessionKey(pBot, hsid)) }
+                        sprint.editResend(
+                            session = target,
+                            profile = pBot,
+                            targetMsg = targetMsg,
+                            newText = newText,
+                            finishEdit = {},
+                            authGen = state.authGeneration,
+                            onRewindConfirmed = { targetId, newHeadId ->
+                                applyLocalRewind(target, targetId, newHeadId)
+                            },
+                            onReloadHistory = { historyLoader.requestSessionHistory(target, force = true) },
+                            supportsReply = {
+                                state.logged &&
+                                    chatContracts[pBot] == NativeChatContract.SessionAuthority &&
+                                    wave2.hermesFeatures(api).structuredReply
+                            },
+                            onSubmitRewound = { subId, draft, submitFiles, reply ->
+                                submitRewoundTurn(target, subId, draft, submitFiles, reply)
+                            },
+                            onHint = { target.feedback.report(SessionIssue.Rewrite, it) },
+                            onUnauthorized = ::handle401,
+                            expectedHistoryFingerprint = fp,
+                            resolveAttachments = { verified ->
+                                sprint.resolveRewindAttachments(target.key, verified, attachmentStore)
+                            },
+                        )
+                    } else if (canEditTarget(target)) {
+                        target.appendToDraft(newText)
+                    }
+                } else if (canEditTarget(target)) {
+                    target.appendToDraft(newText)
+                }
+            },
+            onExecuteBranchFromMessage = { targetMsg, editedDraft ->
+                val target = state.current
+                val sid = target.sessionId
+                val rowId = targetMsg.serverId
+                if (!sid.isNullOrBlank() && rowId != null && rowId > 0L) {
+                    startFork(targetMsg, initialDraft = editedDraft)
+                } else if (!editedDraft.isNullOrBlank() && canEditTarget(target)) {
+                    target.appendToDraft(editedDraft)
+                }
+            },
+            onAttachImageUris = { uris ->
+                val target = state.current
+                uris.forEach { uri -> attachmentIntake.selectRecent(target, uri) }
             },
             onPauseLocalQueue = {
                 val target = state.current
@@ -10576,6 +11051,65 @@ internal fun Root(
                     session = state.current,
                     allowSend = { canChat(state.current.botProfile) },
                 ).remove(entryId)
+            },
+            onRetryLastError = {
+                val target = state.current
+                if (target.live?.native?.recoveryAction != null) {
+                    retryLast(target)
+                } else {
+                    retryHistory(target)
+                }
+            },
+            onRestoreRecoveredDraft = {
+                val target = state.current
+                if (target.input.isBlank() && target.pendingText.isNotBlank() && canEditTarget(target)) {
+                    target.input = target.pendingText
+                }
+            },
+            onInspectPartialResults = {
+                retryHistory(state.current)
+            },
+            onCompactContext = {
+                val target = state.current
+                val pBot = target.botProfile?.takeIf(::canDisplayProfile)
+                if (pBot != null && !target.sessionId.isNullOrBlank()) {
+                    sprint.compactSession(
+                        session = target,
+                        profile = pBot,
+                        authGen = state.authGeneration,
+                        onSuccess = {
+                            historyLoader.requestSessionHistory(target, force = true)
+                            directoryPolling.changed(pBot)
+                            sprint.refreshContextSummary(target, pBot, state.authGeneration, ::handle401)
+                        },
+                        onHint = { target.queueNotice = it },
+                        onUnauthorized = ::handle401,
+                    )
+                }
+            },
+            onOpenAgentManagement = { prof ->
+                workspace =
+                    HermesWorkspace.Settings(
+                        profile = prof ?: primaryBot,
+                        initialSection = ConsolidatedSettingsSection.MANAGED_PROFILE,
+                        openBot = true,
+                    )
+            },
+            onExportSession = {
+                transcriptRequest = TranscriptRequest(TranscriptTool.Share)
+            },
+            onReconnectServer = {
+                retryHistory(state.current)
+                directoryPolling.changed(parityBot)
+            },
+            onCheckUpdates = {
+                val updater = AndroidUpdates.get(activity)
+                if (updater != null) {
+                    updater.foreground(reconnected = true)
+                    android.widget.Toast.makeText(activity, "正在检查应用更新…", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    android.widget.Toast.makeText(activity, "当前版本无需应用内更新检查", android.widget.Toast.LENGTH_SHORT).show()
+                }
             },
             onOpenScheduledTasks = { prof -> workspace = HermesWorkspace.Schedule(sourceProfile = prof ?: primaryBot) },
             onOpenLibrary = { prof -> workspace = HermesWorkspace.Library(profile = prof ?: primaryBot) },

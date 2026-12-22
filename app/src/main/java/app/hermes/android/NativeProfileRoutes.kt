@@ -326,6 +326,26 @@ private val parityToolAllowedMethods: Set<String> =
         "prompt.history.list",
         "prompt.history.add",
         "diagnostics.share_nous",
+        "onboarding.state",
+        "onboarding.start",
+        "onboarding.set_run",
+        "onboarding.skip",
+        "session.interrupt",
+        "session.control",
+        "session.control.read",
+        "session.mutate",
+        "subagent.steer",
+        "subagent.interrupt",
+        "subagent.tail",
+        "process.list",
+        "process.stop",
+        "process.kill",
+        "approval.pending",
+        "prompt.resume_queue",
+        "prompt.cancel",
+        "prompt.resolve_unknown",
+        "prompt.steer_queued",
+        "prompt.replace_queued",
     )
 
 private val parityToolOptionalSessionMethods: Set<String> =
@@ -333,6 +353,26 @@ private val parityToolOptionalSessionMethods: Set<String> =
         "rollback.list",
         "rollback.diff",
         "rollback.restore",
+        "onboarding.state",
+        "onboarding.start",
+        "onboarding.set_run",
+        "onboarding.skip",
+        "session.interrupt",
+        "session.control",
+        "session.control.read",
+        "session.mutate",
+        "subagent.steer",
+        "subagent.interrupt",
+        "subagent.tail",
+        "process.list",
+        "process.stop",
+        "process.kill",
+        "approval.pending",
+        "prompt.resume_queue",
+        "prompt.cancel",
+        "prompt.resolve_unknown",
+        "prompt.steer_queued",
+        "prompt.replace_queued",
     )
 
 private fun parityToolCallAllowed(
@@ -346,6 +386,10 @@ private fun parityToolCallAllowed(
         if (method !in parityToolOptionalSessionMethods) return false
         val sid = params.opt("session_id") as? String ?: return false
         if (sid.isBlank() || sid.any(Char::isISOControl)) return false
+    }
+    if (method == "session.mutate") {
+        val op = params.opt("operation") as? String ?: return false
+        return op in setOf("rewind", "branch")
     }
     if (method == "config.get") {
         return params.keysAre("key", "profile") && params.opt("key") == "busy"

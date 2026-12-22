@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.ui.text.font.FontFamily
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,7 +74,11 @@ class ParityWiringTest {
         assertEquals(ParityRoute.CommandCenter, mapCommandPaletteSystemAction(CommandPaletteSystemAction.OPEN_COMMAND_CENTER))
         assertEquals(ParityRoute.RoutinesInbox, mapCommandPaletteSystemAction(CommandPaletteSystemAction.OPEN_INBOX))
         assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSystemAction(CommandPaletteSystemAction.IMPORT_THEME))
-        assertEquals(ParityRoute.ForeignSessionImport, mapCommandPaletteSystemAction(CommandPaletteSystemAction.IMPORT_AGENT))
+        assertNull(mapCommandPaletteSystemAction(CommandPaletteSystemAction.IMPORT_AGENT))
+        assertNull(mapCommandPaletteSystemAction(CommandPaletteSystemAction.EXPORT_AGENT))
+        assertNull(mapCommandPaletteSystemAction(CommandPaletteSystemAction.EXPORT_SESSION))
+        assertNull(mapCommandPaletteSystemAction(CommandPaletteSystemAction.RECONNECT_SERVER))
+        assertNull(mapCommandPaletteSystemAction(CommandPaletteSystemAction.CHECK_UPDATES))
         assertEquals(ParityRoute.SystemDiagnostics, mapCommandPaletteSystemAction(CommandPaletteSystemAction.RUN_DOCTOR))
     }
 
@@ -300,5 +306,297 @@ class ParityWiringTest {
             CapabilitySupport.UNKNOWN,
             cache.support(key.copy(canonicalProfile = "default", methodOrEndpoint = "/api/kanban/boards")),
         )
+    }
+
+    @Test
+    fun parityAccountHashMatchesFull64CharExternalHandoffDigestAndHealthConnectIntentsRecognized() {
+        val hash = requireNotNull(parityAccountHash("acct-primary"))
+        assertEquals(64, hash.length)
+        assertEquals(externalHandoffAccountHash("acct-primary"), hash)
+        assertTrue(isHealthConnectPermissionsRationaleAction(ACTION_HEALTH_CONNECT_SHOW_PERMISSIONS_RATIONALE))
+        assertTrue(isHealthConnectPermissionsRationaleAction(ACTION_HEALTH_CONNECT_VIEW_PERMISSION_USAGE))
+        assertFalse(isHealthConnectPermissionsRationaleAction("android.intent.action.MAIN"))
+        assertFalse(requiresParityConfirmation(ParityInboundAction.HealthConnectPermissionsRationale))
+    }
+
+    @Test
+    fun parityToolsAllowsOnboardingStopQueueSubagentAndRewindBranchWhileFailingClosed() {
+        val rose = NativeWorkspaceAccess.ParityTools("rose")
+        assertTrue(rose.allows("onboarding.state", JSONObject()))
+        assertTrue(rose.allows("onboarding.start", JSONObject().put("facts_source", "remote")))
+        assertTrue(rose.allows("onboarding.set_run", JSONObject().put("run", false).put("sessionless", true)))
+        assertTrue(rose.allows("onboarding.skip", JSONObject().put("session_id", "s-1")))
+        assertTrue(rose.allows("session.interrupt", JSONObject().put("session_id", "s-1").put("hold_queue", true)))
+        assertTrue(rose.allows("session.control", JSONObject().put("session_id", "s-1")))
+        assertTrue(rose.allows("session.control.read", JSONObject().put("session_id", "s-1")))
+        assertTrue(rose.allows("subagent.steer", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1")))
+        assertTrue(rose.allows("subagent.interrupt", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1")))
+        assertTrue(rose.allows("subagent.tail", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1")))
+        assertTrue(rose.allows("process.list", JSONObject().put("session_id", "s-1")))
+        assertTrue(rose.allows("process.kill", JSONObject().put("session_id", "s-1").put("process_id", "p-1")))
+        assertTrue(rose.allows("process.stop", JSONObject()))
+        assertTrue(rose.allows("process.stop", JSONObject().put("session_id", "s-1")))
+        assertTrue(rose.allows("approval.pending", JSONObject()))
+        assertTrue(rose.allows("approval.pending", JSONObject().put("session_id", "s-1")))
+        assertTrue(rose.allows("prompt.resume_queue", JSONObject().put("session_id", "s-1")))
+        assertTrue(rose.allows("prompt.cancel", JSONObject().put("session_id", "s-1").put("admission_id", "a-1")))
+        assertTrue(rose.allows("prompt.resolve_unknown", JSONObject().put("session_id", "s-1").put("admission_id", "a-1")))
+        assertTrue(rose.allows("session.mutate", JSONObject().put("session_id", "s-1").put("operation", "rewind")))
+        assertTrue(rose.allows("session.mutate", JSONObject().put("session_id", "s-1").put("operation", "branch")))
+
+        // Fail closed on forbidden session.mutate operations and non-allowlisted methods
+        assertFalse(rose.allows("session.mutate", JSONObject().put("session_id", "s-1").put("operation", "delete")))
+        assertFalse(rose.allows("session.mutate", JSONObject().put("session_id", "s-1")))
+        assertFalse(rose.allows("process.stop", JSONObject().put("session_id", "bad\nid")))
+        assertFalse(rose.allows("approval.pending", JSONObject().put("session_id", "   ")))
+        assertFalse(rose.allows("billing.state", JSONObject().put("session_id", "s-1")))
+    }
+
+    @Test
+    fun themePackV2StylePropagatesBubbleShapeDensityLayoutFontFamilyAndScale() {
+        val pack =
+            ThemePackV2(
+                id = "custom-mono-sharp",
+                name = "Custom Mono Sharp",
+                presetId = ThemePresetCatalog.midnight.id,
+                bubbleShape = BubbleShapePreset.SHARP,
+                density = DensityPreset.COMPACT,
+                layout = LayoutPreset.POWER,
+                fontFamily = FontFamilyPreset.MONO,
+                fontScale = FontScalePreset.LARGE,
+            )
+        val style = resolveThemePackV2Style(pack)
+        assertEquals(BubbleShapePreset.SHARP, style.bubbleShape)
+        assertEquals(DensityPreset.COMPACT, style.density)
+        assertEquals(LayoutPreset.POWER, style.layout)
+        assertEquals(FontFamily.Monospace, style.composeFontFamily)
+
+        val shapes = resolveThemeShapes(HermesShapes, style.bubbleShape)
+        assertNotEquals(HermesShapes.medium, shapes.medium)
+
+        val typography = resolveThemeTypography(HermesTypography, style)
+        assertEquals(FontFamily.Monospace, typography.bodyLarge.fontFamily)
+        assertTrue(typography.bodyLarge.fontSize.value > HermesTypography.bodyLarge.fontSize.value)
+    }
+
+    @Test
+    fun fourTierStopBuilderEmitsAllFourGranularityTiersWithRealRpcSteps() {
+        val goal =
+            SessionGoalSnapshot(
+                epoch = "ep-1",
+                revision = "rev-2",
+                goal =
+                    SessionObjective(
+                        title = "Ship release",
+                        status = "active",
+                        used = 1,
+                        max = 5,
+                        reason = "",
+                        wait = "",
+                        criteria = emptyList(),
+                        details = emptyList(),
+                    ),
+                loop = null,
+                heartbeat = null,
+                updated = null,
+            )
+        val targets =
+            buildGranularStopTargets(
+                sessionId = "sess-42",
+                turnRunning = true,
+                executionGeneration = 7L,
+                holdQueueOnTurnStop = true,
+                activeGoal = goal,
+                activeProcesses = listOf(ActiveStopProcess("proc-1", "pytest -q", running = true)),
+                activeSubagents = listOf(ActiveStopSubagent("sub-1", "Code auditor", status = "running")),
+            )
+        assertEquals(
+            setOf(
+                StopGranularityTier.CURRENT_TURN,
+                StopGranularityTier.ENTIRE_GOAL_OR_TASK,
+                StopGranularityTier.BACKGROUND_PROCESS,
+                StopGranularityTier.SPECIFIC_SUBAGENT,
+            ),
+            targets.map { it.tier }.toSet(),
+        )
+        assertTrue(targets.all { it.steps.isNotEmpty() })
+    }
+
+    @Test
+    fun errorRecoveryActionDispatcherRoutesEveryRecoverableActionWithoutSilentDrop() {
+        val hits = mutableListOf<String>()
+        val dummyTask =
+            ArmedRetryTask(
+                taskId = "retry-1",
+                idempotencyKey = "idem-1",
+                scope = RetryExecutionScope("https://h.test", "acct", "rose", "s1", 1L),
+                payloadDigest = "digest-1",
+                errorCategory = ErrorRecoveryCategory.RATE_LIMIT,
+                retryAtEpochMs = 9_999_999L,
+                armedAtEpochMs = 1_000L,
+            )
+        val kinds =
+            listOf(
+                ErrorRecoveryActionKind.RETRY_IN_PLACE,
+                ErrorRecoveryActionKind.ARM_RETRY_AFTER,
+                ErrorRecoveryActionKind.CANCEL_ARMED_RETRY,
+                ErrorRecoveryActionKind.RECOVER_DRAFT,
+                ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS,
+                ErrorRecoveryActionKind.COMPACT_CONTEXT,
+                ErrorRecoveryActionKind.RECONNECT,
+                ErrorRecoveryActionKind.START_NEW_CHAT,
+            )
+        for (kind in kinds) {
+            dispatchParityErrorRecoveryAction(
+                action = ErrorRecoveryAction(kind),
+                armedTask = dummyTask,
+                onDismiss = { hits += "dismiss:$kind" },
+                onRetryInPlace = { hits += "retry" },
+                onArmRetryAfter = { hits += "arm" },
+                onCancelArmedRetry = { hits += "cancel:$it" },
+                onRestoreDraft = { hits += "draft" },
+                onInspectPartialResults = { hits += "partial" },
+                onCompactContext = { hits += "compact" },
+                onOpenRoute = { hits += "route:$it" },
+                onReconnectServer = { hits += "reconnect" },
+                onSwitchServer = { hits += "switch" },
+                onNewChat = { hits += "new_chat" },
+            )
+        }
+        assertTrue("retry" in hits)
+        assertTrue("arm" in hits)
+        assertTrue("cancel:retry-1" in hits)
+        assertTrue("draft" in hits)
+        assertTrue("partial" in hits)
+        assertTrue("compact" in hits)
+        assertTrue("reconnect" in hits)
+        assertTrue("new_chat" in hits)
+    }
+
+    @Test
+    fun armedRetryTriggerExecutesOnceWhenDueAndHonorsScopeAndPreflightGuards() =
+        runBlocking {
+            var fakeNow = 10_000L
+            val store = InMemoryRetryAfterTaskStore()
+            val backend = RecordingRetryAfterBackgroundBackend()
+            val scheduler =
+                RetryAfterScheduler(
+                    store = store,
+                    backend = backend,
+                    nowProvider = { fakeNow },
+                )
+            val controller = ErrorRecoveryController(scheduler = scheduler, nowProvider = { fakeNow })
+            val scope =
+                RetryExecutionScope(
+                    serverOrigin = "https://hermes.example.com",
+                    accountId = "acct-1",
+                    botProfile = "rose",
+                    sessionId = "sess-1",
+                    authEpoch = 7L,
+                )
+            val liveContext =
+                RetryContextSnapshot(
+                    activeServerOrigin = scope.serverOrigin,
+                    activeAccountId = scope.accountId,
+                    activeBotProfile = scope.botProfile,
+                    activeSessionId = scope.sessionId,
+                    currentAuthEpoch = scope.authEpoch,
+                )
+            val rateLimitSignal =
+                ErrorSignal(
+                    httpStatus = 429,
+                    rawMessage = "rate limit exceeded",
+                    headers = mapOf("Retry-After" to "5"),
+                    nowMs = fakeNow,
+                )
+
+            // 1. Arming schedules WorkManager backend, does NOT fire early, and honors preflight side-effect guard
+            controller.presentError(rateLimitSignal)
+            val firstArm = controller.armRetryOnce(scope, turnOrRequestId = "turn-1", payloadText = "hello")
+            assertTrue(firstArm is ArmRetryOutcome.Armed)
+            assertEquals(1, backend.scheduled.size)
+
+            var executions = 0
+            val earlyOutcomes =
+                triggerDueParityRetries(
+                    controller = controller,
+                    context = liveContext,
+                    isTurnRunning = { false },
+                    executeRetry = { executions++ },
+                    nowMs = 12_000L,
+                )
+            assertTrue(earlyOutcomes.isEmpty())
+            assertEquals(0, executions)
+
+            val busyPreflightOutcomes =
+                triggerDueParityRetries(
+                    controller = controller,
+                    context = liveContext,
+                    isTurnRunning = { true },
+                    executeRetry = { executions++ },
+                    nowMs = 16_000L,
+                )
+            assertTrue(busyPreflightOutcomes.single() is RetryExecutionOutcome.Invalidated)
+            assertEquals(0, executions)
+
+            // 2. Auth epoch mismatch invalidates without executing
+            fakeNow = 20_000L
+            controller.presentError(rateLimitSignal.copy(nowMs = fakeNow))
+            val secondArm = controller.armRetryOnce(scope, turnOrRequestId = "turn-2", payloadText = "hello 2")
+            assertTrue(secondArm is ArmRetryOutcome.Armed)
+            val authMismatch =
+                triggerDueParityRetries(
+                    controller = controller,
+                    context = liveContext.copy(currentAuthEpoch = 8L),
+                    isTurnRunning = { false },
+                    executeRetry = { executions++ },
+                    nowMs = 26_000L,
+                )
+            assertEquals(
+                RetryInvalidationReason.AUTH_CHANGED,
+                (authMismatch.single() as RetryExecutionOutcome.Invalidated).reason,
+            )
+            assertEquals(0, executions)
+
+            // 3. Valid due task executes strictly once and dismisses active error report
+            fakeNow = 30_000L
+            controller.presentError(rateLimitSignal.copy(nowMs = fakeNow))
+            val thirdArm = controller.armRetryOnce(scope, turnOrRequestId = "turn-3", payloadText = "hello 3")
+            assertTrue(thirdArm is ArmRetryOutcome.Armed)
+            val executed =
+                triggerDueParityRetries(
+                    controller = controller,
+                    context = liveContext,
+                    isTurnRunning = { false },
+                    executeRetry = { executions++ },
+                    nowMs = 36_000L,
+                )
+            assertTrue(executed.single() is RetryExecutionOutcome.ExecutedOnce)
+            assertEquals(1, executions)
+            assertNull(controller.activeReport)
+
+            // Re-running after completion must never double-execute
+            val secondPass =
+                triggerDueParityRetries(
+                    controller = controller,
+                    context = liveContext,
+                    isTurnRunning = { false },
+                    executeRetry = { executions++ },
+                    nowMs = 37_000L,
+                )
+            assertTrue(secondPass.isEmpty())
+            assertEquals(1, executions)
+        }
+
+    @Test
+    fun watchedSystemPermissionRequestsCoverAndroid14SpecialAndNotificationDestinations() {
+        val destinations = PARITY_WATCHED_SYSTEM_PERMISSION_REQUESTS.map { it.destination }.toSet()
+        assertTrue(SystemPermissionDestination.APP_NOTIFICATIONS in destinations)
+        assertTrue(SystemPermissionDestination.EXACT_ALARM in destinations)
+        assertTrue(SystemPermissionDestination.ALL_FILES_ACCESS in destinations)
+        assertTrue(SystemPermissionDestination.OVERLAY in destinations)
+        assertTrue(SystemPermissionDestination.ACCESSIBILITY in destinations)
+        assertTrue(SystemPermissionDestination.UNKNOWN_APP_SOURCES in destinations)
+        assertTrue(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS in destinations)
     }
 }

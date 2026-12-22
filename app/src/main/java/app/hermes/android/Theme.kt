@@ -403,6 +403,86 @@ val LocalHermesSemanticColors = staticCompositionLocalOf { WarmPaperLightSemanti
 
 internal val LocalActionAccent = staticCompositionLocalOf { Color.Unspecified }
 
+@Immutable
+internal data class ThemePackV2Style(
+    val bubbleShape: BubbleShapePreset = BubbleShapePreset.ROUNDED,
+    val density: DensityPreset = DensityPreset.COMFORTABLE,
+    val layout: LayoutPreset = LayoutPreset.FOCUSED,
+    val fontFamily: FontFamilyPreset = FontFamilyPreset.SYSTEM,
+    val fontScale: FontScalePreset = FontScalePreset.DEFAULT,
+) {
+    val composeFontFamily: FontFamily
+        get() =
+            when (fontFamily) {
+                FontFamilyPreset.SYSTEM -> FontFamily.SansSerif
+                FontFamilyPreset.SERIF -> FontFamily.Serif
+                FontFamilyPreset.MONO -> FontFamily.Monospace
+            }
+}
+
+internal val LocalThemePackV2Style = staticCompositionLocalOf { ThemePackV2Style() }
+
+internal fun resolveThemePackV2Style(pack: ThemePackV2?): ThemePackV2Style =
+    if (pack == null) {
+        ThemePackV2Style()
+    } else {
+        ThemePackV2Style(
+            bubbleShape = pack.bubbleShape,
+            density = pack.density,
+            layout = pack.layout,
+            fontFamily = pack.fontFamily,
+            fontScale = pack.fontScale,
+        )
+    }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+internal fun resolveThemeShapes(
+    base: Shapes,
+    bubbleShape: BubbleShapePreset,
+): Shapes {
+    if (bubbleShape == BubbleShapePreset.ROUNDED) return base
+    val mediumRadius = bubbleShape.cornerRadius
+    val smallRadius = (mediumRadius * 0.72f).coerceAtLeast(4.dp)
+    val largeRadius = (mediumRadius * 1.25f).coerceAtMost(28.dp)
+    return base.copy(
+        small = RoundedCornerShape(smallRadius),
+        medium = RoundedCornerShape(mediumRadius),
+        large = RoundedCornerShape(largeRadius),
+    )
+}
+
+internal fun resolveThemeTypography(
+    base: Typography,
+    style: ThemePackV2Style,
+): Typography {
+    if (style.fontFamily == FontFamilyPreset.SYSTEM && style.fontScale == FontScalePreset.DEFAULT) {
+        return base
+    }
+    val family = style.composeFontFamily
+    val scale = style.fontScale.multiplier
+    fun TextStyle.scaled(): TextStyle =
+        copy(
+            fontFamily = family,
+            fontSize = fontSize * scale,
+            lineHeight = lineHeight * scale,
+        )
+    return base.copy(
+        displaySmall = base.displaySmall.scaled(),
+        headlineLarge = base.headlineLarge.scaled(),
+        headlineMedium = base.headlineMedium.scaled(),
+        headlineSmall = base.headlineSmall.scaled(),
+        titleLarge = base.titleLarge.scaled(),
+        titleMedium = base.titleMedium.scaled(),
+        titleSmall = base.titleSmall.scaled(),
+        bodyLarge = base.bodyLarge.scaled(),
+        bodyMedium = base.bodyMedium.scaled(),
+        bodySmall = base.bodySmall.scaled(),
+        labelLarge = base.labelLarge.scaled(),
+        labelMedium = base.labelMedium.scaled(),
+        labelSmall = base.labelSmall.scaled(),
+    )
+}
+
 /** Adds OpenType tabular figures (`tnum`) so timers, token counts, and badges never jitter. */
 fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
 
@@ -737,18 +817,22 @@ private fun HermesThemeInternal(
             paletteFromScheme(scheme, semantic, darkTheme)
         }
     val appearance = HermesAppearanceConfig(colorSource, themeMode, LocalReduceMotion.current, reading)
+    val v2Style = resolveThemePackV2Style(activeThemePackV2)
+    val effectiveShapes = resolveThemeShapes(HermesShapes, v2Style.bubbleShape)
+    val effectiveTypography = resolveThemeTypography(HermesTypography, v2Style)
 
     CompositionLocalProvider(
         LocalPalette provides palette,
         LocalHermesSemanticColors provides semantic,
         LocalHermesAppearance provides appearance,
         LocalActionAccent provides scheme.tertiary,
+        LocalThemePackV2Style provides v2Style,
     ) {
         MaterialExpressiveTheme(
             colorScheme = scheme,
             motionScheme = MotionScheme.expressive(),
-            shapes = HermesShapes,
-            typography = HermesTypography,
+            shapes = effectiveShapes,
+            typography = effectiveTypography,
         ) {
             Surface(color = scheme.surface, contentColor = scheme.onSurface, content = content)
         }
