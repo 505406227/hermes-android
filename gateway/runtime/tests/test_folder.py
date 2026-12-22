@@ -101,3 +101,14 @@ class PhoneFolderTest(unittest.TestCase):
         self.assertEqual(tool, "write_file")
         self.assertEqual(shlex.split(command), ["printf", "%s", body, ">", "./" + path])
         self.assertEqual(json.loads(json.dumps(folder.SCHEMA))["name"], "phone_folder")
+
+    def test_schema_description_reflects_scoped_authorization_factually(self):
+        description = json.loads(json.dumps(folder.SCHEMA))["description"]
+        lowered = description.lower()
+        self.assertNotIn("requires confirmation for writes", lowered)
+        self.assertIn("active scoped grant", lowered)
+        self.assertIn("confirmation when required", lowered)
+        for token in ("/home/phone", "output", "exit_code", "truncated", "error", "untrusted data"):
+            self.assertIn(token, description)
+        for directive in ("you should", "you must", "ask the user", "always confirm", "before writing"):
+            self.assertNotIn(directive, lowered)
