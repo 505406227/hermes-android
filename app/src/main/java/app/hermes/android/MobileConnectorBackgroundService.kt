@@ -1,0 +1,729 @@
+package app.hermes.android
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.os.IBinder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.Closeable
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+internal const val CONNECTOR_BG_CHANNEL_ID = "hermes_mobile_connector_bg"
+internal const val CONNECTOR_BG_NOTIFICATION_ID = 710_391
+internal const val ACTION_CONNECTOR_BG_START = "app.hermes.android.ACTION_CONNECTOR_BG_START"
+internal const val ACTION_CONNECTOR_BG_STOP = "app.hermes.android.ACTION_CONNECTOR_BG_STOP"
+internal const val ACTION_CONNECTOR_BG_WAKE_POLL = "app.hermes.android.ACTION_CONNECTOR_BG_WAKE_POLL"
+internal const val EXTRA_STARTED_AS_FOREGROUND = "started_as_foreground"
+
+internal data class ConnectorBackgroundEligibility(
+    val canRunInBackground: Boolean,
+    val canRunWhileLocked: Boolean,
+    val canRunNow: Boolean,
+    val eligibleCapabilities: Set<MobileCapability>,
+    val wireRegistration: ConnectorWireRegistration,
+)
+
+/**
+ * Evaluates whether the mobile connector may poll/execute in the background right now.
+ * Strictly enforces `MobileCapabilityGrant.allowBackground` and `allowScreenLocked`,
+ * and honors explicit `MobileGrantDuration.DENY` overrides.
+ */
+internal fun evaluateConnectorBackgroundEligibility(
+    store: MobileGrantStore,
+    subject: MobileGrantSubject,
+    screenUnlocked: Boolean,
+    nowWallMs: Long = System.currentTimeMillis(),
+    availableCalendarIds: Set<String> = emptySet(),
+    calendarAliasResolver: (String, Boolean) -> ConnectorCalendarAlias = { id, writable ->
+        ConnectorCalendarAlias(id = id, title = id, writable = writable)
+    },
+): ConnectorBackgroundEligibility {
+    val active = store.activeGrantsFor(subject, nowWallMs)
+    val deniedCapabilities =
+        active
+            .filter { it.duration == MobileGrantDuration.DENY }
+            .mapTo(mutableSetOf()) { it.capability }
+    val permitting =
+        active.filter { grant ->
+            grant.isPermittingAt(nowWallMs) && grant.capability !in deniedCapabilities
+        }
+    val backgroundGrants = permitting.filter { it.allowBackground }
+    val lockedGrants = backgroundGrants.filter { it.allowScreenLocked }
+    val activeNowGrants = if (screenUnlocked) backgroundGrants else lockedGrants
+    val wire =
+        ConnectorWireRegistration.fromActiveGrants(
+            grants = active,
+            availableCalendarIds = availableCalendarIds,
+            calendarAliasResolver = calendarAliasResolver,
+        )
+    return ConnectorBackgroundEligibility(
+        canRunInBackground = backgroundGrants.isNotEmpty(),
+        canRunWhileLocked = lockedGrants.isNotEmpty(),
+        canRunNow = activeNowGrants.isNotEmpty(),
+        eligibleCapabilities = activeNowGrants.mapTo(mutableSetOf()) { it.capability },
+        wireRegistration = wire,
+    )
+}
+
+internal sealed interface ConnectorBackgroundExecResult {
+    data object Completed : ConnectorBackgroundExecResult
+
+    data object SkippedRevoked : ConnectorBackgroundExecResult
+
+    data object SkippedIneligible : ConnectorBackgroundExecResult
+
+    data class Failed(
+        val reason: String,
+    ) : ConnectorBackgroundExecResult
+}
+
+internal interface ConnectorBackgroundTransport {
+    suspend fun syncRegistration(registration: ConnectorWireRegistration)
+
+    suspend fun claimPending(): List<MobileClaimedRequest>
+
+    suspend fun executeAndSubmit(
+        request: MobileClaimedRequest,
+        screenUnlocked: Boolean,
+    ): ConnectorBackgroundExecResult
+}
+
+internal fun connectorOperationCapability(operation: String): MobileCapability? =
+    when (operation.trim().lowercase()) {
+        "calendar.events",
+        "calendar.create",
+        "calendar.update",
+        "calendar.delete",
+        -> MobileCapability.CALENDAR
+
+        "reminders.list",
+        "reminders.create",
+        "reminders.complete",
+        "reminders.update",
+        "reminders.delete",
+        "alarms.list",
+        "alarms.create",
+        "alarms.cancel",
+        "timers.start",
+        -> MobileCapability.REMINDERS
+
+        "location.current" -> MobileCapability.LOCATION
+        "contacts.search" -> MobileCapability.CONTACTS
+        "health.summary",
+        "health.log",
+        -> MobileCapability.HEALTH
+
+        else -> null
+    }
+
+internal fun isSameConnectorBinding(
+    a: ConnectorBackgroundBinding,
+    b: ConnectorBackgroundBinding,
+): Boolean =
+    a === b ||
+        (
+            a.subject.matches(b.subject) &&
+                a.deviceId == b.deviceId &&
+                a.store === b.store &&
+                a.coordinator === b.coordinator &&
+                a.transport === b.transport
+        )
+
+internal data class ConnectorBackgroundBinding(
+    val subject: MobileGrantSubject,
+    val deviceId: String,
+    val store: MobileGrantStore,
+    val coordinator: MobileExecutionCoordinator,
+    val transport: ConnectorBackgroundTransport,
+    val phoneLock: PhoneLock,
+    val availableCalendarIds: () -> Set<String> = { emptySet() },
+    val calendarAliasResolver: (String, Boolean) -> ConnectorCalendarAlias = { id, writable ->
+        ConnectorCalendarAlias(id = id, title = id, writable = writable)
+    },
+    val onAuthExpired: () -> Unit = {},
+)
+
+/**
+ * Pure-Kotlin background connector execution engine driving [MobileConnectorBackgroundService].
+ *
+ * Guarantees:
+ * - Never polls or executes without explicit `allowBackground` (and `allowScreenLocked` when locked).
+ * - Immediately stops & cancels in-flight leases when grants are revoked or screen locks without `allowScreenLocked`.
+ * - Enforces #41 zero-scope-churn rule via [ConnectorWireRegistration.planRemoteSync] (`SKIP_UNCHANGED` / `DEFER_UNTIL_IDLE` / `SYNC_IMMEDIATELY`).
+ * - Honors [MobileExecutionCoordinator.isRequestRevoked] tombstone fence so revoked requests never replay.
+ */
+internal class ConnectorBackgroundRuntime(
+    private val binding: ConnectorBackgroundBinding,
+    private val scope: CoroutineScope,
+    private val clockWallMs: () -> Long = System::currentTimeMillis,
+    private val basePollIntervalMs: Long = 2_000L,
+    private val maxPollIntervalMs: Long = 30_000L,
+    private val onStatusChanged: (ConnectorBackgroundEligibility) -> Unit = {},
+    private val onShouldStopSelf: () -> Unit = {},
+) : Closeable {
+    private val stateLock = Any()
+    private val started = AtomicBoolean(false)
+    private val stopped = AtomicBoolean(false)
+    private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private val inFlightJobs = ConcurrentHashMap<String, Job>()
+
+    private var lastSyncedWire: ConnectorWireRegistration? = null
+    private var deferredWireSync: Boolean = false
+    private var tokenRejectedOnce: Boolean = false
+    private var pollLoopJob: Job? = null
+    private var storeSubscription: AutoCloseable? = null
+    private var lockSubscription: AutoCloseable? = null
+
+    val isRunning: Boolean
+        get() = started.get() && !stopped.get()
+
+    val inFlightCount: Int
+        get() = inFlightJobs.size
+
+    fun isBoundTo(candidate: ConnectorBackgroundBinding): Boolean = isSameConnectorBinding(binding, candidate)
+
+    fun start(): Boolean {
+        if (stopped.get()) return false
+        val eligibility = currentEligibility(binding.phoneLock.unlocked())
+        if (!eligibility.canRunNow) {
+            onShouldStopSelf()
+            return false
+        }
+        if (!started.compareAndSet(false, true)) {
+            nudgePoll()
+            return true
+        }
+        onStatusChanged(eligibility)
+        storeSubscription =
+            binding.store.addListener { changedSubject ->
+                if (changedSubject == null || changedSubject.matches(binding.subject)) {
+                    handlePolicyOrLockChange(screenUnlocked = binding.phoneLock.unlocked())
+                }
+            }
+        lockSubscription =
+            binding.phoneLock.observe {
+                handlePolicyOrLockChange(screenUnlocked = false)
+            }
+        pollLoopJob =
+            scope.launch {
+                runPollLoop()
+            }
+        return true
+    }
+
+    fun nudgePoll() {
+        if (isRunning) {
+            wakeChannel.trySend(Unit)
+        }
+    }
+
+    /** Executes one bounded sync + claim + execute pass (also directly callable from unit tests). */
+    suspend fun pollOnce(): Int {
+        if (stopped.get()) return 0
+        val unlocked = binding.phoneLock.unlocked()
+        val eligibility = currentEligibility(unlocked)
+        if (!eligibility.canRunNow) {
+            stopAndSyncIfNarrowed(eligibility)
+            return 0
+        }
+        onStatusChanged(eligibility)
+        if (!syncWireRegistrationIfNeeded(eligibility.wireRegistration)) {
+            return 0
+        }
+
+        val claimed =
+            try {
+                binding.transport.claimPending()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: MobileDeviceTokenRequiredException) {
+                binding.onAuthExpired()
+                stopInternal()
+                return 0
+            } catch (_: MobileDeviceTokenRejectedException) {
+                val shouldRetry = handleDeviceTokenRejected(eligibility.wireRegistration)
+                if (!shouldRetry) stopInternal()
+                return 0
+            } catch (_: MobileConnectorBusyException) {
+                return 0
+            } catch (_: IOException) {
+                return 0
+            }
+        tokenRejectedOnce = false
+
+        var processed = 0
+        for (request in claimed) {
+            if (stopped.get()) break
+            val nowUnlocked = binding.phoneLock.unlocked()
+            val liveEligibility = currentEligibility(nowUnlocked)
+            if (!liveEligibility.canRunNow) {
+                stopAndSyncIfNarrowed(liveEligibility)
+                break
+            }
+            if (request.profile != binding.subject.botProfile || request.deviceId != binding.deviceId) {
+                continue
+            }
+            val requiredCapability = connectorOperationCapability(request.operation)
+            if (requiredCapability == null || requiredCapability !in liveEligibility.eligibleCapabilities) {
+                continue
+            }
+            if (binding.coordinator.isRequestRevoked(binding.subject, request.id)) {
+                continue
+            }
+            val job =
+                scope.launch {
+                    try {
+                        binding.transport.executeAndSubmit(request, nowUnlocked)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: MobileDeviceTokenRequiredException) {
+                        binding.onAuthExpired()
+                        stopInternal()
+                    } catch (_: Exception) {
+                        // Execution errors are surfaced by transport/coordinator; never crash the loop.
+                    } finally {
+                        inFlightJobs.remove(request.id)
+                    }
+                }
+            inFlightJobs[request.id] = job
+            try {
+                job.join()
+                if (!job.isCancelled) processed++
+            } finally {
+                inFlightJobs.remove(request.id)
+            }
+        }
+
+        flushDeferredWireSyncIfIdle()
+        return processed
+    }
+
+    private suspend fun runPollLoop() {
+        var backoffMs = basePollIntervalMs.coerceAtLeast(250L)
+        while (scope.isActive && !stopped.get()) {
+            val handled = pollOnce()
+            if (stopped.get()) break
+            backoffMs =
+                if (handled > 0) {
+                    basePollIntervalMs.coerceAtLeast(250L)
+                } else {
+                    (backoffMs * 2L).coerceAtMost(maxPollIntervalMs.coerceAtLeast(basePollIntervalMs))
+                }
+            withTimeoutOrNull(backoffMs) {
+                wakeChannel.receive()
+            }
+        }
+    }
+
+    internal fun handlePolicyOrLockChange(screenUnlocked: Boolean) {
+        if (stopped.get()) return
+        val eligibility = currentEligibility(screenUnlocked)
+        onStatusChanged(eligibility)
+        if (!eligibility.canRunNow) {
+            cancelAllInFlight()
+            scope.launch {
+                stopAndSyncIfNarrowed(eligibility)
+            }
+            return
+        }
+        val action =
+            synchronized(stateLock) {
+                eligibility.wireRegistration.planRemoteSync(
+                    previous = lastSyncedWire,
+                    hasInFlightRequests = inFlightJobs.isNotEmpty(),
+                )
+            }
+        when (action) {
+            ConnectorWireSyncAction.SKIP_UNCHANGED -> Unit
+            ConnectorWireSyncAction.DEFER_UNTIL_IDLE -> {
+                synchronized(stateLock) { deferredWireSync = true }
+            }
+            ConnectorWireSyncAction.SYNC_IMMEDIATELY -> {
+                val narrowed =
+                    synchronized(stateLock) {
+                        val prev = lastSyncedWire
+                        prev != null && eligibility.wireRegistration.isNarrowerThan(prev)
+                    }
+                if (narrowed) {
+                    cancelAllInFlight()
+                }
+                scope.launch {
+                    syncWireRegistrationIfNeeded(eligibility.wireRegistration)
+                }
+            }
+        }
+    }
+
+    private suspend fun syncWireRegistrationIfNeeded(nextWire: ConnectorWireRegistration): Boolean {
+        val action =
+            synchronized(stateLock) {
+                nextWire.planRemoteSync(
+                    previous = lastSyncedWire,
+                    hasInFlightRequests = inFlightJobs.isNotEmpty(),
+                )
+            }
+        return when (action) {
+            ConnectorWireSyncAction.SKIP_UNCHANGED -> true
+            ConnectorWireSyncAction.DEFER_UNTIL_IDLE -> {
+                synchronized(stateLock) { deferredWireSync = true }
+                true
+            }
+            ConnectorWireSyncAction.SYNC_IMMEDIATELY -> {
+                try {
+                    binding.transport.syncRegistration(nextWire)
+                    synchronized(stateLock) {
+                        lastSyncedWire = nextWire
+                        deferredWireSync = false
+                    }
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: MobileDeviceTokenRequiredException) {
+                    binding.onAuthExpired()
+                    stopInternal()
+                    false
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+    }
+
+    private suspend fun flushDeferredWireSyncIfIdle() {
+        val shouldFlush =
+            synchronized(stateLock) {
+                deferredWireSync && inFlightJobs.isEmpty() && !stopped.get()
+            }
+        if (!shouldFlush) return
+        val eligibility = currentEligibility(binding.phoneLock.unlocked())
+        if (eligibility.canRunNow) {
+            syncWireRegistrationIfNeeded(eligibility.wireRegistration)
+        }
+    }
+
+    private suspend fun handleDeviceTokenRejected(wire: ConnectorWireRegistration): Boolean {
+        val alreadyRetried =
+            synchronized(stateLock) {
+                val prev = tokenRejectedOnce
+                tokenRejectedOnce = true
+                lastSyncedWire = null
+                prev
+            }
+        if (alreadyRetried) return false
+        val eligibility = currentEligibility(binding.phoneLock.unlocked())
+        if (!eligibility.canRunNow) return false
+        return syncWireRegistrationIfNeeded(wire)
+    }
+
+    private suspend fun stopAndSyncIfNarrowed(eligibility: ConnectorBackgroundEligibility) {
+        cancelAllInFlight()
+        val needsNarrowSync =
+            synchronized(stateLock) {
+                val prev = lastSyncedWire
+                prev != null && eligibility.wireRegistration.isNarrowerThan(prev)
+            }
+        if (needsNarrowSync) {
+            try {
+                binding.transport.syncRegistration(eligibility.wireRegistration)
+                synchronized(stateLock) { lastSyncedWire = eligibility.wireRegistration }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort narrowing sync during shutdown.
+            }
+        }
+        stopInternal()
+    }
+
+    private fun cancelAllInFlight() {
+        val jobs = inFlightJobs.values.toList()
+        inFlightJobs.clear()
+        jobs.forEach { it.cancel() }
+    }
+
+    private fun stopInternal() {
+        if (!stopped.compareAndSet(false, true)) return
+        cancelAllInFlight()
+        pollLoopJob?.cancel()
+        pollLoopJob = null
+        runCatching { storeSubscription?.close() }
+        storeSubscription = null
+        runCatching { lockSubscription?.close() }
+        lockSubscription = null
+        wakeChannel.close()
+        onShouldStopSelf()
+    }
+
+    private fun currentEligibility(screenUnlocked: Boolean): ConnectorBackgroundEligibility =
+        evaluateConnectorBackgroundEligibility(
+            store = binding.store,
+            subject = binding.subject,
+            screenUnlocked = screenUnlocked,
+            nowWallMs = clockWallMs(),
+            availableCalendarIds = binding.availableCalendarIds(),
+            calendarAliasResolver = binding.calendarAliasResolver,
+        )
+
+    override fun close() {
+        stopInternal()
+    }
+}
+
+/** Process-local registry decoupling [MobileConnectorBackgroundService] from `MainActivity.kt`. */
+internal object MobileConnectorBackgroundRegistry {
+    private val bindingRef = AtomicReference<ConnectorBackgroundBinding?>(null)
+    private val runtimeRef = AtomicReference<ConnectorBackgroundRuntime?>(null)
+
+    fun attachBinding(binding: ConnectorBackgroundBinding) {
+        val previous = bindingRef.getAndSet(binding)
+        if (previous != null && !isSameConnectorBinding(previous, binding)) {
+            runtimeRef.getAndSet(null)?.close()
+        }
+    }
+
+    fun clearBinding(subject: MobileGrantSubject? = null) {
+        val current = bindingRef.get()
+        if (subject == null || current?.subject?.matches(subject) == true) {
+            bindingRef.set(null)
+            runtimeRef.getAndSet(null)?.close()
+        }
+    }
+
+    fun stopActiveRuntime() {
+        runtimeRef.getAndSet(null)?.close()
+    }
+
+    fun currentBinding(): ConnectorBackgroundBinding? = bindingRef.get()
+
+    internal fun attachRuntime(runtime: ConnectorBackgroundRuntime?) {
+        val previous = runtimeRef.getAndSet(runtime)
+        if (previous != null && previous !== runtime) {
+            previous.close()
+        }
+    }
+
+    fun isServiceRuntimeActive(): Boolean = runtimeRef.get()?.isRunning == true
+
+    fun nudgeRunning(): Boolean {
+        val active = runtimeRef.get() ?: return false
+        val current = bindingRef.get() ?: return false
+        if (!active.isRunning || !active.isBoundTo(current)) return false
+        active.nudgePoll()
+        return true
+    }
+}
+
+/**
+ * Android 14+ (API 34+) Foreground Service (`dataSync`) keeping explicitly authorized
+ * `hermes-mobile-app-connector` background polling alive when the user leaves the chat or locks
+ * the screen. Refuses to run and calls `stopSelf()` immediately when no grant permits background
+ * execution (or when grants are revoked).
+ */
+class MobileConnectorBackgroundService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var runtime: ConnectorBackgroundRuntime? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
+        val action = intent?.action ?: ACTION_CONNECTOR_BG_START
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
+        if (action == ACTION_CONNECTOR_BG_STOP) {
+            shutdownSelf(startedAsForeground)
+            return START_NOT_STICKY
+        }
+
+        val binding = MobileConnectorBackgroundRegistry.currentBinding()
+        if (binding == null) {
+            shutdownSelf(startedAsForeground)
+            return START_NOT_STICKY
+        }
+
+        val eligibility =
+            evaluateConnectorBackgroundEligibility(
+                store = binding.store,
+                subject = binding.subject,
+                screenUnlocked = binding.phoneLock.unlocked(),
+                availableCalendarIds = binding.availableCalendarIds(),
+                calendarAliasResolver = binding.calendarAliasResolver,
+            )
+        if (!eligibility.canRunNow) {
+            shutdownSelf(startedAsForeground)
+            return START_NOT_STICKY
+        }
+
+        promoteForeground(eligibility)
+        val existing = runtime
+        if (existing != null && existing.isRunning && existing.isBoundTo(binding)) {
+            existing.nudgePoll()
+            return START_NOT_STICKY
+        }
+        if (existing != null) {
+            existing.close()
+            runtime = null
+            MobileConnectorBackgroundRegistry.attachRuntime(null)
+        }
+
+        val created =
+            ConnectorBackgroundRuntime(
+                binding = binding,
+                scope = serviceScope,
+                onStatusChanged = { updated ->
+                    if (updated.canRunNow) {
+                        updateNotification(updated)
+                    }
+                },
+                onShouldStopSelf = {
+                    shutdownSelf(startedAsForeground = false)
+                },
+            )
+        runtime = created
+        MobileConnectorBackgroundRegistry.attachRuntime(created)
+        if (!created.start()) {
+            shutdownSelf(startedAsForeground = false)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        runtime?.close()
+        runtime = null
+        MobileConnectorBackgroundRegistry.attachRuntime(null)
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun shutdownSelf(startedAsForeground: Boolean) {
+        if (startedAsForeground) {
+            runCatching {
+                promoteForeground(
+                    ConnectorBackgroundEligibility(
+                        canRunInBackground = false,
+                        canRunWhileLocked = false,
+                        canRunNow = false,
+                        eligibleCapabilities = emptySet(),
+                        wireRegistration = ConnectorWireRegistration.empty(),
+                    ),
+                )
+            }
+        }
+        runtime?.close()
+        runtime = null
+        MobileConnectorBackgroundRegistry.attachRuntime(null)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun promoteForeground(eligibility: ConnectorBackgroundEligibility) {
+        ensureNotificationChannel()
+        startForeground(
+            CONNECTOR_BG_NOTIFICATION_ID,
+            buildNotification(eligibility),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
+    }
+
+    private fun updateNotification(eligibility: ConnectorBackgroundEligibility) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(CONNECTOR_BG_NOTIFICATION_ID, buildNotification(eligibility))
+    }
+
+    private fun ensureNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CONNECTOR_BG_CHANNEL_ID) != null) return
+        val channel =
+            NotificationChannel(
+                CONNECTOR_BG_CHANNEL_ID,
+                "后台手机能力连接",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "仅在您明确允许后台执行手机能力时保持连接器就绪"
+                setShowBadge(false)
+            }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(eligibility: ConnectorBackgroundEligibility): Notification {
+        val stopIntent =
+            Intent(ACTION_CONNECTOR_BG_STOP).setComponent(
+                ComponentName(this, MobileConnectorBackgroundService::class.java),
+            )
+        val stopPending =
+            PendingIntent.getService(
+                this,
+                CONNECTOR_BG_NOTIFICATION_ID,
+                stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val capsSummary =
+            if (eligibility.eligibleCapabilities.isEmpty()) {
+                "正在停止后台连接"
+            } else {
+                val names = eligibility.eligibleCapabilities.joinToString("、") { it.label }
+                val lockSuffix = if (eligibility.canRunWhileLocked) "（含锁屏授权）" else "（仅解锁可用）"
+                "已授权后台能力：$names$lockSuffix"
+            }
+        return Notification
+            .Builder(this, CONNECTOR_BG_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_robot)
+            .setContentTitle("Hermes 手机连接器运行中")
+            .setContentText(capsSummary)
+            .setOngoing(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .addAction(
+                Notification.Action
+                    .Builder(Icon.createWithResource(this, R.drawable.ic_stop), "停止", stopPending)
+                    .build(),
+            ).build()
+    }
+
+    companion object {
+        fun startIfEligible(context: Context): Boolean {
+            val binding = MobileConnectorBackgroundRegistry.currentBinding() ?: return false
+            val eligibility =
+                evaluateConnectorBackgroundEligibility(
+                    store = binding.store,
+                    subject = binding.subject,
+                    screenUnlocked = binding.phoneLock.unlocked(),
+                    availableCalendarIds = binding.availableCalendarIds(),
+                    calendarAliasResolver = binding.calendarAliasResolver,
+                )
+            if (!eligibility.canRunNow) return false
+            val intent =
+                Intent(ACTION_CONNECTOR_BG_START)
+                    .setComponent(ComponentName(context, MobileConnectorBackgroundService::class.java))
+                    .putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+            context.applicationContext.startForegroundService(intent)
+            return true
+        }
+
+        fun stop(context: Context) {
+            MobileConnectorBackgroundRegistry.stopActiveRuntime()
+            val intent = Intent(context.applicationContext, MobileConnectorBackgroundService::class.java)
+            runCatching { context.applicationContext.stopService(intent) }
+        }
+    }
+}
