@@ -67,4 +67,91 @@ class SlashAvailabilityTest {
         assertEquals(ControlIssue.Busy, typedSlashCommand("/rewind", busy)?.issue)
         assertEquals(ControlIssue.Busy, typedSlashCommand("/fast", busy)?.issue)
     }
+
+    @Test
+    fun legacyAndUpstreamSlashCatalogResolveOfficialAliasesAndCommands() {
+        // Legacy compatibility: aliases resolve straight to canonical SlashCommandId.
+        assertEquals(SlashCommandId.Bg, typedSlashCommand("/background analyze logs", available)?.id)
+        assertEquals(SlashCommandId.Compact, typedSlashCommand("/compress", available)?.id)
+        assertEquals(SlashCommandId.Context, typedSlashCommand("/ctx", available)?.id)
+        assertEquals(SlashCommandId.New, typedSlashCommand("/reset", available)?.id)
+        assertTrue(filterSlashCommands("/background", available).any { it.id == SlashCommandId.Bg })
+
+        val fullLegacy =
+            buildSlashCommandCapabilities(
+                isPrivateSession = true,
+                isReadOnly = false,
+                isSessionAuthority = true,
+                hasSessionId = true,
+                isStreaming = false,
+                params = SessionParameterState(visible = true, canSwitchModel = true, canSwitchReasoning = true, canToggleFast = true),
+                supportedWorkflowCommands = WAVE2_SAFE_WORKFLOW_DISPATCH_NAMES,
+                canBackground = true,
+                canMoa = true,
+            )
+        val upstreamIdle = UpstreamSlashCapabilities(legacy = fullLegacy)
+        val expectedIdleCommands =
+            listOf(
+                "/retry",
+                "/discard",
+                "/btw",
+                "/background",
+                "/bg",
+                "/queue",
+                "/q",
+                "/goal",
+                "/loop",
+                "/moa",
+                "/plan",
+                "/refine",
+                "/branch",
+                "/fork",
+                "/journey",
+                "/learning",
+                "/memory-graph",
+                "/status",
+                "/history",
+                "/agents",
+                "/tasks",
+                "/reasoning",
+                "/save",
+                "/rollback",
+                "/palette",
+                "/help",
+            )
+        for (cmd in expectedIdleCommands) {
+            val resolved = typedUpstreamSlashCommand(cmd, upstreamIdle)
+            assertTrue("Expected $cmd to resolve", resolved != null)
+            assertNull("Expected $cmd available while idle", resolved?.issue)
+        }
+
+        // Unsupported workflow commands on a partial server accurately report ControlIssue.Unsupported.
+        val partialUpstream = UpstreamSlashCapabilities(legacy = available)
+        assertEquals(ControlIssue.Unsupported, typedUpstreamSlashCommand("/loop", partialUpstream)?.issue)
+        assertEquals(ControlIssue.Unsupported, typedUpstreamSlashCommand("/plan", partialUpstream)?.issue)
+
+        // /learning and /memory-graph map to /journey (Section N Star Map).
+        assertEquals(UpstreamSlashCommandId.Journey, typedUpstreamSlashCommand("/learning", upstreamIdle)?.id)
+        assertEquals(UpstreamSlashCommandId.Journey, typedUpstreamSlashCommand("/memory-graph", upstreamIdle)?.id)
+        assertTrue(filterUpstreamSlashCommands("/memory-graph", upstreamIdle).any { it.id == UpstreamSlashCommandId.Journey })
+
+        // While idle, /steer & /stop have ControlIssue.Missing; while running, /steer & /stop unlock
+        // and /retry, /branch, /moa, /plan, /refine are gated as ControlIssue.Busy per upstream #26.
+        assertEquals(ControlIssue.Missing, typedUpstreamSlashCommand("/steer pivot", upstreamIdle)?.issue)
+        val upstreamBusy = UpstreamSlashCapabilities(legacy = fullLegacy.copy(isRunning = true))
+        assertNull(typedUpstreamSlashCommand("/steer pivot", upstreamBusy)?.issue)
+        assertNull(typedUpstreamSlashCommand("/s pivot", upstreamBusy)?.issue)
+        assertNull(typedUpstreamSlashCommand("/stop", upstreamBusy)?.issue)
+        assertNull(typedUpstreamSlashCommand("/discard", upstreamBusy)?.issue)
+        assertEquals(ControlIssue.Busy, typedUpstreamSlashCommand("/retry", upstreamBusy)?.issue)
+        assertEquals(ControlIssue.Busy, typedUpstreamSlashCommand("/branch", upstreamBusy)?.issue)
+        assertEquals(ControlIssue.Busy, typedUpstreamSlashCommand("/fork", upstreamBusy)?.issue)
+        assertEquals(ControlIssue.Busy, typedUpstreamSlashCommand("/moa", upstreamBusy)?.issue)
+        assertEquals(ControlIssue.Busy, typedUpstreamSlashCommand("/plan", upstreamBusy)?.issue)
+        assertEquals(ControlIssue.Busy, typedUpstreamSlashCommand("/refine", upstreamBusy)?.issue)
+
+        // Red-line host commands remain safely blocked.
+        assertNull(typedUpstreamSlashCommand("/shell ls", upstreamIdle))
+        assertTrue(filterUpstreamSlashCommands("/shell", upstreamIdle).isEmpty())
+    }
 }
