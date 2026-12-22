@@ -34,16 +34,72 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.gateway.PhoneProtocol
 
-internal val serviceTemplates =
+internal data class LocalServiceTemplate(
+    val label: String,
+    val baseUrl: String,
+    val tier: ProviderTier,
+    val apiMode: String = app.hermes.android.gateway.Provider.API_MODE_CHAT_COMPLETIONS,
+)
+
+internal val localServiceTemplates: List<LocalServiceTemplate> =
     listOf(
-        "Ollama" to PhoneProtocol.OLLAMA,
-        "DeepSeek" to "https://api.deepseek.com/v1",
-        "OpenAI" to "https://api.openai.com/v1",
-        "Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai",
-        "Claude" to "https://api.anthropic.com/v1",
-        "OpenRouter" to "https://openrouter.ai/api/v1",
-        "自定义" to "",
+        LocalServiceTemplate("Ollama Cloud", PhoneProtocol.OLLAMA, ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate("DeepSeek", "https://api.deepseek.com/v1", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate(
+            "OpenAI",
+            "https://api.openai.com/v1",
+            ProviderTier.T1_OFFICIAL_BUILTIN,
+            app.hermes.android.gateway.Provider.API_MODE_CODEX_RESPONSES,
+        ),
+        LocalServiceTemplate(
+            "Claude",
+            "https://api.anthropic.com/v1",
+            ProviderTier.T1_OFFICIAL_BUILTIN,
+            app.hermes.android.gateway.Provider.API_MODE_ANTHROPIC_MESSAGES,
+        ),
+        LocalServiceTemplate("OpenRouter", "https://openrouter.ai/api/v1", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate(
+            "xAI (Grok)",
+            "https://api.x.ai/v1",
+            ProviderTier.T1_OFFICIAL_BUILTIN,
+            app.hermes.android.gateway.Provider.API_MODE_CODEX_RESPONSES,
+        ),
+        LocalServiceTemplate("Fireworks AI", "https://api.fireworks.ai/inference/v1", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate("阿里云百炼 (国际)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate("阿里云百炼 (内地)", "https://dashscope.aliyuncs.com/compatible-mode/v1", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate("智谱 Z.AI (国际)", "https://api.z.ai/api/paas/v4", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate("智谱 GLM (内地)", "https://open.bigmodel.cn/api/paas/v4", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate("Kimi / Moonshot (国际)", "https://api.moonshot.ai/v1", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate("Kimi / Moonshot (内地)", "https://api.moonshot.cn/v1", ProviderTier.T1_OFFICIAL_BUILTIN),
+        LocalServiceTemplate(
+            "MiniMax (国际)",
+            "https://api.minimax.io/anthropic",
+            ProviderTier.T1_OFFICIAL_BUILTIN,
+            app.hermes.android.gateway.Provider.API_MODE_ANTHROPIC_MESSAGES,
+        ),
+        LocalServiceTemplate(
+            "MiniMax (内地)",
+            "https://api.minimaxi.com/anthropic",
+            ProviderTier.T1_OFFICIAL_BUILTIN,
+            app.hermes.android.gateway.Provider.API_MODE_ANTHROPIC_MESSAGES,
+        ),
+        LocalServiceTemplate(
+            "Gemini (官方插件 / 兼容地址)",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            ProviderTier.T2_OFFICIAL_PLUGIN,
+        ),
+        LocalServiceTemplate("Groq (models.dev)", "https://api.groq.com/openai/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("Mistral (models.dev)", "https://api.mistral.ai/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("Together AI (models.dev)", "https://api.together.xyz/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("硅基流动 (国际)", "https://api.siliconflow.com/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("硅基流动 (内地)", "https://api.siliconflow.cn/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("火山引擎 Ark (内地)", "https://ark.cn-beijing.volces.com/api/v3", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("百度千帆 (自定义兼容)", "https://qianfan.baidubce.com/v2", ProviderTier.T4_CUSTOM_COMPATIBLE),
+        LocalServiceTemplate("自定义 OpenAI / Anthropic 兼容", "", ProviderTier.T4_CUSTOM_COMPATIBLE),
     )
+
+internal val serviceTemplates: List<Pair<String, String>> =
+    localServiceTemplates.map { it.label to it.baseUrl }
 
 @Composable
 internal fun ServiceChoice(
@@ -92,8 +148,13 @@ internal fun ServiceChoice(
                     text = {
                         Column {
                             Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(item.model, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                item.model,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     },
                     trailingIcon = { if (item.id == selected) AppIcon(AppIconName.Check, tint = colors.primary) },
@@ -101,11 +162,22 @@ internal fun ServiceChoice(
                 )
             }
             if (services.isNotEmpty()) HorizontalDivider()
-            serviceTemplates.forEach { (label, base) ->
+            localServiceTemplates.forEach { template ->
                 DropdownMenuItem(
                     leadingIcon = { AppIcon(if (services.isEmpty()) AppIconName.Cloud else AppIconName.Add) },
-                    text = { Text(label) },
-                    onClick = { expanded = false; create(base) },
+                    text = {
+                        Column {
+                            Text(template.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                template.tier.badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    onClick = { expanded = false; create(template.baseUrl) },
                 )
             }
         }

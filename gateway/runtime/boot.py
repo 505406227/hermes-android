@@ -14,11 +14,25 @@ USER = Path("/home/phone")
 HOME = USER / ".hermes"
 STATE = HOME / "gateway_state.json"
 CLI = [sys.executable, "-I", "-B", "-S", "-u", "-X", "utf8", "/runtime/cli.py", "gateway"]
+VALID_API_MODES = frozenset(("chat_completions", "anthropic_messages", "codex_responses"))
 sys.path[:0] = ["/runtime", "/deps"]
 
 
 def emit(line):
     print(line, flush=True)
+
+
+def resolve_api_mode(raw):
+    if raw is None:
+        return "chat_completions"
+    if not isinstance(raw, str):
+        raise ValueError("api_mode")
+    mode = raw.strip().lower()
+    if not mode:
+        return "chat_completions"
+    if mode not in VALID_API_MODES:
+        raise ValueError("api_mode")
+    return mode
 
 
 def service_profiles(data):
@@ -34,11 +48,12 @@ def service_profiles(data):
         name = entry["label"].strip()
         if not 1 <= len(name) <= 80 or any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in name):
             raise ValueError("name")
+        api_mode = resolve_api_mode(entry.get("api_mode"))
         # The host is an OpenAI-compatible proxy, even when the upstream also speaks /api/tags.
         label = "Ollama Cloud" if name.lower() == "ollama" else name
         profiles.append(dict(
             name=label, provider_key="phone-" + entry["id"], base_url=f"http://127.0.0.1:{port}/v1",
-            api_key=grant, model=entry["model"], api_mode="chat_completions", discover_models=True,
+            api_key=grant, model=entry["model"], api_mode=api_mode, discover_models=True,
         ))
     return profiles
 
@@ -72,10 +87,9 @@ def configure(data):
         if not isinstance(cfg, dict):
             raise ValueError("config")
     else:
+        # Leave tools.tool_search and auxiliary.title_generation at Hermes's native defaults.
         cfg = dict(
-            auxiliary=dict(title_generation=dict(model_upgrade_enabled=False)),
             platform_toolsets=dict(cli=["todo", "memory", "session_search"]),
-            tools=dict(tool_search=dict(enabled="off")),
             terminal=dict(cwd=str(USER)),
         )
     plugins = cfg.setdefault("plugins", {}).setdefault("enabled", [])
@@ -97,8 +111,9 @@ def configure(data):
         # or previous custom endpoint may override the provider's actual transport.
         model = dict(default=name, provider=login)
     else:
+        api_mode = resolve_api_mode(data.get("api_mode"))
         model = dict(default=name, provider="custom", base_url=f"http://127.0.0.1:{port}/v1",
-                     api_key=grant, api_mode="chat_completions")
+                     api_key=grant, api_mode=api_mode)
     cfg.update(
         custom_providers=service_profiles(data),
         model=model,
