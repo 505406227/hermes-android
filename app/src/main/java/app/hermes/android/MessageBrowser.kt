@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,31 +31,34 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -70,16 +75,198 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.File
+import java.util.UUID
 
 private val webShape = RoundedCornerShape(20.dp)
 private val svgViewport = Regex("""(?i)\bviewBox\s*=\s*['"]\s*[-+.\deE]+[\s,]+[-+.\deE]+[\s,]+([-+.\deE]+)[\s,]+([-+.\deE]+)""")
+
+/**
+ * Activity/workspace-scoped host controller for Section L Multi-Tab Web Preview & Live Comment Mode.
+ * Provide via [LocalWebPreviewHost] from `MainActivity.kt` / `ChatScreen.kt` for full multi-tab,
+ * local multi-file project serving, hide-vs-close persistence, and safe draft composer handoff.
+ */
+internal class WebPreviewHostController(
+    val tabManager: WebPreviewTabManager = WebPreviewTabManager(),
+    val localOrigin: LocalProjectOrigin = LocalProjectOrigin(),
+    var composerPorts: WebCommentComposerPorts? = null,
+) {
+    private val liveTabs = mutableStateMapOf<String, BrowserTab>()
+    private val localMounts = LinkedHashMap<String, LocalProjectMount>()
+
+    val commentStore: WebCommentSessionStore get() = tabManager.commentStore
+    val sitePermissions: SitePermissionPolicy get() = tabManager.sitePermissions
+
+    fun openRemoteUrl(
+        url: String,
+        provenance: WebPreviewProvenance,
+        label: String = "",
+        pinned: Boolean = false,
+    ): WebPreviewTabState {
+        val state =
+            tabManager.openTab(
+                target = WebPreviewTarget.RemoteUrl(url = url, label = label),
+                provenance = provenance,
+                pinned = pinned,
+                show = true,
+            )
+        ensureLiveTab(state)
+        return state
+    }
+
+    fun openLocalProject(
+        rootDir: File,
+        entryRelativePath: String = "index.html",
+        provenance: WebPreviewProvenance,
+        label: String = rootDir.name,
+        pinned: Boolean = false,
+    ): WebPreviewTabState {
+        val state =
+            tabManager.openTab(
+                target =
+                    WebPreviewTarget.LocalProject(
+                        rootDirPath = rootDir.canonicalPath,
+                        entryRelativePath = entryRelativePath,
+                        label = label,
+                    ),
+                provenance = provenance,
+                pinned = pinned,
+                show = true,
+            )
+        val live = ensureLiveTab(state)
+        val mount = localMounts.getOrPut(state.tabId) { localOrigin.mount(rootDir, entryRelativePath) }
+        live.loadLocalProject(mount)
+        tabManager.updateNavigation(state.tabId, currentUrl = mount.entryUrl, title = label)
+        return tabManager.tabById(state.tabId) ?: state
+    }
+
+    fun openInlineHtml(
+        documentId: String,
+        source: String,
+        provenance: WebPreviewProvenance,
+        label: String = WebFormat.HTML.label,
+    ): WebPreviewTabState {
+        val state =
+            tabManager.openTab(
+                target =
+                    WebPreviewTarget.InlineDocument(
+                        documentId = documentId,
+                        format = WebFormat.HTML,
+                        source = source,
+                        scripts = true,
+                        label = label,
+                    ),
+                provenance = provenance,
+                pinned = false,
+                show = true,
+            )
+        ensureLiveTab(state)
+        return state
+    }
+
+    fun ensureLiveTab(state: WebPreviewTabState): BrowserTab {
+        liveTabs[state.tabId]?.let { return it }
+        val target = state.target
+        val tab =
+            BrowserTab(
+                document = (target as? WebPreviewTarget.InlineDocument)?.documentId,
+                scripts = (target as? WebPreviewTarget.InlineDocument)?.scripts ?: true,
+                initialAddress = if (target is WebPreviewTarget.RemoteUrl) target.url else "",
+                openLink = { url -> openRemoteUrl(url, state.provenance) },
+                provenance = state.provenance,
+                sitePermissions = sitePermissions,
+                privateMode = false,
+                onScrollChangedCallback = { sx, sy -> tabManager.updateScrollPosition(state.tabId, sx, sy) },
+                onNavigationStateChanged = { url, title, canBack, canForward, prog, failed ->
+                    tabManager.updateNavigation(
+                        tabId = state.tabId,
+                        currentUrl = url.takeIf { it.isNotBlank() },
+                        title = title.takeIf { it.isNotBlank() },
+                        canGoBack = canBack,
+                        canGoForward = canForward,
+                        progress = prog,
+                        loading = prog in 1..99,
+                        failed = failed,
+                    )
+                },
+            )
+        if (target is WebPreviewTarget.LocalProject) {
+            val rootDir = File(target.rootDirPath)
+            if (rootDir.isDirectory) {
+                val mount =
+                    localMounts.getOrPut(state.tabId) {
+                        localOrigin.mount(rootDir, target.entryRelativePath)
+                    }
+                tab.loadLocalProject(mount)
+            }
+        }
+        liveTabs[state.tabId] = tab
+        return tab
+    }
+
+    /** Temporary hide: keeps live [BrowserTab] instances, scroll offsets, and comments alive. */
+    fun hidePanel() {
+        tabManager.hidePanel()
+    }
+
+    fun showPanel(provenance: WebPreviewProvenance? = null): WebPreviewTabState? =
+        tabManager.showPanel(provenance)
+
+    /** True close: permanently closes the live [BrowserTab], unmounts local files, and clears comments. */
+    fun closeTab(tabId: String) {
+        liveTabs.remove(tabId)?.close()
+        localMounts.remove(tabId)?.let { localOrigin.unmount(it.mountId) }
+        tabManager.closeTab(tabId)
+    }
+
+    /** Reloads an open tab cleanly after Agent edits while preserving its scroll position. */
+    fun reloadTabPreservingScroll(
+        tabId: String,
+        updatedInlineSource: String? = null,
+    ) {
+        val updated = tabManager.reloadTabPreservingScroll(tabId, updatedInlineSource) ?: return
+        val live = liveTabs[tabId] ?: return
+        val restore = tabManager.consumePendingScrollRestore(tabId) ?: (updated.scrollX to updated.scrollY)
+        if (updated.target !is WebPreviewTarget.InlineDocument) {
+            live.reloadPreservingScroll(restore.first, restore.second)
+        }
+    }
+
+    fun notifyAgentUpdatedArtifact(
+        provenance: WebPreviewProvenance,
+        updatedPathOrUrl: String,
+    ) {
+        val reloaded = tabManager.notifyAgentUpdatedArtifact(provenance, updatedPathOrUrl)
+        for (tab in reloaded) {
+            val restore = tabManager.consumePendingScrollRestore(tab.tabId) ?: (tab.scrollX to tab.scrollY)
+            liveTabs[tab.tabId]?.reloadPreservingScroll(restore.first, restore.second)
+        }
+    }
+
+    fun handoffCommentsToComposer(
+        scope: WebCommentScopeKey,
+        pageContext: WebPageContext?,
+    ): WebCommentHandoffPayload? {
+        val ports = composerPorts ?: return null
+        return commentStore.handoffToComposer(scope, ports, pageContext)
+    }
+
+    fun dispose() {
+        val tabsCopy = liveTabs.values.toList()
+        liveTabs.clear()
+        for (tab in tabsCopy) tab.close()
+        localMounts.clear()
+        localOrigin.stop()
+    }
+}
+
+internal val LocalWebPreviewHost = staticCompositionLocalOf<WebPreviewHostController?> { null }
 
 private fun svgAspect(source: String): Float {
     val match = svgViewport.find(scalableSvg(source.take(2048))) ?: return 1.5f
@@ -120,8 +307,11 @@ private fun PreviewFrame(
             }
             val size = LocalWindowInfo.current.containerSize
             val surface =
-                Modifier.fillMaxSize().background(p.bg)
-                    .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                Modifier
+                    .fillMaxSize()
+                    .background(p.bg)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
             if (rail != null && size.width > size.height) {
                 Row(surface) {
                     Box(Modifier.fillMaxHeight().weight(1f), content = content)
@@ -151,8 +341,13 @@ private fun PreviewFrame(
 @Composable
 internal fun PendingDocument(p: Palette) {
     Box(
-        Modifier.fillMaxWidth().height(148.dp).clip(webShape).background(p.surface)
-            .border(1.dp, p.line, webShape).testTag("document-pending"),
+        Modifier
+            .fillMaxWidth()
+            .height(148.dp)
+            .clip(webShape)
+            .background(p.surface)
+            .border(1.dp, p.line, webShape)
+            .testTag("document-pending"),
         contentAlignment = Alignment.Center,
     ) {
         ResponseWaitingDots(p, "正在生成预览")
@@ -215,28 +410,51 @@ private fun DocumentCard(
     val inline = play.update(visible, foreground, latest, typing || (wasLatest && !latest), reduced)
     val shown = foreground && !showSource && (visible == true || expanded)
     val playing = expanded || inline != InlinePlayback.Still
-    val runnable = remember(format, code) {
-        format == WebFormat.HTML || format == WebFormat.GIF || format == WebFormat.WEBP ||
-            (format == WebFormat.SVG && Regex("(?i)<(?:animate|set)\\b|<animate(?:Motion|Transform)|@keyframes").containsMatchIn(code))
-    }
+    val runnable =
+        remember(format, code) {
+            format == WebFormat.HTML || format == WebFormat.GIF || format == WebFormat.WEBP ||
+                (format == WebFormat.SVG && Regex("(?i)<(?:animate|set)\\b|<animate(?:Motion|Transform)|@keyframes").containsMatchIn(code))
+        }
     val save = currentDeliverySaver()
+    val host = LocalWebPreviewHost.current
+    val fallbackStore = remember { WebCommentSessionStore() }
+    val commentStore = host?.commentStore ?: fallbackStore
+    val provenance =
+        remember(book.owner, message?.id, title) {
+            host?.tabManager?.currentProvenance?.copy(sourceLabel = title)
+                ?: WebPreviewProvenance(
+                    serverId = "local",
+                    accountKey = book.owner,
+                    botProfile = "default",
+                    sessionId = message?.id ?: "inline",
+                    sourceLabel = title,
+                )
+        }
+    val commentScope = remember(provenance, id) { provenance.scopeForTab("doc:$id") }
+    val commentState = commentStore.stateFor(commentScope)
+    var showCommentReview by remember { mutableStateOf(false) }
     val actionsScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val window = LocalWindowInfo.current.containerSize
     val widthDp = width / density.density
     val screenHeight = window.height / density.density
-    val layout = when {
-        format == WebFormat.HTML -> {
-            val height = measured?.inlineHeight(widthDp, screenHeight) ?: (screenHeight * .55f).coerceIn(188f, 480f)
-            Modifier.height(height.dp)
+    val layout =
+        when {
+            format == WebFormat.HTML -> {
+                val height = measured?.inlineHeight(widthDp, screenHeight) ?: (screenHeight * .55f).coerceIn(188f, 480f)
+                Modifier.height(height.dp)
+            }
+            format == WebFormat.SVG -> Modifier.heightIn(min = 124.dp, max = (screenHeight * 1.2f).dp).aspectRatio(svgAspect(code))
+            else -> Modifier.heightIn(min = 124.dp, max = 540.dp).aspectRatio(1.2f)
         }
-        format == WebFormat.SVG -> Modifier.heightIn(min = 124.dp, max = (screenHeight * 1.2f).dp).aspectRatio(svgAspect(code))
-        else -> Modifier.heightIn(min = 124.dp, max = 540.dp).aspectRatio(1.2f)
-    }
-    val body = Modifier.fillMaxWidth().then(layout).onGloballyPositioned {
-        visible = !it.boundsInWindow().isEmpty
-        width = it.size.width
-    }.testTag("document-preview")
+    val body =
+        Modifier
+            .fillMaxWidth()
+            .then(layout)
+            .onGloballyPositioned {
+                visible = !it.boundsInWindow().isEmpty
+                width = it.size.width
+            }.testTag("document-preview")
 
     // An auto start is consumed by the first pause, including typing, scrolling off screen or backgrounding.
     // A foreground change must not silently re-enter the expanded player.
@@ -253,7 +471,13 @@ private fun DocumentCard(
         if (shown && (playing || still == null)) {
             key(retry) {
                 val scripts = playing && format == WebFormat.HTML
-                val session = rememberBrowserTab(document = id, scripts = scripts) { link = it }
+                val session =
+                    rememberBrowserTab(
+                        document = id,
+                        scripts = scripts,
+                        provenance = provenance,
+                        sitePermissions = host?.sitePermissions,
+                    ) { link = it }
                 LaunchedEffect(session) { session.render(format, code, scripts) }
                 LaunchedEffect(session, session.painted, session.failed) {
                     if (!session.painted && !session.failed) {
@@ -283,8 +507,21 @@ private fun DocumentCard(
         } else {
             null
         }
+    if (tab != null && expanded && format == WebFormat.HTML) {
+        BindCommentModeBridge(
+            tab = tab,
+            scope = commentScope,
+            commentStore = commentStore,
+            commentState = commentState,
+        )
+    }
     fun closePlayer() {
         actionsScope.launch {
+            if (commentState.mode) {
+                commentStore.endCommentMode(commentScope)
+                tab?.setCommentModeEnabled(false)
+            }
+            showCommentReview = false
             if (tab != null && playing && !expanded) {
                 withTimeoutOrNull(180) { tab.frame() }?.let { cover = book.remember(id, it, measured) }
             }
@@ -299,6 +536,24 @@ private fun DocumentCard(
                 if (playing) "暂停预览" else "播放预览",
                 { if (playing) closePlayer() else play = InlinePlayback.Manual },
                 compact = true,
+            )
+        }
+        if (expanded && format == WebFormat.HTML && !showSource) {
+            HermesIconButton(
+                AppIconName.Comment,
+                if (commentState.mode) "关闭元素批注" else "元素批注",
+                {
+                    if (commentState.mode) {
+                        commentStore.endCommentMode(commentScope)
+                        tab?.setCommentModeEnabled(false)
+                    } else {
+                        commentStore.beginCommentMode(commentScope)
+                        tab?.setCommentModeEnabled(true, commentState.tool)
+                    }
+                },
+                compact = true,
+                selected = commentState.mode,
+                badgeDot = commentState.pinCount > 0,
             )
         }
         if (!expanded && !format.bitmap) {
@@ -332,8 +587,13 @@ private fun DocumentCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                title, color = p.ink, fontWeight = FontWeight.Medium, fontSize = 14.sp,
-                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                title,
+                color = p.ink,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             actions()
         }
@@ -356,15 +616,36 @@ private fun DocumentCard(
         } else if (tab?.painted != true || !playing) {
             if (still != null) {
                 Image(
-                    still.bitmap.asImageBitmap(), contentDescription = "打开$title",
+                    still.bitmap.asImageBitmap(),
+                    contentDescription = "打开$title",
                     modifier = Modifier.fillMaxSize().clickable { expanded = true }.testTag("document-still"),
-                    contentScale = ContentScale.FillWidth, alignment = Alignment.TopCenter,
+                    contentScale = ContentScale.FillWidth,
+                    alignment = Alignment.TopCenter,
                 )
             } else {
                 Box(Modifier.fillMaxSize().background(p.surface), contentAlignment = Alignment.Center) {
                     if (shown) ResponseWaitingDots(p, "正在打开预览")
                 }
             }
+        }
+        if (expanded && format == WebFormat.HTML && tab != null && !tab.failed) {
+            CommentModeOverlayHost(
+                p = p,
+                tab = tab,
+                scope = commentScope,
+                commentStore = commentStore,
+                commentState = commentState,
+                provenance = provenance,
+                showReview = showCommentReview,
+                onShowReviewChange = { showCommentReview = it },
+                onHandoff = {
+                    val payload = host?.handoffCommentsToComposer(commentScope, tab.currentPageContext())
+                    if (payload != null) {
+                        showCommentReview = false
+                        closePlayer()
+                    }
+                },
+            )
         }
     }
     link?.let { BrowserDialog(it) { link = null } }
@@ -376,23 +657,203 @@ internal fun WebsitePreview(
     url: String,
     onClose: () -> Unit,
 ) {
+    val host = LocalWebPreviewHost.current
     var enlarged by remember(url) { mutableStateOf(false) }
-    val tab = rememberBrowserTab(address = url)
+    val tab =
+        rememberBrowserTab(
+            address = url,
+            provenance = host?.tabManager?.currentProvenance,
+            sitePermissions = host?.sitePermissions,
+        )
     BrowserFrame(
-        p,
-        tab,
-        enlarged,
+        p = p,
+        tab = tab,
+        expanded = enlarged,
         onExpand = { enlarged = true },
         onClose = { if (enlarged) enlarged = false else onClose() },
+        tabId = "web:${phoneTextDigest(url)}",
+        provenance = host?.tabManager?.currentProvenance,
+        host = host,
     )
 }
 
 @Composable
 internal fun BrowserDialog(
     address: String = "",
+    composerPorts: WebCommentComposerPorts? = null,
     onClose: () -> Unit,
 ) {
-    BrowserFrame(LocalPalette.current, rememberBrowserTab(address), true, onExpand = {}, onClose = onClose, standalone = true)
+    val host = LocalWebPreviewHost.current
+    val tab =
+        rememberBrowserTab(
+            address = address,
+            provenance = host?.tabManager?.currentProvenance,
+            sitePermissions = host?.sitePermissions,
+        )
+    BrowserFrame(
+        p = LocalPalette.current,
+        tab = tab,
+        expanded = true,
+        onExpand = {},
+        onClose = onClose,
+        standalone = true,
+        tabId = "dialog:${phoneTextDigest(address)}",
+        provenance = host?.tabManager?.currentProvenance,
+        host = host,
+        composerPorts = composerPorts,
+    )
+}
+
+/**
+ * Multi-tab Web Preview Workspace Dialog with:
+ * - Horizontal tab switcher (pinned tabs, per-tab Comment badge, true Close `×`, `+` New Tab)
+ * - Temporary **Hide** (keeps live GeckoSessions, scroll, history, and Comment pins alive!)
+ * - Provenance header (Agent / Session / Source)
+ * - Full Comment Mode & one-tap safe composer handoff
+ */
+@Composable
+internal fun WebPreviewWorkspaceDialog(
+    controller: WebPreviewHostController,
+    p: Palette,
+    provenance: WebPreviewProvenance,
+    onHandoffAccepted: ((WebCommentHandoffPayload) -> Unit)? = null,
+) {
+    if (!controller.tabManager.panelVisible) return
+    val visibleTabs = controller.tabManager.visibleTabsFor(provenance)
+    val activeState = controller.tabManager.activeTabFor(provenance) ?: return
+    val activeBrowserTab = controller.ensureLiveTab(activeState)
+
+    Dialog(
+        onDismissRequest = { controller.hidePanel() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        val root = LocalView.current
+        SideEffect {
+            (root.parent as? DialogWindowProvider)?.window?.let { window ->
+                val insetsController = WindowCompat.getInsetsController(window, root)
+                insetsController.isAppearanceLightStatusBars = p.bg.luminance() > 0.5f
+                insetsController.isAppearanceLightNavigationBars = p.bg.luminance() > 0.5f
+            }
+        }
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(p.bg)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
+                    .testTag("web-preview-workspace"),
+        ) {
+            // Multi-tab strip with temporary Hide vs per-tab true Close
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .background(p.surface)
+                        .border(0.5.dp, p.line)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (tabItem in visibleTabs) {
+                        val selected = tabItem.tabId == activeState.tabId
+                        val pinCount = controller.commentStore.pinCount(tabItem.commentScope)
+                        Row(
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) p.accentSoft else p.chip)
+                                    .border(1.dp, if (selected) p.accent else p.line, RoundedCornerShape(14.dp))
+                                    .clickable { controller.tabManager.selectTab(tabItem.tabId, provenance) }
+                                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                    .testTag("preview-tab-${tabItem.tabId}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (tabItem.pinned) {
+                                AppIcon(AppIconName.Pin, size = 12.dp, tint = p.accent)
+                            }
+                            Text(
+                                text = tabItem.title.ifBlank { "网页" },
+                                color = if (selected) p.accent else p.ink,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (pinCount > 0) {
+                                CommentPinBadge(number = pinCount)
+                            }
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .clickable { controller.closeTab(tabItem.tabId) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AppIcon(AppIconName.Close, size = 12.dp, tint = p.ink2, contentDescription = "关闭标签")
+                            }
+                        }
+                    }
+                    HermesIconButton(
+                        icon = AppIconName.Add,
+                        contentDescription = "新建网页标签",
+                        onClick = { controller.openRemoteUrl("", provenance, label = "新标签") },
+                        compact = true,
+                    )
+                }
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.chip)
+                            .clickable { controller.hidePanel() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("web-preview-hide-btn"),
+                ) {
+                    Text("隐藏", color = p.ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+
+            // Active tab surface with Comment Mode, navigation, permissions, and scroll-preserving reload
+            key(activeState.tabId) {
+                val inlineTarget = activeState.target as? WebPreviewTarget.InlineDocument
+                if (inlineTarget != null) {
+                    LaunchedEffect(activeState.tabId, activeState.reloadGeneration, inlineTarget.source) {
+                        val restore = controller.tabManager.consumePendingScrollRestore(activeState.tabId)
+                        activeBrowserTab.render(
+                            format = inlineTarget.format,
+                            code = inlineTarget.source,
+                            scripts = inlineTarget.scripts,
+                            preserveScroll = restore,
+                        )
+                    }
+                }
+                BrowserSurfaceWithChrome(
+                    p = p,
+                    tab = activeBrowserTab,
+                    expanded = true,
+                    onExpand = {},
+                    onClose = { controller.closeTab(activeState.tabId) },
+                    onReload = { controller.reloadTabPreservingScroll(activeState.tabId) },
+                    tabId = activeState.tabId,
+                    provenance = activeState.provenance,
+                    host = controller,
+                    onHandoffAccepted = { payload ->
+                        onHandoffAccepted?.invoke(payload)
+                        controller.hidePanel()
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -403,66 +864,492 @@ private fun BrowserFrame(
     onExpand: () -> Unit,
     onClose: () -> Unit,
     standalone: Boolean = false,
+    tabId: String = "standalone",
+    provenance: WebPreviewProvenance? = null,
+    host: WebPreviewHostController? = null,
+    composerPorts: WebCommentComposerPorts? = null,
 ) {
+    val fallbackStore = remember { WebCommentSessionStore() }
+    val commentStore = host?.commentStore ?: fallbackStore
+    val resolvedProvenance =
+        remember(provenance, tabId) {
+            provenance
+                ?: WebPreviewProvenance(
+                    serverId = "local",
+                    accountKey = "default",
+                    botProfile = "default",
+                    sessionId = "standalone",
+                )
+        }
+    val commentScope = remember(resolvedProvenance, tabId) { resolvedProvenance.scopeForTab(tabId) }
+    val commentState = commentStore.stateFor(commentScope)
+    var showReview by remember { mutableStateOf(false) }
+
+    if (expanded) {
+        BindCommentModeBridge(
+            tab = tab,
+            scope = commentScope,
+            commentStore = commentStore,
+            commentState = commentState,
+        )
+    }
+
     PreviewFrame(
-        p,
-        expanded,
+        p = p,
+        expanded = expanded,
         onDismiss = { if (tab.canGoBack) tab.back() else onClose() },
-        bodySize = Modifier.fillMaxWidth()
-            .height((LocalWindowInfo.current.containerSize.height / LocalDensity.current.density * .72f).coerceIn(248f, 844f).dp)
-            .testTag("web-preview"),
+        bodySize =
+            Modifier
+                .fillMaxWidth()
+                .height((LocalWindowInfo.current.containerSize.height / LocalDensity.current.density * .72f).coerceIn(248f, 844f).dp)
+                .testTag("web-preview"),
         keepPlace = !standalone,
         tools = {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (tab.canGoBack) HermesIconButton(AppIconName.Back, "上一页", tab::back, compact = true)
-                if (tab.canGoForward) HermesIconButton(AppIconName.Back, "下一页", tab::forward, Modifier.rotate(180f), compact = true)
-                if (expanded) {
-                    BrowserAddress(p, tab, Modifier.weight(1f))
-                } else {
-                    AppIcon(AppIconName.Browser, Modifier.padding(start = 8.dp), 18.dp, p.ink2)
-                    Text(
-                        tab.address
-                            .toHttpUrlOrNull()
-                            ?.host
-                            .orEmpty(),
-                        Modifier.weight(1f).clickable(onClick = onExpand).padding(horizontal = 8.dp, vertical = 12.dp),
-                        color = p.ink,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (expanded && tab.address.isNotEmpty()) {
-                    HermesIconButton(AppIconName.Refresh, "重新加载", tab::reload, compact = true)
-                }
-                if (!expanded) HermesIconButton(AppIconName.Fullscreen, "放大网页", onExpand, compact = true)
-                HermesIconButton(AppIconName.Close, if (expanded) "关闭浏览器" else "关闭网页", onClose, compact = true)
-            }
+            BrowserToolbarRow(
+                p = p,
+                tab = tab,
+                expanded = expanded,
+                commentMode = commentState.mode,
+                pinCount = commentState.pinCount,
+                onToggleCommentMode = {
+                    if (commentState.mode) {
+                        commentStore.endCommentMode(commentScope)
+                        tab.setCommentModeEnabled(false)
+                    } else {
+                        commentStore.beginCommentMode(commentScope)
+                        tab.setCommentModeEnabled(true, commentState.tool)
+                    }
+                },
+                onReload = { tab.reloadPreservingScroll() },
+                onExpand = onExpand,
+                onClose = onClose,
+            )
         },
     ) {
-        BrowserSurface(tab, Modifier.fillMaxSize())
-        if (tab.progress in 1..99) {
-            LinearProgressIndicator(
-                progress = { tab.progress / 100f },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = p.accent,
-                trackColor = p.line,
+        BrowserBodyContent(
+            p = p,
+            tab = tab,
+            expanded = expanded,
+            commentScope = commentScope,
+            commentStore = commentStore,
+            commentState = commentState,
+            provenance = resolvedProvenance,
+            showReview = showReview,
+            onShowReviewChange = { showReview = it },
+            onHandoff = {
+                val payload =
+                    composerPorts?.let { ports ->
+                        commentStore.handoffToComposer(commentScope, ports, tab.currentPageContext())
+                    } ?: host?.handoffCommentsToComposer(commentScope, tab.currentPageContext())
+                if (payload != null) {
+                    showReview = false
+                    onClose()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BrowserSurfaceWithChrome(
+    p: Palette,
+    tab: BrowserTab,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onClose: () -> Unit,
+    onReload: () -> Unit,
+    tabId: String,
+    provenance: WebPreviewProvenance,
+    host: WebPreviewHostController,
+    onHandoffAccepted: (WebCommentHandoffPayload) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val commentStore = host.commentStore
+    val commentScope = remember(provenance, tabId) { provenance.scopeForTab(tabId) }
+    val commentState = commentStore.stateFor(commentScope)
+    var showReview by remember { mutableStateOf(false) }
+
+    BindCommentModeBridge(
+        tab = tab,
+        scope = commentScope,
+        commentStore = commentStore,
+        commentState = commentState,
+    )
+
+    Column(modifier) {
+        BrowserToolbarRow(
+            p = p,
+            tab = tab,
+            expanded = expanded,
+            commentMode = commentState.mode,
+            pinCount = commentState.pinCount,
+            onToggleCommentMode = {
+                if (commentState.mode) {
+                    commentStore.endCommentMode(commentScope)
+                    tab.setCommentModeEnabled(false)
+                } else {
+                    commentStore.beginCommentMode(commentScope)
+                    tab.setCommentModeEnabled(true, commentState.tool)
+                }
+            },
+            onReload = onReload,
+            onExpand = onExpand,
+            onClose = onClose,
+        )
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            BrowserBodyContent(
+                p = p,
+                tab = tab,
+                expanded = expanded,
+                commentScope = commentScope,
+                commentStore = commentStore,
+                commentState = commentState,
+                provenance = provenance,
+                showReview = showReview,
+                onShowReviewChange = { showReview = it },
+                onHandoff = {
+                    val payload = host.handoffCommentsToComposer(commentScope, tab.currentPageContext())
+                    if (payload != null) {
+                        showReview = false
+                        onHandoffAccepted(payload)
+                    }
+                },
             )
         }
-        if (tab.address.isEmpty() || tab.failed) {
-            Row(
-                Modifier.fillMaxSize().background(p.bg),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                if (tab.failed) {
-                    Text("无法打开网页", color = p.ink2)
-                    HermesIconButton(AppIconName.Refresh, "再试一次", tab::reload)
-                } else {
-                    AppIcon(AppIconName.Browser, Modifier.size(64.dp), 64.dp, p.line)
-                }
+    }
+}
+
+@Composable
+private fun BrowserToolbarRow(
+    p: Palette,
+    tab: BrowserTab,
+    expanded: Boolean,
+    commentMode: Boolean,
+    pinCount: Int,
+    onToggleCommentMode: () -> Unit,
+    onReload: () -> Unit,
+    onExpand: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (tab.canGoBack) HermesIconButton(AppIconName.Back, "上一页", tab::back, compact = true)
+        if (tab.canGoForward) HermesIconButton(AppIconName.Back, "下一页", tab::forward, Modifier.rotate(180f), compact = true)
+        if (expanded) {
+            if (tab.isOfflineDocument) {
+                Text(
+                    text = tab.pageTitle.ifBlank { "本地网页预览" },
+                    color = p.ink,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                )
+            } else {
+                BrowserAddress(p, tab, Modifier.weight(1f))
+            }
+        } else {
+            AppIcon(AppIconName.Browser, Modifier.padding(start = 8.dp), 18.dp, p.ink2)
+            Text(
+                tab.address
+                    .toHttpUrlOrNull()
+                    ?.host
+                    .orEmpty(),
+                Modifier.weight(1f).clickable(onClick = onExpand).padding(horizontal = 8.dp, vertical = 12.dp),
+                color = p.ink,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (expanded && tab.hasContent) {
+            HermesIconButton(
+                icon = AppIconName.Comment,
+                contentDescription = if (commentMode) "关闭元素批注" else "元素批注",
+                onClick = onToggleCommentMode,
+                compact = true,
+                selected = commentMode,
+                badgeDot = pinCount > 0,
+            )
+            HermesIconButton(AppIconName.Refresh, "重新加载", onReload, compact = true)
+        }
+        if (!expanded) HermesIconButton(AppIconName.Fullscreen, "放大网页", onExpand, compact = true)
+        HermesIconButton(AppIconName.Close, if (expanded) "关闭浏览器" else "关闭网页", onClose, compact = true)
+    }
+}
+
+@Composable
+private fun BoxScope.BrowserBodyContent(
+    p: Palette,
+    tab: BrowserTab,
+    expanded: Boolean,
+    commentScope: WebCommentScopeKey,
+    commentStore: WebCommentSessionStore,
+    commentState: WebCommentSessionState,
+    provenance: WebPreviewProvenance,
+    showReview: Boolean,
+    onShowReviewChange: (Boolean) -> Unit,
+    onHandoff: () -> Unit,
+) {
+    BrowserSurface(tab, Modifier.fillMaxSize())
+    if (tab.progress in 1..99) {
+        LinearProgressIndicator(
+            progress = { tab.progress / 100f },
+            modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+            color = p.accent,
+            trackColor = p.line,
+        )
+    }
+    if (!tab.hasContent || tab.failed) {
+        Row(
+            Modifier.fillMaxSize().background(p.bg),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (tab.failed) {
+                Text("无法打开网页", color = p.ink2)
+                HermesIconButton(AppIconName.Refresh, "再试一次", tab::reload)
+            } else {
+                AppIcon(AppIconName.Browser, Modifier.size(64.dp), 64.dp, p.line)
             }
         }
+    }
+    tab.pendingPermissionPrompt?.let { prompt ->
+        WebSitePermissionBanner(
+            p = p,
+            prompt = prompt,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+    }
+    if (expanded && tab.hasContent && !tab.failed) {
+        CommentModeOverlayHost(
+            p = p,
+            tab = tab,
+            scope = commentScope,
+            commentStore = commentStore,
+            commentState = commentState,
+            provenance = provenance,
+            showReview = showReview,
+            onShowReviewChange = onShowReviewChange,
+            onHandoff = onHandoff,
+        )
+    }
+}
+
+@Composable
+private fun BindCommentModeBridge(
+    tab: BrowserTab,
+    scope: WebCommentScopeKey,
+    commentStore: WebCommentSessionStore,
+    commentState: WebCommentSessionState,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    DisposableEffect(tab, scope) {
+        tab.setCommentEventListener { event ->
+            when (event) {
+                is WebCommentBridgeEvent.Ready -> {
+                    commentStore.setOverlayReady(scope, true)
+                    val cur = commentStore.stateFor(scope)
+                    if (cur.mode) {
+                        tab.setCommentModeEnabled(true, cur.tool)
+                        tab.syncCommentPins(cur.stack.pins)
+                    }
+                }
+                is WebCommentBridgeEvent.ModeAck -> commentStore.setOverlayReady(scope, event.enabled)
+                is WebCommentBridgeEvent.PickElement -> {
+                    val pageContext =
+                        tab.currentPageContext().copy(
+                            url = event.pageUrl.ifBlank { tab.currentPageContext().url },
+                            title = event.pageTitle.ifBlank { tab.pageTitle },
+                            viewport = event.viewport,
+                        )
+                    val updatedState =
+                        if (event.fromParent && commentStore.stateFor(scope).draft != null) {
+                            commentStore.replaceDraftTarget(
+                                scope = scope,
+                                kind = WebCommentPinKind.ELEMENT,
+                                rect = event.rect,
+                                pageRect = event.pageRect,
+                                identity = event.identity,
+                                pageContext = pageContext,
+                            )
+                        } else {
+                            commentStore.startDraft(
+                                scope,
+                                WebCommentDraft(
+                                    kind = WebCommentPinKind.ELEMENT,
+                                    rect = event.rect,
+                                    pageRect = event.pageRect,
+                                    identity = event.identity,
+                                    pageContext = pageContext,
+                                ),
+                            )
+                        }
+                    val activeDraft = updatedState.draft ?: return@setCommentEventListener
+                    val pinNumber =
+                        activeDraft.editingPinId?.let { editId ->
+                            updatedState.stack.pins.firstOrNull { it.id == editId }?.number
+                        } ?: updatedState.stack.nextNumber
+                    val expectedDraftId = activeDraft.draftId
+                    tab.showCommentDraft(event.rect, pinNumber)
+                    coroutineScope.launch {
+                        val crop = tab.captureElementCrop(event.rect, pinNumber)
+                        commentStore.attachDraftCropIfMatching(scope, expectedDraftId, event.rect, crop)
+                    }
+                }
+                is WebCommentBridgeEvent.PickArea -> {
+                    val pageContext =
+                        tab.currentPageContext().copy(
+                            url = event.pageUrl.ifBlank { tab.currentPageContext().url },
+                            title = event.pageTitle.ifBlank { tab.pageTitle },
+                            viewport = event.viewport,
+                        )
+                    val updatedState =
+                        commentStore.startDraft(
+                            scope,
+                            WebCommentDraft(
+                                kind = WebCommentPinKind.AREA,
+                                rect = event.rect,
+                                pageRect = event.pageRect,
+                                identity = event.identity,
+                                pageContext = pageContext,
+                            ),
+                        )
+                    val activeDraft = updatedState.draft ?: return@setCommentEventListener
+                    val pinNumber = updatedState.stack.nextNumber
+                    val expectedDraftId = activeDraft.draftId
+                    tab.showCommentDraft(event.rect, pinNumber)
+                    coroutineScope.launch {
+                        val crop = tab.captureElementCrop(event.rect, pinNumber)
+                        commentStore.attachDraftCropIfMatching(scope, expectedDraftId, event.rect, crop)
+                    }
+                }
+                is WebCommentBridgeEvent.Reposition -> {
+                    commentStore.updatePinPositions(scope, event.pinPositions)
+                }
+                is WebCommentBridgeEvent.PickMiss,
+                is WebCommentBridgeEvent.ScrollChanged,
+                is WebCommentBridgeEvent.CaptureReady,
+                -> Unit
+            }
+        }
+        onDispose { tab.setCommentEventListener(null) }
+    }
+    LaunchedEffect(tab, commentState.stack.pins) {
+        if (commentState.mode) {
+            tab.syncCommentPins(commentState.stack.pins)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.CommentModeOverlayHost(
+    p: Palette,
+    tab: BrowserTab,
+    scope: WebCommentScopeKey,
+    commentStore: WebCommentSessionStore,
+    commentState: WebCommentSessionState,
+    provenance: WebPreviewProvenance,
+    showReview: Boolean,
+    onShowReviewChange: (Boolean) -> Unit,
+    onHandoff: () -> Unit,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    if (commentState.mode) {
+        WebCommentTouchOverlay(
+            state = commentState,
+            viewport = tab.viewport,
+            onInspectPoint = { cssX, cssY -> tab.inspectPoint(cssX, cssY) },
+            onInspectRect = { rect -> tab.inspectRect(rect) },
+            onAdjustDraftRect = { adjusted ->
+                val vp = tab.viewport
+                val pageRect = vp.toPageRect(adjusted)
+                commentStore.adjustDraftRect(scope, adjusted, pageRect)
+                val draftNum =
+                    commentState.draft?.editingPinId?.let { editId ->
+                        commentState.stack.pins.firstOrNull { it.id == editId }?.number
+                    } ?: commentState.stack.nextNumber
+                tab.showCommentDraft(adjusted, draftNum)
+            },
+            onSelectPin = { pin ->
+                commentStore.beginEditPin(scope, pin.id)
+                tab.showCommentDraft(pin.rect, pin.number)
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        WebCommentToolbarStrip(
+            p = p,
+            state = commentState,
+            canExpandParent = commentState.draft?.kind == WebCommentPinKind.ELEMENT,
+            onSelectTool = { tool ->
+                commentStore.setSelectionTool(scope, tool)
+                tab.setCommentTool(tool)
+            },
+            onSelectParent = { tab.selectParentElement() },
+            onOpenReview = { onShowReviewChange(true) },
+            onHandoffToComposer = onHandoff,
+            onExitCommentMode = {
+                commentStore.endCommentMode(scope)
+                tab.setCommentModeEnabled(false)
+            },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+        commentState.draft?.let { draft ->
+            val pinNumber =
+                draft.editingPinId?.let { editId ->
+                    commentState.stack.pins.firstOrNull { it.id == editId }?.number
+                } ?: commentState.stack.nextNumber
+            WebCommentDraftBar(
+                draft = draft,
+                pinNumber = pinNumber,
+                onNoteChange = { commentStore.updateDraftNote(scope, it) },
+                onExpandParent =
+                    if (draft.kind == WebCommentPinKind.ELEMENT) {
+                        { tab.selectParentElement() }
+                    } else {
+                        null
+                    },
+                onCancel = {
+                    commentStore.cancelDraft(scope)
+                    tab.hideCommentDraft()
+                },
+                onSave = {
+                    coroutineScope.launch {
+                        val crop =
+                            draft.crop?.takeIf { it.hasImage && it.rect == draft.rect }
+                                ?: tab.captureElementCrop(draft.rect, pinNumber)
+                        // Saving appends to the pin stack ONLY — NEVER auto-sends!
+                        commentStore.saveDraft(scope, cropOverride = crop)
+                        tab.hideCommentDraft()
+                        tab.syncCommentPins(commentStore.stateFor(scope).stack.pins)
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+    if (showReview) {
+        WebCommentReviewSheet(
+            p = p,
+            pins = commentState.stack.pins,
+            provenance = provenance,
+            onEditPin = { pin ->
+                onShowReviewChange(false)
+                commentStore.beginEditPin(scope, pin.id)
+                tab.setCommentModeEnabled(true, commentState.tool)
+                tab.showCommentDraft(pin.rect, pin.number)
+            },
+            onDeletePin = { pin ->
+                commentStore.deletePin(scope, pin.id)
+                tab.syncCommentPins(commentStore.stateFor(scope).stack.pins)
+            },
+            onHandoffToComposer = onHandoff,
+            onDismiss = { onShowReviewChange(false) },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 }
 
