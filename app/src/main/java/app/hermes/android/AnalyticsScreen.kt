@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,21 +19,22 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +99,68 @@ internal fun formatUsdCost(costUsd: Double): String {
     }
 }
 
+internal const val ANALYTICS_UNAVAILABLE_LABEL = "暂无"
+
+internal fun formatNullableTokens(tokens: Long?): String =
+    if (tokens == null || tokens < 0L) ANALYTICS_UNAVAILABLE_LABEL else formatCompactTokens(tokens)
+
+internal fun formatNullableUsdCost(costUsd: Double?): String =
+    if (costUsd == null || !costUsd.isFinite() || costUsd < 0.0) {
+        ANALYTICS_UNAVAILABLE_LABEL
+    } else if (costUsd == 0.0) {
+        "$0.00"
+    } else {
+        formatUsdCost(costUsd)
+    }
+
+internal fun formatNullableRatePercent(fraction: Double?): String =
+    if (fraction == null || !fraction.isFinite() || fraction < 0.0) {
+        ANALYTICS_UNAVAILABLE_LABEL
+    } else {
+        String.format(Locale.US, "%.1f%%", (fraction * 100.0).coerceIn(0.0, 100.0))
+    }
+
+internal fun formatNullableSpeed(tokensPerSecond: Double?): String =
+    if (tokensPerSecond == null || !tokensPerSecond.isFinite() || tokensPerSecond <= 0.0) {
+        ANALYTICS_UNAVAILABLE_LABEL
+    } else {
+        String.format(Locale.US, "%.1f tok/s", tokensPerSecond)
+    }
+
+internal fun formatChatStatusBarChip(
+    metric: ChatStatusBarMetric,
+    live: SessionLiveMetrics,
+): String =
+    when (metric) {
+        ChatStatusBarMetric.MODEL -> live.model ?: ANALYTICS_UNAVAILABLE_LABEL
+        ChatStatusBarMetric.CONTEXT_OCCUPANCY -> {
+            val pct = live.contextOccupancyFraction
+            if (pct == null) {
+                "上下文 $ANALYTICS_UNAVAILABLE_LABEL"
+            } else {
+                "上下文 ${formatNullableRatePercent(pct)}"
+            }
+        }
+        ChatStatusBarMetric.GENERATION_SPEED -> formatNullableSpeed(live.tokensPerSecond)
+        ChatStatusBarMetric.SESSION_COST -> {
+            when {
+                live.actualCostUsd != null -> "实结 ${formatNullableUsdCost(live.actualCostUsd)}"
+                live.estimatedCostUsd != null -> "估算 ${formatNullableUsdCost(live.estimatedCostUsd)}"
+                else -> "费用 $ANALYTICS_UNAVAILABLE_LABEL"
+            }
+        }
+        ChatStatusBarMetric.CACHE_HIT_RATE -> "缓存 ${formatNullableRatePercent(live.cacheHitRate)}"
+        ChatStatusBarMetric.REASONING_EFFORT -> "推理 ${live.reasoningEffort ?: ANALYTICS_UNAVAILABLE_LABEL}"
+        ChatStatusBarMetric.TOKENS_IO -> {
+            if (live.inputTokens == null && live.outputTokens == null) {
+                "Token $ANALYTICS_UNAVAILABLE_LABEL"
+            } else {
+                "入 ${formatNullableTokens(live.inputTokens)} / 出 ${formatNullableTokens(live.outputTokens)}"
+            }
+        }
+        ChatStatusBarMetric.ACTIVE_PROFILE -> live.activeProfile ?: ANALYTICS_UNAVAILABLE_LABEL
+    }
+
 internal fun formatSharePercent(
     part: Long,
     total: Long,
@@ -160,6 +224,11 @@ internal fun AnalyticsScreen(
     onSelectPeriodDays: (Int) -> Unit = {},
     onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
+    enhanced: EnhancedAnalyticsSnapshot? = null,
+    liveMetrics: SessionLiveMetrics? = null,
+    agentBreakdown: List<AgentUsageBreakdown> = emptyList(),
+    statusBarConfig: ChatStatusBarConfig = ChatStatusBarConfig(),
+    onUpdateStatusBarConfig: ((ChatStatusBarConfig) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     BackHandler(enabled = !isSplitPane, onBack = onBack)
@@ -212,7 +281,7 @@ internal fun AnalyticsScreen(
                 val empty = if (snapshot.confirmed) !snapshot.hasUsage() else snapshot.error != null
                 if (empty) {
                     Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     ) {
@@ -221,6 +290,14 @@ internal fun AnalyticsScreen(
                             Text("这段时间还没有用量记录", color = scheme.onSurfaceVariant)
                         } else {
                             Text("暂时无法查看统计", color = scheme.onSurfaceVariant)
+                        }
+                        if (onUpdateStatusBarConfig != null) {
+                            Spacer(Modifier.height(8.dp))
+                            ChatStatusBarMetricsCard(
+                                config = statusBarConfig,
+                                liveMetrics = liveMetrics ?: SessionLiveMetrics(),
+                                onUpdate = onUpdateStatusBarConfig,
+                            )
                         }
                     }
                 } else {
@@ -238,12 +315,74 @@ internal fun AnalyticsScreen(
                                 ) {
                                     AnalyticsKpiCard(
                                         label = "总 Token",
-                                        value = if (snapshot.confirmed) formatCompactTokens(snapshot.totalTokens) else "—",
+                                        value =
+                                            when {
+                                                !snapshot.confirmed -> "—"
+                                                enhanced != null -> formatNullableTokens(enhanced.totalTokens)
+                                                else -> formatCompactTokens(snapshot.totalTokens)
+                                            },
                                         modifier = Modifier.weight(1f),
                                     )
                                     AnalyticsKpiCard(
                                         label = "估算费用",
-                                        value = if (snapshot.confirmed) formatUsdCost(snapshot.totalCostUsd) else "—",
+                                        value =
+                                            when {
+                                                !snapshot.confirmed -> "—"
+                                                enhanced != null -> formatNullableUsdCost(enhanced.estimatedCostUsd)
+                                                else -> formatUsdCost(snapshot.totalCostUsd)
+                                            },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AnalyticsKpiCard(
+                                        label = "实际结算费用",
+                                        value =
+                                            if (snapshot.confirmed) {
+                                                formatNullableUsdCost(enhanced?.actualCostUsd)
+                                            } else {
+                                                "—"
+                                            },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    AnalyticsKpiCard(
+                                        label = "缓存命中率",
+                                        value =
+                                            if (snapshot.confirmed) {
+                                                formatNullableRatePercent(enhanced?.cacheHitRate)
+                                            } else {
+                                                "—"
+                                            },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AnalyticsKpiCard(
+                                        label = "输入 / 输出 Token",
+                                        value =
+                                            if (!snapshot.confirmed) {
+                                                "—"
+                                            } else if (enhanced != null && (enhanced.inputTokens != null || enhanced.outputTokens != null)) {
+                                                "${formatNullableTokens(enhanced.inputTokens)} / ${formatNullableTokens(enhanced.outputTokens)}"
+                                            } else {
+                                                ANALYTICS_UNAVAILABLE_LABEL
+                                            },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    AnalyticsKpiCard(
+                                        label = "推理 Token",
+                                        value =
+                                            if (snapshot.confirmed) {
+                                                formatNullableTokens(enhanced?.reasoningTokens)
+                                            } else {
+                                                "—"
+                                            },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -253,14 +392,57 @@ internal fun AnalyticsScreen(
                                 ) {
                                     AnalyticsKpiCard(
                                         label = "会话数",
-                                        value = if (snapshot.confirmed) snapshot.totalSessions.coerceAtLeast(0).toString() else "—",
+                                        value =
+                                            if (!snapshot.confirmed) {
+                                                "—"
+                                            } else if (enhanced != null) {
+                                                enhanced.totalSessions?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL
+                                            } else {
+                                                snapshot.totalSessions.coerceAtLeast(0).toString()
+                                            },
                                         modifier = Modifier.weight(1f),
                                     )
                                     AnalyticsKpiCard(
                                         label = "模型调用",
-                                        value = if (snapshot.confirmed) totalApiCalls.toString() else "—",
+                                        value =
+                                            if (!snapshot.confirmed) {
+                                                "—"
+                                            } else if (enhanced != null) {
+                                                enhanced.totalApiCalls?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL
+                                            } else {
+                                                totalApiCalls.toString()
+                                            },
                                         modifier = Modifier.weight(1f),
                                     )
+                                }
+                                if (enhanced?.avgTokensPerSecond != null || liveMetrics?.tokensPerSecond != null ||
+                                    liveMetrics?.contextOccupancyFraction != null
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        AnalyticsKpiCard(
+                                            label = "平均生成速度",
+                                            value =
+                                                if (snapshot.confirmed) {
+                                                    formatNullableSpeed(liveMetrics?.tokensPerSecond ?: enhanced?.avgTokensPerSecond)
+                                                } else {
+                                                    "—"
+                                                },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        AnalyticsKpiCard(
+                                            label = "实时上下文占用",
+                                            value =
+                                                if (snapshot.confirmed) {
+                                                    formatNullableRatePercent(liveMetrics?.contextOccupancyFraction)
+                                                } else {
+                                                    "—"
+                                                },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -272,10 +454,34 @@ internal fun AnalyticsScreen(
                             }
                         }
 
+                        // Provider breakdown (Section T-02)
+                        val providers = enhanced?.providers.orEmpty()
+                        if (providers.isNotEmpty()) {
+                            item(key = "providers_section") {
+                                AnalyticsProvidersCard(providers = providers)
+                            }
+                        }
+
+                        // Agent breakdown (Section T-02)
+                        val effectiveAgents = agentBreakdown.ifEmpty { enhanced?.agents.orEmpty() }
+                        if (effectiveAgents.isNotEmpty()) {
+                            item(key = "agents_section") {
+                                AnalyticsAgentsCard(agents = effectiveAgents)
+                            }
+                        }
+
                         // Model share distribution
                         if (modelShares.isNotEmpty()) {
                             item(key = "models_section") {
                                 AnalyticsModelsCard(rows = modelShares)
+                            }
+                        }
+
+                        // Aux tasks cost/token breakdown
+                        val auxTasks = enhanced?.auxTasks.orEmpty()
+                        if (auxTasks.isNotEmpty()) {
+                            item(key = "aux_tasks") {
+                                AnalyticsAuxTasksCard(tasks = auxTasks)
                             }
                         }
 
@@ -293,6 +499,17 @@ internal fun AnalyticsScreen(
                                 AnalyticsTopCountsCard(
                                     title = "高频工具",
                                     items = snapshot.topTools.take(8),
+                                )
+                            }
+                        }
+
+                        // Customizable chat status-bar metric selector/order/visibility (Section T-03)
+                        if (onUpdateStatusBarConfig != null) {
+                            item(key = "status_bar_customizer") {
+                                ChatStatusBarMetricsCard(
+                                    config = statusBarConfig,
+                                    liveMetrics = liveMetrics ?: SessionLiveMetrics(),
+                                    onUpdate = onUpdateStatusBarConfig,
                                 )
                             }
                         }
@@ -684,6 +901,240 @@ private fun AnalyticsTopCountsCard(
                     text = safeCount.toString(),
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall.tabular(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsProvidersCard(providers: List<ProviderUsageBreakdown>) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "提供商分布",
+            color = scheme.onSurface,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        providers.forEach { p ->
+            val total =
+                if (p.inputTokens != null && p.outputTokens != null) {
+                    p.inputTokens + p.outputTokens
+                } else {
+                    null
+                }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(p.provider, color = scheme.onSurface, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "${formatNullableTokens(total)} · 缓存 ${formatNullableRatePercent(p.cacheHitRate)}",
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                    )
+                }
+                Text(
+                    text = "估算 ${formatNullableUsdCost(p.estimatedCostUsd)} · 实结 ${formatNullableUsdCost(p.actualCostUsd)} · 推理 ${formatNullableTokens(p.reasoningTokens)}",
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsAgentsCard(agents: List<AgentUsageBreakdown>) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Agent 消耗分布",
+            color = scheme.onSurface,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        agents.forEach { a ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(a.label, color = scheme.onSurface, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "会话 ${a.sessions?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL} · 调用 ${a.apiCalls?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL}",
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = formatNullableTokens(a.totalTokens),
+                        color = scheme.onSurface,
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "估 ${formatNullableUsdCost(a.estimatedCostUsd)} / 实 ${formatNullableUsdCost(a.actualCostUsd)}",
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsAuxTasksCard(tasks: List<AuxTaskUsageBreakdown>) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("辅助任务消耗", color = scheme.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+        tasks.forEach { t ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(t.task, color = scheme.onSurface, fontSize = 12.sp)
+                Text(
+                    text = "入 ${formatNullableTokens(t.inputTokens)} / 出 ${formatNullableTokens(t.outputTokens)} · ${formatNullableUsdCost(t.estimatedCostUsd)}",
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChatStatusBarMetricsCard(
+    config: ChatStatusBarConfig,
+    liveMetrics: SessionLiveMetrics,
+    onUpdate: (ChatStatusBarConfig) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    val previewMetrics = config.portraitDisplayedItems()
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "聊天状态栏自定义指标",
+                color = scheme.onSurface,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            HermesButton(
+                text = "恢复默认",
+                style = HermesButtonStyle.Text,
+                onClick = { onUpdate(ChatStatusBarConfig()) },
+            )
+        }
+        Text(
+            text = "竖屏聊天页按以下优先级最多展示前 ${config.maxPortraitSlots} 项启用指标，避免布局溢出：",
+            color = scheme.onSurfaceVariant,
+            fontSize = 11.5.sp,
+        )
+
+        // Live portrait status-bar preview strip
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(scheme.surface)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (previewMetrics.isEmpty()) {
+                Text("已隐藏全部状态栏指标", color = scheme.onSurfaceVariant, fontSize = 11.5.sp)
+            } else {
+                previewMetrics.forEach { metric ->
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(CircleShape)
+                                .background(scheme.primaryContainer, CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = formatChatStatusBarChip(metric, liveMetrics),
+                            color = scheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Metric order + visibility controls
+        config.items.forEachIndexed { idx, entry ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${idx + 1}. ${entry.metric.label}",
+                    color = scheme.onSurface,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                HermesButton(
+                    text = "上移",
+                    style = HermesButtonStyle.Text,
+                    enabled = idx > 0,
+                    onClick = { onUpdate(config.moveUp(entry.metric)) },
+                )
+                HermesButton(
+                    text = "下移",
+                    style = HermesButtonStyle.Text,
+                    enabled = idx < config.items.lastIndex,
+                    onClick = { onUpdate(config.moveDown(entry.metric)) },
+                )
+                Switch(
+                    checked = entry.visible,
+                    onCheckedChange = { onUpdate(config.toggleVisibility(entry.metric)) },
                 )
             }
         }

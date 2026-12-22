@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -251,6 +253,67 @@ internal class AnalyticsAndPreviewClient(
         val detail = (modelsProbe as? CachedProbeResult.Available)?.value
             ?.takeIf { !it.has("period_days") || it.nativeInteger("period_days") == days.toLong() }
         return CachedProbeResult.Available(if (detail == null) usage else projectAnalyticsDashboard(days, usageJson, detail))
+    }
+
+    /**
+     * Fetches the full Section T enhanced analytics snapshot combining `/api/analytics/usage` and
+     * `/api/analytics/models` while strictly preserving `null` (never fabricating `0`) for absent
+     * fields, separating estimated vs actual/settled cost, and deriving cache hit rate & breakdowns.
+     */
+    suspend fun fetchEnhancedAnalytics(
+        profile: String,
+        days: Int,
+        agentLabel: String = profile,
+        onUsage: (EnhancedAnalyticsSnapshot) -> Unit = {},
+    ): CachedProbeResult<EnhancedAnalyticsSnapshot> {
+        try {
+            validateProfile(profile)
+        } catch (error: ApiException) {
+            return CachedProbeResult.Denied(error.message.orEmpty())
+        }
+        if (days !in ANALYTICS_PERIOD_DAYS) {
+            return CachedProbeResult.Denied("统计时间范围必须在 1 至 365 天之间")
+        }
+        val usageKey = capKey(profile, "GET /api/analytics/usage")
+        val usageProbe =
+            capabilityCache.probeHttpOnce(usageKey, resourceScoped = false) {
+                val url =
+                    usageEndpoint
+                        .newBuilder()
+                        .addQueryParameter("days", days.toString())
+                        .addQueryParameter("profile", profile)
+                        .build()
+                executeStrictGetObject(url, profile)
+            }
+        val usageJson =
+            when (usageProbe) {
+                is CachedProbeResult.Available -> usageProbe.value
+                CachedProbeResult.Unsupported -> return CachedProbeResult.Unsupported
+                is CachedProbeResult.Denied -> return usageProbe
+                is CachedProbeResult.ResourceUnavailable -> return usageProbe
+                is CachedProbeResult.TransientFailure -> return usageProbe
+            }
+        if (usageJson.has("period_days") && usageJson.nativeInteger("period_days") != days.toLong()) {
+            return CachedProbeResult.TransientFailure(ApiException("统计时段不匹配", 502))
+        }
+        val partial = projectEnhancedAnalytics(days, usageJson, modelsJson = null, profile = profile, agentLabel = agentLabel)
+        onUsage(partial)
+        val modelsKey = capKey(profile, "GET /api/analytics/models")
+        val modelsProbe =
+            capabilityCache.probeHttpOnce(modelsKey, resourceScoped = false) {
+                val url =
+                    modelsEndpoint
+                        .newBuilder()
+                        .addQueryParameter("days", days.toString())
+                        .addQueryParameter("profile", profile)
+                        .build()
+                executeStrictGetObject(url, profile)
+            }
+        val detail = (modelsProbe as? CachedProbeResult.Available)?.value
+            ?.takeIf { !it.has("period_days") || it.nativeInteger("period_days") == days.toLong() }
+        return CachedProbeResult.Available(
+            if (detail == null) partial else projectEnhancedAnalytics(days, usageJson, detail, profile = profile, agentLabel = agentLabel),
+        )
     }
 
     private sealed interface PreviewLookupResult<out T> {
@@ -812,3 +875,545 @@ private fun JSONObject.optNonNegDouble(vararg keys: String): Double? {
 }
 
 private fun JSONObject.nonNegDouble(vararg keys: String): Double = optNonNegDouble(*keys) ?: 0.0
+
+// ── Section T: Enhanced Analytics (Null-Not-Zero, Estimated vs Settled, Multi-Dim & Status Bar) ──
+
+@Immutable
+internal data class DailyEnhancedUsagePoint(
+    val dayLabel: String,
+    val inputTokens: Long?,
+    val outputTokens: Long?,
+    val cacheReadTokens: Long?,
+    val reasoningTokens: Long?,
+    val estimatedCostUsd: Double?,
+    val actualCostUsd: Double?,
+)
+
+@Immutable
+internal data class EnhancedModelUsage(
+    val model: String,
+    val provider: String,
+    val inputTokens: Long?,
+    val outputTokens: Long?,
+    val cacheReadTokens: Long?,
+    val reasoningTokens: Long?,
+    val cacheHitRate: Double?,
+    val estimatedCostUsd: Double?,
+    val actualCostUsd: Double?,
+    val apiCalls: Int?,
+    val toolCalls: Int?,
+    val sessions: Int?,
+    val avgTokensPerSession: Double?,
+    val lastUsedAtEpochSeconds: Double?,
+    val contextWindow: Int?,
+    val supportsReasoning: Boolean?,
+    val supportsVision: Boolean?,
+    val supportsTools: Boolean?,
+    val avgTokensPerSecond: Double?,
+)
+
+@Immutable
+internal data class ProviderUsageBreakdown(
+    val provider: String,
+    val inputTokens: Long?,
+    val outputTokens: Long?,
+    val cacheReadTokens: Long?,
+    val reasoningTokens: Long?,
+    val cacheHitRate: Double?,
+    val estimatedCostUsd: Double?,
+    val actualCostUsd: Double?,
+    val apiCalls: Int?,
+    val modelCount: Int,
+)
+
+@Immutable
+internal data class AgentUsageBreakdown(
+    val profile: String,
+    val label: String,
+    val totalTokens: Long?,
+    val inputTokens: Long?,
+    val outputTokens: Long?,
+    val cacheReadTokens: Long?,
+    val reasoningTokens: Long?,
+    val estimatedCostUsd: Double?,
+    val actualCostUsd: Double?,
+    val sessions: Int?,
+    val apiCalls: Long?,
+)
+
+@Immutable
+internal data class AuxTaskUsageBreakdown(
+    val task: String,
+    val inputTokens: Long?,
+    val outputTokens: Long?,
+    val cacheReadTokens: Long?,
+    val reasoningTokens: Long?,
+    val estimatedCostUsd: Double?,
+    val apiCalls: Int?,
+)
+
+@Immutable
+internal data class SessionLiveMetrics(
+    val model: String? = null,
+    val activeProfile: String? = null,
+    val reasoningEffort: String? = null,
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val reasoningTokens: Long? = null,
+    val cacheHitRate: Double? = null,
+    val estimatedCostUsd: Double? = null,
+    val actualCostUsd: Double? = null,
+    val contextUsedTokens: Long? = null,
+    val contextWindowTokens: Long? = null,
+    val tokensPerSecond: Double? = null,
+) {
+    val contextOccupancyFraction: Double?
+        get() {
+            val used = contextUsedTokens ?: return null
+            val win = contextWindowTokens ?: return null
+            if (win <= 0L) return null
+            return (used.toDouble() / win.toDouble()).coerceIn(0.0, 1.0)
+        }
+}
+
+@Immutable
+internal data class EnhancedAnalyticsSnapshot(
+    val periodDays: Int = 30,
+    val totalTokens: Long? = null,
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val reasoningTokens: Long? = null,
+    val cacheHitRate: Double? = null,
+    val estimatedCostUsd: Double? = null,
+    val actualCostUsd: Double? = null,
+    val totalSessions: Int? = null,
+    val totalApiCalls: Long? = null,
+    val distinctModels: Int? = null,
+    val avgTokensPerSecond: Double? = null,
+    val contextUsedTokens: Long? = null,
+    val contextWindowTokens: Long? = null,
+    val daily: List<DailyEnhancedUsagePoint> = emptyList(),
+    val models: List<EnhancedModelUsage> = emptyList(),
+    val providers: List<ProviderUsageBreakdown> = emptyList(),
+    val agents: List<AgentUsageBreakdown> = emptyList(),
+    val auxTasks: List<AuxTaskUsageBreakdown> = emptyList(),
+    val topTools: List<Pair<String, Int>> = emptyList(),
+    val topSkills: List<Pair<String, Int>> = emptyList(),
+    val confirmed: Boolean = true,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+internal enum class ChatStatusBarMetric(
+    val wireKey: String,
+    val label: String,
+    val defaultVisible: Boolean,
+) {
+    MODEL("model", "当前模型", true),
+    CONTEXT_OCCUPANCY("context_occupancy", "上下文占用", true),
+    GENERATION_SPEED("generation_speed", "生成速度 (tok/s)", true),
+    SESSION_COST("session_cost", "费用（估算/结算）", true),
+    CACHE_HIT_RATE("cache_hit_rate", "缓存命中率", false),
+    REASONING_EFFORT("reasoning_effort", "推理档位", false),
+    TOKENS_IO("tokens_io", "输入/输出 Token", false),
+    ACTIVE_PROFILE("active_profile", "当前 Agent", false),
+}
+
+@Immutable
+internal data class ChatStatusBarMetricItem(
+    val metric: ChatStatusBarMetric,
+    val visible: Boolean,
+)
+
+private const val STATUS_BAR_CONFIG_PREF_KEY = "hermes.chat.status_bar.metrics.v1"
+
+@Immutable
+internal data class ChatStatusBarConfig(
+    val items: List<ChatStatusBarMetricItem> = defaultItems(),
+    val maxPortraitSlots: Int = 4,
+) {
+    fun visibleItems(): List<ChatStatusBarMetric> = items.filter { it.visible }.map { it.metric }
+
+    fun portraitDisplayedItems(): List<ChatStatusBarMetric> = visibleItems().take(maxPortraitSlots.coerceIn(1, 8))
+
+    fun toggleVisibility(metric: ChatStatusBarMetric): ChatStatusBarConfig =
+        copy(
+            items =
+                items.map { item ->
+                    if (item.metric == metric) item.copy(visible = !item.visible) else item
+                },
+        )
+
+    fun move(
+        fromIndex: Int,
+        toIndex: Int,
+    ): ChatStatusBarConfig {
+        if (fromIndex !in items.indices || toIndex !in items.indices || fromIndex == toIndex) return this
+        val mutable = items.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return copy(items = mutable)
+    }
+
+    fun moveUp(metric: ChatStatusBarMetric): ChatStatusBarConfig {
+        val idx = items.indexOfFirst { it.metric == metric }
+        return if (idx > 0) move(idx, idx - 1) else this
+    }
+
+    fun moveDown(metric: ChatStatusBarMetric): ChatStatusBarConfig {
+        val idx = items.indexOfFirst { it.metric == metric }
+        return if (idx in 0 until items.lastIndex) move(idx, idx + 1) else this
+    }
+
+    fun toJsonString(): String {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(JSONObject().put("key", item.metric.wireKey).put("visible", item.visible))
+        }
+        return JSONObject()
+            .put("maxPortraitSlots", maxPortraitSlots)
+            .put("items", arr)
+            .toString()
+    }
+
+    companion object {
+        fun defaultItems(): List<ChatStatusBarMetricItem> =
+            ChatStatusBarMetric.entries.map { ChatStatusBarMetricItem(it, it.defaultVisible) }
+
+        fun fromJsonString(raw: String?): ChatStatusBarConfig {
+            if (raw.isNullOrBlank()) return ChatStatusBarConfig()
+            return runCatching {
+                val obj = StrictJsonReader(raw).read() as? JSONObject ?: return ChatStatusBarConfig()
+                val slots = obj.nativeInteger("maxPortraitSlots")?.toInt()?.coerceIn(1, 8) ?: 4
+                val arr = obj.optJSONArray("items")
+                val seen = LinkedHashSet<ChatStatusBarMetric>()
+                val parsed = ArrayList<ChatStatusBarMetricItem>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val row = arr.optJSONObject(i) ?: continue
+                        val key = (row.opt("key") as? String)?.trim() ?: continue
+                        val metric = ChatStatusBarMetric.entries.firstOrNull { it.wireKey == key } ?: continue
+                        if (seen.add(metric)) {
+                            parsed.add(ChatStatusBarMetricItem(metric, row.optBoolean("visible", metric.defaultVisible)))
+                        }
+                    }
+                }
+                ChatStatusBarMetric.entries.forEach { metric ->
+                    if (seen.add(metric)) parsed.add(ChatStatusBarMetricItem(metric, metric.defaultVisible))
+                }
+                ChatStatusBarConfig(items = parsed, maxPortraitSlots = slots)
+            }.getOrDefault(ChatStatusBarConfig())
+        }
+    }
+}
+
+internal class ChatStatusBarConfigStore(
+    private val prefs: SharedPreferences,
+    private val scopeKey: String = "",
+) {
+    private val storageKey: String =
+        if (scopeKey.isBlank()) STATUS_BAR_CONFIG_PREF_KEY else "$STATUS_BAR_CONFIG_PREF_KEY.$scopeKey"
+
+    fun load(): ChatStatusBarConfig = ChatStatusBarConfig.fromJsonString(prefs.getString(storageKey, null))
+
+    fun save(config: ChatStatusBarConfig) {
+        prefs.edit().putString(storageKey, config.toJsonString()).apply()
+    }
+}
+
+internal fun computeCacheHitRate(
+    inputTokens: Long?,
+    cacheReadTokens: Long?,
+    explicitRate: Double? = null,
+): Double? {
+    if (explicitRate != null && explicitRate.isFinite() && explicitRate >= 0.0) {
+        return if (explicitRate > 1.0) (explicitRate / 100.0).coerceIn(0.0, 1.0) else explicitRate.coerceIn(0.0, 1.0)
+    }
+    if (cacheReadTokens == null || inputTokens == null) return null
+    val denom = inputTokens + cacheReadTokens
+    if (denom <= 0L) return null
+    return (cacheReadTokens.toDouble() / denom.toDouble()).coerceIn(0.0, 1.0)
+}
+
+internal fun projectEnhancedAnalytics(
+    periodDays: Int,
+    usageJson: JSONObject,
+    modelsJson: JSONObject? = null,
+    profile: String = "default",
+    agentLabel: String = profile,
+): EnhancedAnalyticsSnapshot {
+    val totals = modelsJson?.optJSONObject("totals") ?: usageJson.optJSONObject("totals") ?: usageJson
+    val usageTotals = usageJson.optJSONObject("totals") ?: usageJson
+
+    val dailyArr = usageJson.optJSONArray("daily")
+    val daily =
+        buildList {
+            if (dailyArr != null) {
+                for (i in 0 until dailyArr.length()) {
+                    val row = dailyArr.optJSONObject(i) ?: continue
+                    val dayLabel =
+                        (row.opt("day") as? String)?.trim()
+                            ?: (row.opt("date") as? String)?.trim()
+                            ?: (row.opt("label") as? String)?.trim()
+                            ?: continue
+                    if (dayLabel.isEmpty()) continue
+                    add(
+                        DailyEnhancedUsagePoint(
+                            dayLabel = dayLabel.take(32),
+                            inputTokens = row.optNonNegLong("input_tokens"),
+                            outputTokens = row.optNonNegLong("output_tokens"),
+                            cacheReadTokens = row.optNonNegLong("cache_read_tokens", "cache_read"),
+                            reasoningTokens = row.optNonNegLong("reasoning_tokens"),
+                            estimatedCostUsd = row.optNonNegDouble("estimated_cost", "estimated_cost_usd"),
+                            actualCostUsd = row.optNonNegDouble("actual_cost", "actual_cost_usd", "settled_cost", "settled_cost_usd"),
+                        ),
+                    )
+                }
+            }
+        }
+
+    val modelsArr =
+        modelsJson?.optJSONArray("models")
+            ?: usageJson.optJSONArray("models")
+            ?: usageJson.optJSONArray("by_model")
+    val models =
+        buildList {
+            if (modelsArr != null) {
+                for (i in 0 until modelsArr.length()) {
+                    val row = modelsArr.optJSONObject(i) ?: continue
+                    val model = (row.opt("model") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    val provider =
+                        (row.opt("provider") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: (row.opt("billing_provider") as? String)?.trim().orEmpty()
+                    val tokensObj = row.optJSONObject("tokens")
+                    val input = tokensObj?.optNonNegLong("input", "input_tokens") ?: row.optNonNegLong("input_tokens")
+                    val output = tokensObj?.optNonNegLong("output", "output_tokens") ?: row.optNonNegLong("output_tokens")
+                    val cacheRead =
+                        tokensObj?.optNonNegLong("cache_read", "cache_read_tokens")
+                            ?: row.optNonNegLong("cache_read_tokens", "cache_read")
+                    val reasoning =
+                        tokensObj?.optNonNegLong("reasoning", "reasoning_tokens")
+                            ?: row.optNonNegLong("reasoning_tokens")
+                    val costsObj = row.optJSONObject("costs")
+                    val estimated =
+                        costsObj?.optNonNegDouble("estimated_usd", "total_usd")
+                            ?: row.optNonNegDouble("estimated_cost", "estimated_cost_usd")
+                    val actual =
+                        costsObj?.optNonNegDouble("actual_usd", "settled_usd")
+                            ?: row.optNonNegDouble("actual_cost", "actual_cost_usd", "settled_cost", "settled_cost_usd")
+                    val caps = row.optJSONObject("capabilities")
+                    val explicitHitRate = row.optNonNegDouble("cache_hit_rate")
+                    add(
+                        EnhancedModelUsage(
+                            model = model.take(160),
+                            provider = provider.take(80),
+                            inputTokens = input,
+                            outputTokens = output,
+                            cacheReadTokens = cacheRead,
+                            reasoningTokens = reasoning,
+                            cacheHitRate = computeCacheHitRate(input, cacheRead, explicitHitRate),
+                            estimatedCostUsd = estimated,
+                            actualCostUsd = actual,
+                            apiCalls = row.optNonNegInt("api_calls", "calls"),
+                            toolCalls = row.optNonNegInt("tool_calls"),
+                            sessions = row.optNonNegInt("sessions"),
+                            avgTokensPerSession = row.optNonNegDouble("avg_tokens_per_session"),
+                            lastUsedAtEpochSeconds = row.optNonNegDouble("last_used_at"),
+                            contextWindow = caps?.optNonNegInt("context_window") ?: row.optNonNegInt("context_window"),
+                            supportsReasoning = caps?.optBooleanOrNull("supports_reasoning"),
+                            supportsVision = caps?.optBooleanOrNull("supports_vision"),
+                            supportsTools = caps?.optBooleanOrNull("supports_tools"),
+                            avgTokensPerSecond = row.optNonNegDouble("tokens_per_second", "avg_tokens_per_second", "generation_speed"),
+                        ),
+                    )
+                }
+            }
+        }
+
+    val byTaskArr = usageJson.optJSONArray("by_task")
+    val auxTasks =
+        buildList {
+            if (byTaskArr != null) {
+                for (i in 0 until byTaskArr.length()) {
+                    val row = byTaskArr.optJSONObject(i) ?: continue
+                    val task = (row.opt("task") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    add(
+                        AuxTaskUsageBreakdown(
+                            task = task,
+                            inputTokens = row.optNonNegLong("input_tokens"),
+                            outputTokens = row.optNonNegLong("output_tokens"),
+                            cacheReadTokens = row.optNonNegLong("cache_read_tokens"),
+                            reasoningTokens = row.optNonNegLong("reasoning_tokens"),
+                            estimatedCostUsd = row.optNonNegDouble("estimated_cost", "estimated_cost_usd"),
+                            apiCalls = row.optNonNegInt("api_calls", "calls"),
+                        ),
+                    )
+                }
+            }
+        }
+
+    val input =
+        usageTotals.optNonNegLong("total_input", "input_tokens")
+            ?: totals.optNonNegLong("total_input", "input_tokens")
+            ?: sumNullableLongs(models.map { it.inputTokens })
+    val output =
+        usageTotals.optNonNegLong("total_output", "output_tokens")
+            ?: totals.optNonNegLong("total_output", "output_tokens")
+            ?: sumNullableLongs(models.map { it.outputTokens })
+    val cacheRead =
+        usageTotals.optNonNegLong("total_cache_read", "cache_read_tokens")
+            ?: totals.optNonNegLong("total_cache_read", "cache_read_tokens")
+            ?: sumNullableLongs(models.map { it.cacheReadTokens })
+    val reasoning =
+        usageTotals.optNonNegLong("total_reasoning", "reasoning_tokens")
+            ?: totals.optNonNegLong("total_reasoning", "reasoning_tokens")
+            ?: sumNullableLongs(models.map { it.reasoningTokens })
+    val totalTokens =
+        usageTotals.optNonNegLong("total_tokens")
+            ?: totals.optNonNegLong("total_tokens")
+            ?: if (input != null && output != null) input + output else null
+    val estimatedCost =
+        usageTotals.optNonNegDouble("total_estimated_cost", "estimated_cost_usd", "estimated_cost")
+            ?: totals.optNonNegDouble("total_estimated_cost", "estimated_cost_usd", "estimated_cost")
+            ?: sumNullableDoubles(models.map { it.estimatedCostUsd })
+    val actualCost =
+        usageTotals.optNonNegDouble("total_actual_cost", "actual_cost_usd", "actual_cost", "settled_cost", "settled_cost_usd")
+            ?: totals.optNonNegDouble("total_actual_cost", "actual_cost_usd", "actual_cost", "settled_cost", "settled_cost_usd")
+            ?: sumNullableDoubles(models.map { it.actualCostUsd })
+    val sessions = usageTotals.optNonNegInt("total_sessions", "sessions") ?: totals.optNonNegInt("total_sessions", "sessions")
+    val apiCalls =
+        usageTotals.optNonNegLong("total_api_calls", "api_calls")
+            ?: totals.optNonNegLong("total_api_calls", "api_calls")
+            ?: sumNullableLongs(models.map { it.apiCalls?.toLong() })
+    val avgTps =
+        usageTotals.optNonNegDouble("tokens_per_second", "avg_tokens_per_second", "generation_speed")
+            ?: totals.optNonNegDouble("tokens_per_second", "avg_tokens_per_second", "generation_speed")
+            ?: models.mapNotNull { it.avgTokensPerSecond }.takeIf { it.isNotEmpty() }?.average()
+    val explicitHitRate = usageTotals.optNonNegDouble("cache_hit_rate") ?: totals.optNonNegDouble("cache_hit_rate")
+    val hitRate = computeCacheHitRate(input, cacheRead, explicitHitRate)
+    val providers = computeProviderUsageBreakdown(models)
+
+    val agentEntry =
+        AgentUsageBreakdown(
+            profile = profile,
+            label = agentLabel.ifBlank { profile },
+            totalTokens = totalTokens,
+            inputTokens = input,
+            outputTokens = output,
+            cacheReadTokens = cacheRead,
+            reasoningTokens = reasoning,
+            estimatedCostUsd = estimatedCost,
+            actualCostUsd = actualCost,
+            sessions = sessions,
+            apiCalls = apiCalls,
+        )
+
+    return EnhancedAnalyticsSnapshot(
+        periodDays = periodDays,
+        totalTokens = totalTokens,
+        inputTokens = input,
+        outputTokens = output,
+        cacheReadTokens = cacheRead,
+        reasoningTokens = reasoning,
+        cacheHitRate = hitRate,
+        estimatedCostUsd = estimatedCost,
+        actualCostUsd = actualCost,
+        totalSessions = sessions,
+        totalApiCalls = apiCalls,
+        distinctModels = totals.optNonNegInt("distinct_models") ?: models.map { it.model }.distinct().size.takeIf { it > 0 },
+        avgTokensPerSecond = avgTps,
+        contextUsedTokens = usageTotals.optNonNegLong("context_used_tokens", "context_tokens"),
+        contextWindowTokens = usageTotals.optNonNegLong("context_window_tokens", "context_window"),
+        daily = daily,
+        models = models,
+        providers = providers,
+        agents = if (totalTokens != null || sessions != null || apiCalls != null) listOf(agentEntry) else emptyList(),
+        auxTasks = auxTasks,
+        topTools = projectNameCountList(usageJson.opt("tools")),
+        topSkills = projectNameCountList(usageJson.optJSONObject("skills")?.optJSONArray("top_skills") ?: usageJson.opt("skills")),
+        confirmed = true,
+        loading = false,
+        error = null,
+    )
+}
+
+internal fun computeProviderUsageBreakdown(models: List<EnhancedModelUsage>): List<ProviderUsageBreakdown> {
+    if (models.isEmpty()) return emptyList()
+    return models
+        .groupBy { it.provider.ifBlank { "未标注提供商" } }
+        .map { (provider, rows) ->
+            val input = sumNullableLongs(rows.map { it.inputTokens })
+            val output = sumNullableLongs(rows.map { it.outputTokens })
+            val cache = sumNullableLongs(rows.map { it.cacheReadTokens })
+            val reasoning = sumNullableLongs(rows.map { it.reasoningTokens })
+            val est = sumNullableDoubles(rows.map { it.estimatedCostUsd })
+            val act = sumNullableDoubles(rows.map { it.actualCostUsd })
+            val calls = sumNullableInts(rows.map { it.apiCalls })
+            ProviderUsageBreakdown(
+                provider = provider,
+                inputTokens = input,
+                outputTokens = output,
+                cacheReadTokens = cache,
+                reasoningTokens = reasoning,
+                cacheHitRate = computeCacheHitRate(input, cache),
+                estimatedCostUsd = est,
+                actualCostUsd = act,
+                apiCalls = calls,
+                modelCount = rows.map { it.model }.distinct().size,
+            )
+        }.sortedByDescending { (it.inputTokens ?: 0L) + (it.outputTokens ?: 0L) }
+}
+
+internal fun parseSessionLiveMetrics(json: JSONObject): SessionLiveMetrics {
+    val input = json.optNonNegLong("input_tokens", "prompt_tokens")
+    val output = json.optNonNegLong("output_tokens", "completion_tokens")
+    val cacheRead = json.optNonNegLong("cache_read_tokens", "cached_tokens")
+    val reasoning = json.optNonNegLong("reasoning_tokens")
+    val explicitHit = json.optNonNegDouble("cache_hit_rate")
+    return SessionLiveMetrics(
+        model = (json.opt("model") as? String)?.trim()?.takeIf { it.isNotEmpty() },
+        activeProfile = (json.opt("profile") as? String)?.trim()?.takeIf { it.isNotEmpty() },
+        reasoningEffort = (json.opt("reasoning_effort") as? String)?.trim()?.takeIf { it.isNotEmpty() },
+        inputTokens = input,
+        outputTokens = output,
+        cacheReadTokens = cacheRead,
+        reasoningTokens = reasoning,
+        cacheHitRate = computeCacheHitRate(input, cacheRead, explicitHit),
+        estimatedCostUsd = json.optNonNegDouble("estimated_cost", "estimated_cost_usd"),
+        actualCostUsd = json.optNonNegDouble("actual_cost", "actual_cost_usd", "settled_cost"),
+        contextUsedTokens = json.optNonNegLong("context_used_tokens", "context_tokens", "used_tokens"),
+        contextWindowTokens = json.optNonNegLong("context_window_tokens", "context_window", "max_tokens"),
+        tokensPerSecond = json.optNonNegDouble("tokens_per_second", "generation_speed", "tok_per_sec"),
+    )
+}
+
+private fun JSONObject.optNonNegInt(vararg keys: String): Int? {
+    for (key in keys) {
+        val value = nativeInteger(key)?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
+        if (value != null) return value
+    }
+    return null
+}
+
+private fun JSONObject.optBooleanOrNull(key: String): Boolean? =
+    when (val v = opt(key)) {
+        is Boolean -> v
+        else -> null
+    }
+
+private fun sumNullableLongs(values: List<Long?>): Long? {
+    val nonNull = values.filterNotNull()
+    return if (nonNull.isEmpty()) null else nonNull.sum()
+}
+
+private fun sumNullableInts(values: List<Int?>): Int? {
+    val nonNull = values.filterNotNull()
+    return if (nonNull.isEmpty()) null else nonNull.sum()
+}
+
+private fun sumNullableDoubles(values: List<Double?>): Double? {
+    val nonNull = values.filterNotNull().filter { it.isFinite() }
+    return if (nonNull.isEmpty()) null else nonNull.sum()
+}
