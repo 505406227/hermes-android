@@ -283,6 +283,19 @@ internal object SystemPermissionRouter {
         }
 }
 
+internal inline fun probeSpecialPermissionSafely(
+    checkGranted: () -> Boolean,
+): SystemPermissionStatus =
+    try {
+        if (checkGranted()) {
+            SystemPermissionStatus.GRANTED
+        } else {
+            SystemPermissionStatus.DENIED
+        }
+    } catch (_: SecurityException) {
+        SystemPermissionStatus.UNAVAILABLE_ON_DEVICE
+    }
+
 /**
  * Android 14+ (API 34+) live permission probe with zero legacy pre-34 branches.
  */
@@ -294,64 +307,43 @@ internal class AndroidSystemPermissionProbe(
     override fun check(request: SystemPermissionRequest): SystemPermissionStatus =
         when (request.destination) {
             SystemPermissionDestination.ACCESSIBILITY ->
-                if (PhoneAssist.isEnabled(appContext)) {
-                    SystemPermissionStatus.GRANTED
-                } else {
-                    SystemPermissionStatus.DENIED
-                }
+                probeSpecialPermissionSafely { PhoneAssist.isEnabled(appContext) }
 
             SystemPermissionDestination.OVERLAY ->
-                if (Settings.canDrawOverlays(appContext)) {
-                    SystemPermissionStatus.GRANTED
-                } else {
-                    SystemPermissionStatus.DENIED
-                }
+                probeSpecialPermissionSafely { Settings.canDrawOverlays(appContext) }
 
-            SystemPermissionDestination.EXACT_ALARM -> {
-                val alarm = appContext.getSystemService(AlarmManager::class.java)
-                if (alarm?.canScheduleExactAlarms() == true) {
-                    SystemPermissionStatus.GRANTED
-                } else {
-                    SystemPermissionStatus.DENIED
+            SystemPermissionDestination.EXACT_ALARM ->
+                probeSpecialPermissionSafely {
+                    appContext.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
                 }
-            }
 
             SystemPermissionDestination.ALL_FILES_ACCESS ->
-                if (Environment.isExternalStorageManager()) {
-                    SystemPermissionStatus.GRANTED
-                } else {
-                    SystemPermissionStatus.DENIED
-                }
+                probeSpecialPermissionSafely { Environment.isExternalStorageManager() }
 
             SystemPermissionDestination.UNKNOWN_APP_SOURCES ->
-                if (appContext.packageManager.canRequestPackageInstalls()) {
-                    SystemPermissionStatus.GRANTED
-                } else {
-                    SystemPermissionStatus.DENIED
-                }
+                probeSpecialPermissionSafely { appContext.packageManager.canRequestPackageInstalls() }
 
-            SystemPermissionDestination.NOTIFICATION_CHANNEL -> {
-                val channel = request.channelId?.trim().orEmpty()
-                val granted =
+            SystemPermissionDestination.NOTIFICATION_CHANNEL ->
+                probeSpecialPermissionSafely {
+                    val channel = request.channelId?.trim().orEmpty()
                     if (channel.isNotEmpty()) {
                         notificationAvailable(appContext, channel)
                     } else {
                         checkAppNotifications()
                     }
-                if (granted) SystemPermissionStatus.GRANTED else SystemPermissionStatus.DENIED
-            }
-
-            SystemPermissionDestination.APP_NOTIFICATIONS ->
-                if (checkAppNotifications()) {
-                    SystemPermissionStatus.GRANTED
-                } else {
-                    SystemPermissionStatus.DENIED
                 }
 
+            SystemPermissionDestination.APP_NOTIFICATIONS ->
+                probeSpecialPermissionSafely { checkAppNotifications() }
+
             SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS ->
-                when (HealthConnectClient.getSdkStatus(appContext)) {
-                    HealthConnectClient.SDK_AVAILABLE -> SystemPermissionStatus.MANUAL_VERIFICATION_ONLY
-                    else -> SystemPermissionStatus.UNAVAILABLE_ON_DEVICE
+                try {
+                    when (HealthConnectClient.getSdkStatus(appContext)) {
+                        HealthConnectClient.SDK_AVAILABLE -> SystemPermissionStatus.MANUAL_VERIFICATION_ONLY
+                        else -> SystemPermissionStatus.UNAVAILABLE_ON_DEVICE
+                    }
+                } catch (_: SecurityException) {
+                    SystemPermissionStatus.UNAVAILABLE_ON_DEVICE
                 }
 
             SystemPermissionDestination.TTS_SETTINGS,
