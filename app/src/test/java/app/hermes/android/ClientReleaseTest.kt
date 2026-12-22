@@ -224,6 +224,92 @@ class ClientReleaseTest {
         assertTrue(runCatching { source.latest(35L, null, UpdateRequest()) }.getOrNull() == null)
     }
 
+    @Test
+    fun multiAbiReleaseMatchesDeviceAbiInMetadataSha256FallbackAndPersistence() {
+        val x86Apk = "Hermes-Android-1.0.4-36-x86_64.apk"
+        val x86Digest = "b".repeat(64)
+        val dualAbiRelease =
+            release().apply {
+                getJSONArray("assets").put(
+                    JSONObject()
+                        .put("state", "uploaded")
+                        .put("size", 215_000_000L)
+                        .put("name", x86Apk)
+                        .put("digest", "sha256:$x86Digest")
+                        .put("browser_download_url", "$base/download/$tag/$x86Apk"),
+                )
+            }
+
+        val arm64 = requireNotNull(ClientRelease.parse(dualAbiRelease, tag, ReleaseAbi.ARM64))
+        assertEquals(ReleaseAbi.ARM64, arm64.build.abi)
+        assertEquals("$base/download/$tag/$apk", arm64.apkUrl)
+        assertEquals(digest, arm64.sha256)
+
+        val x8664 = requireNotNull(ClientRelease.parse(dualAbiRelease, tag, ReleaseAbi.X86_64))
+        assertEquals(ReleaseAbi.X86_64, x8664.build.abi)
+        assertEquals("$base/download/$tag/$x86Apk", x8664.apkUrl)
+        assertEquals(x86Digest, x8664.sha256)
+        assertEquals("36-x86_64-$x86Digest", x8664.fileId)
+
+        // Single-ABI arm64 release must not be offered to an x86_64 device.
+        assertNull(ClientRelease.parse(release(), tag, ReleaseAbi.X86_64))
+
+        // Persistence preserves x86_64 ABI and restores legacy arm64 JSON without "abi".
+        assertEquals(x8664, ClientRelease.restored(x8664.saved()))
+        val legacyArm64Json =
+            JSONObject()
+                .put("tag", tag)
+                .put("size", 207_000_000L)
+                .put("sha", digest)
+                .put("notes", "改进提醒。")
+                .toString()
+        val restoredLegacy = requireNotNull(ClientRelease.restored(legacyArm64Json))
+        assertEquals(ReleaseAbi.ARM64, restoredLegacy.build.abi)
+        assertEquals("$base/download/$tag/$apk", restoredLegacy.apkUrl)
+
+        // Unknown persisted ABI must fail closed instead of silently falling back to arm64.
+        val unknownAbiJson =
+            JSONObject()
+                .put("tag", tag)
+                .put("abi", "mips64")
+                .put("size", 207_000_000L)
+                .put("sha", digest)
+                .put("notes", "改进提醒。")
+                .toString()
+        assertNull(ClientRelease.restored(unknownAbiJson))
+
+        // SHA256SUMS.txt quota fallback selects the matching x86_64 APK.
+        val x86Lookup =
+            GitHubUpdates(
+                client =
+                    OkHttpClient.Builder().addInterceptor { chain ->
+                        val req = chain.request()
+                        when {
+                            req.url.encodedPath.endsWith("/releases/latest") ->
+                                response(req, 302)
+                                    .newBuilder()
+                                    .header("Location", "$base/tag/$tag")
+                                    .build()
+                            req.url.host == "api.github.com" -> response(req, 403)
+                            req.url.encodedPath.endsWith("SHA256SUMS.txt") ->
+                                response(req, 200, "$digest  $apk\n$x86Digest  $x86Apk\n")
+                            req.url.encodedPath.endsWith(x86Apk) ->
+                                response(req, 200)
+                                    .newBuilder()
+                                    .header("Content-Length", "215000000")
+                                    .build()
+                            else -> error("Unexpected request: ${req.url}")
+                        }
+                    }.build(),
+                abi = ReleaseAbi.X86_64,
+            )
+        val resolved = requireNotNull(x86Lookup.latest(35L, null, UpdateRequest()))
+        assertEquals(ReleaseAbi.X86_64, resolved.build.abi)
+        assertEquals(x86Digest, resolved.sha256)
+        assertEquals(215_000_000L, resolved.bytes)
+        assertEquals("$base/download/$tag/$x86Apk", resolved.apkUrl)
+    }
+
     private fun response(request: Request, code: Int, text: String = "") = Response.Builder()
         .protocol(Protocol.HTTP_1_1).request(request).code(code).message("").body(text.toResponseBody()).build()
 }

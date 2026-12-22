@@ -43,16 +43,55 @@ internal class ForegroundUpdateChecks(private val scope: CoroutineScope, private
     }
 }
 
+internal enum class ReleaseAbi(
+    val abiName: String,
+    val assetSuffix: String,
+) {
+    ARM64("arm64-v8a", "arm64"),
+    X86_64("x86_64", "x86_64"),
+    ;
+
+    companion object {
+        /**
+         * Resolves the device's primary supported release ABI from Android's ordered
+         * `Build.SUPPORTED_ABIS` list (`arm64-v8a` or `x86_64`), failing closed (`null`) on
+         * unsupported 32-bit-only or unknown architectures.
+         */
+        fun fromSupportedAbis(supportedAbis: Array<String>): ReleaseAbi? {
+            val primary = supportedAbis.firstOrNull()?.trim()
+            if (!primary.isNullOrEmpty()) {
+                entries.firstOrNull { it.abiName == primary }?.let { return it }
+            }
+            return supportedAbis.firstNotNullOfOrNull { candidate ->
+                val cleaned = candidate.trim()
+                entries.firstOrNull { it.abiName == cleaned }
+            }
+        }
+
+        fun fromAssetSuffixOrNull(suffix: String?): ReleaseAbi? {
+            val cleaned = suffix?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull { it.assetSuffix == cleaned || it.abiName == cleaned }
+        }
+    }
+}
+
 @ConsistentCopyVisibility
-internal data class StableBuild private constructor(val version: String, val code: Long) {
+internal data class StableBuild private constructor(
+    val version: String,
+    val code: Long,
+    val abi: ReleaseAbi = ReleaseAbi.ARM64,
+) {
     val tag get() = "v$version-$code"
-    val name get() = "Hermes-Android-$version-$code-arm64.apk"
+    val name get() = "Hermes-Android-$version-$code-${abi.assetSuffix}.apk"
     val directory get() = "$Releases/download/$tag"
 
     companion object {
-        fun from(tag: String): StableBuild? {
+        fun from(
+            tag: String,
+            abi: ReleaseAbi = ReleaseAbi.ARM64,
+        ): StableBuild? {
             val (version, code) = stableSyntax.matchEntire(tag)?.destructured ?: return null
-            return StableBuild(version, code.toIntOrNull()?.toLong() ?: return null)
+            return StableBuild(version, code.toIntOrNull()?.toLong() ?: return null, abi)
         }
     }
 }
@@ -71,22 +110,47 @@ internal data class ClientRelease(
     val code get() = build.code
     val apkUrl get() = "${build.directory}/${build.name}"
     val page get() = "$Releases/tag/${build.tag}"
-    val fileId get() = "$code-$sha256"
+    val fileId
+        get() =
+            if (build.abi == ReleaseAbi.ARM64) {
+                "$code-$sha256"
+            } else {
+                "$code-${build.abi.assetSuffix}-$sha256"
+            }
 
-    fun saved(): String = JSONObject()
-        .put("tag", build.tag).put("size", bytes).put("sha", sha256).put("notes", notes).toString()
+    fun saved(): String =
+        JSONObject()
+            .put("tag", build.tag)
+            .put("abi", build.abi.assetSuffix)
+            .put("size", bytes)
+            .put("sha", sha256)
+            .put("notes", notes)
+            .toString()
 
     companion object {
-        fun restored(value: String): ClientRelease? = runCatching {
-            val row = JSONObject(value)
-            ClientRelease(
-                requireNotNull(StableBuild.from(row.getString("tag"))),
-                row.getLong("size"), row.getString("sha"), row.getString("notes").take(600),
-            )
-        }.getOrNull()
+        fun restored(value: String): ClientRelease? =
+            runCatching {
+                val row = JSONObject(value)
+                val abi =
+                    if (!row.has("abi") || row.isNull("abi")) {
+                        ReleaseAbi.ARM64
+                    } else {
+                        requireNotNull(ReleaseAbi.fromAssetSuffixOrNull(row.getString("abi")))
+                    }
+                ClientRelease(
+                    requireNotNull(StableBuild.from(row.getString("tag"), abi)),
+                    row.getLong("size"),
+                    row.getString("sha"),
+                    row.getString("notes").take(600),
+                )
+            }.getOrNull()
 
-        fun parse(row: JSONObject, tag: String): ClientRelease? {
-            val build = StableBuild.from(tag) ?: return null
+        fun parse(
+            row: JSONObject,
+            tag: String,
+            abi: ReleaseAbi = ReleaseAbi.ARM64,
+        ): ClientRelease? {
+            val build = StableBuild.from(tag, abi) ?: return null
             if (row.opt("prerelease") != false || row.opt("draft") != false || row.optString("tag_name") != tag) return null
             val assets = row.optJSONArray("assets") ?: return null
             val file = (0 until assets.length()).mapNotNull(assets::optJSONObject).singleOrNull {
@@ -141,7 +205,10 @@ internal fun interface ReleaseLookup {
 }
 
 /** This dedicated transport never receives a Dashboard cookie, a model key or any conversation data. */
-internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLookup {
+internal class GitHubUpdates(
+    client: OkHttpClient = OkHttpClient(),
+    private val abi: ReleaseAbi = ReleaseAbi.ARM64,
+) : ReleaseLookup {
     private val http = client.newBuilder()
         .followRedirects(false).followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
@@ -162,7 +229,7 @@ internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLoo
             val location = response.header("Location") ?: return null
             val target = response.request.url.resolve(location)?.toString() ?: return null
             val tag = target.removePrefix("$Releases/tag/")
-            return if (tag != target) StableBuild.from(tag) else null
+            return if (tag != target) StableBuild.from(tag, abi) else null
         }
     }
 
@@ -185,7 +252,7 @@ internal class GitHubUpdates(client: OkHttpClient = OkHttpClient()) : ReleaseLoo
         }
         if (metadata != null) {
             val tag = pointer?.tag ?: metadata.getString("tag_name")
-            val release = ClientRelease.parse(metadata, tag) ?: throw UpdateFailure(UpdateIssue.Metadata)
+            val release = ClientRelease.parse(metadata, tag, abi) ?: throw UpdateFailure(UpdateIssue.Metadata)
             return release.takeIf { it.code > installed }
         }
         // The same public release ships a checksum file for networks with an exhausted API quota.

@@ -29,13 +29,36 @@ internal object AndroidUpdates {
 
     @Volatile private var instance: AppUpdates? = null
 
+    internal fun resolveReleaseAbi(
+        supportedAbis: Array<String> = Build.SUPPORTED_ABIS,
+    ): ReleaseAbi? = ReleaseAbi.fromSupportedAbis(supportedAbis)
+
+    internal fun isUpdateEligible(
+        buildType: String,
+        packageName: String,
+        supportedAbis: Array<String>,
+        repository: String,
+    ): Boolean =
+        buildType == "release" &&
+            packageName == "app.hermes.android" &&
+            resolveReleaseAbi(supportedAbis) != null &&
+            repository == ClientProject
+
     fun get(context: Context): AppUpdates? {
-        if (BuildConfig.BUILD_TYPE != "release" || context.packageName != "app.hermes.android" ||
-            "arm64-v8a" !in Build.SUPPORTED_ABIS || context.getString(R.string.client_repository) != ClientProject
-        ) return null
+        val abi = resolveReleaseAbi(Build.SUPPORTED_ABIS) ?: return null
+        if (
+            !isUpdateEligible(
+                buildType = BuildConfig.BUILD_TYPE,
+                packageName = context.packageName,
+                supportedAbis = Build.SUPPORTED_ABIS,
+                repository = context.getString(R.string.client_repository),
+            )
+        ) {
+            return null
+        }
         val app = context.applicationContext
         return instance ?: synchronized(this) {
-            instance ?: create(app).also { instance = it }
+            instance ?: create(app, abi).also { instance = it }
         }
     }
 
@@ -47,9 +70,12 @@ internal object AndroidUpdates {
             BuildConfig.VERSION_CODE.toLong()).also { log = it }
     }
 
-    private fun create(app: Context): AppUpdates {
+    private fun create(
+        app: Context,
+        abi: ReleaseAbi,
+    ): AppUpdates {
         val settings = app.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
-        val transport by lazy { GitHubUpdates() }
+        val transport by lazy { GitHubUpdates(abi = abi) }
         val store = AppUpdateStore(File(app.cacheDir, "client-update"), { item, offset, operation -> transport.download(item, offset, operation) }) { file, target ->
             accepts(app, file, target)
         }
