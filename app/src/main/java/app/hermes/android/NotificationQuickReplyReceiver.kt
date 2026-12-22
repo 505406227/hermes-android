@@ -43,6 +43,113 @@ internal data class QuickReplyTarget(
         "QuickReplyTarget(profile=$profile, sessionId=$sessionId, notificationId=$notificationId, nonce=redacted)"
 }
 
+internal data class QuickReplyBinding(
+    val accountKeyHash: String,
+    val origin: String,
+    val profile: String,
+    val sessionId: String,
+    val notificationTag: String,
+    val notificationId: Int,
+    val requestCode: Int,
+) {
+    override fun toString(): String =
+        "QuickReplyBinding(profile=$profile, sessionId=$sessionId, notificationId=$notificationId)"
+}
+
+internal fun stableQuickReplyRequestCode(
+    notificationTag: String,
+    notificationId: Int,
+): Int {
+    val raw = (31 * notificationId + notificationTag.hashCode()) and 0x7FFF_FFFF
+    return if (raw == 0) 1 else raw
+}
+
+/**
+ * Only private assistant reply events (`kind == "reply"`) with a valid session ID are eligible for
+ * inline notification quick reply. Sensitive prompts (`approval`, `clarify`, `input`), errors
+ * (`turn_error`), and scheduled deliveries (`delivery`) never expose quick reply.
+ */
+internal fun isEligibleRelayEventForQuickReply(event: RelayEvent): Boolean =
+    event.kind == "reply" &&
+        !event.prompt &&
+        relaySession.matches(event.session) &&
+        event.session.none(Char::isISOControl)
+
+internal fun resolveRelayQuickReplyBinding(
+    event: RelayEvent,
+    registration: RelayRegistration?,
+    registrationCurrent: Boolean,
+    registrationBelongsToAccount: Boolean,
+    accountIdentity: String?,
+    origin: String?,
+    profilePermitted: (String) -> Boolean,
+    notificationTag: String,
+    notificationId: Int,
+): QuickReplyBinding? {
+    if (!isEligibleRelayEventForQuickReply(event)) return null
+    val reg = registration ?: return null
+    if (reg.stage != RelayStage.Active || !registrationCurrent || !registrationBelongsToAccount || !reg.flags.results) {
+        return null
+    }
+    val profile = reg.profile.trim()
+    if (!nativeProfileName.matches(profile) || profile in setOf("all", "current") || !profilePermitted(profile)) {
+        return null
+    }
+    val cleanIdentity = accountIdentity?.takeIf { it.isNotBlank() } ?: return null
+    val cleanOrigin = origin?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val cleanTag = notificationTag.trim()
+    if (cleanTag.isEmpty() || notificationId == 0) return null
+    return QuickReplyBinding(
+        accountKeyHash = externalHandoffAccountHash(cleanIdentity),
+        origin = cleanOrigin,
+        profile = profile,
+        sessionId = event.session,
+        notificationTag = cleanTag,
+        notificationId = notificationId,
+        requestCode = stableQuickReplyRequestCode(cleanTag, notificationId),
+    )
+}
+
+/**
+ * Only private unread non-failed native chat replies (`ResultKind.Native`, without storage warnings)
+ * owned by the active signed-in account and an authorized Bot profile are eligible for inline quick
+ * reply. Group chats (`ResultKind.Group`), scheduled jobs (`ResultKind.Schedule`), legacy items,
+ * failed turns, and storage-warning items never expose quick reply.
+ */
+internal fun resolveTaskResultQuickReplyBinding(
+    result: TaskResult?,
+    owner: ResultReminderOwner?,
+    notice: ResultNotice,
+    accountIdentity: String?,
+    origin: String?,
+    profilePermitted: (String) -> Boolean,
+    notificationId: Int,
+): QuickReplyBinding? {
+    val item = result ?: return null
+    val activeOwner = owner ?: return null
+    if (item.source.kind != ResultKind.Native) return null
+    if (!item.unread || item.failed || item.scheduledGroupDelivery || item.storageIssue != null) return null
+    if (item.noticeFor(activeOwner) != notice) return null
+    val profile = item.source.profile?.trim() ?: return null
+    if (!nativeProfileName.matches(profile) || profile in setOf("all", "current") || !profilePermitted(profile)) {
+        return null
+    }
+    val sessionId = item.source.owner.trim()
+    if (sessionId.isEmpty() || sessionId.any(Char::isISOControl)) return null
+    val cleanIdentity = accountIdentity?.takeIf { it.isNotBlank() } ?: return null
+    val cleanOrigin = origin?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (notice.tag.isBlank() || notificationId == 0) return null
+    return QuickReplyBinding(
+        accountKeyHash = externalHandoffAccountHash(cleanIdentity),
+        origin = cleanOrigin,
+        profile = profile,
+        sessionId = sessionId,
+        notificationTag = notice.tag,
+        notificationId = notificationId,
+        requestCode = stableQuickReplyRequestCode(notice.tag, notificationId),
+    )
+}
+
 internal data class QuickReplyActiveScope(
     val accountKeyHash: String,
     val origin: String,
@@ -144,6 +251,16 @@ internal class QuickReplyNonceStore(
             }
             matches
         }
+
+    fun revoke(nonce: String) {
+        if (nonce.isBlank()) return
+        synchronized(lock) {
+            loadFromPrefsLocked()
+            if (issued.remove(nonce) != null) {
+                persistLocked()
+            }
+        }
+    }
 
     fun clearAll() {
         synchronized(lock) {
@@ -293,6 +410,38 @@ internal object NotificationQuickReplySupport {
             ?.let { QuickReplyNonceStore(it).clearAll() }
     }
 
+    fun buildQuickReplyAction(
+        context: Context,
+        binding: QuickReplyBinding,
+    ): Notification.Action =
+        buildQuickReplyActionWithNonce(context, binding).first
+
+    fun buildQuickReplyActionWithNonce(
+        context: Context,
+        binding: QuickReplyBinding,
+    ): Pair<Notification.Action, String> {
+        val nonce =
+            nonceStore(context).issue(
+                binding.accountKeyHash,
+                binding.origin,
+                binding.profile,
+                binding.sessionId,
+            )
+        val action =
+            buildQuickReplyActionForNonce(
+                context = context,
+                accountKeyHash = binding.accountKeyHash,
+                origin = binding.origin,
+                profile = binding.profile,
+                sessionId = binding.sessionId,
+                nonce = nonce,
+                notificationTag = binding.notificationTag,
+                notificationId = binding.notificationId,
+                requestCode = binding.requestCode,
+            )
+        return action to nonce
+    }
+
     /**
      * Builds an Android 14+ compliant `Notification.Action` with `RemoteInput` and an explicit
      * `ComponentName` `FLAG_MUTABLE` `PendingIntent` (never implicit mutable intents).
@@ -308,6 +457,30 @@ internal object NotificationQuickReplySupport {
         requestCode: Int,
     ): Notification.Action {
         val nonce = nonceStore(context).issue(accountKeyHash, origin, profile, sessionId)
+        return buildQuickReplyActionForNonce(
+            context = context,
+            accountKeyHash = accountKeyHash,
+            origin = origin,
+            profile = profile,
+            sessionId = sessionId,
+            nonce = nonce,
+            notificationTag = notificationTag,
+            notificationId = notificationId,
+            requestCode = requestCode,
+        )
+    }
+
+    private fun buildQuickReplyActionForNonce(
+        context: Context,
+        accountKeyHash: String,
+        origin: String,
+        profile: String,
+        sessionId: String,
+        nonce: String,
+        notificationTag: String,
+        notificationId: Int,
+        requestCode: Int,
+    ): Notification.Action {
         val remoteInput =
             RemoteInput
                 .Builder(KEY_NOTIFICATION_QUICK_REPLY_TEXT)
@@ -383,7 +556,7 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                                     account.api.nativeGateway.knownDirectory?.profiles.orEmpty()
                                 }.toSet()
                             QuickReplyActiveScope(
-                                accountKeyHash = phoneTextDigest(account.storage.identity),
+                                accountKeyHash = externalHandoffAccountHash(account.storage.identity),
                                 origin = account.api.origin.toString(),
                                 hasActiveSession = account.api.hasSession(),
                                 authorizedProfiles = profiles,
@@ -393,7 +566,7 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                             val account = checkNotNull(dashboard.account) { "Account not signed in" }
                             check(
                                 account.api.hasSession() &&
-                                    phoneTextDigest(account.storage.identity) == target.accountKeyHash &&
+                                    externalHandoffAccountHash(account.storage.identity) == target.accountKeyHash &&
                                     account.api.origin.toString() == target.origin,
                             ) { "Account or origin changed before send" }
                             val custom = NotificationQuickReplySupport.customSender

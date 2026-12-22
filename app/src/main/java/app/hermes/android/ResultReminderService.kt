@@ -131,7 +131,14 @@ internal object ResultReminders {
     fun notification(
         context: Context,
         link: ResultNoticeLink,
-    ): Notification {
+        quickReply: QuickReplyBinding? = null,
+    ): Notification = buildNotificationWithNonce(context, link, quickReply).first
+
+    private fun buildNotificationWithNonce(
+        context: Context,
+        link: ResultNoticeLink,
+        quickReply: QuickReplyBinding?,
+    ): Pair<Notification, String?> {
         val open =
             PendingIntent.getActivity(
                 context,
@@ -139,17 +146,52 @@ internal object ResultReminders {
                 intent(context, link),
                 PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
             )
-        return Notification
-            .Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_comment)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText("有新的任务结果")
-            .setVisibility(Notification.VISIBILITY_SECRET)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .setExtras(Bundle().apply { putString(RESULT_KEY, link.notice.key) })
-            .build()
+        val builder =
+            Notification
+                .Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_comment)
+                .setContentTitle(context.getString(R.string.app_name))
+                .setContentText("有新的任务结果")
+                .setVisibility(Notification.VISIBILITY_SECRET)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setExtras(Bundle().apply { putString(RESULT_KEY, link.notice.key) })
+        var issuedNonce: String? = null
+        if (quickReply != null) {
+            val (action, nonce) = NotificationQuickReplySupport.buildQuickReplyActionWithNonce(context, quickReply)
+            builder.addAction(action)
+            issuedNonce = nonce
+        }
+        return builder.build() to issuedNonce
+    }
+
+    private fun resolveQuickReplyBinding(
+        context: Context,
+        link: ResultNoticeLink,
+    ): QuickReplyBinding? {
+        val appContext = context.applicationContext
+        val account = DashboardSessions.get(appContext).account ?: return null
+        if (!account.api.hasSession()) return null
+        val owner = account.reminderOwner ?: return null
+        if (!link.notice.tag.startsWith(owner.noticePrefix())) return null
+        val result =
+            ResultInboxStore
+                .get(appContext, account.storage.key)
+                .state
+                .value
+                .entries
+                .firstOrNull { it.key == link.notice.key }
+                ?: return null
+        return resolveTaskResultQuickReplyBinding(
+            result = result,
+            owner = owner,
+            notice = link.notice,
+            accountIdentity = account.storage.identity,
+            origin = account.api.origin.toString(),
+            profilePermitted = { profile -> account.permitsNotice(appContext, profile) },
+            notificationId = ID,
+        )
     }
 
     fun notify(
@@ -169,8 +211,12 @@ internal object ResultReminders {
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             },
         )
-        val content = notification(context, link)
-        if (!beforeNotify()) return false
+        val quickReply = resolveQuickReplyBinding(context, link)
+        val (content, issuedNonce) = buildNotificationWithNonce(context, link, quickReply)
+        if (!beforeNotify()) {
+            issuedNonce?.let { NotificationQuickReplySupport.nonceStore(context).revoke(it) }
+            return false
+        }
         manager.notify(link.notice.tag, ID, content)
         return true
     }

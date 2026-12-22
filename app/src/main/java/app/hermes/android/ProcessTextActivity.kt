@@ -44,6 +44,21 @@ internal const val EXTRA_HANDOFF_ACCOUNT_HASH: String = "hermes_handoff_account_
 
 internal const val MAX_PROCESS_TEXT_CHARS: Int = 32_000
 
+/**
+ * Canonical 64-character SHA-256 account identity digest shared across [ProcessTextActivity]
+ * (`ACTION_PROCESS_TEXT` / `ACTION_ASSIST`), `MainActivity`, and notification quick replies.
+ */
+internal fun externalHandoffAccountHash(identity: String): String = phoneTextDigest(identity)
+
+internal fun matchesExternalHandoffAccountHash(
+    accountHashRaw: String?,
+    expectedAccountHash: String?,
+): Boolean {
+    val expected = expectedAccountHash?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val actual = accountHashRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return actual == expected
+}
+
 internal enum class ExternalHandoffSource(
     val wireValue: String,
     val label: String,
@@ -148,9 +163,8 @@ internal fun parseExternalHandoffParams(
     expectedAccountHash: String?,
 ): ParsedExternalHandoff? {
     if (action != HERMES_ACTION_EXTERNAL_HANDOFF) return null
-    if (expectedAccountHash.isNullOrBlank()) return null
-    val hash = accountHashRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    if (hash != expectedAccountHash) return null
+    if (!matchesExternalHandoffAccountHash(accountHashRaw, expectedAccountHash)) return null
+    val hash = accountHashRaw!!.trim()
     val source = ExternalHandoffSource.fromWire(sourceWire) ?: return null
     val profile =
         profileRaw
@@ -180,6 +194,14 @@ internal fun parseExternalHandoffIntent(
         accountHashRaw = intent.getStringExtra(EXTRA_HANDOFF_ACCOUNT_HASH),
         expectedAccountHash = expectedAccountHash,
     )
+}
+
+internal fun parseExternalHandoffIntentForIdentity(
+    intent: Intent?,
+    activeAccountIdentity: String?,
+): ParsedExternalHandoff? {
+    val expectedHash = activeAccountIdentity?.takeIf { it.isNotBlank() }?.let(::externalHandoffAccountHash)
+    return parseExternalHandoffIntent(intent, expectedHash)
 }
 
 /**
@@ -236,7 +258,7 @@ class ProcessTextActivity : ComponentActivity() {
                 }
 
                 val finalPrompt = buildHandoffPrompt(selectedPreset, capturedText, customInstruction)
-                val accountHash = account?.storage?.identity?.let(::phoneTextDigest)
+                val accountHash = account?.storage?.identity?.let(::externalHandoffAccountHash)
 
                 Surface(
                     shape = RoundedCornerShape(24.dp),

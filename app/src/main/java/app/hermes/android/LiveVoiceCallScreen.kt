@@ -87,6 +87,7 @@ internal fun LiveVoiceCallScreen(
     onStartCall: () -> Unit = {},
     onEndCall: () -> Unit = {},
     onTriggerBargeIn: () -> Unit = {},
+    onResumeListening: () -> Unit = {},
     onToggleMute: () -> Unit = {},
     onToggleSpeakerphone: () -> Unit = {},
     onSelectMode: (LiveVoiceChatMode) -> Unit = {},
@@ -311,6 +312,14 @@ internal fun LiveVoiceCallScreen(
                         style = HermesButtonStyle.Tonal,
                         leadingIcon = AppIconName.Stop,
                         onClick = onTriggerBargeIn,
+                    )
+                }
+                if (state.phase == LiveVoiceCallPhase.INTERRUPTED_BARGE_IN) {
+                    HermesButton(
+                        text = "继续聆听",
+                        style = HermesButtonStyle.Tonal,
+                        leadingIcon = AppIconName.Mic,
+                        onClick = onResumeListening,
                     )
                 }
                 HermesButton(

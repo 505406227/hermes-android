@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.service.quicksettings.Tile
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -106,6 +107,31 @@ class SystemIntegrationTest {
             )
         assertNotNull(valid)
         assertEquals("rose", valid!!.profile)
+
+        // Canonical 64-char SHA-256 digest matches phoneTextDigest and rejects truncated 24-char prefix
+        val fullHash = externalHandoffAccountHash("user-42@https://hermes.example.com")
+        assertEquals(64, fullHash.length)
+        assertEquals(phoneTextDigest("user-42@https://hermes.example.com"), fullHash)
+        assertNotNull(
+            parseExternalHandoffParams(
+                action = HERMES_ACTION_EXTERNAL_HANDOFF,
+                sourceWire = "assist",
+                profileRaw = "rose",
+                promptRaw = "帮我查日程",
+                accountHashRaw = fullHash,
+                expectedAccountHash = fullHash,
+            ),
+        )
+        assertNull(
+            parseExternalHandoffParams(
+                action = HERMES_ACTION_EXTERNAL_HANDOFF,
+                sourceWire = "assist",
+                profileRaw = "rose",
+                promptRaw = "帮我查日程",
+                accountHashRaw = fullHash,
+                expectedAccountHash = fullHash.take(24),
+            ),
+        )
     }
 
     @Test
@@ -258,7 +284,228 @@ class SystemIntegrationTest {
                 )
             assertTrue(toctou is QuickReplyOutcome.Rejected)
             assertEquals(1, sent.size)
+
+            // 6. Explicit nonce revocation invalidates an unused nonce across persistence reload
+            val revokableNonce = QuickReplyNonceStore(prefs = prefs).issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+            QuickReplyNonceStore(prefs = prefs).revoke(revokableNonce)
+            val revokedOutcome =
+                processNotificationQuickReply(
+                    target = target.copy(nonce = revokableNonce),
+                    rawReplyText = "已撤销",
+                    nonceStore = QuickReplyNonceStore(prefs = prefs),
+                    activeScopeProvider = {
+                        QuickReplyActiveScope("acct-A", "https://srv.example.com/", true, setOf("rose"))
+                    },
+                    sender = sender,
+                )
+            assertTrue(revokedOutcome is QuickReplyOutcome.Rejected)
+            assertEquals(1, sent.size)
         }
+
+    @Test
+    fun notificationQuickReplyAttachmentAllowsOnlyAuthorizedPrivateRepliesAndBlocksGroupOrSensitiveNotices() {
+        val identity = "acct-user-7@https://srv.example.com/"
+        val origin = "https://srv.example.com/"
+        val deviceId = "a".repeat(32)
+        val installId = "f".repeat(64)
+        val scope = relayScope(identity, "rose", installId)
+        val reg =
+            RelayRegistration(
+                device = deviceId,
+                profile = "rose",
+                scope = scope,
+                target = RelayTarget(installId, "https://relay.example.com/".toHttpUrl()),
+                flags = RelayFlags(results = true, requests = true),
+                stage = RelayStage.Active,
+                revision = 1L,
+                synced = 1L,
+            )
+        val now = 1_700_000_000L
+        val replyEvent = RelayEvent("b".repeat(64), "sess-private-1", "reply", 1L, now, now + 3600L)
+        val approvalEvent = RelayEvent("c".repeat(64), "sess-private-1", "approval", 2L, now, now + 600L)
+        val errorEvent = RelayEvent("d".repeat(64), "sess-private-1", "turn_error", 3L, now, now + 3600L)
+        val deliveryEvent = RelayEvent("e".repeat(64), "sess-private-1", "delivery", 4L, now, now + 3600L)
+
+        // Relay: eligible private reply attaches quick reply with canonical 64-char hash
+        val relayBinding =
+            resolveRelayQuickReplyBinding(
+                event = replyEvent,
+                registration = reg,
+                registrationCurrent = true,
+                registrationBelongsToAccount = true,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { it == "rose" },
+                notificationTag = "tok-1",
+                notificationId = 710283,
+            )
+        assertNotNull(relayBinding)
+        assertEquals(externalHandoffAccountHash(identity), relayBinding!!.accountKeyHash)
+        assertEquals("rose", relayBinding.profile)
+        assertEquals("sess-private-1", relayBinding.sessionId)
+        assertTrue(relayBinding.requestCode > 0)
+
+        // Relay: sensitive prompt / turn_error / delivery / unauthorized bot / foreign account all blocked
+        assertNull(
+            resolveRelayQuickReplyBinding(
+                event = approvalEvent,
+                registration = reg,
+                registrationCurrent = true,
+                registrationBelongsToAccount = true,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationTag = "tok-2",
+                notificationId = 710283,
+            ),
+        )
+        assertNull(
+            resolveRelayQuickReplyBinding(
+                event = errorEvent,
+                registration = reg,
+                registrationCurrent = true,
+                registrationBelongsToAccount = true,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationTag = "tok-3",
+                notificationId = 710283,
+            ),
+        )
+        assertNull(
+            resolveRelayQuickReplyBinding(
+                event = deliveryEvent,
+                registration = reg,
+                registrationCurrent = true,
+                registrationBelongsToAccount = true,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationTag = "tok-4",
+                notificationId = 710283,
+            ),
+        )
+        assertNull(
+            resolveRelayQuickReplyBinding(
+                event = replyEvent,
+                registration = reg,
+                registrationCurrent = true,
+                registrationBelongsToAccount = false,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationTag = "tok-5",
+                notificationId = 710283,
+            ),
+        )
+        assertNull(
+            resolveRelayQuickReplyBinding(
+                event = replyEvent,
+                registration = reg,
+                registrationCurrent = true,
+                registrationBelongsToAccount = true,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { false },
+                notificationTag = "tok-6",
+                notificationId = 710283,
+            ),
+        )
+
+        // ResultReminders: private unread ResultKind.Native allowed; Group/Schedule/failed/storage-issue blocked
+        val owner = ResultReminderOwner("store-1", origin, "user-7")
+        val nativeResult =
+            TaskResult(
+                source = ResultSource(ResultKind.Native, "rose", "sess-native-9", "adm-1", "标题"),
+                occurred = now * 1000L,
+                label = "新回复",
+                body = "已完成",
+                unread = true,
+            )
+        val nativeNotice = requireNotNull(nativeResult.noticeFor(owner))
+        val nativeBinding =
+            resolveTaskResultQuickReplyBinding(
+                result = nativeResult,
+                owner = owner,
+                notice = nativeNotice,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { it == "rose" },
+                notificationId = 710281,
+            )
+        assertNotNull(nativeBinding)
+        assertEquals("rose", nativeBinding!!.profile)
+        assertEquals("sess-native-9", nativeBinding.sessionId)
+        assertEquals(externalHandoffAccountHash(identity), nativeBinding.accountKeyHash)
+
+        // Group chat result MUST NOT attach quick reply
+        val groupResult =
+            TaskResult(
+                source = ResultSource(ResultKind.Group, "rose", "group-1", "adm-2", "群聊"),
+                occurred = now * 1000L,
+                label = "群回复",
+                body = "群消息",
+                unread = true,
+            )
+        val groupNotice = requireNotNull(groupResult.noticeFor(owner))
+        assertNull(
+            resolveTaskResultQuickReplyBinding(
+                result = groupResult,
+                owner = owner,
+                notice = groupNotice,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationId = 710281,
+            ),
+        )
+
+        // Failed / storage-warning / wrong-owner / unauthorized bot results blocked
+        assertNull(
+            resolveTaskResultQuickReplyBinding(
+                result = nativeResult.copy(failed = true),
+                owner = owner,
+                notice = nativeNotice,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationId = 710281,
+            ),
+        )
+        assertNull(
+            resolveTaskResultQuickReplyBinding(
+                result = nativeResult.copy(storageIssue = ReplyStorageIssue.Unsaved),
+                owner = owner,
+                notice = nativeNotice,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationId = 710281,
+            ),
+        )
+        assertNull(
+            resolveTaskResultQuickReplyBinding(
+                result = nativeResult,
+                owner = ResultReminderOwner("store-2", origin, "other-user"),
+                notice = nativeNotice,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { true },
+                notificationId = 710281,
+            ),
+        )
+        assertNull(
+            resolveTaskResultQuickReplyBinding(
+                result = nativeResult,
+                owner = owner,
+                notice = nativeNotice,
+                accountIdentity = identity,
+                origin = origin,
+                profilePermitted = { false },
+                notificationId = 710281,
+            ),
+        )
+    }
 
     @Test
     fun externalKeyboardShortcutsResolveChordsAndProtectMultilineComposer() {
