@@ -1,0 +1,6434 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "$description": "Hermes Android Official Jetpack Compose Design System Tokens — W3C DTCG machine-readable tokens aligned with hermes-android (Android 14+ / API 34+ Material 3 Expressive).",
+  "$extensions": {
+    "hermes": {
+      "version": "1.0.0",
+      "minSdk": 34,
+      "targetPlatform": "Android 14+ / Jetpack Compose Material 3 Expressive",
+      "repository": "hermes-android",
+      "themePacks": [
+        "window",
+        "paper",
+        "forest",
+        "dynamic"
+      ],
+      "darkBases": [
+        "std",
+        "pure-black",
+        "warm-black"
+      ],
+      "themePackSpec": {
+        "format": "hermes-compose-theme-pack",
+        "specVersion": 1,
+        "replacesLegacyFormat": "hermes-mobile-theme",
+        "legacyCompatibility": false,
+        "unsupportedFormatMessage": "不支持该旧版或未知主题包格式，请使用新版 Hermes 主题包。",
+        "fields": [
+          "themePack",
+          "themeMode",
+          "darkBase",
+          "fontFamilyMode",
+          "readingSize",
+          "density",
+          "bubbleShapeStyle",
+          "botBubbleEnabled",
+          "wallpaperKind",
+          "wallpaperAreas",
+          "wallpaperDimPercent",
+          "wallpaperBlur",
+          "wallpaperOpacityPercent",
+          "wallpaperZoomPercent",
+          "wallpaperFocusLeftPercent",
+          "wallpaperFocusTopPercent",
+          "wallpaperSha256",
+          "reduceMotion"
+        ]
+      },
+      "setupWizard": {
+        "totalSteps": 2,
+        "steps": [
+          "1/2 本机或远端连接与模型配置",
+          "2/2 默认 Bot 与外观（开始使用）"
+        ]
+      },
+      "iconCounts": {
+        "coreTotal": 64,
+        "productDrawables": 59,
+        "supplementalDrawables": 5
+      }
+    }
+  },
+  "color": {
+    "theme": {
+      "window": {
+        "$description": "窗光（默认主色板，对应 IndigoLightColorScheme / IndigoDarkColorScheme）",
+        "light": {
+          "surface": {
+            "$value": "#f9f9f6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#f9f9f6",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#f2f4f8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#f2f4f8",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#eef0f6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#eef0f6",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#e7eaf3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#e7eaf3",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#e0e4ee",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#e0e4ee",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#ffffff",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#171e35",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#171e35",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#485268",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#485268",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#737b92",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#737b92",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "#cfd4df",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#cfd4df",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#2947b6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#2947b6",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#ffffff",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#dfe7ff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#dfe7ff",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#152c70",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#152c70",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#e4e9f7",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#e4e9f7",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#212d4a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#212d4a",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#974021",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#974021",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#ffe2b1",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#ffe2b1",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#522309",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#522309",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#8c5800",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#8c5800",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#ffe9c2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#ffe9c2",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#362100",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#362100",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "success": {
+            "$value": "#1f7a54",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#1f7a54",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#d4f1e3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#d4f1e3",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#063824",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#063824",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ba1a1a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ba1a1a",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#410002",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#410002",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(16, 19, 28, 0.34)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#10131c57",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#4c5877",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#adbfff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#25304c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#f3f5ff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#fffffd",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#d8dbe5",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 15.63,
+                "onSurfaceVarOnSurface": 7.42,
+                "onPrimaryOnPrimary": 7.86,
+                "primaryOnSurface": 7.45,
+                "onPrimaryContainerOnPrimaryContainer": 10.46,
+                "onSecondaryContainerOnSecondaryContainer": 11.24,
+                "onWarningOnWarningContainer": 12.87,
+                "onSuccessOnSuccessContainer": 10.94,
+                "onErrorOnErrorContainer": 13.26
+              },
+              "cssSelector": ".phone"
+            }
+          }
+        },
+        "dark": {
+          "surface": {
+            "$value": "#101524",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#101524",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#171e31",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#171e31",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#1c2439",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#1c2439",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#262e43",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#262e43",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#303952",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#303952",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#0b0f1b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#0b0f1b",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#e5eafa",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#e5eafa",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#b9c2d8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#b9c2d8",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#8d96ad",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#8d96ad",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "rgba(229, 234, 250, 0.12)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#e5eafa1f",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#b1c4ff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#b1c4ff",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#092873",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#092873",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#283f90",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#283f90",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#e2eaff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#e2eaff",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#34415f",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#34415f",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#e2e9fc",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#e2e9fc",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#ffb694",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#ffb694",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#6c2d12",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#6c2d12",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#ffdbcb",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#ffdbcb",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#ffd58c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#ffd58c",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#4f3500",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#4f3500",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#ffe6ba",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "success": {
+            "$value": "#78dfa9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#78dfa9",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#114c33",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#114c33",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#c6f7dd",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#c6f7dd",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ffb4ab",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ffb4ab",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#93000a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#93000a",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(4, 6, 12, 0.58)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#04060c94",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#c2cbe6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#192543",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#512509",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#690005",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#2947b6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#e5eafa",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#222d47",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#38435b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#101524",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 15.14,
+                "onSurfaceVarOnSurface": 10.19,
+                "onPrimaryOnPrimary": 7.81,
+                "primaryOnSurface": 10.57,
+                "onPrimaryContainerOnPrimaryContainer": 7.92,
+                "onSecondaryContainerOnSecondaryContainer": 8.37,
+                "onWarningOnWarningContainer": 9.38,
+                "onSuccessOnSuccessContainer": 8.43,
+                "onErrorOnErrorContainer": 7.24
+              },
+              "cssSelector": ".phone.dark"
+            }
+          }
+        }
+      },
+      "paper": {
+        "$description": "Hermes 暖纸阅读色板（对应 WarmPaperLightColorScheme / WarmPaperDarkColorScheme）",
+        "light": {
+          "surface": {
+            "$value": "#fbf8f3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#fbf8f3",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#f6f1e9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#f6f1e9",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#f0eae0",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#f0eae0",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#eae3d7",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#eae3d7",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#e3dbce",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#e3dbce",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#fffdf9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#fffdf9",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#1f1b16",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#1f1b16",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#645d54",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#645d54",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#82796e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#82796e",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "#ddd5c9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#ddd5c9",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#c04d26",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#c04d26",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#ffffff",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#fde2d5",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#fde2d5",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#3b1406",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#3b1406",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#f3e2d6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#f3e2d6",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#271911",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#271911",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#974021",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#974021",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#ffe2b1",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#ffe2b1",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#522309",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#522309",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#8c5800",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#8c5800",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#ffe9c2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#ffe9c2",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#362100",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#362100",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "success": {
+            "$value": "#1f7a54",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#1f7a54",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#d4f1e3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#d4f1e3",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#063824",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#063824",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ba1a1a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ba1a1a",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#410002",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#410002",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(16, 19, 28, 0.34)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#10131c57",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#6f5b4e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#f59670",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#34302b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#f7f1e9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#fffbf7",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#dfd7cb",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-paper"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 16.16,
+                "onSurfaceVarOnSurface": 6.13,
+                "onPrimaryOnPrimary": 4.85,
+                "primaryOnSurface": 4.58,
+                "onPrimaryContainerOnPrimaryContainer": 13.2,
+                "onSecondaryContainerOnSecondaryContainer": 13.51,
+                "onWarningOnWarningContainer": 12.87,
+                "onSuccessOnSuccessContainer": 10.94,
+                "onErrorOnErrorContainer": 13.26
+              },
+              "cssSelector": ".phone.pal-paper"
+            }
+          }
+        },
+        "dark": {
+          "surface": {
+            "$value": "#141210",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#141210",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#1c1916",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#1c1916",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#221f1b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#221f1b",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#2c2824",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#2c2824",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#36312c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#36312c",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#0e0c0a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#0e0c0a",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#efebe4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#efebe4",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#beb6aa",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#beb6aa",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#8d96ad",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#8d96ad",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "rgba(239, 235, 228, 0.12)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#efebe41f",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#f59670",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#f59670",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#4e1c07",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#4e1c07",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#5e2814",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#5e2814",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#fde2d5",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#fde2d5",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#3d3129",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#3d3129",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#f0dfd5",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#f0dfd5",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#ffb694",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#ffb694",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#6c2d12",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#6c2d12",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#ffdbcb",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#ffdbcb",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#ffd58c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#ffd58c",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#4f3500",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#4f3500",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#ffe6ba",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "success": {
+            "$value": "#78dfa9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#78dfa9",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#114c33",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#114c33",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#c6f7dd",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#c6f7dd",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ffb4ab",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ffb4ab",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#93000a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#93000a",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(4, 6, 12, 0.58)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#04060c94",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#dec2b1",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#3e2d22",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#512509",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#690005",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#c04d26",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#efebe4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#322e29",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#3b3630",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#141210",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-paper"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 15.73,
+                "onSurfaceVarOnSurface": 9.31,
+                "onPrimaryOnPrimary": 6.35,
+                "primaryOnSurface": 8.44,
+                "onPrimaryContainerOnPrimaryContainer": 9.51,
+                "onSecondaryContainerOnSecondaryContainer": 9.71,
+                "onWarningOnWarningContainer": 9.38,
+                "onSuccessOnSuccessContainer": 8.43,
+                "onErrorOnErrorContainer": 7.24
+              },
+              "cssSelector": ".phone.dark.pal-paper"
+            }
+          }
+        }
+      },
+      "forest": {
+        "$description": "森林随色静态青绿主题包",
+        "light": {
+          "surface": {
+            "$value": "#f7fbf9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#f7fbf9",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#eff5f2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#eff5f2",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#e9f0ec",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#e9f0ec",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#e1e9e5",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#e1e9e5",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#d7e2dd",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#d7e2dd",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#ffffff",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#14201d",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#14201d",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#485953",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#485953",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#6c7e77",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#6c7e77",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "#c8d6d0",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#c8d6d0",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#1f6a5c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#1f6a5c",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#ffffff",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#c8eee4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#c8eee4",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#032e26",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#032e26",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#dceae4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#dceae4",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#142a24",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#142a24",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#974021",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#974021",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#ffe2b1",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#ffe2b1",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#522309",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#522309",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#8c5800",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#8c5800",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#ffe9c2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#ffe9c2",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#362100",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#362100",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "success": {
+            "$value": "#1f7a54",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#1f7a54",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#d4f1e3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#d4f1e3",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#063824",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#063824",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ba1a1a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ba1a1a",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#410002",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#410002",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(16, 19, 28, 0.34)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#10131c57",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#4a635c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#85d6c3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#24322e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#ebf5f1",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#f7fbf9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#d2ddd8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 16.04,
+                "onSurfaceVarOnSurface": 7.11,
+                "onPrimaryOnPrimary": 6.41,
+                "primaryOnSurface": 6.15,
+                "onPrimaryContainerOnPrimaryContainer": 11.81,
+                "onSecondaryContainerOnSecondaryContainer": 12.21,
+                "onWarningOnWarningContainer": 12.87,
+                "onSuccessOnSuccessContainer": 10.94,
+                "onErrorOnErrorContainer": 13.26
+              },
+              "cssSelector": ".phone.pal-dynamic"
+            }
+          }
+        },
+        "dark": {
+          "surface": {
+            "$value": "#0f1513",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#0f1513",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#161e1b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#161e1b",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#1c2622",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#1c2622",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#24302b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#24302b",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#2e3c36",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#2e3c36",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#0a0f0d",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#0a0f0d",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#e1ece8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#e1ece8",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#adc0b9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#adc0b9",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#8d96ad",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#8d96ad",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "rgba(225, 236, 232, 0.12)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#e1ece81f",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#85d6c3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#85d6c3",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#00382e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#00382e",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#154c40",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#154c40",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#c8eee4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#c8eee4",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#273c36",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#273c36",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#d3e9e2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#d3e9e2",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#ffb694",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#ffb694",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#6c2d12",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#6c2d12",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#ffdbcb",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#ffdbcb",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#ffd58c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#ffd58c",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#4f3500",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#4f3500",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#ffe6ba",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "success": {
+            "$value": "#78dfa9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#78dfa9",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#114c33",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#114c33",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#c6f7dd",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#c6f7dd",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ffb4ab",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ffb4ab",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#93000a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#93000a",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(4, 6, 12, 0.58)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#04060c94",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#b2ccc3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#1b352e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#512509",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#690005",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#1f6a5c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#e1ece8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#24322e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#32413b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#0f1513",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 15.27,
+                "onSurfaceVarOnSurface": 9.69,
+                "onPrimaryOnPrimary": 7.73,
+                "primaryOnSurface": 10.91,
+                "onPrimaryContainerOnPrimaryContainer": 7.85,
+                "onSecondaryContainerOnSecondaryContainer": 9.25,
+                "onWarningOnWarningContainer": 9.38,
+                "onSuccessOnSuccessContainer": 8.43,
+                "onErrorOnErrorContainer": 7.24
+              },
+              "cssSelector": ".phone.dark.pal-dynamic"
+            }
+          }
+        }
+      },
+      "dynamic": {
+        "$description": "Android 14+ 跟随壁纸动态取色（运行时调用 dynamicLightColorScheme/dynamicDarkColorScheme；离线预览与静态兜底对齐森林随色）",
+        "light": {
+          "surface": {
+            "$value": "#f7fbf9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#f7fbf9",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#eff5f2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#eff5f2",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#e9f0ec",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#e9f0ec",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#e1e9e5",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#e1e9e5",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#d7e2dd",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#d7e2dd",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#ffffff",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#14201d",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#14201d",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#485953",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#485953",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#6c7e77",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#6c7e77",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "#c8d6d0",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#c8d6d0",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#1f6a5c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#1f6a5c",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#ffffff",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#c8eee4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#c8eee4",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#032e26",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#032e26",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#dceae4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#dceae4",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#142a24",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#142a24",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#974021",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#974021",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#ffe2b1",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#ffe2b1",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#522309",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#522309",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#8c5800",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#8c5800",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#ffe9c2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#ffe9c2",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#362100",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#362100",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "success": {
+            "$value": "#1f7a54",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#1f7a54",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#d4f1e3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#d4f1e3",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#063824",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#063824",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ba1a1a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ba1a1a",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#410002",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#410002",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(16, 19, 28, 0.34)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#10131c57",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#4a635c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#85d6c3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#24322e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#ebf5f1",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#f7fbf9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#d2ddd8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 16.04,
+                "onSurfaceVarOnSurface": 7.11,
+                "onPrimaryOnPrimary": 6.41,
+                "primaryOnSurface": 6.15,
+                "onPrimaryContainerOnPrimaryContainer": 11.81,
+                "onSecondaryContainerOnSecondaryContainer": 12.21,
+                "onWarningOnWarningContainer": 12.87,
+                "onSuccessOnSuccessContainer": 10.94,
+                "onErrorOnErrorContainer": 13.26
+              },
+              "cssSelector": ".phone.pal-dynamic",
+              "runtimeDynamic": true,
+              "fallbackTheme": "forest"
+            }
+          }
+        },
+        "dark": {
+          "surface": {
+            "$value": "#0f1513",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface",
+                "hexNormalized": "#0f1513",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerLow": {
+            "$value": "#161e1b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-low",
+                "hexNormalized": "#161e1b",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainer": {
+            "$value": "#1c2622",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-container",
+                "hexNormalized": "#1c2622",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerHigh": {
+            "$value": "#24302b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-high",
+                "hexNormalized": "#24302b",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerHighest": {
+            "$value": "#2e3c36",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-highest",
+                "hexNormalized": "#2e3c36",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceContainerLowest": {
+            "$value": "#0a0f0d",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-surface-lowest",
+                "hexNormalized": "#0a0f0d",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSurface": {
+            "$value": "#e1ece8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface",
+                "hexNormalized": "#e1ece8",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSurfaceVariant": {
+            "$value": "#adc0b9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-surface-var",
+                "hexNormalized": "#adc0b9",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "outline": {
+            "$value": "#8d96ad",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline",
+                "hexNormalized": "#8d96ad",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "outlineVariant": {
+            "$value": "rgba(225, 236, 232, 0.12)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-outline-var",
+                "hexNormalized": "#e1ece81f",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "primary": {
+            "$value": "#85d6c3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary",
+                "hexNormalized": "#85d6c3",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onPrimary": {
+            "$value": "#00382e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary",
+                "hexNormalized": "#00382e",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "primaryContainer": {
+            "$value": "#154c40",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-primary-container",
+                "hexNormalized": "#154c40",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onPrimaryContainer": {
+            "$value": "#c8eee4",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-primary-container",
+                "hexNormalized": "#c8eee4",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "secondaryContainer": {
+            "$value": "#273c36",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-secondary-container",
+                "hexNormalized": "#273c36",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSecondaryContainer": {
+            "$value": "#d3e9e2",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-secondary-container",
+                "hexNormalized": "#d3e9e2",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "tertiary": {
+            "$value": "#ffb694",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary",
+                "hexNormalized": "#ffb694",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "tertiaryContainer": {
+            "$value": "#6c2d12",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-tertiary-container",
+                "hexNormalized": "#6c2d12",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onTertiaryContainer": {
+            "$value": "#ffdbcb",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-tertiary-container",
+                "hexNormalized": "#ffdbcb",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "warning": {
+            "$value": "#ffd58c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn",
+                "hexNormalized": "#ffd58c",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "warningContainer": {
+            "$value": "#4f3500",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-warn-container",
+                "hexNormalized": "#4f3500",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onWarningContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-warn",
+                "hexNormalized": "#ffe6ba",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "success": {
+            "$value": "#78dfa9",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok",
+                "hexNormalized": "#78dfa9",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "successContainer": {
+            "$value": "#114c33",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-ok-container",
+                "hexNormalized": "#114c33",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSuccessContainer": {
+            "$value": "#c6f7dd",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-ok",
+                "hexNormalized": "#c6f7dd",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "error": {
+            "$value": "#ffb4ab",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error",
+                "hexNormalized": "#ffb4ab",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "errorContainer": {
+            "$value": "#93000a",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-error-container",
+                "hexNormalized": "#93000a",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onErrorContainer": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-on-error-container",
+                "hexNormalized": "#ffdad6",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "scrim": {
+            "$value": "rgba(4, 6, 12, 0.58)",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "cssVar": "--m3-scrim",
+                "hexNormalized": "#04060c94",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "secondary": {
+            "$value": "#b2ccc3",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onSecondary": {
+            "$value": "#1b352e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onTertiary": {
+            "$value": "#512509",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "onError": {
+            "$value": "#690005",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "inversePrimary": {
+            "$value": "#1f6a5c",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "inverseSurface": {
+            "$value": "#e1ece8",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "inverseOnSurface": {
+            "$value": "#24322e",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceBright": {
+            "$value": "#32413b",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "surfaceDim": {
+            "$value": "#0f1513",
+            "$type": "color",
+            "$extensions": {
+              "hermes": {
+                "source": "compose-m3-companion",
+                "cssSelector": ".phone.dark.pal-dynamic",
+                "runtimeDynamic": true,
+                "fallbackTheme": "forest"
+              }
+            }
+          },
+          "$extensions": {
+            "hermes": {
+              "contrastAudit": {
+                "onSurfaceOnSurface": 15.27,
+                "onSurfaceVarOnSurface": 9.69,
+                "onPrimaryOnPrimary": 7.73,
+                "primaryOnSurface": 10.91,
+                "onPrimaryContainerOnPrimaryContainer": 7.85,
+                "onSecondaryContainerOnSecondaryContainer": 9.25,
+                "onWarningOnWarningContainer": 9.38,
+                "onSuccessOnSuccessContainer": 8.43,
+                "onErrorOnErrorContainer": 7.24
+              },
+              "cssSelector": ".phone.dark.pal-dynamic",
+              "runtimeDynamic": true,
+              "fallbackTheme": "forest"
+            }
+          }
+        }
+      }
+    },
+    "darkBase": {
+      "std": {
+        "$description": "标准深色底色（沿用各主题包 dark 表面阶梯）",
+        "surface": {
+          "$value": "#101524",
+          "$type": "color"
+        },
+        "surfaceContainerLow": {
+          "$value": "#171e31",
+          "$type": "color"
+        },
+        "surfaceContainer": {
+          "$value": "#1c2439",
+          "$type": "color"
+        },
+        "surfaceContainerHigh": {
+          "$value": "#262e43",
+          "$type": "color"
+        },
+        "surfaceContainerHighest": {
+          "$value": "#303952",
+          "$type": "color"
+        },
+        "surfaceContainerLowest": {
+          "$value": "#0b0f1b",
+          "$type": "color"
+        }
+      },
+      "pureBlack": {
+        "$description": "夜幕纯黑 AMOLED 深色底色",
+        "surface": {
+          "$value": "#000000",
+          "$type": "color"
+        },
+        "surfaceContainerLow": {
+          "$value": "#0a0a0d",
+          "$type": "color"
+        },
+        "surfaceContainer": {
+          "$value": "#121318",
+          "$type": "color"
+        },
+        "surfaceContainerHigh": {
+          "$value": "#1c1d24",
+          "$type": "color"
+        },
+        "surfaceContainerHighest": {
+          "$value": "#262730",
+          "$type": "color"
+        },
+        "surfaceContainerLowest": {
+          "$value": "#000000",
+          "$type": "color"
+        }
+      },
+      "warmBlack": {
+        "$description": "暖黑暗夜深色底色",
+        "surface": {
+          "$value": "#0d0b09",
+          "$type": "color"
+        },
+        "surfaceContainerLow": {
+          "$value": "#161310",
+          "$type": "color"
+        },
+        "surfaceContainer": {
+          "$value": "#1e1a16",
+          "$type": "color"
+        },
+        "surfaceContainerHigh": {
+          "$value": "#28231e",
+          "$type": "color"
+        },
+        "surfaceContainerHighest": {
+          "$value": "#322c26",
+          "$type": "color"
+        },
+        "surfaceContainerLowest": {
+          "$value": "#080605",
+          "$type": "color"
+        }
+      }
+    },
+    "semantic": {
+      "light": {
+        "offline": {
+          "container": {
+            "$value": "#e7eaf3",
+            "$type": "color",
+            "$description": "离线横幅底色"
+          },
+          "onContainer": {
+            "$value": "#171e35",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#737b92",
+            "$type": "color",
+            "$description": "离线状态圆点"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          }
+        },
+        "weakNetwork": {
+          "container": {
+            "$value": "#ffe9c2",
+            "$type": "color",
+            "$description": "弱网重连横幅"
+          },
+          "onContainer": {
+            "$value": "#362100",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#8c5800",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          }
+        },
+        "permissionRequired": {
+          "container": {
+            "$value": "#ffe9c2",
+            "$type": "color",
+            "$description": "权限缺失/撤权提示容器"
+          },
+          "onContainer": {
+            "$value": "#362100",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#8c5800",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          },
+          "rowSurface": {
+            "$value": "rgba(255, 255, 255, 0.56)",
+            "$type": "color",
+            "$description": "浅色权限行底"
+          }
+        },
+        "authExpired": {
+          "container": {
+            "$value": "#ffdad6",
+            "$type": "color",
+            "$description": "凭据失效/需重新登录横幅"
+          },
+          "onContainer": {
+            "$value": "#410002",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#ba1a1a",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          }
+        },
+        "partialSuccess": {
+          "container": {
+            "$value": "#ffe9c2",
+            "$type": "color",
+            "$description": "批量部分成功摘要卡片"
+          },
+          "onContainer": {
+            "$value": "#362100",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#8c5800",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          }
+        },
+        "warning": {
+          "accent": {
+            "$value": "#8c5800",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          },
+          "container": {
+            "$value": "#ffe9c2",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#362100",
+            "$type": "color"
+          }
+        },
+        "success": {
+          "accent": {
+            "$value": "#1f7a54",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          },
+          "container": {
+            "$value": "#d4f1e3",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#063824",
+            "$type": "color"
+          }
+        },
+        "danger": {
+          "accent": {
+            "$value": "#ba1a1a",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#ffffff",
+            "$type": "color"
+          },
+          "container": {
+            "$value": "#ffdad6",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#410002",
+            "$type": "color"
+          },
+          "dismissHot": {
+            "$value": "#dc2626",
+            "$type": "color",
+            "$description": "气泡底部拖拽删除热区"
+          }
+        },
+        "codeSyntax": {
+          "keyword": {
+            "$value": "#2947b6",
+            "$type": "color",
+            "$description": "关键字（SemiBold）"
+          },
+          "string": {
+            "$value": "#1f7a54",
+            "$type": "color",
+            "$description": "字符串"
+          },
+          "number": {
+            "$value": "#974021",
+            "$type": "color",
+            "$description": "数字"
+          },
+          "comment": {
+            "$value": "#737b92",
+            "$type": "color",
+            "$description": "注释（斜体）"
+          },
+          "annotation": {
+            "$value": "#8c5800",
+            "$type": "color",
+            "$description": "注解"
+          },
+          "type": {
+            "$value": "#974021",
+            "$type": "color",
+            "$description": "类型"
+          },
+          "lineNumber": {
+            "$value": "#737b92",
+            "$type": "color",
+            "$description": "行号（opacity 0.72）"
+          },
+          "container": {
+            "$value": "#eef0f6",
+            "$type": "color",
+            "$description": "代码块容器"
+          },
+          "headerContainer": {
+            "$value": "#e7eaf3",
+            "$type": "color",
+            "$description": "代码块顶栏"
+          }
+        },
+        "thinking": {
+          "pillContainer": {
+            "$value": "#eef0f6",
+            "$type": "color",
+            "$description": "思考/步骤胶囊"
+          },
+          "cardContainer": {
+            "$value": "#f2f4f8",
+            "$type": "color",
+            "$description": "思考/步骤展开卡"
+          },
+          "onThinking": {
+            "$value": "#485268",
+            "$type": "color"
+          }
+        },
+        "coachCard": {
+          "container": {
+            "$value": "#ffffff",
+            "$type": "color",
+            "$description": "不透明高对比引导卡"
+          },
+          "onContainer": {
+            "$value": "#171e35",
+            "$type": "color"
+          },
+          "onContainerSecondary": {
+            "$value": "#485268",
+            "$type": "color"
+          },
+          "border": {
+            "$value": "#97a4d1",
+            "$type": "color",
+            "$description": "mix(primary 34%, outlineVariant)"
+          },
+          "spotlightRing": {
+            "$value": "#2947b6",
+            "$type": "color"
+          }
+        },
+        "scrim": {
+          "modal": {
+            "$value": "rgba(16, 19, 28, 0.34)",
+            "$type": "color",
+            "$description": "抽屉/弹窗/底栏遮罩"
+          },
+          "spotlight": {
+            "$value": "rgba(11, 15, 28, 0.44)",
+            "$type": "color",
+            "$description": "引导聚光灯镂空遮罩"
+          },
+          "mediaOverlay": {
+            "$value": "rgba(12, 16, 28, 0.62)",
+            "$type": "color",
+            "$description": "九宫格 +N 图片遮罩"
+          },
+          "mediaTag": {
+            "$value": "rgba(15, 20, 32, 0.68)",
+            "$type": "color",
+            "$description": "比例标签底色"
+          },
+          "toastContainer": {
+            "$value": "rgba(24, 27, 36, 0.94)",
+            "$type": "color",
+            "$description": "系统提示底色"
+          },
+          "onToast": {
+            "$value": "#ffffff",
+            "$type": "color"
+          },
+          "toastAction": {
+            "$value": "#9ec0ff",
+            "$type": "color",
+            "$description": "撤销动作文字色"
+          },
+          "dismissIdle": {
+            "$value": "rgba(24, 24, 30, 0.8)",
+            "$type": "color",
+            "$description": "气泡底部移除热区默认底"
+          }
+        }
+      },
+      "dark": {
+        "offline": {
+          "container": {
+            "$value": "#262e43",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#e5eafa",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#8d96ad",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#0b0f1b",
+            "$type": "color"
+          }
+        },
+        "weakNetwork": {
+          "container": {
+            "$value": "#4f3500",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#ffd58c",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#422a00",
+            "$type": "color"
+          }
+        },
+        "permissionRequired": {
+          "container": {
+            "$value": "#4f3500",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#ffd58c",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#422a00",
+            "$type": "color"
+          },
+          "rowSurface": {
+            "$value": "rgba(0, 0, 0, 0.24)",
+            "$type": "color",
+            "$description": "深色权限行底"
+          }
+        },
+        "authExpired": {
+          "container": {
+            "$value": "#93000a",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#ffdad6",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#ffb4ab",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#690005",
+            "$type": "color"
+          }
+        },
+        "partialSuccess": {
+          "container": {
+            "$value": "#4f3500",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#ffd58c",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#422a00",
+            "$type": "color"
+          }
+        },
+        "warning": {
+          "accent": {
+            "$value": "#ffd58c",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#422a00",
+            "$type": "color"
+          },
+          "container": {
+            "$value": "#4f3500",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#ffe6ba",
+            "$type": "color"
+          }
+        },
+        "success": {
+          "accent": {
+            "$value": "#78dfa9",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#003824",
+            "$type": "color"
+          },
+          "container": {
+            "$value": "#114c33",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#c6f7dd",
+            "$type": "color"
+          }
+        },
+        "danger": {
+          "accent": {
+            "$value": "#ffb4ab",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#690005",
+            "$type": "color"
+          },
+          "container": {
+            "$value": "#93000a",
+            "$type": "color"
+          },
+          "onContainer": {
+            "$value": "#ffdad6",
+            "$type": "color"
+          },
+          "dismissHot": {
+            "$value": "#dc2626",
+            "$type": "color"
+          }
+        },
+        "codeSyntax": {
+          "keyword": {
+            "$value": "#b1c4ff",
+            "$type": "color"
+          },
+          "string": {
+            "$value": "#78dfa9",
+            "$type": "color"
+          },
+          "number": {
+            "$value": "#ffb694",
+            "$type": "color"
+          },
+          "comment": {
+            "$value": "#8d96ad",
+            "$type": "color"
+          },
+          "annotation": {
+            "$value": "#ffd58c",
+            "$type": "color"
+          },
+          "type": {
+            "$value": "#ffb694",
+            "$type": "color"
+          },
+          "lineNumber": {
+            "$value": "#8d96ad",
+            "$type": "color"
+          },
+          "container": {
+            "$value": "#1c2439",
+            "$type": "color"
+          },
+          "headerContainer": {
+            "$value": "#262e43",
+            "$type": "color"
+          }
+        },
+        "thinking": {
+          "pillContainer": {
+            "$value": "#1c2439",
+            "$type": "color"
+          },
+          "cardContainer": {
+            "$value": "#171e31",
+            "$type": "color"
+          },
+          "onThinking": {
+            "$value": "#b9c2d8",
+            "$type": "color"
+          }
+        },
+        "coachCard": {
+          "container": {
+            "$value": "#262e43",
+            "$type": "color",
+            "$description": "深色高对比实底引导卡"
+          },
+          "onContainer": {
+            "$value": "#e5eafa",
+            "$type": "color"
+          },
+          "onContainerSecondary": {
+            "$value": "#b9c2d8",
+            "$type": "color"
+          },
+          "border": {
+            "$value": "#9ca9cf",
+            "$type": "color",
+            "$description": "mix(primary 42%, outline)"
+          },
+          "spotlightRing": {
+            "$value": "#b1c4ff",
+            "$type": "color"
+          }
+        },
+        "scrim": {
+          "modal": {
+            "$value": "rgba(4, 6, 12, 0.58)",
+            "$type": "color"
+          },
+          "spotlight": {
+            "$value": "rgba(11, 15, 28, 0.44)",
+            "$type": "color"
+          },
+          "mediaOverlay": {
+            "$value": "rgba(12, 16, 28, 0.62)",
+            "$type": "color"
+          },
+          "mediaTag": {
+            "$value": "rgba(15, 20, 32, 0.68)",
+            "$type": "color"
+          },
+          "toastContainer": {
+            "$value": "rgba(36, 43, 62, 0.96)",
+            "$type": "color",
+            "$description": "深色系统提示底色"
+          },
+          "onToast": {
+            "$value": "#f3f6ff",
+            "$type": "color"
+          },
+          "toastAction": {
+            "$value": "#9ec0ff",
+            "$type": "color"
+          },
+          "dismissIdle": {
+            "$value": "rgba(24, 24, 30, 0.8)",
+            "$type": "color"
+          }
+        }
+      }
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "sans": {
+        "$value": [
+          "Roboto",
+          "Noto Sans SC",
+          "sans-serif"
+        ],
+        "$type": "fontFamily",
+        "$description": "系统默认无衬线（Android 14 Roboto + Noto Sans CJK SC）"
+      },
+      "serif": {
+        "$value": [
+          "Noto Serif SC",
+          "Source Han Serif SC",
+          "serif"
+        ],
+        "$type": "fontFamily",
+        "$description": "可选阅读衬线体"
+      },
+      "mono": {
+        "$value": [
+          "JetBrains Mono",
+          "Cascadia Code",
+          "Consolas",
+          "monospace"
+        ],
+        "$type": "fontFamily",
+        "$description": "代码块、行号与内联代码等宽体"
+      }
+    },
+    "fontFeature": {
+      "tabularNums": {
+        "$value": "tnum",
+        "$type": "other",
+        "$description": "等宽数字特性，计时器/token 计数/角标/表格数字列防抖动"
+      }
+    },
+    "systemFontScale": {
+      "$description": "Android 14 系统字体缩放阻尼曲线",
+      "1.0": {
+        "body": {
+          "$value": 1,
+          "$type": "number"
+        },
+        "head": {
+          "$value": 1,
+          "$type": "number"
+        },
+        "control": {
+          "$value": 1,
+          "$type": "number"
+        }
+      },
+      "1.15": {
+        "body": {
+          "$value": 1.15,
+          "$type": "number"
+        },
+        "head": {
+          "$value": 1.12,
+          "$type": "number"
+        },
+        "control": {
+          "$value": 1.1,
+          "$type": "number"
+        }
+      },
+      "1.3": {
+        "body": {
+          "$value": 1.3,
+          "$type": "number"
+        },
+        "head": {
+          "$value": 1.22,
+          "$type": "number"
+        },
+        "control": {
+          "$value": 1.2,
+          "$type": "number"
+        }
+      },
+      "1.45": {
+        "body": {
+          "$value": 1.45,
+          "$type": "number"
+        },
+        "head": {
+          "$value": 1.3,
+          "$type": "number"
+        },
+        "control": {
+          "$value": 1.28,
+          "$type": "number"
+        }
+      }
+    },
+    "readingSizeScale": {
+      "$description": "应用内消息字号 5 档（对齐 ReadingStyle.kt）",
+      "small": {
+        "factor": {
+          "$value": 0.86,
+          "$type": "number"
+        },
+        "messageSize": {
+          "$value": "12.9sp",
+          "$type": "dimension"
+        }
+      },
+      "compact": {
+        "factor": {
+          "$value": 0.93,
+          "$type": "number"
+        },
+        "messageSize": {
+          "$value": "14sp",
+          "$type": "dimension"
+        }
+      },
+      "standard": {
+        "factor": {
+          "$value": 1,
+          "$type": "number"
+        },
+        "messageSize": {
+          "$value": "15sp",
+          "$type": "dimension"
+        }
+      },
+      "roomy": {
+        "factor": {
+          "$value": 1.12,
+          "$type": "number"
+        },
+        "messageSize": {
+          "$value": "16.8sp",
+          "$type": "dimension"
+        }
+      },
+      "large": {
+        "factor": {
+          "$value": 1.26,
+          "$type": "number"
+        },
+        "messageSize": {
+          "$value": "18.9sp",
+          "$type": "dimension"
+        }
+      }
+    },
+    "scale": {
+      "displaySmall": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "32sp",
+          "fontWeight": 400,
+          "lineHeight": 1.25,
+          "letterSpacing": "0sp"
+        }
+      },
+      "headlineLarge": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "30sp",
+          "fontWeight": 400,
+          "lineHeight": 1.27,
+          "letterSpacing": "0sp"
+        }
+      },
+      "headlineMedium": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "26sp",
+          "fontWeight": 400,
+          "lineHeight": 1.31,
+          "letterSpacing": "0sp"
+        }
+      },
+      "headlineSmall": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "22sp",
+          "fontWeight": 600,
+          "lineHeight": 1.3,
+          "letterSpacing": "0sp"
+        },
+        "$description": "空态标题 / 2 步首次向导标题（1/2、2/2）"
+      },
+      "titleLarge": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "20sp",
+          "fontWeight": 600,
+          "lineHeight": 1.25,
+          "letterSpacing": "0sp"
+        },
+        "$description": "抽屉标题"
+      },
+      "titleMedium": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "16sp",
+          "fontWeight": 600,
+          "lineHeight": 1.25,
+          "letterSpacing": "0.1sp"
+        },
+        "$description": "顶栏标题"
+      },
+      "titleSmall": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "14.5sp",
+          "fontWeight": 600,
+          "lineHeight": 1.35,
+          "letterSpacing": "0sp"
+        },
+        "$description": "列表行标题 / 引导卡标题"
+      },
+      "bodyLarge": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "15sp",
+          "fontWeight": 400,
+          "lineHeight": 1.66,
+          "letterSpacing": "0sp"
+        },
+        "$description": "中英混排消息正文 (15sp × 1.66 = 24.9sp)"
+      },
+      "bodyMedium": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "13.5sp",
+          "fontWeight": 400,
+          "lineHeight": 1.5,
+          "letterSpacing": "0sp"
+        },
+        "$description": "悬浮气泡正文 / 引导副标题 / 横幅主标题"
+      },
+      "bodySmall": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "12.5sp",
+          "fontWeight": 400,
+          "lineHeight": 1.5,
+          "letterSpacing": "0sp"
+        },
+        "$description": "思考过程 / 工具步骤 / 引导卡说明"
+      },
+      "labelLarge": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "13.5sp",
+          "fontWeight": 600,
+          "lineHeight": 1.33,
+          "letterSpacing": "0sp"
+        },
+        "$description": "按钮主标签 / 分段标签"
+      },
+      "labelMedium": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "12sp",
+          "fontWeight": 600,
+          "lineHeight": 1.33,
+          "letterSpacing": "0sp"
+        },
+        "$description": "筛选胶囊 / 分组标题"
+      },
+      "labelSmall": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "11sp",
+          "fontWeight": 600,
+          "lineHeight": 1.3,
+          "letterSpacing": "0.1sp"
+        },
+        "$description": "角标 / 状态徽章 / 设备标签（强制 tabular-nums）"
+      },
+      "codeBlock": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.mono}",
+          "fontSize": "11.8sp",
+          "fontWeight": 400,
+          "lineHeight": 1.54,
+          "letterSpacing": "0sp"
+        },
+        "$description": "代码块正文"
+      },
+      "codeLineNumber": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.mono}",
+          "fontSize": "10.5sp",
+          "fontWeight": 400,
+          "lineHeight": 1.54,
+          "letterSpacing": "0sp"
+        },
+        "$description": "代码块行号 (tabular-nums)"
+      },
+      "inlineCode": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.mono}",
+          "fontSize": "13sp",
+          "fontWeight": 400,
+          "lineHeight": 1.45,
+          "letterSpacing": "0sp"
+        },
+        "$description": "行内代码"
+      },
+      "tableCell": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "12.2sp",
+          "fontWeight": 400,
+          "lineHeight": 1.42,
+          "letterSpacing": "0sp"
+        },
+        "$description": "宽表单元格"
+      },
+      "kpiValue": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "{typography.fontFamily.sans}",
+          "fontSize": "19sp",
+          "fontWeight": 700,
+          "lineHeight": 1.25,
+          "letterSpacing": "0sp"
+        },
+        "$description": "用量统计大数字 (tabular-nums)"
+      }
+    }
+  },
+  "spacing": {
+    "gridBase": {
+      "$value": "4dp",
+      "$type": "dimension",
+      "$description": "基础 4dp 空间网格"
+    },
+    "xxs": {
+      "$value": "2dp",
+      "$type": "dimension",
+      "$description": "分组卡片行间缝隙"
+    },
+    "xs": {
+      "$value": "4dp",
+      "$type": "dimension",
+      "$description": "紧凑控件内距 / 标签间距"
+    },
+    "tight": {
+      "$value": "6dp",
+      "$type": "dimension",
+      "$description": "芯片与图标微距"
+    },
+    "sm": {
+      "$value": "8dp",
+      "$type": "dimension",
+      "$description": "组件内部元素标准间距"
+    },
+    "md": {
+      "$value": "12dp",
+      "$type": "dimension",
+      "$description": "卡片内边距 / 引导卡安全间隙 (coachClearance)"
+    },
+    "lg": {
+      "$value": "16dp",
+      "$type": "dimension",
+      "$description": "页面水平边距 / Peek 轨道尾端留白"
+    },
+    "xl": {
+      "$value": "20dp",
+      "$type": "dimension",
+      "$description": "弹窗内边距 / 区块间距"
+    },
+    "xxl": {
+      "$value": "24dp",
+      "$type": "dimension",
+      "$description": "大区块留白"
+    },
+    "xxxl": {
+      "$value": "32dp",
+      "$type": "dimension",
+      "$description": "空态上下呼吸空间"
+    },
+    "bubbleEdgeMargin": {
+      "$value": "10dp",
+      "$type": "dimension",
+      "$description": "悬浮气泡距视口四边最小留白"
+    },
+    "density": {
+      "compact": {
+        "messageGap": {
+          "$value": "9dp",
+          "$type": "dimension"
+        },
+        "feedPadVertical": {
+          "$value": "12dp",
+          "$type": "dimension"
+        },
+        "feedPadHorizontal": {
+          "$value": "14dp",
+          "$type": "dimension"
+        },
+        "bubblePadVertical": {
+          "$value": "8dp",
+          "$type": "dimension"
+        },
+        "bubblePadHorizontal": {
+          "$value": "13dp",
+          "$type": "dimension"
+        },
+        "rowPadVertical": {
+          "$value": "9dp",
+          "$type": "dimension"
+        },
+        "rowPadHorizontal": {
+          "$value": "14dp",
+          "$type": "dimension"
+        }
+      },
+      "standard": {
+        "messageGap": {
+          "$value": "14dp",
+          "$type": "dimension"
+        },
+        "feedPadVertical": {
+          "$value": "16dp",
+          "$type": "dimension"
+        },
+        "feedPadHorizontal": {
+          "$value": "18dp",
+          "$type": "dimension"
+        },
+        "bubblePadVertical": {
+          "$value": "11dp",
+          "$type": "dimension"
+        },
+        "bubblePadHorizontal": {
+          "$value": "16dp",
+          "$type": "dimension"
+        },
+        "rowPadVertical": {
+          "$value": "12dp",
+          "$type": "dimension"
+        },
+        "rowPadHorizontal": {
+          "$value": "16dp",
+          "$type": "dimension"
+        }
+      },
+      "roomy": {
+        "messageGap": {
+          "$value": "20dp",
+          "$type": "dimension"
+        },
+        "feedPadVertical": {
+          "$value": "20dp",
+          "$type": "dimension"
+        },
+        "feedPadHorizontal": {
+          "$value": "20dp",
+          "$type": "dimension"
+        },
+        "bubblePadVertical": {
+          "$value": "14dp",
+          "$type": "dimension"
+        },
+        "bubblePadHorizontal": {
+          "$value": "18dp",
+          "$type": "dimension"
+        },
+        "rowPadVertical": {
+          "$value": "15dp",
+          "$type": "dimension"
+        },
+        "rowPadHorizontal": {
+          "$value": "18dp",
+          "$type": "dimension"
+        }
+      }
+    }
+  },
+  "sizing": {
+    "minTouchTarget": {
+      "$value": "48dp",
+      "$type": "dimension",
+      "$description": "Android 无障碍最小触控热区（对应 HermesDesignSystem.HandTarget）"
+    },
+    "topBarHeight": {
+      "$value": "56dp",
+      "$type": "dimension"
+    },
+    "topBarCompactHeight": {
+      "$value": "40dp",
+      "$type": "dimension",
+      "$description": "短屏/横屏紧凑顶栏"
+    },
+    "iconButtonVisual": {
+      "$value": "44dp",
+      "$type": "dimension"
+    },
+    "iconButtonCompact": {
+      "$value": "36dp",
+      "$type": "dimension"
+    },
+    "iconCanvas": {
+      "$value": "24dp",
+      "$type": "dimension"
+    },
+    "iconStandard": {
+      "$value": "20dp",
+      "$type": "dimension",
+      "$description": "顶栏/抽屉/主操作图标"
+    },
+    "iconMedium": {
+      "$value": "17dp",
+      "$type": "dimension",
+      "$description": "列表/胶囊/设置项图标"
+    },
+    "iconSmall": {
+      "$value": "14dp",
+      "$type": "dimension",
+      "$description": "气泡内小图标/折叠箭头"
+    },
+    "avatarXs": {
+      "$value": "16dp",
+      "$type": "dimension"
+    },
+    "avatarSm": {
+      "$value": "28dp",
+      "$type": "dimension"
+    },
+    "avatarMd": {
+      "$value": "38dp",
+      "$type": "dimension"
+    },
+    "searchBarHeight": {
+      "$value": "44dp",
+      "$type": "dimension"
+    },
+    "segmentedTabHeight": {
+      "$value": "38dp",
+      "$type": "dimension"
+    },
+    "segmentedControlHeight": {
+      "$value": "36dp",
+      "$type": "dimension"
+    },
+    "buttonHeight": {
+      "$value": "40dp",
+      "$type": "dimension"
+    },
+    "buttonSmallHeight": {
+      "$value": "32dp",
+      "$type": "dimension"
+    },
+    "switchWidth": {
+      "$value": "52dp",
+      "$type": "dimension"
+    },
+    "switchHeight": {
+      "$value": "32dp",
+      "$type": "dimension"
+    },
+    "listRowMinHeight": {
+      "$value": "56dp",
+      "$type": "dimension"
+    },
+    "drawerWidthRatio": {
+      "$value": 0.86,
+      "$type": "number",
+      "$description": "竖屏抽屉宽度占视口 86%"
+    },
+    "drawerLandscapeMaxWidth": {
+      "$value": "340dp",
+      "$type": "dimension"
+    },
+    "sheetLandscapeMaxWidth": {
+      "$value": "480dp",
+      "$type": "dimension"
+    },
+    "sheetHandleWidth": {
+      "$value": "36dp",
+      "$type": "dimension"
+    },
+    "sheetHandleHeight": {
+      "$value": "4dp",
+      "$type": "dimension"
+    },
+    "coachCardWidth": {
+      "$value": "316dp",
+      "$type": "dimension"
+    },
+    "stickyTableFirstColMax": {
+      "$value": "122dp",
+      "$type": "dimension"
+    },
+    "bubbleStandbyEdgeWidth": {
+      "$value": "18dp",
+      "$type": "dimension"
+    },
+    "bubbleStandbyEdgeHeight": {
+      "$value": "56dp",
+      "$type": "dimension"
+    },
+    "bubbleDismissTarget": {
+      "$value": "56dp",
+      "$type": "dimension"
+    },
+    "bubbleDismissTargetCompact": {
+      "$value": "46dp",
+      "$type": "dimension"
+    },
+    "viewportProfiles": {
+      "narrow360": {
+        "width": {
+          "$value": "360dp",
+          "$type": "dimension"
+        },
+        "height": {
+          "$value": "780dp",
+          "$type": "dimension"
+        },
+        "safeTop": {
+          "$value": "34dp",
+          "$type": "dimension"
+        },
+        "navBar": {
+          "$value": "24dp",
+          "$type": "dimension"
+        },
+        "imeHeight": {
+          "$value": "214dp",
+          "$type": "dimension"
+        }
+      },
+      "standard390": {
+        "width": {
+          "$value": "390dp",
+          "$type": "dimension"
+        },
+        "height": {
+          "$value": "844dp",
+          "$type": "dimension"
+        },
+        "safeTop": {
+          "$value": "34dp",
+          "$type": "dimension"
+        },
+        "navBar": {
+          "$value": "24dp",
+          "$type": "dimension"
+        },
+        "imeHeight": {
+          "$value": "214dp",
+          "$type": "dimension"
+        }
+      },
+      "large430": {
+        "width": {
+          "$value": "430dp",
+          "$type": "dimension"
+        },
+        "height": {
+          "$value": "932dp",
+          "$type": "dimension"
+        },
+        "safeTop": {
+          "$value": "34dp",
+          "$type": "dimension"
+        },
+        "navBar": {
+          "$value": "24dp",
+          "$type": "dimension"
+        },
+        "imeHeight": {
+          "$value": "214dp",
+          "$type": "dimension"
+        }
+      },
+      "landscape780x360": {
+        "width": {
+          "$value": "780dp",
+          "$type": "dimension"
+        },
+        "height": {
+          "$value": "360dp",
+          "$type": "dimension"
+        },
+        "safeTop": {
+          "$value": "22dp",
+          "$type": "dimension"
+        },
+        "navBar": {
+          "$value": "14dp",
+          "$type": "dimension"
+        },
+        "cutoutLeft": {
+          "$value": "28dp",
+          "$type": "dimension"
+        },
+        "cutoutRight": {
+          "$value": "12dp",
+          "$type": "dimension"
+        },
+        "imeHeight": {
+          "$value": "132dp",
+          "$type": "dimension"
+        }
+      },
+      "splitScreen360x420": {
+        "width": {
+          "$value": "360dp",
+          "$type": "dimension"
+        },
+        "height": {
+          "$value": "420dp",
+          "$type": "dimension"
+        },
+        "safeTop": {
+          "$value": "24dp",
+          "$type": "dimension"
+        },
+        "navBar": {
+          "$value": "16dp",
+          "$type": "dimension"
+        },
+        "imeHeight": {
+          "$value": "140dp",
+          "$type": "dimension"
+        }
+      }
+    }
+  },
+  "radius": {
+    "xs": {
+      "$value": "4dp",
+      "$type": "dimension",
+      "$description": "分段列表内部紧邻角 / 手柄"
+    },
+    "segmentedInner": {
+      "$value": "6dp",
+      "$type": "dimension",
+      "$description": "分组中段圆角"
+    },
+    "sm": {
+      "$value": "8dp",
+      "$type": "dimension",
+      "$description": "骨架屏条 / 扩展名标签"
+    },
+    "md": {
+      "$value": "12dp",
+      "$type": "dimension",
+      "$description": "微方气泡 / 子项卡片 / 权限行"
+    },
+    "codeBlock": {
+      "$value": "14dp",
+      "$type": "dimension",
+      "$description": "代码块 / 宽表容器 / 文件芯片"
+    },
+    "card": {
+      "$value": "16dp",
+      "$type": "dimension",
+      "$description": "状态横幅 / 思考卡片 / 引导卡片 / 任务卡"
+    },
+    "cardLarge": {
+      "$value": "18dp",
+      "$type": "dimension",
+      "$description": "恢复卡片 / 紧凑输入栏"
+    },
+    "emptyCard": {
+      "$value": "20dp",
+      "$type": "dimension",
+      "$description": "空态卡片 / 提示吐司"
+    },
+    "segmentedOuter": {
+      "$value": "22dp",
+      "$type": "dimension",
+      "$description": "分组卡片首尾角 / 审批卡 / 标准气泡"
+    },
+    "bubble": {
+      "$value": "24dp",
+      "$type": "dimension",
+      "$description": "悬浮气泡窗口圆角"
+    },
+    "composer": {
+      "$value": "26dp",
+      "$type": "dimension",
+      "$description": "聊天主输入框容器"
+    },
+    "sheet": {
+      "$value": "28dp",
+      "$type": "dimension",
+      "$description": "抽屉 / 底部弹窗 / 对话框（M3 extraLarge）"
+    },
+    "pill": {
+      "$value": "999dp",
+      "$type": "dimension",
+      "$description": "按钮 / 胶囊芯片 / 开关 / 搜索框 / 头像"
+    },
+    "bubbleShapes": {
+      "rounded": {
+        "user": {
+          "$value": "22dp 22dp 6dp 22dp",
+          "$type": "other"
+        },
+        "bot": {
+          "$value": "22dp",
+          "$type": "dimension"
+        }
+      },
+      "square": {
+        "user": {
+          "$value": "12dp",
+          "$type": "dimension"
+        },
+        "bot": {
+          "$value": "12dp",
+          "$type": "dimension"
+        }
+      },
+      "tail": {
+        "user": {
+          "$value": "20dp 20dp 4dp 20dp",
+          "$type": "other"
+        },
+        "bot": {
+          "$value": "20dp 20dp 20dp 4dp",
+          "$type": "other"
+        }
+      }
+    }
+  },
+  "elevation": {
+    "level0": {
+      "dp": {
+        "$value": "0dp",
+        "$type": "dimension"
+      },
+      "shadow": {
+        "$value": "none",
+        "$type": "other"
+      },
+      "$description": "扁平色调层（主要依赖 surfaceContainer* 区分层级）"
+    },
+    "level1": {
+      "dp": {
+        "$value": "1dp",
+        "$type": "dimension"
+      },
+      "shadow": {
+        "$value": "0 1px 3px rgba(0, 0, 0, 0.08)",
+        "$type": "other"
+      },
+      "$description": "分段控件选中项"
+    },
+    "level2": {
+      "dp": {
+        "$value": "3dp",
+        "$type": "dimension"
+      },
+      "shadow": {
+        "$value": "0 4px 14px rgba(0, 0, 0, 0.08)",
+        "$type": "other"
+      },
+      "$description": "审批/澄清待处理卡与回到底部 FAB"
+    },
+    "level3": {
+      "dp": {
+        "$value": "6dp",
+        "$type": "dimension"
+      },
+      "shadow": {
+        "$value": "0 6px 18px rgba(0, 0, 0, 0.14)",
+        "$type": "other"
+      },
+      "$description": "表情反应弹层 / 斜杠与附件浮层"
+    },
+    "level4": {
+      "dp": {
+        "$value": "10dp",
+        "$type": "dimension"
+      },
+      "shadow": {
+        "$value": "0 10px 28px rgba(14, 18, 32, 0.18), 0 2px 6px rgba(14, 18, 32, 0.08)",
+        "$type": "other"
+      },
+      "$description": "悬浮气泡常驻态 / 底部弹窗"
+    },
+    "level5": {
+      "dp": {
+        "$value": "12dp",
+        "$type": "dimension"
+      },
+      "shadow": {
+        "$value": "0 14px 32px rgba(8, 12, 24, 0.22), 0 2px 8px rgba(8, 12, 24, 0.1)",
+        "$type": "other"
+      },
+      "$description": "引导锚点卡 / 左右抽屉（深色：0 16px 38px rgba(0,0,0,0.72)）"
+    },
+    "level6": {
+      "dp": {
+        "$value": "16dp",
+        "$type": "dimension"
+      },
+      "shadow": {
+        "$value": "0 18px 44px rgba(0, 0, 0, 0.24)",
+        "$type": "other"
+      },
+      "$description": "居中对话框 / 拖拽态气泡"
+    }
+  },
+  "opacity": {
+    "disabledControl": {
+      "$value": 0.38,
+      "$type": "number",
+      "$description": "Compose M3 / HermesDesignSystem 标准禁用态透明度"
+    },
+    "disabledButtonAlt": {
+      "$value": 0.42,
+      "$type": "number",
+      "$description": "次级按钮禁用态"
+    },
+    "gatedControl": {
+      "$value": 0.46,
+      "$type": "number",
+      "$description": "权限/离线受限态"
+    },
+    "blockedSend": {
+      "$value": 0.58,
+      "$type": "number",
+      "$description": "发送受阻态"
+    },
+    "readonlyComposer": {
+      "$value": 0.72,
+      "$type": "number",
+      "$description": "只读输入栏"
+    },
+    "bubbleDimming": {
+      "$value": 0.72,
+      "$type": "number",
+      "$description": "悬浮气泡自动待机前 1.5s 渐暗态"
+    },
+    "bubbleStandbyEdge": {
+      "$value": 0.78,
+      "$type": "number",
+      "$description": "悬浮气泡贴边收纳态"
+    },
+    "codeLineNumber": {
+      "$value": 0.72,
+      "$type": "number",
+      "$description": "代码块行号弱化对比"
+    },
+    "scrimLight": {
+      "$value": 0.34,
+      "$type": "number",
+      "$description": "浅色遮罩不透明度"
+    },
+    "scrimDark": {
+      "$value": 0.58,
+      "$type": "number",
+      "$description": "深色遮罩不透明度"
+    },
+    "spotlightScrim": {
+      "$value": 0.44,
+      "$type": "number",
+      "$description": "引导聚光灯遮罩不透明度"
+    },
+    "mediaMoreVeil": {
+      "$value": 0.62,
+      "$type": "number",
+      "$description": "九宫格 +N 遮罩不透明度"
+    }
+  },
+  "icon": {
+    "menu": {
+      "$value": "ic_sidebar",
+      "$type": "other",
+      "$description": "顶栏左侧抽屉入口（保留独立按钮）",
+      "$extensions": {
+        "hermes": {
+          "key": "menu",
+          "drawableXml": "ic_sidebar.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Menu`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "default",
+          "defaultSizeDp": 20,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "plus": {
+      "$value": "ic_add",
+      "$type": "other",
+      "$description": "顶栏新建会话、左栏新建、输入栏附件 `+`",
+      "$extensions": {
+        "hermes": {
+          "key": "plus",
+          "drawableXml": "ic_add.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`NewChat` / `Attach` / `Add`",
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "default",
+          "defaultSizeDp": 20,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "more": {
+      "$value": "ic_more_horiz",
+      "$type": "other",
+      "$description": "顶栏更多菜单、列表行更多操作",
+      "$extensions": {
+        "hermes": {
+          "key": "more",
+          "drawableXml": "ic_more_horiz.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`More`",
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "default",
+          "defaultSizeDp": 20,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "back": {
+      "$value": "ic_arrow_back",
+      "$type": "other",
+      "$description": "设置子页返回、外部分享返回、新建群聊返回、登录第 2 步返回",
+      "$extensions": {
+        "hermes": {
+          "key": "back",
+          "drawableXml": "ic_arrow_back.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Back`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.8,
+          "sizeClass": "default",
+          "defaultSizeDp": 20,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "arrowDown": {
+      "$value": "ic_arrow_down",
+      "$type": "other",
+      "$description": "聊天流居中「回到底部」悬浮按钮",
+      "$extensions": {
+        "hermes": {
+          "key": "arrowDown",
+          "drawableXml": "ic_arrow_down.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.8,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "search": {
+      "$value": "ic_session_search",
+      "$type": "other",
+      "$description": "左栏搜索、外部分享搜索、模型搜索、技能搜索",
+      "$extensions": {
+        "hermes": {
+          "key": "search",
+          "drawableXml": "ic_session_search.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Search`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "close": {
+      "$value": "ic_session_search_clear",
+      "$type": "other",
+      "$description": "搜索清除、内联重写取消、队列/附件移除、气泡拖拽底部磁吸 `×`（**禁止用于抽屉关闭或气泡常驻关闭**）",
+      "$extensions": {
+        "hermes": {
+          "key": "close",
+          "drawableXml": "ic_session_search_clear.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Close`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.8,
+          "sizeClass": "default",
+          "defaultSizeDp": 20,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "mic": {
+      "$value": "ic_mic",
+      "$type": "other",
+      "$description": "输入栏语音按钮、悬浮气泡按住说话",
+      "$extensions": {
+        "hermes": {
+          "key": "mic",
+          "drawableXml": "ic_mic.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Mic`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.8,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "send": {
+      "$value": "ic_send",
+      "$type": "other",
+      "$description": "输入栏发送、内联重写发送、气泡键盘发送",
+      "$extensions": {
+        "hermes": {
+          "key": "send",
+          "drawableXml": "ic_send.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Send`",
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "stop": {
+      "$value": "ic_stop",
+      "$type": "other",
+      "$description": "运行中停止按钮、TTS 停止",
+      "$extensions": {
+        "hermes": {
+          "key": "stop",
+          "drawableXml": "ic_stop.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Stop`",
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "xs",
+          "defaultSizeDp": 14,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "settings": {
+      "$value": "ic_settings",
+      "$type": "other",
+      "$description": "左栏底部设置入口",
+      "$extensions": {
+        "hermes": {
+          "key": "settings",
+          "drawableXml": "ic_settings.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Settings`",
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "clock": {
+      "$value": "ic_schedule",
+      "$type": "other",
+      "$description": "定时任务（左栏/右栏）",
+      "$extensions": {
+        "hermes": {
+          "key": "clock",
+          "drawableXml": "ic_schedule.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Cron`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "folder": {
+      "$value": "ic_attach_file",
+      "$type": "other",
+      "$description": "共享文件夹、产物库入口",
+      "$extensions": {
+        "hermes": {
+          "key": "folder",
+          "drawableXml": "ic_attach_file.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Library`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "archive": {
+      "$value": "ic_archive",
+      "$type": "other",
+      "$description": "已归档会话、归档操作",
+      "$extensions": {
+        "hermes": {
+          "key": "archive",
+          "drawableXml": "ic_archive.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Archive`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "copy": {
+      "$value": "ic_reply_copy",
+      "$type": "other",
+      "$description": "消息复制、代码块复制、群聊复制",
+      "$extensions": {
+        "hermes": {
+          "key": "copy",
+          "drawableXml": "ic_reply_copy.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Copy`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "check": {
+      "$value": "ic_check",
+      "$type": "other",
+      "$description": "选中态、已复制反馈、清单勾选、未读角标拖至阈值",
+      "$extensions": {
+        "hermes": {
+          "key": "check",
+          "drawableXml": "ic_check.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Check`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "speaker": {
+      "$value": "ic_speaker",
+      "$type": "other",
+      "$description": "朗读回复（TTS）",
+      "$extensions": {
+        "hermes": {
+          "key": "speaker",
+          "drawableXml": "ic_speaker.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Speaker`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "branch": {
+      "$value": "ic_branch",
+      "$type": "other",
+      "$description": "创建分支、分支管理、分支对比",
+      "$extensions": {
+        "hermes": {
+          "key": "branch",
+          "drawableXml": "ic_branch.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Branch`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "chev": {
+      "$value": "ic_chevron_right",
+      "$type": "other",
+      "$description": "列表行右箭头、折叠收起态",
+      "$extensions": {
+        "hermes": {
+          "key": "chev",
+          "drawableXml": "ic_chevron_right.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`ChevronRight`",
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "xs",
+          "defaultSizeDp": 14,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "chevDown": {
+      "$value": "ic_chevron_down",
+      "$type": "other",
+      "$description": "服务器下拉、分组展开态、思考/步骤展开",
+      "$extensions": {
+        "hermes": {
+          "key": "chevDown",
+          "drawableXml": "ic_chevron_down.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`ChevronDown`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "xs",
+          "defaultSizeDp": 14,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "shield": {
+      "$value": "ic_shield",
+      "$type": "other",
+      "$description": "审批卡片、手机操控权限、紧凑输入法切审批",
+      "$extensions": {
+        "hermes": {
+          "key": "shield",
+          "drawableXml": "ic_shield.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Shield`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "help": {
+      "$value": "ic_setting_help",
+      "$type": "other",
+      "$description": "澄清提问卡片、紧凑输入法切澄清",
+      "$extensions": {
+        "hermes": {
+          "key": "help",
+          "drawableXml": "ic_setting_help.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Help`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "spark": {
+      "$value": "ic_sparkle",
+      "$type": "other",
+      "$description": "思考过程、悬浮气泡入口、精选/智能标记",
+      "$extensions": {
+        "hermes": {
+          "key": "spark",
+          "drawableXml": "ic_sparkle.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Sparkle`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "group": {
+      "$value": "ic_group",
+      "$type": "other",
+      "$description": "群聊列表、群聊成员",
+      "$extensions": {
+        "hermes": {
+          "key": "group",
+          "drawableXml": "ic_group.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Group`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "groupFollow": {
+      "$value": "ic_group_follow",
+      "$type": "other",
+      "$description": "引用追问 / 群聊继续讨论",
+      "$extensions": {
+        "hermes": {
+          "key": "groupFollow",
+          "drawableXml": "ic_group_follow.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 2,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "server": {
+      "$value": "ic_server",
+      "$type": "other",
+      "$description": "服务器与账号、本机网关",
+      "$extensions": {
+        "hermes": {
+          "key": "server",
+          "drawableXml": "ic_server.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Server`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "cloud": {
+      "$value": "ic_cloud",
+      "$type": "other",
+      "$description": "Hermes Cloud 云端实例",
+      "$extensions": {
+        "hermes": {
+          "key": "cloud",
+          "drawableXml": "ic_cloud.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Cloud`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "bot": {
+      "$value": "ic_robot",
+      "$type": "other",
+      "$description": "当前 Bot、管理全部 Bot",
+      "$extensions": {
+        "hermes": {
+          "key": "bot",
+          "drawableXml": "ic_robot.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Robot`",
+          "renderStyle": "mixed",
+          "strokeWidth": 1.8,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "tool": {
+      "$value": "ic_tool",
+      "$type": "other",
+      "$description": "Bot 能力、工具执行步骤",
+      "$extensions": {
+        "hermes": {
+          "key": "tool",
+          "drawableXml": "ic_tool.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Tool`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "palette": {
+      "$value": "ic_palette",
+      "$type": "other",
+      "$description": "外观与主题",
+      "$extensions": {
+        "hermes": {
+          "key": "palette",
+          "drawableXml": "ic_palette.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`—`",
+          "renderStyle": "mixed",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "chat": {
+      "$value": "ic_session_bubble",
+      "$type": "other",
+      "$description": "会话与语音、私聊入口",
+      "$extensions": {
+        "hermes": {
+          "key": "chat",
+          "drawableXml": "ic_session_bubble.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "comment": {
+      "$value": "ic_comment",
+      "$type": "other",
+      "$description": "旁白 / 决定记录 / 笔记",
+      "$extensions": {
+        "hermes": {
+          "key": "comment",
+          "drawableXml": "ic_comment.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Comment`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "prompt": {
+      "$value": "ic_template",
+      "$type": "other",
+      "$description": "系统提示词与手机阅读说明",
+      "$extensions": {
+        "hermes": {
+          "key": "prompt",
+          "drawableXml": "ic_template.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "phone": {
+      "$value": "ic_phone_fill",
+      "$type": "other",
+      "$description": "手机操控、本机填入",
+      "$extensions": {
+        "hermes": {
+          "key": "phone",
+          "drawableXml": "ic_phone_fill.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`FillApp`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "pointer": {
+      "$value": "ic_pointer",
+      "$type": "other",
+      "$description": "手机操控动作项",
+      "$extensions": {
+        "hermes": {
+          "key": "pointer",
+          "drawableXml": "ic_pointer.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Pointer`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.8,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "chart": {
+      "$value": "ic_analytics",
+      "$type": "other",
+      "$description": "用量统计、上下文用量",
+      "$extensions": {
+        "hermes": {
+          "key": "chart",
+          "drawableXml": "ic_analytics.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Analytics`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "storage": {
+      "$value": "ic_memory",
+      "$type": "other",
+      "$description": "数据与存储、Bot 长期记忆",
+      "$extensions": {
+        "hermes": {
+          "key": "storage",
+          "drawableXml": "ic_memory.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "info": {
+      "$value": "ic_info",
+      "$type": "other",
+      "$description": "关于 Hermes、版本与诊断",
+      "$extensions": {
+        "hermes": {
+          "key": "info",
+          "drawableXml": "ic_info.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "mixed",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "mode": {
+      "$value": "ic_panels_horizontal",
+      "$type": "other",
+      "$description": "使用模式（标准/极简）",
+      "$extensions": {
+        "hermes": {
+          "key": "mode",
+          "drawableXml": "ic_panels_horizontal.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`SplitH`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "logout": {
+      "$value": "ic_logout",
+      "$type": "other",
+      "$description": "退出登录",
+      "$extensions": {
+        "hermes": {
+          "key": "logout",
+          "drawableXml": "ic_logout.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "star": {
+      "$value": "ic_star",
+      "$type": "other",
+      "$description": "模型未收藏",
+      "$extensions": {
+        "hermes": {
+          "key": "star",
+          "drawableXml": "ic_star.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Star`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "pin": {
+      "$value": "ic_pin",
+      "$type": "other",
+      "$description": "置顶会话",
+      "$extensions": {
+        "hermes": {
+          "key": "pin",
+          "drawableXml": "ic_pin.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Pin`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "trash": {
+      "$value": "ic_delete",
+      "$type": "other",
+      "$description": "删除会话、清空缓存、解散群聊",
+      "$extensions": {
+        "hermes": {
+          "key": "trash",
+          "drawableXml": "ic_delete.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Trash`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "edit": {
+      "$value": "ic_edit",
+      "$type": "other",
+      "$description": "内联编辑并重发、重命名会话、编辑队列项",
+      "$extensions": {
+        "hermes": {
+          "key": "edit",
+          "drawableXml": "ic_edit.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Edit`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "share": {
+      "$value": "ic_share",
+      "$type": "other",
+      "$description": "分享消息轮次、分享产物",
+      "$extensions": {
+        "hermes": {
+          "key": "share",
+          "drawableXml": "ic_share.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Share`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "image": {
+      "$value": "ic_attach_photo",
+      "$type": "other",
+      "$description": "相册图片附件",
+      "$extensions": {
+        "hermes": {
+          "key": "image",
+          "drawableXml": "ic_attach_photo.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Photo`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "camera": {
+      "$value": "ic_attach_camera",
+      "$type": "other",
+      "$description": "拍照附件",
+      "$extensions": {
+        "hermes": {
+          "key": "camera",
+          "drawableXml": "ic_attach_camera.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "file": {
+      "$value": "ic_attach_document",
+      "$type": "other",
+      "$description": "文档/文件附件",
+      "$extensions": {
+        "hermes": {
+          "key": "file",
+          "drawableXml": "ic_attach_document.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Doc`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "refresh": {
+      "$value": "ic_refresh",
+      "$type": "other",
+      "$description": "重新生成（最后一条回复）、失败重发、刷新云端发现",
+      "$extensions": {
+        "hermes": {
+          "key": "refresh",
+          "drawableXml": "ic_refresh.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Refresh`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "play": {
+      "$value": "ic_play",
+      "$type": "other",
+      "$description": "播放朗读、立即运行定时任务",
+      "$extensions": {
+        "hermes": {
+          "key": "play",
+          "drawableXml": "ic_play.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Play`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "skills": {
+      "$value": "ic_skills",
+      "$type": "other",
+      "$description": "技能列表",
+      "$extensions": {
+        "hermes": {
+          "key": "skills",
+          "drawableXml": "ic_skills.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "mcp": {
+      "$value": "ic_mcp",
+      "$type": "other",
+      "$description": "MCP 服务连接",
+      "$extensions": {
+        "hermes": {
+          "key": "mcp",
+          "drawableXml": "ic_mcp.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "workgroup": {
+      "$value": "ic_workgroup",
+      "$type": "other",
+      "$description": "项目工作组",
+      "$extensions": {
+        "hermes": {
+          "key": "workgroup",
+          "drawableXml": "ic_workgroup.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "browser": {
+      "$value": "ic_browser",
+      "$type": "other",
+      "$description": "内置浏览器 / Nous 授权",
+      "$extensions": {
+        "hermes": {
+          "key": "browser",
+          "drawableXml": "ic_browser.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Browser`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "bolt": {
+      "$value": "ic_bolt",
+      "$type": "other",
+      "$description": "极速模式 / 快捷动作",
+      "$extensions": {
+        "hermes": {
+          "key": "bolt",
+          "drawableXml": "ic_bolt.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Bolt`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "download": {
+      "$value": "ic_download",
+      "$type": "other",
+      "$description": "导出设置 / 保存文件",
+      "$extensions": {
+        "hermes": {
+          "key": "download",
+          "drawableXml": "ic_download.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Download`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.85,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "calendar": {
+      "$value": "ic_reply_calendar",
+      "$type": "other",
+      "$description": "共享信息（日历/日程/位置）",
+      "$extensions": {
+        "hermes": {
+          "key": "calendar",
+          "drawableXml": "ic_reply_calendar.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.8,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "location": {
+      "$value": "ic_attach_location",
+      "$type": "other",
+      "$description": "位置信息",
+      "$extensions": {
+        "hermes": {
+          "key": "location",
+          "drawableXml": "ic_attach_location.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.7,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "terminal": {
+      "$value": "ic_terminal",
+      "$type": "other",
+      "$description": "命令预览块",
+      "$extensions": {
+        "hermes": {
+          "key": "terminal",
+          "drawableXml": "ic_terminal.xml",
+          "origin": "product-drawable",
+          "legacyAppIconName": "`Terminal`",
+          "renderStyle": "outlined",
+          "strokeWidth": 1.8,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "starFill": {
+      "$value": "ic_star_fill",
+      "$type": "other",
+      "$description": "模型已收藏实心星标（复用 ic_star 轮廓，纯填充无描边）",
+      "$extensions": {
+        "hermes": {
+          "key": "starFill",
+          "drawableXml": "ic_star_fill.xml",
+          "origin": "supplemental",
+          "legacyAppIconName": null,
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "kbd": {
+      "$value": "ic_keyboard",
+      "$type": "other",
+      "$description": "悬浮气泡展开后切换键盘输入（严禁用于主聊天输入栏）",
+      "$extensions": {
+        "hermes": {
+          "key": "kbd",
+          "drawableXml": "ic_keyboard.xml",
+          "origin": "supplemental",
+          "legacyAppIconName": null,
+          "renderStyle": "mixed",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "pause": {
+      "$value": "ic_pause",
+      "$type": "other",
+      "$description": "暂停朗读（TTS）或暂停任务播放",
+      "$extensions": {
+        "hermes": {
+          "key": "pause",
+          "drawableXml": "ic_pause.xml",
+          "origin": "supplemental",
+          "legacyAppIconName": null,
+          "renderStyle": "filled",
+          "strokeWidth": null,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "lock": {
+      "$value": "ic_lock",
+      "$type": "other",
+      "$description": "只读会话（如 Telegram 只读栏）与凭据锁定态",
+      "$extensions": {
+        "hermes": {
+          "key": "lock",
+          "drawableXml": "ic_lock.xml",
+          "origin": "supplemental",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    },
+    "eye": {
+      "$value": "ic_eye",
+      "$type": "other",
+      "$description": "查看详情 / 预览密码与可见性切换",
+      "$extensions": {
+        "hermes": {
+          "key": "eye",
+          "drawableXml": "ic_eye.xml",
+          "origin": "supplemental",
+          "legacyAppIconName": null,
+          "renderStyle": "outlined",
+          "strokeWidth": 1.75,
+          "sizeClass": "sm",
+          "defaultSizeDp": 17,
+          "viewport": "24x24"
+        }
+      }
+    }
+  }
+}
