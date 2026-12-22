@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,6 +34,13 @@ internal sealed interface MobileAction {
         val start: Instant,
         val end: Instant,
         val notes: String?,
+        val calendarId: String? = null,
+        val location: String? = null,
+        val allDay: Boolean = false,
+        val recurrenceRule: String? = null,
+        val reminderMinutes: List<Int> = emptyList(),
+        val attendees: List<String> = emptyList(),
+        val extraFields: Map<String, Any?> = emptyMap(),
     ) : MobileAction
 
     class Timer(
@@ -43,6 +51,10 @@ internal sealed interface MobileAction {
     class Alarm(
         val whenDue: Instant,
         val label: String,
+        val weekdays: Set<String> = emptySet(),
+        val recurrenceRule: String? = null,
+        val skipHolidays: Boolean = false,
+        val holidayRegion: String? = null,
     ) : MobileAction
 
     class Cancel(
@@ -52,7 +64,236 @@ internal sealed interface MobileAction {
     data object ListReminders : MobileAction
 }
 
+/**
+ * Full V.2 scoped action model covering multi-calendar CRUD (including update & delete),
+ * reminders, recurring alarms, timers, location, contacts, health, and file operations
+ * without artificial 5-key, 31-day, or 86400s client caps.
+ */
+internal sealed interface MobileScopedAction {
+    val capability: MobileCapability
+    val operation: MobileOperationType
+
+    data class CalendarRead(
+        val calendarIds: Set<String>,
+        val start: Instant,
+        val end: Instant,
+        val detailLevel: CalendarDetailLevel?,
+        val query: String? = null,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.CALENDAR
+        override val operation = MobileOperationType.READ
+    }
+
+    data class CalendarCreate(
+        val event: MobileAction.Event,
+        val requestedFields: Set<String>,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.CALENDAR
+        override val operation = MobileOperationType.CREATE
+    }
+
+    data class CalendarUpdate(
+        val eventId: String,
+        val calendarId: String?,
+        val title: String?,
+        val start: Instant?,
+        val end: Instant?,
+        val notes: String?,
+        val location: String?,
+        val allDay: Boolean?,
+        val recurrenceRule: String?,
+        val reminderMinutes: List<Int>?,
+        val requestedFields: Set<String>,
+        val extraFields: Map<String, Any?> = emptyMap(),
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.CALENDAR
+        override val operation = MobileOperationType.UPDATE
+    }
+
+    data class CalendarDelete(
+        val eventId: String,
+        val calendarId: String?,
+        val deleteSeries: Boolean = false,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.CALENDAR
+        override val operation = MobileOperationType.DELETE
+    }
+
+    data class RemindersList(
+        val status: String?,
+        val query: String?,
+        val listIds: Set<String>,
+        val limit: Int?,
+        val offset: Int?,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.READ
+    }
+
+    data class ReminderCreate(
+        val title: String,
+        val due: Instant?,
+        val dueDate: String?,
+        val notes: String?,
+        val listId: String?,
+        val priority: String?,
+        val recurrenceRule: String? = null,
+        val skipHolidays: Boolean = false,
+        val holidayRegion: String? = null,
+        val recurrenceJson: JSONObject? = null,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.CREATE
+    }
+
+    data class ReminderUpdate(
+        val id: String,
+        val fields: Map<String, Any?>,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.UPDATE
+    }
+
+    data class ReminderComplete(
+        val id: String,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.UPDATE
+    }
+
+    data class ReminderDelete(
+        val id: String,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.DELETE
+    }
+
+    data class AlarmCreate(
+        val alarm: MobileAction.Alarm,
+        val systemClock: Boolean = false,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.CREATE
+    }
+
+    data class TimerStart(
+        val timer: MobileAction.Timer,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.CREATE
+    }
+
+    data class AlarmCancel(
+        val id: String,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.DELETE
+    }
+
+    data object AlarmsList : MobileScopedAction {
+        override val capability = MobileCapability.REMINDERS
+        override val operation = MobileOperationType.READ
+    }
+
+    data class LocationRead(
+        val requestedPrecision: LocationScopePrecision?,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.LOCATION
+        override val operation = MobileOperationType.READ
+    }
+
+    data class ContactsSearch(
+        val query: String,
+        val limit: Int,
+        val fields: Set<String>,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.CONTACTS
+        override val operation = MobileOperationType.READ
+    }
+
+    data class HealthSummary(
+        val start: Instant,
+        val end: Instant,
+        val metrics: Set<String>,
+        val interval: String?,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.HEALTH
+        override val operation = MobileOperationType.READ
+    }
+
+    data class HealthLog(
+        val entries: List<Pair<String, Double>>,
+        val date: Instant?,
+        val food: String?,
+    ) : MobileScopedAction {
+        override val capability = MobileCapability.HEALTH
+        override val operation = MobileOperationType.CREATE
+    }
+
+    data class Generic(
+        override val capability: MobileCapability,
+        override val operation: MobileOperationType,
+        val rawOperation: String,
+        val arguments: JSONObject,
+    ) : MobileScopedAction
+}
+
+internal data class ParsedScopedAction(
+    val action: MobileScopedAction,
+    val requestedCalendarIds: Set<String> = emptySet(),
+    val requestedCalendarDetails: CalendarDetailLevel? = null,
+    val requestedWindowDays: Double? = null,
+    val requestedFields: Set<String> = emptySet(),
+    val requestedLocationPrecision: LocationScopePrecision? = null,
+    val requestedRecurringReminder: Boolean = false,
+    val requestedSystemReminder: Boolean = false,
+    val requestedReminderListIds: Set<String> = emptySet(),
+    val requestedContactFields: Set<String> = emptySet(),
+    val requestedHealthMetrics: Set<String> = emptySet(),
+    val substantiveAmbiguity: String? = null,
+    val scopeSummary: String = "",
+) {
+    fun toAccessRequest(
+        subject: MobileGrantSubject,
+        task: MobileTask,
+        nowWallMs: Long,
+        taskId: String? = null,
+        sessionId: String? = null,
+        inForeground: Boolean = true,
+        screenUnlocked: Boolean = true,
+        osPermissionGranted: Boolean = true,
+        osMandatesInteractiveConsent: Boolean = false,
+        extraAmbiguity: String? = null,
+    ): MobileActionAccessRequest =
+        MobileActionAccessRequest(
+            subject = subject,
+            capability = action.capability,
+            operation = action.operation,
+            actionName = task.operation,
+            requestId = task.id,
+            nowWallMs = nowWallMs,
+            taskId = taskId,
+            sessionId = sessionId,
+            requestedCalendarIds = requestedCalendarIds,
+            requestedCalendarDetails = requestedCalendarDetails,
+            requestedWindowDays = requestedWindowDays,
+            requestedFields = requestedFields,
+            requestedLocationPrecision = requestedLocationPrecision,
+            requestedRecurringReminder = requestedRecurringReminder,
+            requestedSystemReminder = requestedSystemReminder,
+            requestedReminderListIds = requestedReminderListIds,
+            requestedContactFields = requestedContactFields,
+            requestedHealthMetrics = requestedHealthMetrics,
+            inForeground = inForeground,
+            screenUnlocked = screenUnlocked,
+            osPermissionGranted = osPermissionGranted,
+            osMandatesInteractiveConsent = osMandatesInteractiveConsent,
+            substantiveAmbiguity = extraAmbiguity ?: substantiveAmbiguity,
+        )
+}
+
 private val directionControl = Regex("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+private val validWeekdays = setOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 private fun JSONObject.allowed(vararg fields: String) = keys().asSequence().all { it in fields }
 
@@ -69,11 +310,58 @@ private fun JSONObject.input(
     return value
 }
 
+private fun JSONObject.optionalText(
+    key: String,
+    limit: Int,
+    allowNewline: Boolean = false,
+): String? {
+    if (!has(key) || isNull(key)) return null
+    val value = get(key) as String
+    if (value.isBlank()) return null
+    require(value.length <= limit && directionControl.find(value) == null)
+    require(value.none { it.isISOControl() && !(allowNewline && it == '\n') })
+    return value
+}
+
 private fun JSONObject.instant(key: String): Instant =
     OffsetDateTime.parse(input(key, 64)).toInstant().also {
         require(it.nano % 1_000_000 == 0)
         it.toEpochMilli()
     }
+
+private fun JSONObject.optionalInstant(key: String): Instant? {
+    if (!has(key) || isNull(key)) return null
+    return instant(key)
+}
+
+private fun JSONObject.optionalIntList(key: String): List<Int>? {
+    if (!has(key) || isNull(key)) return null
+    val arr = getJSONArray(key)
+    return List(arr.length()) { idx ->
+        val num = (arr.get(idx) as Number).toDouble()
+        require(num >= 0.0 && num == num.toInt().toDouble())
+        num.toInt()
+    }
+}
+
+private fun JSONObject.optionalStringList(
+    key: String,
+    maxItemLen: Int = 300,
+): List<String> {
+    if (!has(key) || isNull(key)) return emptyList()
+    val arr = getJSONArray(key)
+    return List(arr.length()) { idx ->
+        val item = arr.get(idx) as String
+        require(item.length in 1..maxItemLen && item.isNotBlank() && directionControl.find(item) == null)
+        require(item.none { it.isISOControl() })
+        item
+    }
+}
+
+private data class LocalAlarmResolution(
+    val instant: Instant,
+    val ambiguity: String? = null,
+)
 
 private fun localAlarm(
     time: String,
@@ -84,9 +372,7 @@ private fun localAlarm(
     val clock = LocalTime.parse(time)
     val phone = now.atZone(zone)
     val date =
-        if (clock >
-            phone.toLocalTime()
-        ) {
+        if (clock > phone.toLocalTime()) {
             phone.toLocalDate()
         } else {
             phone.toLocalDate().plusDays(1)
@@ -96,6 +382,41 @@ private fun localAlarm(
     return local.toInstant(zone.rules.getValidOffsets(local).single())
 }
 
+private fun resolveLocalAlarmWithAmbiguity(
+    time: String,
+    now: Instant,
+    zone: ZoneId,
+): LocalAlarmResolution {
+    require(time.matches(Regex("[0-2][0-9]:[0-5][0-9]")))
+    val clock = LocalTime.parse(time)
+    val phone = now.atZone(zone)
+    val date =
+        if (clock > phone.toLocalTime()) {
+            phone.toLocalDate()
+        } else {
+            phone.toLocalDate().plusDays(1)
+        }
+    val local = date.atTime(clock)
+    val offsets = zone.rules.getValidOffsets(local)
+    return when (offsets.size) {
+        1 -> LocalAlarmResolution(local.toInstant(offsets.single()))
+        0 -> {
+            val transition = zone.rules.getTransition(local)
+            val shifted = transition?.instant ?: local.atZone(zone).toInstant()
+            LocalAlarmResolution(
+                shifted,
+                "当地时间 $time 在时区 ${zone.id} 因夏令时切换被跳过，需确认实际提醒时刻。",
+            )
+        }
+        else ->
+            LocalAlarmResolution(
+                local.toInstant(offsets.first()),
+                "当地时间 $time 在时区 ${zone.id} 因夏令时回拨出现两次，需确认具体时刻。",
+            )
+    }
+}
+
+/** Legacy strict parser kept for existing single-scope v1 callers and regression tests. */
 internal fun MobileTask.action(
     grant: MobileActionGrant,
     alias: String?,
@@ -156,10 +477,371 @@ internal fun MobileTask.action(
         }
     }.getOrNull()
 
+/**
+ * V.2 scoped parser supporting full calendar CRUD, multi-calendar reads, full fields,
+ * recurring alarms, reminders, location, contacts, and health without artificial client caps.
+ */
+internal fun MobileTask.parseScopedAction(
+    now: Instant,
+    zone: ZoneId,
+    defaultCalendarDetail: CalendarDetailLevel? = null,
+    defaultLocationPrecision: LocationScopePrecision? = null,
+): ParsedScopedAction? =
+    runCatching {
+        val args = arguments
+        when (operation) {
+            "calendar.events", "calendar.list" -> {
+                val start = args.instant("start")
+                val end = args.instant("end")
+                require(start < end)
+                val calIds = args.optionalStringList("calendar_ids").toSet()
+                val detail =
+                    when (args.optString("detail_level").ifBlank { args.optString("coverage") }) {
+                        "busy_only" -> CalendarDetailLevel.BUSY_ONLY
+                        "full_details", "full" -> CalendarDetailLevel.FULL_DETAILS
+                        else ->
+                            if (args.has("include_details")) {
+                                if (args.getBoolean("include_details")) {
+                                    CalendarDetailLevel.FULL_DETAILS
+                                } else {
+                                    CalendarDetailLevel.BUSY_ONLY
+                                }
+                            } else {
+                                defaultCalendarDetail
+                            }
+                    }
+                val query = args.optionalText("query", 200)
+                val windowDays = (end.toEpochMilli() - start.toEpochMilli()) / 86_400_000.0
+                val detailLabel = detail?.label ?: "按授权详情级别"
+                ParsedScopedAction(
+                    action = MobileScopedAction.CalendarRead(calIds, start, end, detail, query),
+                    requestedCalendarIds = calIds,
+                    requestedCalendarDetails = detail,
+                    requestedWindowDays = windowDays,
+                    scopeSummary =
+                        if (calIds.isEmpty()) "全部已授权日历 · $detailLabel" else "${calIds.joinToString(", ")} · $detailLabel",
+                )
+            }
+            "calendar.create" -> {
+                val start = args.instant("start")
+                val end = args.instant("end")
+                require(start < end)
+                val calendarId = args.optionalText("calendar_id", 256)
+                val title = args.input("title", 500)
+                val notes = args.optionalText("notes", 8000, allowNewline = true)
+                val location = args.optionalText("location", 500)
+                val allDay = args.optBoolean("all_day", false)
+                val recurrence = args.optionalText("recurrence", 500) ?: args.optionalText("rrule", 500)
+                val reminders = args.optionalIntList("reminder_minutes") ?: args.optionalIntList("alarms") ?: emptyList()
+                val attendees = args.optionalStringList("attendees")
+                val known =
+                    setOf(
+                        "calendar_id",
+                        "title",
+                        "start",
+                        "end",
+                        "notes",
+                        "location",
+                        "all_day",
+                        "recurrence",
+                        "rrule",
+                        "reminder_minutes",
+                        "alarms",
+                        "attendees",
+                    )
+                val extras = linkedMapOf<String, Any?>()
+                val allKeys = linkedSetOf<String>()
+                args.keys().forEach { key ->
+                    allKeys.add(key)
+                    if (key !in known) extras[key] = args.opt(key)
+                }
+                val windowDays = (end.toEpochMilli() - start.toEpochMilli()) / 86_400_000.0
+                val event =
+                    MobileAction.Event(
+                        title = title,
+                        start = start,
+                        end = end,
+                        notes = notes,
+                        calendarId = calendarId,
+                        location = location,
+                        allDay = allDay,
+                        recurrenceRule = recurrence,
+                        reminderMinutes = reminders,
+                        attendees = attendees,
+                        extraFields = extras,
+                    )
+                ParsedScopedAction(
+                    action = MobileScopedAction.CalendarCreate(event, allKeys),
+                    requestedCalendarIds = setOfNotNull(calendarId),
+                    requestedWindowDays = windowDays,
+                    requestedFields = allKeys,
+                    scopeSummary = "创建日程「$title」",
+                )
+            }
+            "calendar.update" -> {
+                val eventId = args.input("event_id", 256)
+                val calendarId = args.optionalText("calendar_id", 256)
+                val start = args.optionalInstant("start")
+                val end = args.optionalInstant("end")
+                if (start != null && end != null) require(start < end)
+                val title = args.optionalText("title", 500)
+                val notes = args.optionalText("notes", 8000, allowNewline = true)
+                val location = args.optionalText("location", 500)
+                val allDay = if (args.has("all_day") && !args.isNull("all_day")) args.getBoolean("all_day") else null
+                val recurrence = args.optionalText("recurrence", 500) ?: args.optionalText("rrule", 500)
+                val reminders = args.optionalIntList("reminder_minutes") ?: args.optionalIntList("alarms")
+                val known =
+                    setOf(
+                        "event_id",
+                        "calendar_id",
+                        "title",
+                        "start",
+                        "end",
+                        "notes",
+                        "location",
+                        "all_day",
+                        "recurrence",
+                        "rrule",
+                        "reminder_minutes",
+                        "alarms",
+                    )
+                val extras = linkedMapOf<String, Any?>()
+                val fieldKeys = linkedSetOf<String>()
+                args.keys().forEach { key ->
+                    if (key != "event_id" && key != "calendar_id") fieldKeys.add(key)
+                    if (key !in known) extras[key] = args.opt(key)
+                }
+                require(fieldKeys.isNotEmpty())
+                val windowDays =
+                    if (start != null && end != null) {
+                        (end.toEpochMilli() - start.toEpochMilli()) / 86_400_000.0
+                    } else {
+                        null
+                    }
+                ParsedScopedAction(
+                    action =
+                        MobileScopedAction.CalendarUpdate(
+                            eventId = eventId,
+                            calendarId = calendarId,
+                            title = title,
+                            start = start,
+                            end = end,
+                            notes = notes,
+                            location = location,
+                            allDay = allDay,
+                            recurrenceRule = recurrence,
+                            reminderMinutes = reminders,
+                            requestedFields = fieldKeys,
+                            extraFields = extras,
+                        ),
+                    requestedCalendarIds = setOfNotNull(calendarId),
+                    requestedWindowDays = windowDays,
+                    requestedFields = fieldKeys,
+                    scopeSummary = "修改日程 #$eventId",
+                )
+            }
+            "calendar.delete" -> {
+                val eventId = args.input("event_id", 256)
+                val calendarId = args.optionalText("calendar_id", 256)
+                val deleteSeries = args.optBoolean("delete_series", false) || args.optString("scope") == "series"
+                ParsedScopedAction(
+                    action = MobileScopedAction.CalendarDelete(eventId, calendarId, deleteSeries),
+                    requestedCalendarIds = setOfNotNull(calendarId),
+                    scopeSummary = if (deleteSeries) "删除重复日程系列 #$eventId" else "删除日程 #$eventId",
+                )
+            }
+            "reminders.list" -> {
+                val status = args.optionalText("status", 32)
+                val query = args.optionalText("query", 200)
+                val listIds = args.optionalStringList("list_ids", 256).toSet()
+                val limit = if (args.has("limit") && !args.isNull("limit")) args.getInt("limit").also { require(it > 0) } else null
+                val offset = if (args.has("offset") && !args.isNull("offset")) args.getInt("offset").also { require(it >= 0) } else null
+                ParsedScopedAction(
+                    action = MobileScopedAction.RemindersList(status, query, listIds, limit, offset),
+                    requestedReminderListIds = listIds,
+                    scopeSummary = "读取提醒列表",
+                )
+            }
+            "reminders.create" -> {
+                val title = args.input("title", 1000)
+                val due = args.optionalInstant("due")
+                val dueDate = args.optionalText("due_date", 32)
+                val notes = args.optionalText("notes", 4000, allowNewline = true)
+                val listId = args.optionalText("list_id", 256) ?: args.optionalText("list", 300)
+                val priority = args.optionalText("priority", 32)
+                val recurrenceObj = args.optJSONObject("recurrence")
+                val recurrence =
+                    recurrenceObj?.toString()
+                        ?: args.optionalText("recurrence", 500)
+                        ?: args.optionalText("rrule", 500)
+                val skipHolidays =
+                    args.optBoolean("skip_holidays", false) ||
+                        recurrenceObj?.optBoolean("skip_holidays", false) == true
+                val holidayRegion =
+                    args.optionalText("holiday_region", 64)
+                        ?: recurrenceObj?.optionalText("holiday_region", 64)
+                ParsedScopedAction(
+                    action =
+                        MobileScopedAction.ReminderCreate(
+                            title = title,
+                            due = due,
+                            dueDate = dueDate,
+                            notes = notes,
+                            listId = listId,
+                            priority = priority,
+                            recurrenceRule = recurrence,
+                            skipHolidays = skipHolidays,
+                            holidayRegion = holidayRegion,
+                            recurrenceJson = recurrenceObj,
+                        ),
+                    requestedRecurringReminder = recurrence != null,
+                    requestedReminderListIds = setOfNotNull(listId),
+                    scopeSummary = "创建提醒「$title」",
+                )
+            }
+            "reminders.update" -> {
+                val id = args.input("id", 256)
+                val fields = linkedMapOf<String, Any?>()
+                args.keys().forEach { key -> if (key != "id") fields[key] = args.opt(key) }
+                require(fields.isNotEmpty())
+                ParsedScopedAction(
+                    action = MobileScopedAction.ReminderUpdate(id, fields),
+                    scopeSummary = "修改提醒 #$id",
+                )
+            }
+            "reminders.complete" -> {
+                val id = args.input("id", 256)
+                ParsedScopedAction(
+                    action = MobileScopedAction.ReminderComplete(id),
+                    scopeSummary = "完成提醒 #$id",
+                )
+            }
+            "reminders.delete" -> {
+                val id = args.input("id", 256)
+                ParsedScopedAction(
+                    action = MobileScopedAction.ReminderDelete(id),
+                    scopeSummary = "删除提醒 #$id",
+                )
+            }
+            "timers.start" -> {
+                val seconds = (args.get("duration_seconds") as Number).toDouble()
+                require(seconds >= 1.0 && seconds.isFinite() && seconds == seconds.toLong().toDouble())
+                val label = args.input("label", 200, "倒计时")
+                ParsedScopedAction(
+                    action = MobileScopedAction.TimerStart(MobileAction.Timer(seconds.toLong(), label)),
+                    scopeSummary = "倒计时「$label」(${seconds.toLong()}秒)",
+                )
+            }
+            "alarms.create" -> {
+                require(args.has("at") != args.has("time"))
+                val weekdays = args.optionalStringList("weekdays", 16).map { it.lowercase() }.toSet()
+                require(weekdays.all { it in validWeekdays })
+                if (weekdays.isNotEmpty()) require(args.has("time"))
+                val recurrence = args.optionalText("recurrence", 500) ?: args.optionalText("rrule", 500)
+                val skipHolidays = args.optBoolean("skip_holidays", false)
+                val region = args.optionalText("holiday_region", 64) ?: args.optionalText("region", 64)
+                val systemClock = args.optBoolean("system_clock", false)
+                val resolution =
+                    if (args.has("at")) {
+                        val instant = args.instant("at")
+                        require(instant > now)
+                        LocalAlarmResolution(instant)
+                    } else {
+                        resolveLocalAlarmWithAmbiguity(args.input("time", 5), now, zone)
+                    }
+                val label = args.input("label", 200, "定时提醒")
+                val alarm =
+                    MobileAction.Alarm(
+                        whenDue = resolution.instant,
+                        label = label,
+                        weekdays = weekdays,
+                        recurrenceRule = recurrence,
+                        skipHolidays = skipHolidays,
+                        holidayRegion = region,
+                    )
+                ParsedScopedAction(
+                    action = MobileScopedAction.AlarmCreate(alarm, systemClock),
+                    requestedRecurringReminder = weekdays.isNotEmpty() || recurrence != null,
+                    requestedSystemReminder = systemClock,
+                    substantiveAmbiguity = resolution.ambiguity,
+                    scopeSummary = "设置提醒「$label」",
+                )
+            }
+            "alarms.cancel" -> {
+                val id = args.input("id", 128)
+                ParsedScopedAction(
+                    action = MobileScopedAction.AlarmCancel(id),
+                    scopeSummary = "取消提醒 #$id",
+                )
+            }
+            "alarms.list" ->
+                ParsedScopedAction(
+                    action = MobileScopedAction.AlarmsList,
+                    scopeSummary = "查看提醒与倒计时列表",
+                )
+            "location.current" -> {
+                val precision =
+                    when (args.optString("precision").lowercase()) {
+                        "city", "approximate", "coarse" -> LocationScopePrecision.APPROXIMATE
+                        "precise", "fine", "exact" -> LocationScopePrecision.PRECISE
+                        else -> defaultLocationPrecision
+                    }
+                ParsedScopedAction(
+                    action = MobileScopedAction.LocationRead(precision),
+                    requestedLocationPrecision = precision,
+                    scopeSummary = "读取位置 · ${precision?.label ?: "按授权精度"}",
+                )
+            }
+            "contacts.search" -> {
+                val query = args.input("query", 200)
+                val limit = if (args.has("limit") && !args.isNull("limit")) args.getInt("limit").also { require(it > 0) } else 5
+                val fields = args.optionalStringList("fields", 32).toSet()
+                ParsedScopedAction(
+                    action = MobileScopedAction.ContactsSearch(query, limit, fields),
+                    requestedContactFields = fields,
+                    scopeSummary = "搜索联系人「$query」",
+                )
+            }
+            "health.summary" -> {
+                val start = args.instant("start")
+                val end = args.instant("end")
+                require(start < end)
+                val metrics = args.optionalStringList("metrics", 64).toSet()
+                val interval = args.optionalText("interval", 16)
+                ParsedScopedAction(
+                    action = MobileScopedAction.HealthSummary(start, end, metrics, interval),
+                    requestedHealthMetrics = metrics,
+                    scopeSummary = "读取健康汇总",
+                )
+            }
+            "health.log" -> {
+                val arr = args.getJSONArray("entries")
+                require(arr.length() > 0)
+                val entries =
+                    List(arr.length()) { idx ->
+                        val row = arr.getJSONObject(idx)
+                        val metric = row.input("metric", 64)
+                        val value = (row.get("value") as Number).toDouble()
+                        require(value.isFinite() && value > 0.0)
+                        metric to value
+                    }
+                val date = args.optionalInstant("date")
+                val food = args.optionalText("food", 300)
+                ParsedScopedAction(
+                    action = MobileScopedAction.HealthLog(entries, date, food),
+                    requestedHealthMetrics = entries.mapTo(linkedSetOf()) { it.first },
+                    scopeSummary = "记录健康数据（${entries.size} 项）",
+                )
+            }
+            else -> null
+        }
+    }.getOrNull()
+
 internal class MobileActionReview(
     val title: String,
     val details: String,
     val deadline: Long,
+    val reason: ConfirmationReason? = null,
 )
 
 internal fun MobileAction.review(
@@ -209,6 +891,105 @@ internal fun MobileAction.review(
     }
 }
 
+internal fun MobileScopedAction.review(
+    zone: ZoneId,
+    deadline: Long,
+    reason: ConfirmationReason,
+    reasonDetail: String,
+    existing: String?,
+): MobileActionReview {
+    val fmt = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(zone)
+    fun display(instant: Instant) = fmt.format(instant)
+    val header = "确认原因 · $reasonDetail\n时区 · ${zone.id}"
+    return when (this) {
+        is MobileScopedAction.CalendarRead ->
+            MobileActionReview(
+                "读取日历日程？",
+                "$header\n范围 · ${display(start)} 至 ${display(end)}\n内容 · ${detailLevel?.label ?: "按授权详情级别"}",
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.CalendarCreate ->
+            MobileActionReview(
+                "创建日程？",
+                "$header\n标题 · ${event.title}\n${display(event.start)} 至 ${display(event.end)}" +
+                    (event.location?.let { "\n地点 · $it" } ?: "") +
+                    (event.notes?.let { "\n备注 · $it" } ?: ""),
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.CalendarUpdate ->
+            MobileActionReview(
+                "修改日程？",
+                "$header\n日程编号 · $eventId\n修改字段 · ${requestedFields.joinToString("、")}" +
+                    (existing?.let { "\n$it" } ?: ""),
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.CalendarDelete ->
+            MobileActionReview(
+                if (deleteSeries) "删除重复日程系列？" else "删除日程？",
+                "$header\n日程编号 · $eventId" + (existing?.let { "\n$it" } ?: ""),
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.RemindersList ->
+            MobileActionReview("读取提醒事项？", "$header\n${existing ?: "按当前筛选条件返回提醒列表"}", deadline, reason)
+        is MobileScopedAction.ReminderCreate ->
+            MobileActionReview("创建提醒事项？", "$header\n标题 · $title", deadline, reason)
+        is MobileScopedAction.ReminderUpdate ->
+            MobileActionReview("修改提醒事项？", "$header\n编号 · $id", deadline, reason)
+        is MobileScopedAction.ReminderComplete ->
+            MobileActionReview("标记提醒完成？", "$header\n编号 · $id", deadline, reason)
+        is MobileScopedAction.ReminderDelete ->
+            MobileActionReview("删除提醒事项？", "$header\n编号 · $id", deadline, reason)
+        is MobileScopedAction.AlarmCreate ->
+            MobileActionReview(
+                "设置定时提醒？",
+                "$header\n${alarm.label}\n${display(alarm.whenDue)}" +
+                    if (alarm.weekdays.isNotEmpty()) "\n重复 · ${alarm.weekdays.joinToString(", ")}" else "",
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.TimerStart ->
+            MobileActionReview("开始倒计时？", "$header\n${timer.label} · ${timer.seconds} 秒", deadline, reason)
+        is MobileScopedAction.AlarmCancel ->
+            MobileActionReview("取消提醒？", "$header\n${existing ?: id}", deadline, reason)
+        MobileScopedAction.AlarmsList ->
+            MobileActionReview("读取提醒列表？", "$header\n${existing ?: "暂无提醒"}", deadline, reason)
+        is MobileScopedAction.LocationRead ->
+            MobileActionReview("共享当前位置？", "$header\n精度 · ${requestedPrecision?.label ?: "按授权精度"}", deadline, reason)
+        is MobileScopedAction.ContactsSearch ->
+            MobileActionReview(
+                "查询联系人？",
+                "$header\n关键词 · $query\n字段 · ${fields.ifEmpty { setOf("姓名") }.joinToString("、")}",
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.HealthSummary ->
+            MobileActionReview(
+                "读取健康数据？",
+                "$header\n范围 · ${display(start)} 至 ${display(end)}\n指标 · ${metrics.joinToString("、")}",
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.HealthLog ->
+            MobileActionReview(
+                "写入健康记录？",
+                "$header\n条目 · ${entries.joinToString("、") { "${it.first}=${it.second}" }}",
+                deadline,
+                reason,
+            )
+        is MobileScopedAction.Generic ->
+            MobileActionReview(
+                "确认执行 ${capability.label} 操作？",
+                "$header\n操作 · $rawOperation",
+                deadline,
+                reason,
+            )
+    }
+}
+
 internal interface MobileActionDevice {
     fun permitted(): Boolean
 
@@ -227,6 +1008,27 @@ internal interface MobileActionDevice {
     ): JSONObject
 }
 
+internal interface MobileScopedActionDevice {
+    fun permitted(
+        capability: MobileCapability,
+        operation: MobileOperationType,
+    ): Boolean
+
+    suspend fun describe(
+        action: MobileScopedAction,
+        zone: ZoneId,
+    ): String?
+
+    suspend fun reserve(task: MobileTask): Boolean
+
+    suspend fun execute(
+        action: MobileScopedAction,
+        zone: ZoneId,
+        shown: String?,
+        verify: () -> Unit,
+    ): JSONObject
+}
+
 internal class MobileActionFlow(
     private val scope: MobileActionScope,
     private val device: MobileActionDevice,
@@ -235,6 +1037,16 @@ internal class MobileActionFlow(
     private val now: () -> Instant = Instant::now,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val expires: Long = Long.MAX_VALUE,
+    private val policyEngine: MobileGrantPolicyEngine? = null,
+    private val subject: MobileGrantSubject? = null,
+    private val coordinator: MobileExecutionCoordinator? = null,
+    private val inForeground: () -> Boolean = { true },
+    private val screenUnlocked: () -> Boolean = { true },
+    private val taskId: () -> String? = { null },
+    private val sessionId: () -> String? = { null },
+    private val confirmationBudgetMillis: Long = 25_000L,
+    private val osMandatesInteractiveConsent: (MobileAction) -> Boolean = { false },
+    private val substantiveAmbiguity: (MobileAction) -> String? = { null },
 ) {
     suspend fun process(
         task: MobileTask,
@@ -245,52 +1057,403 @@ internal class MobileActionFlow(
     ): JSONObject {
         val currentZone = zone()
         val owner = currentCoroutineContext()
-        val deadline = minOf(started + 25_000L, expires)
+        val nowInstant = now()
+        val nowWallMs = nowInstant.toEpochMilli()
 
-        fun valid() =
-            device.permitted() &&
-                millis() in started until deadline &&
+        fun reject(reason: String) = mobileResult("unavailable").put("error", reason)
+
+        owner.ensureActive()
+        access()
+
+        val engine = policyEngine
+        val activeSubject = subject
+        val legacyDeadline = minOf(started + confirmationBudgetMillis, expires)
+
+        fun withinLifetime(enforceDecisionDeadline: Boolean): Boolean {
+            val currentMillis = millis()
+            val ceiling = if (enforceDecisionDeadline) legacyDeadline else expires
+            return device.permitted() &&
+                currentMillis >= started &&
+                currentMillis < ceiling &&
                 zone() == currentZone &&
                 task.expiresAt.isFinite() &&
                 now().toEpochMilli() < task.expiresAt * 1000
-
-        fun checkAccess() {
-            owner.ensureActive()
-            access()
-            check(valid())
         }
 
-        fun reject(reason: String) = mobileResult("unavailable").put("error", reason)
-        owner.ensureActive()
-        access()
-        if (!valid()) return reject("请求已过期或系统权限不可用")
+        if (engine == null || activeSubject == null) {
+            fun checkAccess() {
+                owner.ensureActive()
+                access()
+                check(withinLifetime(enforceDecisionDeadline = true))
+            }
+            if (!withinLifetime(enforceDecisionDeadline = true)) return reject("请求已过期或系统权限不可用")
+            val action =
+                task.action(scope.grant, alias, nowInstant, currentZone)
+                    ?: return reject("请求超出本次选择的范围。仅支持单条日程、单次提醒和整数秒倒计时")
+            val shown = device.describe(action, currentZone)
+            checkAccess()
+            val review =
+                action.review(scope, currentZone, legacyDeadline, shown) ?: return reject("没有找到此 Bot 的提醒")
+            val budget = legacyDeadline - millis()
+            if (budget < 1000 || withTimeoutOrNull(budget) { confirm(review) } != true || !withinLifetime(true)) {
+                return reject("未获得本次确认")
+            }
+            checkAccess()
+            verifyRemote()
+            checkAccess()
+            if (action != MobileAction.ListReminders && !device.reserve(task)) {
+                return reject("此请求已处理或结果待核对，未重复执行")
+            }
+            checkAccess()
+            return try {
+                val data = device.execute(action, currentZone, shown, ::checkAccess)
+                owner.ensureActive()
+                access()
+                mobileResult("succeeded").put("data", data)
+            } catch (stop: CancellationException) {
+                throw stop
+            } catch (_: Exception) {
+                mobileResult("failed").put("error", "操作结果未确认，设备上可能已有变化")
+            }
+        }
+
         val action =
-            task.action(scope.grant, alias, now(), currentZone)
-                ?: return reject("请求超出本次选择的范围。仅支持单条日程、单次提醒和整数秒倒计时")
-        val shown = device.describe(action, currentZone)
-        checkAccess()
-        val review =
-            action.review(scope, currentZone, deadline, shown) ?: return reject("没有找到此 Bot 的提醒")
-        val budget = deadline - millis()
-        if (budget < 1000 || withTimeoutOrNull(budget) { confirm(review) } != true || !valid()) {
-            return reject("未获得本次确认")
+            task.action(scope.grant, alias, nowInstant, currentZone)
+                ?: return reject("请求参数无效或不支持当前操作")
+        val capability =
+            if (scope.grant == MobileActionGrant.Calendar) MobileCapability.CALENDAR else MobileCapability.REMINDERS
+        val operation =
+            when (action) {
+                is MobileAction.Event, is MobileAction.Timer, is MobileAction.Alarm -> MobileOperationType.CREATE
+                is MobileAction.Cancel -> MobileOperationType.DELETE
+                MobileAction.ListReminders -> MobileOperationType.READ
+            }
+        val request =
+            MobileActionAccessRequest(
+                subject = activeSubject,
+                capability = capability,
+                operation = operation,
+                actionName = task.operation,
+                requestId = task.id,
+                nowWallMs = nowWallMs,
+                taskId = taskId(),
+                sessionId = sessionId(),
+                requestedCalendarIds = setOfNotNull(alias),
+                inForeground = inForeground(),
+                screenUnlocked = screenUnlocked(),
+                osPermissionGranted = device.permitted(),
+                osMandatesInteractiveConsent = osMandatesInteractiveConsent(action),
+                substantiveAmbiguity = substantiveAmbiguity(action),
+            )
+        val decision = engine.evaluate(request)
+        if (decision is MobileGrantDecision.Deny) {
+            coordinator?.recordStandalone(
+                request = request,
+                grantId = null,
+                autonomous = false,
+                scopeSummary = scope.label,
+                status =
+                    if (decision.reason == DenialReason.REVOKED) {
+                        MobileExecutionStatus.CANCELLED_BY_REVOCATION
+                    } else {
+                        MobileExecutionStatus.DENIED
+                    },
+                error = decision.detail,
+            )
+            return reject(decision.detail)
         }
-        checkAccess()
-        verifyRemote()
-        checkAccess()
-        if (action != MobileAction.ListReminders && !device.reserve(task)) {
-            return reject("此请求已处理或结果待核对，未重复执行")
+
+        val autonomous = decision is MobileGrantDecision.AllowAutonomous
+        val matchedGrant =
+            when (decision) {
+                is MobileGrantDecision.AllowAutonomous -> decision.grant
+                is MobileGrantDecision.RequireConfirmation -> decision.grant
+            }
+        val job = owner[Job]
+        val handle =
+            coordinator?.begin(
+                request = request,
+                grant = matchedGrant,
+                autonomous = autonomous,
+                scopeSummary = scope.label,
+                initialStatus =
+                    if (autonomous) MobileExecutionStatus.RUNNING else MobileExecutionStatus.AWAITING_CONFIRMATION,
+                onCancel = { job?.cancel(CancellationException("revoked")) },
+            )
+        if (coordinator != null && handle == null) {
+            return reject("授权已撤销，操作已停止")
         }
-        checkAccess()
-        return try {
-            val data = device.execute(action, currentZone, shown, ::checkAccess)
+
+        fun checkPolicyAccess(enforceDecisionDeadline: Boolean) {
             owner.ensureActive()
             access()
-            mobileResult("succeeded").put("data", data)
+            if (handle != null && coordinator?.isHandleValid(handle, now().toEpochMilli()) != true) {
+                throw CancellationException("revoked")
+            }
+            check(withinLifetime(enforceDecisionDeadline))
+        }
+
+        try {
+            checkPolicyAccess(enforceDecisionDeadline = !autonomous)
+            val shown = device.describe(action, currentZone)
+            checkPolicyAccess(enforceDecisionDeadline = !autonomous)
+            if (!autonomous) {
+                val review =
+                    action.review(scope, currentZone, legacyDeadline, shown)
+                        ?: run {
+                            handle?.let { coordinator?.completeFailed(it, "没有找到此 Bot 的提醒", MobileExecutionStatus.FAILED) }
+                            return reject("没有找到此 Bot 的提醒")
+                        }
+                val budget = legacyDeadline - millis()
+                if (budget < 1000 || withTimeoutOrNull(budget) { confirm(review) } != true || !withinLifetime(true)) {
+                    handle?.let { coordinator?.completeFailed(it, "未获得本次确认", MobileExecutionStatus.DENIED) }
+                    return reject("未获得本次确认")
+                }
+                if (handle != null && coordinator?.markRunning(handle) != true) {
+                    return reject("授权已撤销，操作已停止")
+                }
+            }
+            checkPolicyAccess(enforceDecisionDeadline = !autonomous)
+            verifyRemote()
+            checkPolicyAccess(enforceDecisionDeadline = !autonomous)
+            if (operation.isMutating && !device.reserve(task)) {
+                handle?.let { coordinator?.completeFailed(it, "此请求已处理或结果待核对", MobileExecutionStatus.FAILED) }
+                return reject("此请求已处理或结果待核对，未重复执行")
+            }
+            val activeCoordinator = coordinator
+            if (handle != null && activeCoordinator != null && !activeCoordinator.consumeOnceGrantIfNeeded(handle, now().toEpochMilli())) {
+                activeCoordinator.completeFailed(handle, "单次授权已使用或已撤销", MobileExecutionStatus.CANCELLED_BY_REVOCATION)
+                return reject("单次授权已使用或已撤销")
+            }
+            checkPolicyAccess(enforceDecisionDeadline = !autonomous)
+            val data = device.execute(action, currentZone, shown) { checkPolicyAccess(!autonomous) }
+            owner.ensureActive()
+            access()
+            if (handle != null && coordinator?.isHandleValid(handle, now().toEpochMilli()) != true) {
+                throw CancellationException("revoked")
+            }
+            handle?.let { coordinator?.completeSucceeded(it, "已执行 ${task.operation}", now().toEpochMilli()) }
+            return mobileResult("succeeded").put("data", data)
         } catch (stop: CancellationException) {
+            if (handle != null && !handle.isCancelled) {
+                coordinator?.completeFailed(handle, "操作已取消", MobileExecutionStatus.CANCELLED_BY_USER, now().toEpochMilli())
+            }
             throw stop
         } catch (_: Exception) {
-            mobileResult("failed").put("error", "操作结果未确认，设备上可能已有变化")
+            handle?.let {
+                coordinator?.completeFailed(it, "操作结果未确认，设备上可能已有变化", MobileExecutionStatus.FAILED, now().toEpochMilli())
+            }
+            return mobileResult("failed").put("error", "操作结果未确认，设备上可能已有变化")
+        }
+    }
+}
+
+/**
+ * Full V.2 multi-step autonomous action flow supporting unlimited sequential reads/writes/deletes
+ * with 0 confirmation prompts when granted in scope, immediate revocation fencing, and live ledger tracking.
+ */
+internal class MobileScopedActionFlow(
+    private val subject: MobileGrantSubject,
+    private val policyEngine: MobileGrantPolicyEngine,
+    private val coordinator: MobileExecutionCoordinator,
+    private val device: MobileScopedActionDevice,
+    private val confirm: suspend (MobileActionReview) -> Boolean,
+    private val millis: () -> Long,
+    private val now: () -> Instant = Instant::now,
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val expires: () -> Long = { Long.MAX_VALUE },
+    private val inForeground: () -> Boolean = { true },
+    private val screenUnlocked: () -> Boolean = { true },
+    private val taskId: () -> String? = { null },
+    private val sessionId: () -> String? = { null },
+    private val confirmationBudgetMillis: Long = 25_000L,
+    private val osMandatesInteractiveConsent: (MobileScopedAction) -> Boolean = { false },
+    private val extraAmbiguity: (MobileScopedAction) -> String? = { null },
+) {
+    suspend fun process(
+        task: MobileTask,
+        started: Long,
+        access: () -> Unit = {},
+        verifyRemote: suspend () -> Unit = {},
+    ): JSONObject {
+        val currentZone = zone()
+        val owner = currentCoroutineContext()
+        val nowInstant = now()
+        val nowWallMs = nowInstant.toEpochMilli()
+
+        fun reject(reason: String) = mobileResult("unavailable").put("error", reason)
+
+        owner.ensureActive()
+        access()
+
+        if (!task.expiresAt.isFinite() || nowWallMs >= task.expiresAt * 1000.0) {
+            return reject("请求已过期")
+        }
+        val parsed =
+            task.parseScopedAction(nowInstant, currentZone)
+                ?: return reject("请求参数无效或当前不支持该操作：${task.operation}")
+        val action = parsed.action
+        val osAllowed = device.permitted(action.capability, action.operation)
+        val request =
+            parsed.toAccessRequest(
+                subject = subject,
+                task = task,
+                nowWallMs = nowWallMs,
+                taskId = taskId(),
+                sessionId = sessionId(),
+                inForeground = inForeground(),
+                screenUnlocked = screenUnlocked(),
+                osPermissionGranted = osAllowed,
+                osMandatesInteractiveConsent = osMandatesInteractiveConsent(action),
+                extraAmbiguity = extraAmbiguity(action),
+            )
+        val decision = policyEngine.evaluate(request)
+        if (decision is MobileGrantDecision.Deny) {
+            coordinator.recordStandalone(
+                request = request,
+                grantId = null,
+                autonomous = false,
+                scopeSummary = parsed.scopeSummary,
+                status =
+                    if (decision.reason == DenialReason.REVOKED) {
+                        MobileExecutionStatus.CANCELLED_BY_REVOCATION
+                    } else {
+                        MobileExecutionStatus.DENIED
+                    },
+                error = decision.detail,
+            )
+            return reject(decision.detail)
+        }
+
+        val autonomous = decision is MobileGrantDecision.AllowAutonomous
+        val matchedGrant =
+            when (decision) {
+                is MobileGrantDecision.AllowAutonomous -> decision.grant
+                is MobileGrantDecision.RequireConfirmation -> decision.grant
+            }
+        val job = owner[Job]
+        val handle =
+            coordinator.begin(
+                request = request,
+                grant = matchedGrant,
+                autonomous = autonomous,
+                scopeSummary = parsed.scopeSummary,
+                initialStatus =
+                    if (autonomous) MobileExecutionStatus.RUNNING else MobileExecutionStatus.AWAITING_CONFIRMATION,
+                onCancel = { job?.cancel(CancellationException("revoked")) },
+            ) ?: return reject("授权已撤销，操作已停止")
+
+        fun withinLifetime(enforceConfirmBudget: Boolean): Boolean {
+            val currentMillis = millis()
+            val windowExpiry = expires()
+            val ceiling =
+                if (enforceConfirmBudget) {
+                    minOf(started + confirmationBudgetMillis, windowExpiry)
+                } else {
+                    windowExpiry
+                }
+            return device.permitted(action.capability, action.operation) &&
+                currentMillis >= started &&
+                currentMillis < ceiling &&
+                zone() == currentZone &&
+                task.expiresAt.isFinite() &&
+                now().toEpochMilli() < task.expiresAt * 1000.0
+        }
+
+        fun verifyLive(enforceConfirmBudget: Boolean) {
+            owner.ensureActive()
+            access()
+            if (!coordinator.isHandleValid(handle, now().toEpochMilli())) {
+                throw CancellationException("revoked")
+            }
+            check(withinLifetime(enforceConfirmBudget))
+        }
+
+        try {
+            verifyLive(enforceConfirmBudget = !autonomous)
+            val shown = device.describe(action, currentZone)
+            verifyLive(enforceConfirmBudget = !autonomous)
+
+            if (decision is MobileGrantDecision.RequireConfirmation) {
+                val confirmDeadline = minOf(started + confirmationBudgetMillis, expires())
+                val review = action.review(currentZone, confirmDeadline, decision.reason, decision.detail, shown)
+                val budget = confirmDeadline - millis()
+                val approved =
+                    budget >= 1_000L &&
+                        withTimeoutOrNull(budget) { confirm(review) } == true &&
+                        withinLifetime(enforceConfirmBudget = true)
+                if (!approved) {
+                    val status = if (budget < 1_000L) MobileExecutionStatus.TIMED_OUT else MobileExecutionStatus.DENIED
+                    coordinator.completeFailed(handle, "未获得本次确认", status, now().toEpochMilli())
+                    return reject("未获得本次确认")
+                }
+                if (!coordinator.markRunning(handle)) {
+                    return reject("授权已撤销，操作已停止")
+                }
+            }
+
+            verifyLive(enforceConfirmBudget = !autonomous)
+            verifyRemote()
+            verifyLive(enforceConfirmBudget = !autonomous)
+
+            if (action.operation.isMutating && !device.reserve(task)) {
+                coordinator.completeFailed(handle, "此请求已处理或结果待核对，未重复执行", MobileExecutionStatus.FAILED, now().toEpochMilli())
+                return reject("此请求已处理或结果待核对，未重复执行")
+            }
+
+            if (matchedGrant?.duration == MobileGrantDuration.ONCE &&
+                !coordinator.consumeOnceGrantIfNeeded(handle, now().toEpochMilli())
+            ) {
+                coordinator.completeFailed(handle, "单次授权已失效或已被使用", MobileExecutionStatus.CANCELLED_BY_REVOCATION, now().toEpochMilli())
+                return reject("单次授权已失效或已被使用")
+            }
+
+            verifyLive(enforceConfirmBudget = !autonomous)
+            val effectiveAction =
+                when (action) {
+                    is MobileScopedAction.CalendarRead -> {
+                        val grantedIds =
+                            if (action.calendarIds.isEmpty() && matchedGrant != null && !matchedGrant.dataScope.allCalendars) {
+                                matchedGrant.dataScope.calendarIds
+                            } else {
+                                action.calendarIds
+                            }
+                        val resolvedDetail =
+                            action.detailLevel ?: matchedGrant?.dataScope?.calendarDetailLevel ?: CalendarDetailLevel.BUSY_ONLY
+                        action.copy(calendarIds = grantedIds, detailLevel = resolvedDetail)
+                    }
+                    is MobileScopedAction.LocationRead -> {
+                        val resolvedPrecision =
+                            action.requestedPrecision ?: matchedGrant?.dataScope?.locationPrecision ?: LocationScopePrecision.APPROXIMATE
+                        action.copy(requestedPrecision = resolvedPrecision)
+                    }
+                    is MobileScopedAction.RemindersList -> {
+                        val grantedLists =
+                            if (action.listIds.isEmpty() && matchedGrant != null && !matchedGrant.dataScope.allReminders) {
+                                matchedGrant.dataScope.reminderListIds
+                            } else {
+                                action.listIds
+                            }
+                        action.copy(listIds = grantedLists)
+                    }
+                    else -> action
+                }
+            val data = device.execute(effectiveAction, currentZone, shown) { verifyLive(!autonomous) }
+            owner.ensureActive()
+            access()
+            if (!coordinator.isHandleValid(handle, now().toEpochMilli())) {
+                throw CancellationException("revoked")
+            }
+            coordinator.completeSucceeded(handle, parsed.scopeSummary.ifBlank { task.operation }, now().toEpochMilli())
+            return mobileResult("succeeded").put("data", data)
+        } catch (stop: CancellationException) {
+            if (!handle.isCancelled) {
+                coordinator.completeFailed(handle, "操作已取消", MobileExecutionStatus.CANCELLED_BY_USER, now().toEpochMilli())
+            }
+            throw stop
+        } catch (_: Exception) {
+            coordinator.completeFailed(handle, "操作结果未确认，设备上可能已有变化", MobileExecutionStatus.FAILED, now().toEpochMilli())
+            return mobileResult("failed").put("error", "操作结果未确认，设备上可能已有变化")
         }
     }
 }
