@@ -124,21 +124,45 @@ class VaultAndConfigTest {
         }
 
     @Test
-    fun envEditorEnforcesExplicitRevealConfirmationAndValidatesKeys() =
+    fun envEditorMatchesLiveV108RootMapRevealPostAndDeleteBody() =
         runTest {
             withVaultConfigClient { server, client, _ ->
+                // Live v1.0.8 GET /api/env returns a root-level map `{KEY: {is_set, redacted_value, description, category, is_password}}`
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"vars":[{"key":"OPENAI_API_KEY","masked":"sk-••••99","is_set":true,"is_secret":true,"category":"provider"}]}""",
+                        """{
+                          "OPENAI_API_KEY": {
+                            "is_set": true,
+                            "redacted_value": "sk-••••99",
+                            "description": "OpenAI API key",
+                            "category": "provider",
+                            "is_password": true,
+                            "provider": "openai-api"
+                          },
+                          "OPENAI_BASE_URL": {
+                            "is_set": false,
+                            "redacted_value": "",
+                            "description": "Override URL",
+                            "category": "provider",
+                            "is_password": false
+                          }
+                        }""",
                     ),
                 )
                 server.enqueue(MockResponse().setBody("""{"key":"OPENAI_API_KEY","value":"sk-real-secret-99"}"""))
                 server.enqueue(MockResponse().setBody("""{"ok":true}"""))
-                server.enqueue(MockResponse().setBody("""{"deleted":true}"""))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"found":true}"""))
 
                 val vars = client.listEnvVars()
-                assertEquals("OPENAI_API_KEY", vars.single().key)
-                assertEquals("sk-••••99", vars.single().maskedValue)
+                assertEquals(2, vars.size)
+                val openAi = vars.single { it.key == "OPENAI_API_KEY" }
+                assertEquals("sk-••••99", openAi.maskedValue)
+                assertTrue(openAi.isSet)
+                assertTrue(openAi.isSecret)
+                assertEquals("openai-api", openAi.provider)
+                val baseUrl = vars.single { it.key == "OPENAI_BASE_URL" }
+                assertFalse(baseUrl.isSet)
+                assertFalse(baseUrl.isSecret)
                 assertEquals("/api/env?profile=rose", server.takeRequest().path)
 
                 // Fail-closed: reveal without user confirmation throws before touching network!
@@ -149,26 +173,33 @@ class VaultAndConfigTest {
                     // expected
                 }
 
+                // Live v1.0.8 reveal calls POST /api/env/reveal FIRST with {"key": ...}
                 val revealed = client.revealEnvVar("OPENAI_API_KEY", confirmedByUser = true)
                 assertEquals("sk-real-secret-99", revealed.value)
                 assertFalse(revealed.toString().contains("sk-real-secret-99"))
                 val revealReq = server.takeRequest()
-                assertTrue(revealReq.path!!.contains("reveal=true"))
+                assertEquals("POST", revealReq.method)
+                assertEquals("/api/env/reveal?profile=rose", revealReq.path)
+                assertEquals("OPENAI_API_KEY", JSONObject(revealReq.body.readUtf8()).getString("key"))
 
                 assertTrue(client.setEnvVar("CUSTOM_TOKEN", "abc123"))
                 val setReq = server.takeRequest()
                 assertEquals("PUT", setReq.method)
                 assertEquals("CUSTOM_TOKEN", JSONObject(setReq.body.readUtf8()).getString("key"))
 
+                // Live v1.0.8 delete calls DELETE /api/env with JSON body {"key": ..., "profile": ...}
                 assertTrue(client.deleteEnvVar("CUSTOM_TOKEN"))
                 val delReq = server.takeRequest()
                 assertEquals("DELETE", delReq.method)
-                assertEquals("/api/env/CUSTOM_TOKEN?profile=rose", delReq.path)
+                assertEquals("/api/env?profile=rose", delReq.path)
+                val delBody = JSONObject(delReq.body.readUtf8())
+                assertEquals("CUSTOM_TOKEN", delBody.getString("key"))
+                assertEquals("rose", delBody.getString("profile"))
             }
         }
 
     @Test
-    fun rawYamlConfigEditorValidatesSyntaxBeforeSavingAndSupportsRoundTrip() =
+    fun rawYamlAndStructuredConfigMatchLiveV108Bodies() =
         runTest {
             assertTrue(validateYamlBasicSyntax("model:\n  default: claude\n  prompt: |\n    \tindented block\n").valid)
             assertFalse(validateYamlBasicSyntax("model:\n\tdefault: bad-tab").valid)
@@ -177,23 +208,33 @@ class VaultAndConfigTest {
 
             withVaultConfigClient { server, client, _ ->
                 server.enqueue(MockResponse().setBody("""{"model":{"default":"gpt-5"},"memory":{"enabled":true}}"""))
-                server.enqueue(MockResponse().setBody("""{"content":"model:\n  default: gpt-5\n","hash":"h1","path":"~/.hermes/config.yaml"}"""))
+                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                server.enqueue(MockResponse().setBody("""{"yaml":"model:\n  default: gpt-5\n","path":"~/.hermes/config.yaml"}"""))
                 server.enqueue(MockResponse().setBody("""{"ok":true,"hash":"h2","restart_required":true}"""))
 
                 val structured = client.getStructuredConfig()
                 assertEquals(listOf("memory", "model"), structured.sections)
                 server.takeRequest()
 
+                // PUT /api/config wraps patch in {"config": patch, "profile": "rose"}
+                assertTrue(client.updateStructuredConfig(JSONObject().put("memory", JSONObject().put("enabled", false))))
+                val putCfgReq = server.takeRequest()
+                assertEquals("PUT", putCfgReq.method)
+                val putCfgBody = JSONObject(putCfgReq.body.readUtf8())
+                assertFalse(putCfgBody.getJSONObject("config").getJSONObject("memory").getBoolean("enabled"))
+                assertEquals("rose", putCfgBody.getString("profile"))
+
                 val raw = client.getRawYamlConfig()
-                assertEquals("h1", raw.hash)
                 assertTrue(raw.yaml.contains("gpt-5"))
+                assertEquals("~/.hermes/config.yaml", raw.path)
                 server.takeRequest()
 
                 // Invalid YAML rejected client-side without sending request!
                 val invalidResult = client.saveRawYamlConfig("bad:\n\ttab: true", expectedHash = "h1")
                 assertFalse(invalidResult.ok)
-                assertEquals(0, server.requestCount - 2)
+                assertEquals(0, server.requestCount - 3)
 
+                // PUT /api/config/raw sends {"yaml_text": yaml, "profile": "rose"}
                 val saved = client.saveRawYamlConfig("model:\n  default: claude-4\n", expectedHash = "h1")
                 assertTrue(saved.ok)
                 assertEquals("h2", saved.newHash)
@@ -201,6 +242,9 @@ class VaultAndConfigTest {
                 val saveReq = server.takeRequest()
                 assertEquals("PUT", saveReq.method)
                 assertEquals("/api/config/raw?profile=rose", saveReq.path)
+                val saveBody = JSONObject(saveReq.body.readUtf8())
+                assertEquals("model:\n  default: claude-4\n", saveBody.getString("yaml_text"))
+                assertEquals("rose", saveBody.getString("profile"))
             }
         }
 
@@ -231,9 +275,10 @@ class VaultAndConfigTest {
                     }
                 },
             ) { server, client, calls ->
+                // Live v1.0.8 GET /api/ops/checkpoints returns {"sessions": [{session, files, bytes}], "total_bytes": ...}
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"checkpoints":[{"id":"cp-1","label":"Snap 1","size_bytes":4096}],"total_bytes":4096,"retention_count":20}""",
+                        """{"sessions":[{"session":"sess-42","files":7,"bytes":4096}],"total_bytes":4096}""",
                     ),
                 )
                 server.enqueue(MockResponse().setBody("""{"ok":true,"pruned":3,"freed_bytes":12000}"""))
@@ -256,6 +301,10 @@ class VaultAndConfigTest {
                 assertEquals(listOf("rollback.list", "rollback.diff", "rollback.restore"), calls.map { it.first })
 
                 val ops = client.listOpsCheckpoints()
+                assertEquals(1, ops.checkpoints.size)
+                assertEquals("sess-42", ops.checkpoints.single().sessionId)
+                assertEquals(7, ops.checkpoints.single().filesCount)
+                assertEquals(4096L, ops.checkpoints.single().sizeBytes)
                 assertEquals(4096L, ops.totalBytes)
                 assertEquals("/api/ops/checkpoints?profile=rose", server.takeRequest().path)
 
@@ -278,33 +327,54 @@ class VaultAndConfigTest {
             assertTrue(validateWebhookRouteConfig(WebhookRouteConfig(name = "INVALID NAME!")).isNotEmpty())
 
             withVaultConfigClient { server, client, _ ->
+                // Live v1.0.8 GET /api/webhooks returns {"enabled": bool, "base_url": str, "subscriptions": [...]}
                 server.enqueue(
                     MockResponse().setBody(
                         """{
                           "enabled": true,
-                          "secret_configured": true,
-                          "routes": [{
+                          "base_url": "http://127.0.0.1:8642",
+                          "subscriptions": [{
                             "name": "github-pr",
+                            "description": "GitHub PR reviews",
+                            "events": ["pull_request"],
                             "enabled": true,
-                            "profile": "rose",
                             "deliver": "inbox",
-                            "signature_algorithm": "hmac-sha256",
-                            "signature_header": "X-Hub-Signature-256",
-                            "secret_env": "GH_WEBHOOK_SECRET",
+                            "prompt": "Review PR {{payload}}",
+                            "signature": "github",
+                            "secret_set": true,
+                            "url": "http://127.0.0.1:8642/webhooks/github-pr",
                             "coalesce": {"key": "pull_request.id", "window_seconds": 30, "max_wait_seconds": 300}
                           }]
                         }""",
                     ),
                 )
-                server.enqueue(MockResponse().setBody("""{"enabled":true}"""))
-                server.enqueue(MockResponse().setBody("""{"route":{"name":"ci-alerts","enabled":true,"deliver":"inbox"}}"""))
-                server.enqueue(MockResponse().setBody("""{"enabled":false}"""))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"enabled":true}"""))
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{
+                          "name": "ci-alerts",
+                          "enabled": true,
+                          "deliver": "inbox",
+                          "prompt": "分析 CI 失败：{{payload}}",
+                          "signature": "generic",
+                          "secret_set": true,
+                          "secret": "whsec-once-only"
+                        }""",
+                    ),
+                )
+                server.enqueue(MockResponse().setBody("""{"ok":true,"name":"ci-alerts","enabled":false}"""))
                 server.enqueue(MockResponse().setBody("""{"ok":true}"""))
 
                 val snap = client.listWebhooks()
                 assertTrue(snap.enabled)
+                assertTrue(snap.secretConfigured)
+                assertEquals("http://127.0.0.1:8642", snap.baseUrl)
                 val gh = snap.routes.single()
-                assertEquals("/p/rose/webhooks/github-pr", gh.inboundPath(profilePrefix = true))
+                assertEquals("github-pr", gh.name)
+                assertEquals("Review PR {{payload}}", gh.promptTemplate)
+                assertEquals("github", gh.signatureScheme)
+                assertEquals("X-Hub-Signature-256", gh.signatureHeader)
+                assertTrue(gh.secretSet)
                 assertTrue(gh.coalesce.enabled)
                 assertEquals(30, gh.coalesce.windowSeconds)
                 assertEquals(300, gh.coalesce.maxWaitSeconds)
@@ -322,17 +392,22 @@ class VaultAndConfigTest {
                             deliver = "inbox",
                             signatureAlgorithm = WebhookSignatureAlgorithm.HMAC_SHA256,
                             signatureHeader = "X-CI-Signature",
-                            secretEnv = "CI_SECRET",
+                            secret = "my-custom-secret",
+                            signatureScheme = "generic",
                             coalesce = WebhookCoalesceConfig(enabled = true, key = "pipeline.id", windowSeconds = 45, maxWaitSeconds = 180),
                         ),
                     )
                 assertEquals("ci-alerts", created.name)
+                assertEquals("whsec-once-only", created.secret)
+                assertFalse(created.toString().contains("whsec-once-only"))
                 val postReq = server.takeRequest()
                 assertEquals("POST", postReq.method)
                 val sentJson = JSONObject(postReq.body.readUtf8())
+                assertEquals("分析 CI 失败：{{payload}}", sentJson.getString("prompt"))
+                assertEquals("generic", sentJson.getString("signature"))
+                assertEquals("my-custom-secret", sentJson.getString("secret"))
                 assertEquals(45, sentJson.getJSONObject("coalesce").getInt("window_seconds"))
                 assertEquals(180, sentJson.getJSONObject("coalesce").getInt("max_wait_seconds"))
-                assertEquals("X-CI-Signature", sentJson.getString("signature_header"))
 
                 assertFalse(client.setWebhookRouteEnabled("ci-alerts", false))
                 val toggleReq = server.takeRequest()
@@ -343,6 +418,10 @@ class VaultAndConfigTest {
                 val delReq = server.takeRequest()
                 assertEquals("DELETE", delReq.method)
                 assertEquals("/api/webhooks/ci-alerts?profile=rose", delReq.path)
+
+                // Header-based fallback maps X-Hub-Signature-256 -> "github" when signatureScheme is omitted
+                val inferredGithub = WebhookRouteConfig(name = "gh-hook", signatureHeader = "X-Hub-Signature-256")
+                assertEquals("github", inferredGithub.resolvedWireSignature())
             }
         }
 }

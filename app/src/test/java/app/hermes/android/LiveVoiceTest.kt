@@ -45,27 +45,43 @@ class LiveVoiceTest {
                           "barge_in": true,
                           "wake_word_enabled": true,
                           "available_stt_providers": ["local","groq","openai","mistral","elevenlabs","deepinfra","xai","gemini"],
-                          "available_tts_providers": ["edge","elevenlabs","openai","xai","minimax","mistral","gemini","deepinfra","neutts","kittentts","piper"]
+                          "available_tts_providers": [
+                            "edge","elevenlabs","openai","xai","minimax","mistral","gemini","deepinfra","neutts","kittentts","piper"
+                          ]
                         }""",
                     ),
                 )
-                // 2. GET /api/audio/voice-live/status
+                // 2. GET /api/audio/voice-live/status (exact live v1.0.8 payload shape)
                 server.enqueue(
                     MockResponse().setBody(
                         """{
+                          "ok": true,
+                          "selected": "auto",
+                          "mode": "gemini-live",
                           "available": true,
-                          "active": false,
-                          "mode": "auto",
-                          "resolved_engine": "gemini-live",
-                          "barge_in": true,
-                          "supported_modes": ["auto","chained","gpt-live","grok-live","gemini-live","elevenlabs-live"]
+                          "model": "gemini-2.5-flash-native-audio",
+                          "voice": "Puck",
+                          "greeting": true,
+                          "engines": {
+                            "gpt-live": {"available": false, "reason": "no OpenAI key"},
+                            "grok-live": {"available": false, "reason": "no xAI key"},
+                            "gemini-live": {"available": true, "model": "gemini-2.5-flash-native-audio"},
+                            "elevenlabs-live": {"available": false, "reason": "opt-in"}
+                          }
                         }""",
                     ),
                 )
                 // 3. GET /api/audio/voice-live/gemini/models
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"models":[{"id":"gemini-2.5-flash-native-audio","display_name":"Gemini 2.5 Flash Live","native_audio":true,"recommended":true}]}""",
+                        """{
+                          "models": [{
+                            "id": "gemini-2.5-flash-native-audio",
+                            "display_name": "Gemini 2.5 Flash Live",
+                            "native_audio": true,
+                            "recommended": true
+                          }]
+                        }""",
                     ),
                 )
                 // 4. GET /api/audio/elevenlabs/voices
@@ -74,26 +90,26 @@ class LiveVoiceTest {
                         """{"voices":[{"voice_id":"v-rachel","name":"Rachel","category":"premade","labels":{"accent":"american"}}]}""",
                     ),
                 )
-                // 5. POST /api/audio/voice-live/session
+                // 5. POST /api/audio/voice-live/session (live v1.0.8 returns engine + release_id + token/client_secret + greeting)
                 server.enqueue(
                     MockResponse().setBody(
                         """{
-                          "live_session_id": "live-99",
-                          "mode": "gemini-live",
+                          "ok": true,
                           "engine": "gemini-live",
+                          "release_id": "rel-99",
                           "ws_url": "wss://voice.example.com/live/99",
-                          "client_secret": "ephemeral-top-secret-token",
+                          "token": "ephemeral-top-secret-token",
                           "model": "gemini-2.5-flash-native-audio",
-                          "barge_in": true,
+                          "greeting": "你好，我是 Hermes",
                           "expires_at": 1900000000000
                         }""",
                     ),
                 )
-                // 6. POST /api/audio/voice-live/release
-                server.enqueue(MockResponse().setBody("""{"released":true}"""))
-                // 7. POST /api/audio/tts-lease & stt-lease
-                server.enqueue(MockResponse().setBody("""{"lease_id":"tts-1","provider":"elevenlabs","token":"tts-secret"}"""))
-                server.enqueue(MockResponse().setBody("""{"lease_id":"stt-1","provider":"openai","token":"stt-secret"}"""))
+                // 6. POST /api/audio/voice-live/release (live v1.0.8 expects {engine, release_id}, returns {ok, outcome})
+                server.enqueue(MockResponse().setBody("""{"ok":true,"outcome":"released","usage":null}"""))
+                // 7. POST /api/audio/tts-lease & stt-lease (live v1.0.8 expects {lease, active})
+                server.enqueue(MockResponse().setBody("""{"ok":true,"lease":"android:conversation","active":true,"action":"warmed"}"""))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"lease":"android:voice-input","active":true,"action":"warmed"}"""))
 
                 val cfg = client.getVoiceConfig(profile = "rose")
                 assertEquals(LiveVoiceChatMode.GEMINI_LIVE, cfg.voiceChatMode)
@@ -108,8 +124,12 @@ class LiveVoiceTest {
 
                 val status = client.getLiveStatus(profile = "rose")
                 assertTrue(status.available)
+                assertEquals(LiveVoiceChatMode.AUTO, status.configuredMode)
                 assertEquals(LiveVoiceChatMode.GEMINI_LIVE, status.resolvedEngine)
                 assertEquals(6, status.supportedModes.size)
+                assertEquals(4, status.engineStatuses.size)
+                assertTrue(status.engineStatuses[LiveVoiceChatMode.GEMINI_LIVE]?.available == true)
+                assertFalse(status.engineStatuses[LiveVoiceChatMode.GPT_LIVE]?.available == true)
                 assertEquals("/api/audio/voice-live/status?profile=rose", server.takeRequest().path)
 
                 val geminiModels = client.listGeminiLiveModels(profile = "rose")
@@ -133,29 +153,48 @@ class LiveVoiceTest {
                         ),
                         profile = "rose",
                     )
-                assertEquals("live-99", grant.liveSessionId)
+                assertEquals("rel-99", grant.liveSessionId)
+                assertEquals("rel-99", grant.releaseId)
+                assertEquals("你好，我是 Hermes", grant.greeting)
                 assertEquals("ephemeral-top-secret-token", grant.ephemeralToken)
                 // Secret must never appear in toString()
                 assertFalse(grant.toString().contains("ephemeral-top-secret-token"))
                 val sessionReq = server.takeRequest()
                 assertEquals("POST", sessionReq.method)
                 val body = JSONObject(sessionReq.body.readUtf8())
+                assertEquals("gemini-live", body.getString("engine"))
                 assertEquals("gemini-live", body.getString("mode"))
                 assertEquals("chat-1", body.getString("session_id"))
 
-                assertTrue(client.releaseLiveSession("live-99", profile = "rose"))
+                assertTrue(client.releaseLiveSession("rel-99", profile = "rose", engine = LiveVoiceChatMode.GEMINI_LIVE))
                 val releaseReq = server.takeRequest()
                 assertEquals("/api/audio/voice-live/release?profile=rose", releaseReq.path)
+                val releaseBody = JSONObject(releaseReq.body.readUtf8())
+                assertEquals("gemini-live", releaseBody.getString("engine"))
+                assertEquals("rel-99", releaseBody.getString("release_id"))
 
-                val ttsLease = client.requestTtsLease(provider = "elevenlabs", profile = "rose")
-                assertEquals("tts-1", ttsLease.leaseId)
-                assertFalse(ttsLease.toString().contains("tts-secret"))
-                server.takeRequest()
+                val ttsLease =
+                    client.requestTtsLease(
+                        provider = "elevenlabs",
+                        profile = "rose",
+                        lease = "android:conversation",
+                        active = true,
+                    )
+                assertEquals("android:conversation", ttsLease.leaseId)
+                assertTrue(ttsLease.active)
+                assertEquals("warmed", ttsLease.action)
+                val ttsReq = server.takeRequest()
+                val ttsBody = JSONObject(ttsReq.body.readUtf8())
+                assertEquals("android:conversation", ttsBody.getString("lease"))
+                assertTrue(ttsBody.getBoolean("active"))
 
-                val sttLease = client.requestSttLease(provider = "openai", profile = "rose")
-                assertEquals("stt-1", sttLease.leaseId)
-                assertFalse(sttLease.toString().contains("stt-secret"))
-                server.takeRequest()
+                val sttLease = client.requestSttLease(provider = "openai", profile = "rose", lease = "android:voice-input", active = true)
+                assertEquals("android:voice-input", sttLease.leaseId)
+                assertTrue(sttLease.active)
+                val sttReq = server.takeRequest()
+                val sttBody = JSONObject(sttReq.body.readUtf8())
+                assertEquals("android:voice-input", sttBody.getString("lease"))
+                assertTrue(sttBody.getBoolean("active"))
             }
         }
 
@@ -167,6 +206,47 @@ class LiveVoiceTest {
                 val status = client.getLiveStatus()
                 assertFalse(status.available)
                 assertNotNull(status.reason)
+            }
+        }
+
+    @Test
+    fun liveVoiceGptWebRtcSessionAndUnknownReleaseMatchLiveV108() =
+        runTest {
+            withVoiceServer { server, client ->
+                // Exact live v1.0.8 GPT-Live response shape: nested session.id + transport.sdp
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{
+                          "ok": true,
+                          "engine": "gpt-live",
+                          "greeting": "Hi!",
+                          "session": {"id": "sess-webrtc-1"},
+                          "transport": {"type": "webrtc", "sdp": "v=0\r\nm=audio 9 RTP/SAVPF 111\r\n"}
+                        }""",
+                    ),
+                )
+                // Live v1.0.8 release returns {ok: true, outcome: "unknown", usage: null} for unowned/noop release_id
+                server.enqueue(MockResponse().setBody("""{"ok":true,"outcome":"unknown","usage":null}"""))
+
+                // AUTO mode must resolve to concrete engine "gpt-live" (never sending "auto" as engine)
+                val grant =
+                    client.createLiveSession(
+                        LiveVoiceSessionRequest(
+                            mode = LiveVoiceChatMode.AUTO,
+                            sdpOffer = "v=0\r\n",
+                        ),
+                    )
+                assertEquals("sess-webrtc-1", grant.liveSessionId)
+                assertEquals(LiveVoiceChatMode.GPT_LIVE, grant.resolvedEngine)
+                assertTrue(grant.sdpAnswer?.startsWith("v=0") == true)
+                val reqBody = JSONObject(server.takeRequest().body.readUtf8())
+                assertEquals("gpt-live", reqBody.getString("engine"))
+                assertEquals("v=0\r\n", reqBody.getString("sdp"))
+
+                assertFalse(client.releaseLiveSession("sess-webrtc-1"))
+                val relBody = JSONObject(server.takeRequest().body.readUtf8())
+                assertEquals("gpt-live", relBody.getString("engine"))
+                assertEquals("sess-webrtc-1", relBody.getString("release_id"))
             }
         }
 
