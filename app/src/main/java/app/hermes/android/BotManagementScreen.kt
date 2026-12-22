@@ -1,10 +1,27 @@
 package app.hermes.android
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -14,20 +31,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun BotManagementScreen(
     store: BotProfileStore,
@@ -36,13 +61,31 @@ internal fun BotManagementScreen(
     onBack: () -> Unit,
     onSelect: (String) -> Unit,
     creationModels: ((String) -> BotCreationCatalog)? = null,
+    distributionClient: AgentDistributionClient? = null,
+    profileClient: BotProfileClient? = null,
+    onNewChat: ((String) -> Unit)? = null,
+    onSwitchModel: ((String) -> Unit)? = null,
+    onOpenTasks: ((String) -> Unit)? = null,
+    onOpenMemory: ((String) -> Unit)? = null,
+    onOpenCapabilities: ((String) -> Unit)? = null,
+    onOpenStats: ((String) -> Unit)? = null,
+    onSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
 ) {
+    val scope = rememberCoroutineScope()
     val listScroll = rememberScrollState()
     val childStates = rememberSaveableStateHolder()
     var query by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableStateOf("") }
+    var lifecycleTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var distributionTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var quickPanelTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var showHidden by rememberSaveable { mutableStateOf(false) }
+    var reorderMode by rememberSaveable { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var refreshing by remember(store) { mutableStateOf(false) }
+    val localUiOverrides = remember { mutableStateMapOf<String, BotProfileUiPreferences>() }
+
     LaunchedEffect(store, revision) {
         refreshing = revision != 0 || store.directory == null
         try {
@@ -59,8 +102,13 @@ internal fun BotManagementScreen(
         if (revoked) {
             query = ""
             page = ""
+            lifecycleTarget = null
+            distributionTarget = null
+            quickPanelTarget = null
             childStates.removeState("create")
             childStates.removeState("approvals")
+            childStates.removeState("distribution")
+            childStates.removeState("lifecycle")
         }
     }
     if (!revoked && page == "approvals") {
@@ -84,14 +132,110 @@ internal fun BotManagementScreen(
         }
         return
     }
+    if (!revoked && page == "distribution" && distributionClient != null) {
+        childStates.SaveableStateProvider("distribution") {
+            AgentDistributionScreen(
+                client = distributionClient,
+                existingProfiles = store.directory?.profiles.orEmpty().toSet(),
+                initialExportProfile = distributionTarget ?: store.directory?.defaultProfile ?: "default",
+                onBack = {
+                    page = ""
+                    distributionTarget = null
+                },
+                onImported = { importedName ->
+                    statusBanner = "已导入并校验 Agent @$importedName"
+                    revision++
+                },
+                onSaveExportedArchive = onSaveExportedArchive,
+            )
+        }
+        return
+    }
+    val editId = lifecycleTarget
+    if (!revoked && page == "lifecycle" && editId != null) {
+        childStates.SaveableStateProvider("lifecycle") {
+            val summary = store.summaries[editId]
+            val currentUi =
+                localUiOverrides[editId]
+                    ?: summary?.let(::parseBotUiPreferences)
+                    ?: BotProfileUiPreferences()
+            AgentLifecycleEditorScreen(
+                profileId = editId,
+                summary = summary,
+                details = store.details[editId],
+                uiPreferences = currentUi,
+                distributionClient = distributionClient,
+                profileClient = profileClient,
+                onBack = {
+                    page = ""
+                    lifecycleTarget = null
+                },
+                onUpdated = { updatedPrefs ->
+                    if (updatedPrefs != null) localUiOverrides[editId] = updatedPrefs
+                    revision++
+                },
+                onRenamed = { oldId, newId ->
+                    localUiOverrides.remove(oldId)?.let { localUiOverrides[newId] = it }
+                    lifecycleTarget = newId
+                    statusBanner = "已将 @$oldId 重命名为 @$newId"
+                    revision++
+                },
+                onDeleted = { deletedId ->
+                    localUiOverrides.remove(deletedId)
+                    page = ""
+                    lifecycleTarget = null
+                    statusBanner = "已删除 Agent @$deletedId"
+                    revision++
+                },
+            )
+        }
+        return
+    }
+
+    val allIds = store.directory?.profiles.orEmpty()
+    val prefsById =
+        remember(allIds, store.summaries.toMap(), localUiOverrides.toMap()) {
+            allIds.associateWith { id ->
+                localUiOverrides[id]
+                    ?: store.summaries[id]?.let(::parseBotUiPreferences)
+                    ?: BotProfileUiPreferences()
+            }
+        }
+    val hiddenCount = prefsById.values.count { it.hidden }
+    val ordered = sortBotProfileIds(allIds, prefsById, includeHidden = showHidden)
     val visible =
-        store.directory?.profiles.orEmpty().filter { id ->
+        ordered.filter { id ->
             val key = query.trim()
             key.isEmpty() ||
                 id.contains(key, true) ||
                 store.summaries[id]?.label?.contains(key, true) == true ||
                 store.details[id]?.description?.contains(key, true) == true
         }
+
+    fun moveAgent(
+        id: String,
+        delta: Int,
+    ) {
+        val currentList = ordered.toMutableList()
+        val index = currentList.indexOf(id)
+        val targetIndex = index + delta
+        if (index < 0 || targetIndex !in currentList.indices) return
+        currentList.removeAt(index)
+        currentList.add(targetIndex, id)
+        currentList.forEachIndexed { order, profileId ->
+            val prev = prefsById[profileId] ?: BotProfileUiPreferences()
+            localUiOverrides[profileId] = prev.copy(sortOrder = order)
+        }
+        if (profileClient != null) {
+            scope.launch {
+                currentList.forEachIndexed { order, profileId ->
+                    val summary = store.summaries[profileId] ?: return@forEachIndexed
+                    runCatching { profileClient.setSortOrder(summary, order) }
+                }
+            }
+        }
+    }
+
     ProfileSettingsLayout(
         title = "Bot 管理",
         onBack = onBack,
@@ -99,11 +243,26 @@ internal fun BotManagementScreen(
         refreshing = refreshing,
         onRefresh = { revision++ },
         action = {
-            if (creator != null && !creator.denied && store.directoryVerified) {
-                HermesIconButton(AppIconName.Add, "创建 Bot", onClick = { page = "create" })
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (distributionClient != null && store.directoryVerified) {
+                    HermesIconButton(
+                        AppIconName.Share,
+                        "导入或导出 Agent",
+                        onClick = {
+                            distributionTarget = store.directory?.defaultProfile
+                            page = "distribution"
+                        },
+                    )
+                }
+                if (creator != null && !creator.denied && store.directoryVerified) {
+                    HermesIconButton(AppIconName.Add, "创建 Bot", onClick = { page = "create" })
+                }
             }
         },
     ) {
+        statusBanner?.let { banner ->
+            SettingsNoticeCard(banner, tone = HermesBadgeTone.Success)
+        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -111,6 +270,32 @@ internal fun BotManagementScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HermesFilterChip(
+                label = if (showHidden) "显示全部" else "隐藏已归档",
+                selected = showHidden,
+                count = hiddenCount.takeIf { it > 0 },
+                onClick = { showHidden = !showHidden },
+            )
+            HermesFilterChip(
+                label = if (reorderMode) "完成排序" else "调整顺序",
+                selected = reorderMode,
+                onClick = { reorderMode = !reorderMode },
+            )
+            if (distributionClient != null) {
+                HermesFilterChip(
+                    label = "导出 / 导入",
+                    selected = false,
+                    onClick = {
+                        distributionTarget = store.directory?.defaultProfile
+                        page = "distribution"
+                    },
+                )
+            }
+        }
         SettingsSegmentedGroup {
             HermesListRow(
                 title = "全局审批设置",
@@ -130,19 +315,894 @@ internal fun BotManagementScreen(
         }
         SettingsSegmentedGroup {
             visible.forEachIndexed { index, id ->
-                HermesListRow(
-                    title = store.summaries[id]?.label ?: id,
-                    subtitle = listOfNotNull(
+                val uiPrefs = prefsById[id] ?: BotProfileUiPreferences()
+                val subtitle =
+                    listOfNotNull(
                         store.summaries[id]?.label?.takeIf { it != id }?.let { "@$id" },
                         store.details[id]?.description?.takeIf(String::isNotBlank),
-                    ).joinToString(" · ").ifBlank { null },
-                    modifier = Modifier.hermesSegmentedCard(index, visible.size),
-                    leadingContent = { BotAvatar(id, 36.dp, bitmap = store.avatars[id]) },
-                    trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp) },
-                    onClick = { onSelect(id) },
+                        if (uiPrefs.hidden) "已隐藏" else null,
+                    ).joinToString(" · ").ifBlank { null }
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .hermesSegmentedCard(index, visible.size)
+                            .combinedClickable(
+                                role = Role.Button,
+                                onClickLabel = "打开 Bot 资料",
+                                onLongClickLabel = "打开快捷面板",
+                                onClick = { if (!reorderMode) onSelect(id) },
+                                onLongClick = { quickPanelTarget = id },
+                            ).padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AgentAvatarLongPressTarget(
+                        profileId = id,
+                        size = 36.dp,
+                        bitmap = store.avatars[id],
+                        accentColor = uiPrefs.accentColor,
+                        onClick = { if (!reorderMode) onSelect(id) },
+                        onLongPress = { quickPanelTarget = id },
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = store.summaries[id]?.label ?: id,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (subtitle != null) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (reorderMode) {
+                        HermesIconButton(
+                            AppIconName.Back,
+                            "上移",
+                            compact = true,
+                            enabled = index > 0,
+                            onClick = { moveAgent(id, -1) },
+                        )
+                        HermesIconButton(
+                            AppIconName.ChevronDown,
+                            "下移",
+                            compact = true,
+                            enabled = index < visible.lastIndex,
+                            onClick = { moveAgent(id, 1) },
+                        )
+                    } else {
+                        if (distributionClient != null || profileClient != null) {
+                            HermesIconButton(
+                                AppIconName.More,
+                                "管理与快捷面板",
+                                compact = true,
+                                onClick = { quickPanelTarget = id },
+                            )
+                        } else {
+                            AppIcon(AppIconName.ChevronRight, size = 16.dp, modifier = Modifier.padding(end = 10.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val panelProfileId = quickPanelTarget
+    if (panelProfileId != null) {
+        val summary = store.summaries[panelProfileId]
+        val detail = store.details[panelProfileId]
+        val uiPrefs = prefsById[panelProfileId] ?: BotProfileUiPreferences()
+        AgentQuickPanelSheet(
+            model =
+                AgentQuickPanelModel(
+                    profileId = panelProfileId,
+                    displayName = summary?.label ?: panelProfileId,
+                    description = detail?.description.orEmpty(),
+                    model = detail?.model.orEmpty(),
+                    provider = detail?.provider.orEmpty(),
+                    status = if (uiPrefs.hidden) AgentQuickStatus.HIDDEN else AgentQuickStatus.IDLE,
+                    accentColor = uiPrefs.accentColor,
+                    isDefault = panelProfileId == "default",
+                    isHidden = uiPrefs.hidden,
+                ),
+            avatarBitmap = store.avatars[panelProfileId],
+            onDismiss = { quickPanelTarget = null },
+            onNewChat = onNewChat?.let { open -> { open(panelProfileId) } },
+            onSwitchModel = onSwitchModel?.let { open -> { open(panelProfileId) } },
+            onOpenTasks = onOpenTasks?.let { open -> { open(panelProfileId) } },
+            onOpenMemory = onOpenMemory?.let { open -> { open(panelProfileId) } },
+            onOpenCapabilities = onOpenCapabilities?.let { open -> { open(panelProfileId) } },
+            onOpenStats = onOpenStats?.let { open -> { open(panelProfileId) } },
+            onOpenExportImport =
+                distributionClient?.let {
+                    {
+                        distributionTarget = panelProfileId
+                        page = "distribution"
+                    }
+                },
+            onOpenSettings = {
+                if (distributionClient != null || profileClient != null) {
+                    lifecycleTarget = panelProfileId
+                    page = "lifecycle"
+                } else {
+                    onSelect(panelProfileId)
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AgentLifecycleEditorScreen(
+    profileId: String,
+    summary: BotProfileSummary?,
+    details: BotProfileDetails?,
+    uiPreferences: BotProfileUiPreferences,
+    distributionClient: AgentDistributionClient?,
+    profileClient: BotProfileClient?,
+    onBack: () -> Unit,
+    onUpdated: (BotProfileUiPreferences?) -> Unit,
+    onRenamed: (oldId: String, newId: String) -> Unit = { _, _ -> },
+    onDeleted: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var soulText by rememberSaveable(profileId) { mutableStateOf(details?.soul.orEmpty()) }
+    var descriptionText by rememberSaveable(profileId) { mutableStateOf(details?.description.orEmpty()) }
+    var providerText by rememberSaveable(profileId) { mutableStateOf(details?.provider.orEmpty()) }
+    var modelText by rememberSaveable(profileId) { mutableStateOf(details?.model.orEmpty()) }
+    var hidden by rememberSaveable(profileId) { mutableStateOf(uiPreferences.hidden) }
+    var accentColor by rememberSaveable(profileId) { mutableStateOf(uiPreferences.accentColor) }
+    var customHexInput by rememberSaveable(profileId) {
+        mutableStateOf(uiPreferences.accentColor?.removePrefix("custom:")?.takeIf { it.startsWith("#") }.orEmpty())
+    }
+    var busy by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember(profileId) { mutableStateOf(summary?.label ?: profileId) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var settlementNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(profileId, distributionClient) {
+        if (distributionClient != null) {
+            runCatching { distributionClient.getSoul(profileId) }.getOrNull()?.let { doc ->
+                soulText = doc.content
+            }
+        }
+    }
+
+    fun launchAction(
+        successMessage: String? = null,
+        onFailure: (() -> Unit)? = null,
+        block: suspend () -> Unit,
+    ) {
+        if (busy) return
+        busy = true
+        error = null
+        feedback = null
+        scope.launch {
+            try {
+                block()
+                if (successMessage != null) feedback = successMessage
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                onFailure?.invoke()
+                error = botProfileFeedback(failure, writing = true)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    ProfileSettingsLayout(
+        title = "管理 @$profileId",
+        onBack = onBack,
+        backEnabled = !busy,
+    ) {
+        feedback?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+        error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+        settlementNotice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
+        if (busy) SettingsProgress()
+
+        SettingsSectionHeader("外观与显示")
+        HermesListRow(
+            title = "在列表中隐藏此 Agent",
+            subtitle = "不会删除会话或配置，随时可重新显示",
+            modifier = Modifier.hermesSegmentedCard(0, 1),
+            trailingContent = { Switch(checked = hidden, onCheckedChange = null, enabled = !busy) },
+            enabled = !busy,
+            onClick = {
+                val previous = hidden
+                val next = !hidden
+                hidden = next
+                val updated = uiPreferences.copy(hidden = next, accentColor = accentColor)
+                if (profileClient != null && summary != null) {
+                    launchAction(
+                        successMessage = if (next) "已隐藏 Agent" else "已恢复显示",
+                        onFailure = { hidden = previous },
+                    ) {
+                        profileClient.setHidden(summary, next)
+                        onUpdated(updated)
+                    }
+                } else {
+                    onUpdated(updated)
+                }
+            },
+        )
+
+        SettingsSectionHeader("Agent 强调色")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OFFICIAL_AGENT_ACCENT_SWATCHES.forEach { swatch ->
+                val color = resolveAgentAccentSwatchColor(swatch) ?: MaterialTheme.colorScheme.primary
+                val selected = accentColor == swatch
+                Box(
+                    modifier =
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(color, CircleShape)
+                            .border(
+                                width = if (selected) 3.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
+                                shape = CircleShape,
+                            ).clickable(enabled = !busy) {
+                                val previous = accentColor
+                                accentColor = swatch
+                                val updated = uiPreferences.copy(hidden = hidden, accentColor = swatch)
+                                if (profileClient != null && summary != null) {
+                                    launchAction(
+                                        successMessage = "已更新强调色",
+                                        onFailure = { accentColor = previous },
+                                    ) {
+                                        profileClient.setAccentColor(summary, swatch)
+                                        onUpdated(updated)
+                                    }
+                                } else {
+                                    onUpdated(updated)
+                                }
+                            },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) AppIcon(AppIconName.Check, size = 16.dp, tint = MaterialTheme.colorScheme.surface)
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = customHexInput,
+                onValueChange = { customHexInput = it },
+                label = { Text("自定义 Hex (#RRGGBB)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            HermesButton(
+                text = "应用色值",
+                style = HermesButtonStyle.Tonal,
+                enabled = !busy && normalizeAgentAccentColor(customHexInput) != null,
+                onClick = {
+                    val normalized = normalizeAgentAccentColor(customHexInput) ?: return@HermesButton
+                    val previous = accentColor
+                    accentColor = normalized
+                    val updated = uiPreferences.copy(hidden = hidden, accentColor = normalized)
+                    if (profileClient != null && summary != null) {
+                        launchAction(
+                            successMessage = "已保存自定义强调色",
+                            onFailure = { accentColor = previous },
+                        ) {
+                            profileClient.setAccentColor(summary, normalized)
+                            onUpdated(updated)
+                        }
+                    } else {
+                        onUpdated(updated)
+                    }
+                },
+            )
+        }
+
+        if (distributionClient != null) {
+            SettingsSectionHeader("SOUL.md 角色设定")
+            OutlinedTextField(
+                value = soulText,
+                onValueChange = { soulText = it },
+                label = { Text("SOUL.md 内容") },
+                minLines = 6,
+                modifier = Modifier.fillMaxWidth().testTag("soul-editor-field"),
+            )
+            HermesButton(
+                text = "保存 SOUL.md",
+                enabled = !busy,
+                onClick = {
+                    launchAction("SOUL.md 已保存") {
+                        distributionClient.updateSoul(profileId, soulText)
+                        onUpdated(null)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            SettingsSectionHeader("简介与自动摘要")
+            OutlinedTextField(
+                value = descriptionText,
+                onValueChange = { descriptionText = it },
+                label = { Text("角色简介（用于多代理路由）") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                HermesButton(
+                    text = "保存简介",
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        launchAction("简介已保存") {
+                            descriptionText = distributionClient.updateDescription(profileId, descriptionText)
+                            onUpdated(null)
+                        }
+                    },
+                )
+                HermesButton(
+                    text = "AI 自动生成",
+                    style = HermesButtonStyle.Tonal,
+                    leadingIcon = AppIconName.Sparkle,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        launchAction {
+                            val outcome = distributionClient.describeAuto(profileId, overwrite = true)
+                            if (outcome.ok) {
+                                descriptionText = outcome.description
+                                feedback = "已自动生成并保存简介"
+                                onUpdated(null)
+                            } else {
+                                error = outcome.reason ?: "自动生成简介未能完成"
+                            }
+                        }
+                    },
+                )
+            }
+
+            SettingsSectionHeader("默认模型配置")
+            OutlinedTextField(
+                value = providerText,
+                onValueChange = { providerText = it },
+                label = { Text("服务商 ID（如 anthropic / openai-api / nous）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = modelText,
+                onValueChange = { modelText = it },
+                label = { Text("默认模型 ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            HermesButton(
+                text = "保存默认模型",
+                style = HermesButtonStyle.Tonal,
+                enabled = !busy && providerText.isNotBlank() && modelText.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    launchAction("已更新默认模型") {
+                        distributionClient.updateModel(profileId, providerText, modelText)
+                        onUpdated(null)
+                    }
+                },
+            )
+
+            SettingsSectionHeader("生命周期操作")
+            SettingsSegmentedGroup {
+                HermesListRow(
+                    title = if (profileId == "default") "修改显示名称" else "重命名 Agent",
+                    subtitle = if (profileId == "default") "仅修改展示称呼，保留 default 标识" else "同步迁移配置与目录",
+                    icon = AppIconName.Edit,
+                    modifier = Modifier.hermesSegmentedCard(0, if (profileId == "default") 1 else 2),
+                    enabled = !busy,
+                    onClick = { showRenameDialog = true },
+                )
+                if (profileId != "default") {
+                    HermesListRow(
+                        title = "删除 Agent",
+                        subtitle = "永久删除此 Agent 配置与状态目录，不可恢复",
+                        icon = AppIconName.Trash,
+                        modifier = Modifier.hermesSegmentedCard(1, 2),
+                        enabled = !busy,
+                        onClick = { showDeleteDialog = true },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRenameDialog && distributionClient != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text(if (profileId == "default") "修改显示名称" else "重命名 @$profileId") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text(if (profileId == "default") "新显示名称" else "新 Agent ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && renameDraft.isNotBlank(),
+                    onClick = {
+                        showRenameDialog = false
+                        launchAction("重命名已完成") {
+                            val result = distributionClient.renameProfile(profileId, renameDraft)
+                            if (profileId != "default" && result.name != profileId) {
+                                onRenamed(profileId, result.name)
+                            } else {
+                                onUpdated(null)
+                            }
+                        }
+                    },
+                ) { Text("确认") }
+            },
+            dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text("取消") } },
+        )
+    }
+
+    if (showDeleteDialog && distributionClient != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("确认删除 @$profileId？") },
+            text = { Text("将停止该 Agent 的独立网关并移除其目录。请先确认已完成必要导出备份。") },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        showDeleteDialog = false
+                        launchAction {
+                            val result = distributionClient.deleteProfile(profileId)
+                            if (result.settlementPending) {
+                                settlementNotice =
+                                    buildString {
+                                        append("目录已删除，但身份清理仍在等待完成。")
+                                        result.retryCommand?.let { append("\n可重试命令：$it") }
+                                    }
+                            }
+                            onDeleted(profileId)
+                        }
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+internal fun AgentDistributionScreen(
+    client: AgentDistributionClient,
+    existingProfiles: Set<String>,
+    initialExportProfile: String,
+    onBack: () -> Unit,
+    onImported: (String) -> Unit,
+    onSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = Export, 1 = Import
+    var exportProfile by rememberSaveable { mutableStateOf(initialExportProfile.ifBlank { "default" }) }
+    var formatIndex by rememberSaveable { mutableIntStateOf(0) }
+    var includePersona by rememberSaveable { mutableStateOf(true) }
+    var includeConfig by rememberSaveable { mutableStateOf(true) }
+    var includeMcp by rememberSaveable { mutableStateOf(true) }
+    var includeSkills by rememberSaveable { mutableStateOf(true) }
+    var includeCron by rememberSaveable { mutableStateOf(true) }
+    var includeDesktopOverlay by rememberSaveable { mutableStateOf(true) }
+    // Explicit opt-in defaults to false.
+    var includePersonalMemory by rememberSaveable { mutableStateOf(false) }
+    var includeUserProfile by rememberSaveable { mutableStateOf(false) }
+    var includeSessions by rememberSaveable { mutableStateOf(false) }
+    var distVersion by rememberSaveable { mutableStateOf("1.0.0") }
+    var distAuthor by rememberSaveable { mutableStateOf("") }
+    var distLicense by rememberSaveable { mutableStateOf("MIT") }
+    var distHermesRequires by rememberSaveable { mutableStateOf(">=1.0.8") }
+    var distEnvNames by rememberSaveable { mutableStateOf("") }
+
+    var importArchivePath by rememberSaveable { mutableStateOf("") }
+    var importYamlText by rememberSaveable { mutableStateOf("") }
+    var importTargetName by rememberSaveable { mutableStateOf("") }
+    var preview by remember { mutableStateOf<AgentImportPreview?>(null) }
+    var scrubReport by remember { mutableStateOf<ScrubReport?>(null) }
+    var exportedArchiveBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var exportedArchiveName by remember { mutableStateOf("") }
+    var exportedYamlPreview by remember { mutableStateOf<String?>(null) }
+    var exportedEnvTemplate by remember { mutableStateOf<String?>(null) }
+    var verification by remember { mutableStateOf<PostImportVerification?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    val saveDocumentLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+            val bytes = exportedArchiveBytes ?: return@rememberLauncherForActivityResult
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } ?: error("无法打开所选目标文件")
+                    }
+                    notice = "已将脱敏归档保存至所选位置（${bytes.size} 字节）"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (ex: Exception) {
+                    error = ex.message ?: "保存导出归档失败"
+                }
+            }
+        }
+
+    val selectedFormat =
+        if (formatIndex == 0) AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ else AgentExportFormat.DISTRIBUTION_YAML_BUNDLE
+
+    ProfileSettingsLayout(
+        title = "Agent 导出与导入",
+        onBack = onBack,
+        backEnabled = !busy,
+    ) {
+        HermesSegmentedControl(
+            options = listOf("导出 Agent", "导入 Agent"),
+            selectedIndex = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+        error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+        if (busy) SettingsProgress()
+
+        if (tab == 0) {
+            SettingsNoticeCard(
+                "安全脱敏保护：auth.json、.env、网关会话凭据与 SQLite 数据库将强制剔除；配置中的密钥封装将自动替换为 ***。",
+                tone = HermesBadgeTone.Secondary,
+            )
+            OutlinedTextField(
+                value = exportProfile,
+                onValueChange = { exportProfile = it },
+                label = { Text("待导出 Agent ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            HermesSegmentedControl(
+                options = AgentExportFormat.entries.map { it.label },
+                selectedIndex = formatIndex,
+                onSelect = { formatIndex = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            SettingsSectionHeader("标准内容")
+            ExportCheckboxRow("SOUL.md 角色设定", includePersona) { includePersona = it }
+            ExportCheckboxRow("config.yaml 通用配置（自动脱敏）", includeConfig) { includeConfig = it }
+            ExportCheckboxRow("mcp.json MCP 服务清单", includeMcp) { includeMcp = it }
+            ExportCheckboxRow("skills/ 技能包", includeSkills) { includeSkills = it }
+            ExportCheckboxRow("cron/jobs.json 定时任务定义", includeCron) { includeCron = it }
+            ExportCheckboxRow("desktop.json 外观主题与布局叠层", includeDesktopOverlay) { includeDesktopOverlay = it }
+
+            if (selectedFormat == AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ) {
+                SettingsSectionHeader("个人数据（默认关闭，须显式勾选）")
+                ExportCheckboxRow("包含个人记忆（memories/MEMORY.md）", includePersonalMemory) { includePersonalMemory = it }
+                ExportCheckboxRow("包含用户画像（memories/USER.md）", includeUserProfile) { includeUserProfile = it }
+                ExportCheckboxRow("包含历史会话（sessions/）", includeSessions) { includeSessions = it }
+            } else {
+                SettingsSectionHeader("distribution.yaml 分发元数据")
+                OutlinedTextField(
+                    value = distVersion,
+                    onValueChange = { distVersion = it },
+                    label = { Text("版本号 (SemVer)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = distHermesRequires,
+                    onValueChange = { distHermesRequires = it },
+                    label = { Text("最低 Hermes 版本约束 (hermes_requires)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = distAuthor,
+                    onValueChange = { distAuthor = it },
+                    label = { Text("作者（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = distLicense,
+                    onValueChange = { distLicense = it },
+                    label = { Text("开源协议（如 MIT / Apache-2.0）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = distEnvNames,
+                    onValueChange = { distEnvNames = it },
+                    label = { Text("所需环境变量 env_requires（逗号分隔，如 OPENAI_API_KEY）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            HermesButton(
+                text = if (selectedFormat == AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ) "生成脱敏 .tar.gz 归档" else "生成可分享分发包",
+                enabled = !busy && nativeProfileName.matches(exportProfile.trim()),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    busy = true
+                    error = null
+                    notice = null
+                    scrubReport = null
+                    exportedArchiveBytes = null
+                    exportedArchiveName = ""
+                    exportedYamlPreview = null
+                    exportedEnvTemplate = null
+                    scope.launch {
+                        try {
+                            val selection =
+                                AgentExportSelection(
+                                    format = selectedFormat,
+                                    includePersona = includePersona,
+                                    includeConfig = includeConfig,
+                                    includeMcp = includeMcp,
+                                    includeSkills = includeSkills,
+                                    includeCron = includeCron,
+                                    includeDesktopOverlay = includeDesktopOverlay,
+                                    includePersonalMemory = includePersonalMemory,
+                                    includeUserProfile = includeUserProfile,
+                                    includeSessions = includeSessions,
+                                )
+                            val target = exportProfile.trim()
+                            if (selectedFormat == AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ) {
+                                val result = client.downloadProfileArchive(target, selection)
+                                scrubReport = result.report
+                                exportedArchiveBytes = result.archiveBytes
+                                exportedArchiveName = "$target.tar.gz"
+                                notice =
+                                    "已完成脱敏导出（${result.archiveBytes.size} 字节，包含 ${result.report.includedFiles.size} 个文件，拦截 ${result.report.excludedFiles.size} 项敏感/未选内容）"
+                            } else {
+                                val envReqs =
+                                    distEnvNames
+                                        .split(',', '\n')
+                                        .map(String::trim)
+                                        .filter(String::isNotEmpty)
+                                        .map { DistributionEnvRequirement(name = it) }
+                                val manifest =
+                                    DistributionManifest(
+                                        name = target,
+                                        version = distVersion.trim().ifBlank { "1.0.0" },
+                                        hermesRequires = distHermesRequires.trim(),
+                                        author = distAuthor.trim(),
+                                        license = distLicense.trim(),
+                                        envRequires = envReqs,
+                                    )
+                                val bundle = client.exportDistributionBundle(target, manifest, selection)
+                                scrubReport = bundle.report
+                                exportedArchiveBytes = bundle.archiveBytes
+                                exportedArchiveName = "$target-distribution.tar.gz"
+                                exportedYamlPreview = bundle.manifestYaml
+                                exportedEnvTemplate = bundle.envTemplate
+                                notice = "已生成 distribution.yaml 与脱敏分发归档（${bundle.archiveBytes.size} 字节）"
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            error = botProfileFeedback(failure, writing = true)
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            )
+            scrubReport?.let { report ->
+                SettingsNoticeCard(
+                    "脱敏报告：已打包 ${report.includedFiles.size} 项 · 已排除 ${report.excludedFiles.size} 项 · 已清洗密钥 ${report.secretsScrubbedCount} 处",
+                    tone = HermesBadgeTone.Primary,
+                )
+            }
+            val readyBytes = exportedArchiveBytes
+            if (readyBytes != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "保存 $exportedArchiveName",
+                        leadingIcon = AppIconName.Download,
+                        modifier = Modifier.weight(1f).testTag("save-exported-archive-btn"),
+                        onClick = {
+                            if (onSaveExportedArchive != null) {
+                                onSaveExportedArchive(exportedArchiveName, "application/gzip", readyBytes)
+                            } else {
+                                saveDocumentLauncher.launch(exportedArchiveName.ifBlank { "agent.tar.gz" })
+                            }
+                        },
+                    )
+                    exportedYamlPreview?.let { yamlText ->
+                        HermesButton(
+                            text = "复制 YAML",
+                            style = HermesButtonStyle.Tonal,
+                            leadingIcon = AppIconName.Copy,
+                            onClick = {
+                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText(DISTRIBUTION_MANIFEST_FILENAME, yamlText))
+                                notice = "已复制 distribution.yaml"
+                            },
+                        )
+                    }
+                }
+                exportedEnvTemplate?.takeIf(String::isNotBlank)?.let { envText ->
+                    HermesButton(
+                        text = "复制 .env.template",
+                        style = HermesButtonStyle.Text,
+                        leadingIcon = AppIconName.Copy,
+                        onClick = {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText(".env.template", envText))
+                            notice = "已复制 .env.template"
+                        },
+                    )
+                }
+            }
+            exportedYamlPreview?.let { yaml ->
+                Text(yaml, style = HermesCodeTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            SettingsSectionHeader("导入来源与冲突预检")
+            OutlinedTextField(
+                value = importArchivePath,
+                onValueChange = { importArchivePath = it },
+                label = { Text("服务端 .tar.gz 归档路径（用于官方导入接口）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = importTargetName,
+                onValueChange = { importTargetName = it },
+                label = { Text("目标 Agent 名称覆盖（可选，禁止使用 default）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = importYamlText,
+                onValueChange = { importYamlText = it },
+                label = { Text("粘贴 distribution.yaml 以执行依赖与版本预检（可选）") },
+                minLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                HermesButton(
+                    text = "依赖与冲突预检",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !busy && importYamlText.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        error = null
+                        preview =
+                            try {
+                                inspectDistributionYamlForImport(
+                                    yamlText = importYamlText,
+                                    existingProfiles = existingProfiles,
+                                    targetNameOverride = importTargetName.takeIf(String::isNotBlank),
+                                )
+                            } catch (ex: Exception) {
+                                error = ex.message ?: "无法解析 distribution.yaml"
+                                null
+                            }
+                    },
+                )
+                HermesButton(
+                    text = "导入并校验",
+                    enabled = !busy && importArchivePath.isNotBlank() && (preview == null || preview?.canImport == true),
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        busy = true
+                        error = null
+                        notice = null
+                        verification = null
+                        scope.launch {
+                            try {
+                                val reqs = preview?.manifest?.envRequires.orEmpty()
+                                val verified =
+                                    client.importAndVerifyProfile(
+                                        archivePath = importArchivePath,
+                                        overrideName = importTargetName.takeIf(String::isNotBlank),
+                                        requiredEnvVars = reqs,
+                                    )
+                                verification = verified
+                                if (verified.verified) {
+                                    notice = "已导入并完成运行前校验：@${verified.profileName}"
+                                    onImported(verified.profileName)
+                                } else {
+                                    error = verified.issues.joinToString("；")
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                error = botProfileFeedback(failure, writing = true)
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                )
+            }
+            preview?.let { p ->
+                SettingsSectionHeader("预检结果")
+                SettingsNoticeCard(
+                    text =
+                        buildString {
+                            append("目标名称：@${p.targetName}")
+                            if (p.nameConflict) append("（与现有 Agent 冲突）")
+                            p.manifest?.let { m -> append("\n版本：${m.version} · 约束：${m.hermesRequires.ifBlank { "无" }}") }
+                            if (p.missingRequiredEnvVars.isNotEmpty()) {
+                                append("\n缺少必需环境变量：${p.missingRequiredEnvVars.joinToString(", ")}")
+                            }
+                            if (p.warnings.isNotEmpty()) {
+                                append("\n提示：\n• ${p.warnings.joinToString("\n• ")}")
+                            }
+                        },
+                    tone = if (p.canImport && !p.nameConflict) HermesBadgeTone.Primary else HermesBadgeTone.Warning,
+                )
+            }
+            verification?.let { v ->
+                SettingsSectionHeader("导入后运行校验")
+                SettingsNoticeCard(
+                    text =
+                        buildString {
+                            append("名单登记：${if (v.profilePresent) "通过" else "缺失"}")
+                            append(" · 配置可读：${if (v.soulReadable) "通过" else "异常"}")
+                            if (v.desktopOverlay != null) append(" · 已识别外观叠层")
+                            if (v.issues.isNotEmpty()) append("\n待处理：${v.issues.joinToString("；")}")
+                        },
+                    tone = if (v.verified) HermesBadgeTone.Success else HermesBadgeTone.Warning,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ExportCheckboxRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable { onCheckedChange(!checked) }
+                .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
