@@ -23,9 +23,18 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 internal const val ACTION_ANDROID_TTS_SETTINGS: String = "com.android.settings.TTS_SETTINGS"
+internal const val DEFAULT_ANDROID_TTS_LEASE: String = "android:conversation"
+internal const val DEFAULT_ANDROID_STT_LEASE: String = "android:voice-input"
 internal const val MAX_VOICE_STT_UPLOAD_BYTES: Long = 25L * 1024L * 1024L
 private const val MAX_LIVE_VOICE_HTTP_BYTES: Long = 2L * 1024L * 1024L
 private val liveVoiceJsonMediaType = "application/json; charset=utf-8".toMediaType()
+private val concreteLiveEngines =
+    setOf(
+        LiveVoiceChatMode.GPT_LIVE,
+        LiveVoiceChatMode.GROK_LIVE,
+        LiveVoiceChatMode.GEMINI_LIVE,
+        LiveVoiceChatMode.ELEVENLABS_LIVE,
+    )
 
 /** Upstream `speech/voice/live_engines.py` `voice.voice_chat_mode` enum. */
 internal enum class LiveVoiceChatMode(
@@ -115,6 +124,15 @@ internal data class VoiceConfigSnapshot(
 )
 
 @Immutable
+internal data class LiveVoiceEngineReadiness(
+    val engine: LiveVoiceChatMode,
+    val available: Boolean,
+    val reason: String? = null,
+    val model: String? = null,
+    val voice: String? = null,
+)
+
+@Immutable
 internal data class LiveVoiceStatus(
     val available: Boolean = false,
     val active: Boolean = false,
@@ -125,6 +143,7 @@ internal data class LiveVoiceStatus(
     val bargeInSupported: Boolean = true,
     val reason: String? = null,
     val supportedModes: List<LiveVoiceChatMode> = LiveVoiceChatMode.entries,
+    val engineStatuses: Map<LiveVoiceChatMode, LiveVoiceEngineReadiness> = emptyMap(),
 )
 
 @Immutable
@@ -137,6 +156,10 @@ internal data class LiveVoiceSessionRequest(
     val ttsProvider: String? = null,
     val elevenLabsVoiceId: String? = null,
     val bargeIn: Boolean = true,
+    val engine: LiveVoiceChatMode? = null,
+    val sdpOffer: String = "",
+    val resumeHandle: String = "",
+    val noSearch: Boolean = false,
 )
 
 @Immutable
@@ -150,6 +173,9 @@ internal data class LiveVoiceSessionGrant(
     val voice: String? = null,
     val expiresAtMs: Long? = null,
     val bargeInEnabled: Boolean = true,
+    val releaseId: String? = null,
+    val sdpAnswer: String? = null,
+    val greeting: String = "",
 ) {
     override fun toString(): String =
         "LiveVoiceSessionGrant(id=$liveSessionId, mode=${mode.wireValue}, engine=${resolvedEngine.wireValue}, token=redacted)"
@@ -179,8 +205,11 @@ internal data class VoiceLeaseGrant(
     val token: String? = null,
     val endpoint: String? = null,
     val expiresAtMs: Long? = null,
+    val active: Boolean = true,
+    val action: String? = null,
+    val error: String? = null,
 ) {
-    override fun toString(): String = "VoiceLeaseGrant(leaseId=$leaseId, provider=$provider, token=redacted)"
+    override fun toString(): String = "VoiceLeaseGrant(leaseId=$leaseId, provider=$provider, active=$active, token=redacted)"
 }
 
 internal enum class LiveVoiceCallPhase(
@@ -491,26 +520,51 @@ internal class LiveVoiceClient(
         val url = withOptionalProfile("/api/audio/voice-live/status", profile)
         return try {
             val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
+            // Live v1.0.8 returns {ok, selected, mode, available, reason, model, voice, engines: {gpt-live: {...}, ...}}.
+            val enginesObj = obj.optJSONObject("engines")
+            val engineStatuses =
+                buildMap {
+                    if (enginesObj != null) {
+                        val keys = enginesObj.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val row = enginesObj.optJSONObject(key) ?: continue
+                            val engineMode = LiveVoiceChatMode.fromWire(key)
+                            put(
+                                engineMode,
+                                LiveVoiceEngineReadiness(
+                                    engine = engineMode,
+                                    available = row.optBoolean("available", false),
+                                    reason = row.lvString("reason") ?: row.lvString("error"),
+                                    model = row.lvString("model"),
+                                    voice = row.lvString("voice"),
+                                ),
+                            )
+                        }
+                    }
+                }
             val modesArr = obj.optJSONArray("supported_modes") ?: obj.optJSONArray("modes")
             val supportedModes =
-                if (modesArr != null && modesArr.length() > 0) {
-                    modesArr.toNonBlankStrings().map { LiveVoiceChatMode.fromWire(it) }.distinct()
-                } else {
-                    LiveVoiceChatMode.entries
+                when {
+                    engineStatuses.isNotEmpty() ->
+                        (listOf(LiveVoiceChatMode.AUTO, LiveVoiceChatMode.CHAINED) + engineStatuses.keys).distinct()
+                    modesArr != null && modesArr.length() > 0 ->
+                        modesArr.toNonBlankStrings().map { LiveVoiceChatMode.fromWire(it) }.distinct()
+                    else -> LiveVoiceChatMode.entries
                 }
+            val configuredWire = obj.lvString("selected") ?: obj.lvString("voice_chat_mode") ?: obj.lvString("mode")
+            val resolvedWire = obj.lvString("resolved_engine") ?: obj.lvString("engine") ?: obj.lvString("mode")
             LiveVoiceStatus(
-                available = obj.optBoolean("available", obj.optBoolean("enabled", true)),
+                available = obj.optBoolean("available", obj.optBoolean("enabled", false)),
                 active = obj.optBoolean("active", obj.lvString("session_id") != null),
                 activeSessionId = obj.lvString("session_id") ?: obj.lvString("live_session_id"),
-                configuredMode = LiveVoiceChatMode.fromWire(obj.lvString("mode") ?: obj.lvString("voice_chat_mode")),
-                resolvedEngine =
-                    LiveVoiceChatMode.fromWire(
-                        obj.lvString("resolved_engine") ?: obj.lvString("engine") ?: obj.lvString("mode"),
-                    ),
+                configuredMode = LiveVoiceChatMode.fromWire(configuredWire),
+                resolvedEngine = LiveVoiceChatMode.fromWire(resolvedWire),
                 activeModel = obj.lvString("model"),
                 bargeInSupported = obj.optBoolean("barge_in", true),
                 reason = obj.lvString("reason") ?: obj.lvString("error"),
                 supportedModes = supportedModes,
+                engineStatuses = engineStatuses,
             )
         } catch (error: ApiException) {
             if (error.httpCode in setOf(404, 405, 501)) {
@@ -528,11 +582,19 @@ internal class LiveVoiceClient(
         beforeSend: () -> Unit = {},
     ): LiveVoiceSessionGrant {
         val url = withOptionalProfile("/api/audio/voice-live/session", profile)
+        // Live v1.0.8 VoiceLiveSessionRequest expects `engine` (gpt-live|grok-live|gemini-live|elevenlabs-live).
+        val effectiveEngine =
+            (request.engine ?: request.mode).takeIf { it in concreteLiveEngines }
+                ?: LiveVoiceChatMode.GPT_LIVE
         val payload =
             JSONObject()
+                .put("engine", effectiveEngine.wireValue)
                 .put("mode", request.mode.wireValue)
                 .put("barge_in", request.bargeIn)
+                .put("no_search", request.noSearch)
                 .apply {
+                    if (request.sdpOffer.isNotEmpty()) put("sdp", request.sdpOffer)
+                    if (request.resumeHandle.isNotBlank()) put("resume_handle", request.resumeHandle.trim())
                     request.chatSessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
                     request.model?.trim()?.takeIf { it.isNotEmpty() }?.let { put("model", it) }
                     request.voice?.trim()?.takeIf { it.isNotEmpty() }?.let { put("voice", it) }
@@ -541,25 +603,38 @@ internal class LiveVoiceClient(
                     request.elevenLabsVoiceId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("elevenlabs_voice_id", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).post(oneShotJson(payload)), beforeSend)
+        val releaseId = obj.lvString("release_id")
+        val token = obj.lvString("client_secret") ?: obj.lvString("token") ?: obj.lvString("ephemeral_token")
+        val sdpAnswer = obj.optJSONObject("transport")?.lvString("sdp") ?: obj.lvString("sdp")
+        val nestedSessionId = obj.optJSONObject("session")?.lvString("id")
         val id =
-            obj.lvString("live_session_id")
+            releaseId
+                ?: nestedSessionId
+                ?: obj.lvString("live_session_id")
                 ?: obj.lvString("session_id")
                 ?: obj.lvString("id")
-                ?: throw ApiException("服务端未返回实时语音会话 ID", 502)
+                ?: if (token != null || sdpAnswer != null || obj.optBoolean("ok", false)) {
+                    "live-${UUID.randomUUID()}"
+                } else {
+                    throw ApiException("服务端未返回实时语音会话 ID", 502)
+                }
         val resolvedEngine =
             LiveVoiceChatMode.fromWire(
-                obj.lvString("engine") ?: obj.lvString("resolved_engine") ?: obj.lvString("mode") ?: request.mode.wireValue,
+                obj.lvString("engine") ?: obj.lvString("resolved_engine") ?: obj.lvString("mode") ?: effectiveEngine.wireValue,
             )
         return LiveVoiceSessionGrant(
             liveSessionId = id,
             mode = LiveVoiceChatMode.fromWire(obj.lvString("mode") ?: request.mode.wireValue),
             resolvedEngine = resolvedEngine,
             transportUrl = obj.lvString("ws_url") ?: obj.lvString("rtc_url") ?: obj.lvString("url"),
-            ephemeralToken = obj.lvString("client_secret") ?: obj.lvString("token") ?: obj.lvString("ephemeral_token"),
+            ephemeralToken = token,
             model = obj.lvString("model") ?: request.model,
             voice = obj.lvString("voice") ?: request.voice,
             expiresAtMs = obj.lvLong("expires_at") ?: obj.lvLong("expiresAt"),
             bargeInEnabled = obj.optBoolean("barge_in", request.bargeIn),
+            releaseId = releaseId,
+            sdpAnswer = sdpAnswer,
+            greeting = obj.lvString("greeting").orEmpty(),
         )
     }
 
@@ -567,14 +642,25 @@ internal class LiveVoiceClient(
     suspend fun releaseLiveSession(
         liveSessionId: String,
         profile: String? = null,
+        engine: LiveVoiceChatMode = LiveVoiceChatMode.GPT_LIVE,
         beforeSend: () -> Unit = {},
     ): Boolean {
         val cleanId = liveSessionId.trim()
         require(cleanId.isNotEmpty() && cleanId.none(Char::isISOControl)) { "实时语音会话 ID 无效" }
+        val effectiveEngine = engine.takeIf { it in concreteLiveEngines } ?: LiveVoiceChatMode.GPT_LIVE
         val url = withOptionalProfile("/api/audio/voice-live/release", profile)
-        val payload = JSONObject().put("session_id", cleanId).put("live_session_id", cleanId)
+        // Live v1.0.8 VoiceLiveReleaseRequest expects {engine, release_id}.
+        val payload =
+            JSONObject()
+                .put("engine", effectiveEngine.wireValue)
+                .put("release_id", cleanId)
         val obj = executeJson(Request.Builder().url(url).post(oneShotJson(payload)), beforeSend)
-        return obj.optBoolean("released", obj.optBoolean("ok", true))
+        val outcome = obj.lvString("outcome")
+        return when {
+            obj.has("released") -> obj.optBoolean("released", false)
+            outcome != null -> outcome !in setOf("unknown", "unconfirmed") && obj.optBoolean("ok", true)
+            else -> obj.optBoolean("ok", true)
+        }
     }
 
     // GET /api/audio/voice-live/gemini/models?profile=
@@ -637,36 +723,51 @@ internal class LiveVoiceClient(
     }
 
     // POST /api/audio/tts-lease & POST /api/audio/stt-lease
+    // Live v1.0.8 {TTS,STT}LeaseRequest requires {"lease": "<surface-id>", "active": bool}.
     suspend fun requestTtsLease(
         provider: String? = null,
         profile: String? = null,
+        lease: String = DEFAULT_ANDROID_TTS_LEASE,
+        active: Boolean = true,
         beforeSend: () -> Unit = {},
-    ): VoiceLeaseGrant = requestAudioLease("/api/audio/tts-lease", provider, profile, beforeSend)
+    ): VoiceLeaseGrant = requestAudioLease("/api/audio/tts-lease", lease, active, provider, profile, beforeSend)
 
     suspend fun requestSttLease(
         provider: String? = null,
         profile: String? = null,
+        lease: String = DEFAULT_ANDROID_STT_LEASE,
+        active: Boolean = true,
         beforeSend: () -> Unit = {},
-    ): VoiceLeaseGrant = requestAudioLease("/api/audio/stt-lease", provider, profile, beforeSend)
+    ): VoiceLeaseGrant = requestAudioLease("/api/audio/stt-lease", lease, active, provider, profile, beforeSend)
 
     private suspend fun requestAudioLease(
         route: String,
+        lease: String,
+        active: Boolean,
         provider: String?,
         profile: String?,
         beforeSend: () -> Unit,
     ): VoiceLeaseGrant {
+        val cleanLease = lease.trim()
+        require(cleanLease.isNotEmpty() && cleanLease.none(Char::isISOControl)) { "语音租约标识不能为空" }
         val url = withOptionalProfile(route, profile)
         val body =
-            JSONObject().apply {
-                provider?.trim()?.takeIf { it.isNotEmpty() }?.let { put("provider", it) }
-            }
+            JSONObject()
+                .put("lease", cleanLease)
+                .put("active", active)
+                .apply {
+                    provider?.trim()?.takeIf { it.isNotEmpty() }?.let { put("provider", it) }
+                }
         val obj = executeJson(Request.Builder().url(url).post(oneShotJson(body)), beforeSend)
         return VoiceLeaseGrant(
-            leaseId = obj.lvString("lease_id") ?: obj.lvString("id") ?: UUID.randomUUID().toString(),
+            leaseId = obj.lvString("lease") ?: obj.lvString("lease_id") ?: obj.lvString("id") ?: cleanLease,
             provider = obj.lvString("provider") ?: provider.orEmpty(),
             token = obj.lvString("token") ?: obj.lvString("client_secret"),
             endpoint = obj.lvString("endpoint") ?: obj.lvString("ws_url") ?: obj.lvString("url"),
             expiresAtMs = obj.lvLong("expires_at") ?: obj.lvLong("expiresAt"),
+            active = obj.optBoolean("active", active),
+            action = obj.lvString("action"),
+            error = obj.lvString("error"),
         )
     }
 
@@ -733,7 +834,10 @@ internal class LiveVoiceClient(
                                         val detail =
                                             runCatching {
                                                 val errObj = StrictJsonReader(errBody).read() as? JSONObject
-                                                errObj?.lvString("detail") ?: errObj?.lvString("error") ?: errObj?.lvString("message")
+                                                errObj?.lvString("detail")
+                                                    ?: errObj?.optJSONObject("detail")?.lvString("message")
+                                                    ?: errObj?.lvString("error")
+                                                    ?: errObj?.lvString("message")
                                             }.getOrNull()
                                         throw ApiException(
                                             message =

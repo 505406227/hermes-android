@@ -99,6 +99,8 @@ internal data class EnvVarEntry(
     val isSecret: Boolean = true,
     val category: String = "",
     val source: String = ".env",
+    val description: String = "",
+    val provider: String = "",
 )
 
 internal data class EnvRevealResult(
@@ -228,10 +230,36 @@ internal data class WebhookRouteConfig(
     val secretEnv: String = "",
     val coalesce: WebhookCoalesceConfig = WebhookCoalesceConfig(),
     val batchEnabled: Boolean = true,
+    val signatureScheme: String? = null,
+    val secret: String? = null,
+    val description: String = "",
+    val events: List<String> = emptyList(),
+    val secretSet: Boolean = false,
+    val url: String = "",
 ) {
     fun inboundPath(profilePrefix: Boolean = false): String {
         val base = "/webhooks/$name"
         return if (profilePrefix && !profile.isNullOrBlank()) "/p/$profile$base" else base
+    }
+
+    /** Maps to live v1.0.8 `WebhookCreate.signature` (`generic | github | gitlab | linear`). */
+    fun resolvedWireSignature(): String {
+        val explicit = signatureScheme?.trim()?.lowercase(Locale.ROOT)
+        if (explicit in LIVE_WEBHOOK_SIGNATURES) return explicit!!
+        val headerLower = signatureHeader.trim().lowercase(Locale.ROOT)
+        return when {
+            "hub" in headerLower || "github" in headerLower -> "github"
+            "gitlab" in headerLower -> "gitlab"
+            "linear" in headerLower -> "linear"
+            else -> "generic"
+        }
+    }
+
+    override fun toString(): String =
+        "WebhookRouteConfig(name=$name, enabled=$enabled, deliver=$deliver, secretSet=$secretSet, secret=redacted)"
+
+    companion object {
+        internal val LIVE_WEBHOOK_SIGNATURES: Set<String> = setOf("generic", "github", "gitlab", "linear")
     }
 }
 
@@ -240,6 +268,7 @@ internal data class WebhooksSnapshot(
     val enabled: Boolean = false,
     val secretConfigured: Boolean = false,
     val routes: List<WebhookRouteConfig> = emptyList(),
+    val baseUrl: String = "",
 )
 
 // ---------------------------------------------------------------------------
@@ -522,38 +551,35 @@ internal class VaultAndConfigClient(
                 for (i in 0 until varsArr.length()) {
                     val row = varsArr.optJSONObject(i) ?: continue
                     val key = row.vcString("key") ?: row.vcString("name") ?: continue
-                    add(
-                        EnvVarEntry(
-                            key = key,
-                            maskedValue = row.vcString("masked") ?: row.vcString("masked_value") ?: "••••••••",
-                            isSet = row.optBoolean("is_set", row.optBoolean("set", true)),
-                            isSecret = row.optBoolean("is_secret", row.optBoolean("secret", true)),
-                            category = row.vcString("category").orEmpty(),
-                            source = row.vcString("source") ?: ".env",
-                        ),
-                    )
+                    add(parseEnvVarRow(key, row))
                 }
             }
         }
-        val mapObj = obj.optJSONObject("values") ?: obj.optJSONObject("env") ?: return emptyList()
+        val wrappedMap = obj.optJSONObject("values") ?: obj.optJSONObject("env")
+        // Live v1.0.8 GET /api/env returns a root-level map `{KEY: {is_set, redacted_value, description, category, is_password, ...}}`.
+        val mapObj =
+            if (wrappedMap != null && !looksLikeEnvEntryMetadata(wrappedMap)) {
+                wrappedMap
+            } else {
+                obj
+            }
         return buildList {
             val keys = mapObj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
                 val raw = mapObj.opt(key)
-                val masked =
-                    when (raw) {
-                        is JSONObject -> raw.vcString("masked") ?: "••••••••"
-                        is String -> maskEnvPreview(raw)
-                        else -> "••••••••"
-                    }
-                add(EnvVarEntry(key = key, maskedValue = masked, isSet = raw != null && raw != JSONObject.NULL))
+                when (raw) {
+                    is JSONObject -> add(parseEnvVarRow(key, raw))
+                    is String -> add(EnvVarEntry(key = key, maskedValue = maskEnvPreview(raw), isSet = raw.isNotEmpty()))
+                    else -> Unit
+                }
             }
         }.sortedBy { it.key }
     }
 
     /**
      * Reveals a single `.env` secret value. Strictly fail-closed unless [confirmedByUser] is true.
+     * Calls live v1.0.8 `POST /api/env/reveal` first (never short-circuiting on `GET /api/env` redacted map).
      */
     suspend fun revealEnvVar(
         key: String,
@@ -563,19 +589,24 @@ internal class VaultAndConfigClient(
         require(confirmedByUser) { "查看环境变量明文前必须经过用户明确确认" }
         val cleanKey = key.trim()
         require(isValidEnvVarKey(cleanKey)) { "环境变量名无效" }
-        val url =
-            withProfile("/api/env")
-                .addQueryParameter("key", cleanKey)
-                .addQueryParameter("reveal", "true")
-                .build()
+        val revealUrl = withProfile("/api/env/reveal").build()
+        val body =
+            JSONObject()
+                .put("key", cleanKey)
+                .apply {
+                    profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
+                }
         val obj =
             try {
-                executeJson(Request.Builder().url(url).get(), beforeSend)
+                executeJson(Request.Builder().url(revealUrl).post(oneShotJson(body)), beforeSend)
             } catch (err: ApiException) {
                 if (err.httpCode in setOf(404, 405)) {
-                    val fallbackUrl = withProfile("/api/env/reveal").build()
-                    val body = JSONObject().put("key", cleanKey).put("confirm", true)
-                    executeJson(Request.Builder().url(fallbackUrl).post(oneShotJson(body)), beforeSend)
+                    val fallbackUrl =
+                        withProfile("/api/env")
+                            .addQueryParameter("key", cleanKey)
+                            .addQueryParameter("reveal", "true")
+                            .build()
+                    executeJson(Request.Builder().url(fallbackUrl).get(), beforeSend)
                 } else {
                     throw err
                 }
@@ -600,7 +631,9 @@ internal class VaultAndConfigClient(
             JSONObject()
                 .put("key", cleanKey)
                 .put("value", value)
-                .put("updates", JSONObject().put(cleanKey, value))
+                .apply {
+                    profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
+                }
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
         return obj.optBoolean("ok", true)
     }
@@ -611,9 +644,16 @@ internal class VaultAndConfigClient(
     ): Boolean {
         val cleanKey = key.trim()
         require(isValidEnvVarKey(cleanKey)) { "环境变量名无效" }
-        val url = withProfile("/api/env/$cleanKey").build()
-        val obj = executeJson(Request.Builder().url(url).delete(), beforeSend)
-        return obj.optBoolean("ok", obj.optBoolean("deleted", true))
+        // Live v1.0.8 expects DELETE /api/env with JSON body EnvVarDelete {key, profile}.
+        val url = withProfile("/api/env").build()
+        val body =
+            JSONObject()
+                .put("key", cleanKey)
+                .apply {
+                    profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
+                }
+        val obj = executeJson(Request.Builder().url(url).delete(oneShotJson(body)), beforeSend)
+        return obj.optBoolean("ok", obj.optBoolean("deleted", obj.optBoolean("found", true)))
     }
 
     // =========================================================================
@@ -636,14 +676,38 @@ internal class VaultAndConfigClient(
         beforeSend: () -> Unit = {},
     ): Boolean {
         val url = withProfile("/api/config").build()
-        val obj = executeJson(Request.Builder().url(url).put(oneShotJson(patch)), beforeSend)
+        // Live v1.0.8 expects ConfigUpdate {config: {...}, profile?: ...}.
+        val alreadyWrapped =
+            patch.has("config") &&
+                patch.opt("config") is JSONObject &&
+                buildList { patch.keys().forEachRemaining { add(it) } }.all { it in setOf("config", "profile", "unset") }
+        val payload =
+            if (alreadyWrapped) {
+                JSONObject(patch.toString()).apply {
+                    if (!has("profile")) {
+                        profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
+                    }
+                }
+            } else {
+                JSONObject()
+                    .put("config", patch)
+                    .apply {
+                        profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
+                    }
+            }
+        val obj = executeJson(Request.Builder().url(url).put(oneShotJson(payload)), beforeSend)
         return obj.optBoolean("ok", true)
     }
 
     suspend fun getRawYamlConfig(beforeSend: () -> Unit = {}): RawYamlConfigDocument {
         val url = withProfile("/api/config/raw").build()
         val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
-        val yaml = (obj.opt("content") as? String) ?: (obj.opt("raw") as? String) ?: (obj.opt("yaml") as? String) ?: ""
+        val yaml =
+            (obj.opt("yaml") as? String)
+                ?: (obj.opt("yaml_text") as? String)
+                ?: (obj.opt("content") as? String)
+                ?: (obj.opt("raw") as? String)
+                ?: ""
         return RawYamlConfigDocument(
             yaml = yaml,
             hash = obj.vcString("hash") ?: obj.vcString("etag") ?: obj.vcString("sha256"),
@@ -663,11 +727,12 @@ internal class VaultAndConfigClient(
             return RawYamlSaveResult(ok = false, errorMessage = check.issues.first())
         }
         val url = withProfile("/api/config/raw").build()
+        // Live v1.0.8 expects RawConfigUpdate {yaml_text: str, profile?: str}.
         val body =
             JSONObject()
-                .put("content", yaml)
-                .put("raw", yaml)
+                .put("yaml_text", yaml)
                 .apply {
+                    profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
                     expectedHash?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expected_hash", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
@@ -750,8 +815,10 @@ internal class VaultAndConfigClient(
     suspend fun listOpsCheckpoints(beforeSend: () -> Unit = {}): OpsCheckpointsSnapshot {
         val url = withProfile("/api/ops/checkpoints").build()
         val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
+        // Live v1.0.8 GET /api/ops/checkpoints returns {sessions: [{session, files, bytes}], total_bytes}.
+        val arr = obj.optJSONArray("sessions") ?: obj.optJSONArray("checkpoints") ?: obj.optJSONArray("items")
         return OpsCheckpointsSnapshot(
-            checkpoints = parseCheckpointsArray(obj.optJSONArray("checkpoints") ?: obj.optJSONArray("items")),
+            checkpoints = parseCheckpointsArray(arr),
             totalBytes = obj.vcLong("total_bytes") ?: obj.vcLong("size_bytes") ?: 0L,
             retentionCount = obj.vcLong("retention_count")?.toInt(),
         )
@@ -779,7 +846,8 @@ internal class VaultAndConfigClient(
     suspend fun listWebhooks(beforeSend: () -> Unit = {}): WebhooksSnapshot {
         val url = withProfile("/api/webhooks").build()
         val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
-        val arr = obj.optJSONArray("routes") ?: obj.optJSONArray("webhooks")
+        // Live v1.0.8 GET /api/webhooks returns {enabled, base_url, subscriptions: [...]}.
+        val arr = obj.optJSONArray("subscriptions") ?: obj.optJSONArray("routes") ?: obj.optJSONArray("webhooks")
         val routes =
             buildList {
                 if (arr != null) {
@@ -790,8 +858,9 @@ internal class VaultAndConfigClient(
             }
         return WebhooksSnapshot(
             enabled = obj.optBoolean("enabled", false),
-            secretConfigured = obj.optBoolean("secret_configured", false),
+            secretConfigured = obj.optBoolean("secret_configured", routes.any { it.secretSet }),
             routes = routes,
+            baseUrl = obj.vcString("base_url").orEmpty(),
         )
     }
 
@@ -812,17 +881,21 @@ internal class VaultAndConfigClient(
         val validationErrors = validateWebhookRouteConfig(route)
         require(validationErrors.isEmpty()) { validationErrors.first() }
         val url = withProfile("/api/webhooks").build()
+        // Live v1.0.8 WebhookCreate expects {name, description, events, prompt, deliver, secret, signature (generic|github|gitlab|linear)}.
         val body =
             JSONObject()
                 .put("name", route.name.trim())
                 .put("enabled", route.enabled)
-                .put("prompt_template", route.promptTemplate)
-                .put("deliver", route.deliver.trim().ifEmpty { "inbox" })
-                .put("signature_algorithm", route.signatureAlgorithm.wireValue)
-                .put("signature_header", route.signatureHeader.trim())
+                .put("prompt", route.promptTemplate)
+                .put("deliver", route.deliver.trim().ifEmpty { "log" })
+                .put("signature", route.resolvedWireSignature())
                 .put("batch_enabled", route.batchEnabled)
                 .apply {
+                    if (route.description.isNotBlank()) put("description", route.description.trim())
+                    if (route.events.isNotEmpty()) put("events", JSONArray(route.events))
+                    route.secret?.trim()?.takeIf { it.isNotEmpty() }?.let { put("secret", it) }
                     route.profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
+                    if (route.signatureHeader.isNotBlank()) put("signature_header", route.signatureHeader.trim())
                     route.secretEnv.trim().takeIf { it.isNotEmpty() }?.let { put("secret_env", it) }
                     if (route.coalesce.enabled) {
                         put(
@@ -919,23 +992,64 @@ internal class VaultAndConfigClient(
         }
     }
 
+    private fun looksLikeEnvEntryMetadata(obj: JSONObject): Boolean =
+        obj.has("is_set") || obj.has("redacted_value") || obj.has("is_password")
+
+    private fun parseEnvVarRow(
+        key: String,
+        row: JSONObject,
+    ): EnvVarEntry {
+        val isSet = row.optBoolean("is_set", row.optBoolean("set", true))
+        val rawMasked =
+            row.vcString("redacted_value")
+                ?: row.vcString("masked")
+                ?: row.vcString("masked_value")
+        val masked =
+            when {
+                !rawMasked.isNullOrEmpty() -> rawMasked
+                !isSet -> "(未设置)"
+                else -> "••••••••"
+            }
+        val isSecret =
+            when {
+                row.has("is_password") && !row.isNull("is_password") -> row.optBoolean("is_password", true)
+                row.has("is_secret") && !row.isNull("is_secret") -> row.optBoolean("is_secret", true)
+                else -> row.optBoolean("secret", true)
+            }
+        return EnvVarEntry(
+            key = key,
+            maskedValue = masked,
+            isSet = isSet,
+            isSecret = isSecret,
+            category = row.vcString("category").orEmpty(),
+            source = row.vcString("source") ?: ".env",
+            description = row.vcString("description").orEmpty(),
+            provider = row.vcString("provider").orEmpty(),
+        )
+    }
+
     private fun parseCheckpointsArray(arr: JSONArray?): List<RollbackCheckpoint> {
         if (arr == null) return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
                 val row = arr.optJSONObject(i) ?: continue
-                val id = row.vcString("id") ?: row.vcString("checkpoint_id") ?: continue
+                val id = row.vcString("id") ?: row.vcString("checkpoint_id") ?: row.vcString("session") ?: continue
+                val filesCount =
+                    row.vcLong("files_count")?.toInt()
+                        ?: row.vcLong("files")?.toInt()
+                        ?: row.optJSONArray("files")?.length()
+                        ?: 0
                 add(
                     RollbackCheckpoint(
                         id = id,
-                        label = row.vcString("label") ?: row.vcString("title") ?: id,
+                        label = row.vcString("label") ?: row.vcString("title") ?: row.vcString("session") ?: id,
                         timestampMs =
                             row.vcLong("timestamp_ms")
                                 ?: row.vcLong("created_at")?.let { if (it < 10_000_000_000L) it * 1000L else it }
                                 ?: 0L,
-                        sessionId = row.vcString("session_id"),
-                        filesCount = row.vcLong("files_count")?.toInt() ?: row.optJSONArray("files")?.length() ?: 0,
-                        sizeBytes = row.vcLong("size_bytes") ?: row.vcLong("size"),
+                        sessionId = row.vcString("session_id") ?: row.vcString("session"),
+                        filesCount = filesCount,
+                        sizeBytes = row.vcLong("size_bytes") ?: row.vcLong("bytes") ?: row.vcLong("size"),
                         summary = row.vcString("summary") ?: row.vcString("reason") ?: "",
                     ),
                 )
@@ -961,17 +1075,38 @@ internal class VaultAndConfigClient(
             } else {
                 WebhookCoalesceConfig(enabled = false)
             }
+        val liveSignature = row.vcString("signature")?.lowercase(Locale.ROOT)
+        val defaultHeaderForScheme =
+            when (liveSignature) {
+                "github" -> "X-Hub-Signature-256"
+                "gitlab" -> "X-Gitlab-Token"
+                "linear" -> "Linear-Signature"
+                else -> "X-Hermes-Signature-256"
+            }
+        val sigAlgo =
+            when {
+                row.vcString("signature_algorithm") != null ->
+                    WebhookSignatureAlgorithm.fromWire(row.vcString("signature_algorithm"))
+                liveSignature == "gitlab" -> WebhookSignatureAlgorithm.BEARER
+                else -> WebhookSignatureAlgorithm.HMAC_SHA256
+            }
         return WebhookRouteConfig(
             name = name,
             enabled = row.optBoolean("enabled", true),
             profile = row.vcString("profile"),
-            promptTemplate = (row.opt("prompt_template") as? String) ?: (row.opt("prompt") as? String) ?: "",
-            deliver = row.vcString("deliver") ?: "inbox",
-            signatureAlgorithm = WebhookSignatureAlgorithm.fromWire(row.vcString("signature_algorithm")),
-            signatureHeader = row.vcString("signature_header") ?: "X-Hermes-Signature-256",
+            promptTemplate = (row.opt("prompt") as? String) ?: (row.opt("prompt_template") as? String) ?: "",
+            deliver = row.vcString("deliver") ?: "log",
+            signatureAlgorithm = sigAlgo,
+            signatureHeader = row.vcString("signature_header") ?: defaultHeaderForScheme,
             secretEnv = row.vcString("secret_env").orEmpty(),
             coalesce = coalesce,
             batchEnabled = row.optBoolean("batch_enabled", true),
+            signatureScheme = liveSignature,
+            secret = row.vcString("secret"),
+            description = row.vcString("description").orEmpty(),
+            events = row.optJSONArray("events")?.toVcStrings().orEmpty(),
+            secretSet = row.optBoolean("secret_set", row.vcString("secret") != null),
+            url = row.vcString("url").orEmpty(),
         )
     }
 
