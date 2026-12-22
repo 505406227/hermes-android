@@ -357,14 +357,48 @@ internal fun projectServerHealth(
     )
 }
 
+internal const val HERMES_CLOUD_MANAGED_REASON = "cloud-managed"
+
+private val hermesCloudHostSuffixes =
+    listOf(
+        ".agents.nousresearch.com",
+        ".agents.staging-nousresearch.com",
+    )
+
 /**
- * Read-only Hermes Cloud machine discovery client:
- * - Allowed endpoints ONLY: `GET /api/cloud/machines` and `POST /api/cloud/machines/refresh`.
- * - NEVER calls `/api/cloud/agents/{id}/token`, `/start`, or `/connect` (zero credential issuance, zero auto-wake).
+ * Mirrors upstream `apps/shared/src/hermes-cloud.ts::isHermesCloudUrl`.
+ * Cloud-managed hosts update via container image replacement, never via `hermes update`.
+ */
+internal fun isHermesCloudUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val parsed = (parseDashboardServer(url.trim()) as? DashboardServerInput.Valid)?.server ?: return false
+    val host = parsed.origin.host.lowercase()
+    return hermesCloudHostSuffixes.any { suffix -> host.endsWith(suffix) }
+}
+
+internal val cloudAgentIdPattern = Regex("^[A-Za-z0-9._-]{1,128}$")
+
+internal fun validateCloudAgentId(agentId: String): String {
+    val trimmed = agentId.trim()
+    require(cloudAgentIdPattern.matches(trimmed) && trimmed != "." && trimmed != "..") {
+        "云端代理标识无效"
+    }
+    return trimmed
+}
+
+/**
+ * Hermes Cloud & Saved Gateways client (upstream `v1.0.8` `hermes_cli/web_routers/cloud.py`
+ * and `gateway_connections*.py`):
+ * - Cloud discovery: `GET /api/cloud/machines`, `POST /api/cloud/machines/refresh`, `GET /api/cloud/agents`
+ * - Explicit user-initiated Cloud lifecycle: `POST /api/cloud/agents/{id}/start`, `/connect`, `/token`
+ * - Saved Gateways CRUD bridge: [savedGateways] -> `/api/gateway-connections/{path}`
+ *
+ * Secret redaction: discovery payloads strip all credential keys via [StrictJsonReader].
+ * Only explicit [mintCloudAgentToken] reads the scoped short-lived pass into a redacted-`toString()` wrapper.
  */
 internal class MultiServerAndCloudClient(
-    origin: HttpUrl,
-    authenticatedClient: OkHttpClient,
+    private val origin: HttpUrl,
+    private val authenticatedClient: OkHttpClient,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -373,6 +407,7 @@ internal class MultiServerAndCloudClient(
 
     private val machinesEndpoint = requireNotNull(origin.resolve("/api/cloud/machines"))
     private val refreshEndpoint = requireNotNull(origin.resolve("/api/cloud/machines/refresh"))
+    private val agentsEndpoint = requireNotNull(origin.resolve("/api/cloud/agents"))
     private val http =
         authenticatedClient
             .newBuilder()
@@ -383,22 +418,118 @@ internal class MultiServerAndCloudClient(
             .callTimeout(15, TimeUnit.SECONDS)
             .build()
 
+    fun savedGateways(probeTransport: OkHttpClient = authenticatedClient): GatewayConnectionClient =
+        GatewayConnectionClient(origin, authenticatedClient, probeTransport)
+
     suspend fun fetchCloudMachines(
         refresh: Boolean = false,
+        beforeSend: () -> Unit = {},
+    ): CloudMachinesSnapshot = fetchCloudMachines(refresh = refresh, accountId = null, beforeSend = beforeSend)
+
+    suspend fun fetchCloudMachines(
+        refresh: Boolean,
+        accountId: String?,
         beforeSend: () -> Unit = {},
     ): CloudMachinesSnapshot {
         val url = if (refresh) refreshEndpoint else machinesEndpoint
         val method = if (refresh) "POST" else "GET"
-        return projectCloudMachines(executeStrictJson(url, method, beforeSend))
+        val payload =
+            if (refresh && !accountId.isNullOrBlank()) {
+                JSONObject().put("accountId", accountId.trim()).toString()
+            } else if (refresh) {
+                "{}"
+            } else {
+                null
+            }
+        return projectCloudMachines(executeStrictJson(url, method, payload, cloudSkippedResponseKeys, beforeSend))
     }
+
+    suspend fun fetchCloudAgents(
+        org: String? = null,
+        account: String? = null,
+        beforeSend: () -> Unit = {},
+    ): CloudAgentsSnapshot {
+        val url =
+            agentsEndpoint
+                .newBuilder()
+                .apply {
+                    org?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("org", it) }
+                    account?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("account", it) }
+                }.build()
+        return projectCloudAgents(executeStrictJson(url, "GET", null, cloudSkippedResponseKeys, beforeSend))
+    }
+
+    suspend fun startCloudAgent(
+        agentId: String,
+        account: String? = null,
+        beforeSend: () -> Unit = {},
+    ): CloudAgentActionResult {
+        val safeId = validateCloudAgentId(agentId)
+        val url = cloudAgentEndpoint(safeId, "start", account)
+        val parsed = executeStrictJson(url, "POST", "{}", cloudSkippedResponseKeys, beforeSend)
+        return projectCloudAgentAction(safeId, parsed)
+    }
+
+    suspend fun connectCloudAgent(
+        agentId: String,
+        account: String? = null,
+        beforeSend: () -> Unit = {},
+    ): CloudAgentConnectResult {
+        val safeId = validateCloudAgentId(agentId)
+        val url = cloudAgentEndpoint(safeId, "connect", account)
+        val parsed = executeStrictJson(url, "POST", "{}", cloudSkippedResponseKeys, beforeSend)
+        return projectCloudAgentConnect(safeId, parsed)
+    }
+
+    /**
+     * Explicit user-initiated short-lived machine access pass (`POST /api/cloud/agents/{id}/token`).
+     * The returned [CloudAgentTokenResult] never includes raw token material in [CloudAgentTokenResult.toString].
+     */
+    suspend fun mintCloudAgentToken(
+        agentId: String,
+        account: String? = null,
+        actorType: String? = null,
+        beforeSend: () -> Unit = {},
+    ): CloudAgentTokenResult {
+        val safeId = validateCloudAgentId(agentId)
+        val url = cloudAgentEndpoint(safeId, "token", account)
+        val payload =
+            JSONObject()
+                .apply {
+                    actorType?.trim()?.takeIf { it.isNotEmpty() }?.let { put("actorType", it) }
+                }.toString()
+        val parsed = executeStrictJson(url, "POST", payload, tokenResponseSkippedKeys, beforeSend)
+        return projectCloudAgentToken(safeId, parsed)
+    }
+
+    private fun cloudAgentEndpoint(
+        safeId: String,
+        action: String,
+        account: String?,
+    ): HttpUrl =
+        origin
+            .newBuilder()
+            .addPathSegments("api/cloud/agents")
+            .addPathSegment(safeId)
+            .addPathSegment(action)
+            .apply {
+                account?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("account", it) }
+            }.build()
 
     private suspend fun executeStrictJson(
         url: HttpUrl,
         method: String,
+        jsonBody: String?,
+        skipKeys: Set<String>,
         beforeSend: () -> Unit,
     ): Any {
         val write = method != "GET"
-        val body = if (write) OneShotRequestBody("{}".encodeToByteArray(), "application/json".toMediaType()) else null
+        val body =
+            if (write) {
+                OneShotRequestBody((jsonBody ?: "{}").encodeToByteArray(), "application/json".toMediaType())
+            } else {
+                null
+            }
         val request =
             Request
                 .Builder()
@@ -448,7 +579,7 @@ internal class MultiServerAndCloudClient(
                                             .newDecoder()
                                             .decode(ByteBuffer.wrap(source.readByteArray()))
                                             .toString()
-                                    StrictJsonReader(raw, skipKeys = cloudSkippedResponseKeys).read()
+                                    StrictJsonReader(raw, skipKeys = skipKeys).read()
                                 }
                             }.recoverCatching { error ->
                                 when (error) {
@@ -466,6 +597,19 @@ internal class MultiServerAndCloudClient(
                 },
             )
         }
+    }
+
+    private companion object {
+        val tokenResponseSkippedKeys: Set<String> =
+            setOf(
+                "refresh_token",
+                "api_key",
+                "ssh_key",
+                "private_key",
+                "secret",
+                "password",
+                "credentials",
+            )
     }
 }
 
