@@ -1,27 +1,63 @@
 package app.hermes.android
 
+import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Chapter 5 progressive-disclosure navigation groups for all Hermes v1.0.8 parity features.
@@ -76,6 +112,7 @@ internal sealed interface ParityRoute {
 
     data class WorkspaceFiles(
         val initialPath: String? = null,
+        val initialHistoryArtifactSlug: String? = null,
     ) : ParityRoute
 
     data object LiveVoice : ParityRoute
@@ -338,6 +375,764 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
         ),
     )
 
+private const val MAX_BACKUP_IMPORT_BYTES: Long = 128L * 1024L * 1024L
+private const val LIVE_LOG_POLL_INTERVAL_MS: Long = 3_000L
+private const val LOG_SEARCH_DEBOUNCE_MS: Long = 250L
+
+internal inline fun safeLaunchActivityContract(
+    onLaunch: () -> Unit,
+    onUnavailable: (Throwable) -> Unit,
+): Boolean =
+    try {
+        onLaunch()
+        true
+    } catch (err: ActivityNotFoundException) {
+        onUnavailable(err)
+        false
+    } catch (err: SecurityException) {
+        onUnavailable(err)
+        false
+    }
+
+internal fun isAllowedExternalBrowserUrl(rawUrl: String?): Boolean {
+    val clean = rawUrl?.trim()?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) } ?: return false
+    val parsed = clean.toHttpUrlOrNull() ?: return false
+    return parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()
+}
+
+internal fun launchExternalBrowserUrl(
+    rawUrl: String,
+    launchCustomTab: (String) -> Unit,
+    launchActionView: (String) -> Unit,
+): Boolean {
+    val clean = rawUrl.trim()
+    if (!isAllowedExternalBrowserUrl(clean)) return false
+    return try {
+        launchCustomTab(clean)
+        true
+    } catch (_: Exception) {
+        try {
+            launchActionView(clean)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+internal fun openExternalUrlWithCustomTabs(
+    context: Context,
+    rawUrl: String,
+): Boolean =
+    launchExternalBrowserUrl(
+        rawUrl = rawUrl,
+        launchCustomTab = { clean ->
+            val uri = Uri.parse(clean)
+            val customTabs =
+                CustomTabsIntent
+                    .Builder()
+                    .setShareState(CustomTabsIntent.SHARE_STATE_ON)
+                    .build()
+            if (context !is Activity) {
+                customTabs.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            customTabs.launchUrl(context, uri)
+        },
+        launchActionView = { clean ->
+            val uri = Uri.parse(clean)
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+        },
+    )
+
+internal fun buildRedactedLogShareIntent(
+    redactedText: String,
+    subject: String = "Hermes 脱敏运行日志",
+): Intent =
+    Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, redactedText)
+    }
+
+internal fun shareRedactedLogText(
+    context: Context,
+    redactedText: String,
+    fallbackCopy: (String) -> Unit,
+): Boolean {
+    val safeText = LocalLogRedactor.redactFailClosed(redactedText, includeBanner = false)
+    val shareIntent = buildRedactedLogShareIntent(safeText)
+    val chooser =
+        Intent.createChooser(shareIntent, "分享脱敏日志").apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    return try {
+        context.startActivity(chooser)
+        true
+    } catch (_: Exception) {
+        fallbackCopy(safeText)
+        false
+    }
+}
+
+internal suspend fun pollOpsActionUntilComplete(
+    pollOnce: suspend () -> BackgroundActionStatus,
+    maxAttempts: Int = 60,
+    pollIntervalMs: Long = 1000L,
+    onUpdate: (BackgroundActionStatus) -> Unit = {},
+): BackgroundActionStatus {
+    var latest = pollOnce()
+    onUpdate(latest)
+    var attempt = 1
+    while (latest.running && attempt < maxAttempts.coerceAtLeast(1)) {
+        if (pollIntervalMs > 0L) delay(pollIntervalMs)
+        latest = pollOnce()
+        onUpdate(latest)
+        attempt++
+    }
+    return latest
+}
+
+internal fun filterLogEntriesLocally(
+    entries: List<ParsedLogEntry>,
+    level: LogLevelFilter,
+    component: String?,
+    search: String,
+): List<ParsedLogEntry> {
+    val cleanComp = component?.trim()?.takeIf { it.isNotEmpty() && !it.equals("all", ignoreCase = true) }
+    val needle = search.trim()
+    return entries.filter { entry ->
+        val matchesLevel = level == LogLevelFilter.ALL || entry.level == level
+        val matchesComponent = cleanComp == null || entry.component.equals(cleanComp, ignoreCase = true)
+        val matchesSearch =
+            needle.isEmpty() ||
+                entry.rawLine.contains(needle, ignoreCase = true) ||
+                entry.message.contains(needle, ignoreCase = true)
+        matchesLevel && matchesComponent && matchesSearch
+    }
+}
+
+internal sealed interface LogTaskRefTarget {
+    data class OpenSession(
+        val profile: String,
+        val sessionId: String,
+    ) : LogTaskRefTarget
+
+    data object OpenRoutinesInbox : LogTaskRefTarget
+
+    data class AnalyzeWithAi(
+        val prompt: String,
+    ) : LogTaskRefTarget
+}
+
+internal fun resolveLogTaskReference(
+    taskRef: String,
+    directorySessions: List<DirectorySession>,
+    activeProfile: String,
+): LogTaskRefTarget {
+    val clean = taskRef.trim()
+    if (clean.isEmpty()) {
+        return LogTaskRefTarget.AnalyzeWithAi("请协助分析当前运行日志中的失败原因与排查建议。")
+    }
+    val matched = directorySessions.firstOrNull { it.sessionId == clean }
+    if (matched != null) {
+        val targetProfile = matched.sessionId.sessionProfile() ?: activeProfile
+        return LogTaskRefTarget.OpenSession(profile = targetProfile, sessionId = matched.sessionId)
+    }
+    val lower = clean.lowercase(Locale.ROOT)
+    if (lower.startsWith("cron") || lower.startsWith("job") || lower.startsWith("routine")) {
+        return LogTaskRefTarget.OpenRoutinesInbox
+    }
+    val strippedSession =
+        when {
+            lower.startsWith("session:") -> clean.substringAfter(':').trim()
+            lower.startsWith("sid:") -> clean.substringAfter(':').trim()
+            else -> clean
+        }
+    if (strippedSession.length in 6..128 &&
+        Regex("^[A-Za-z0-9._:-]+$").matches(strippedSession) &&
+        (lower.startsWith("sess") || lower.startsWith("session:") || lower.startsWith("sid:") || ':' in strippedSession)
+    ) {
+        val targetProfile = strippedSession.sessionProfile() ?: activeProfile
+        return LogTaskRefTarget.OpenSession(profile = targetProfile, sessionId = strippedSession)
+    }
+    return LogTaskRefTarget.AnalyzeWithAi("请排查日志中关联任务 `$clean` 的失败原因并给出修复步骤。")
+}
+
+internal fun canReadTaskTemplate(
+    template: TaskTemplate,
+    authorizedProfiles: Set<String>,
+): Boolean {
+    val targetProfile = template.profile?.trim()?.takeIf(String::isNotEmpty) ?: return true
+    return targetProfile in authorizedProfiles
+}
+
+internal sealed interface GatewaySwitchPlan {
+    data class SwitchLocalPhone(
+        val connectionId: String,
+    ) : GatewaySwitchPlan
+
+    data class SwitchRemoteServer(
+        val connectionId: String,
+        val server: DashboardServer,
+        val label: String,
+    ) : GatewaySwitchPlan
+
+    data class SwitchViaSshTunnel(
+        val connectionId: String,
+        val label: String,
+    ) : GatewaySwitchPlan
+
+    data class FallbackToPicker(
+        val connectionId: String,
+        val reason: String,
+    ) : GatewaySwitchPlan
+}
+
+internal fun resolveGatewaySwitchTarget(
+    connection: SavedGatewayConnection,
+    allowConfirmedPrivateHttp: Boolean = false,
+): GatewaySwitchPlan =
+    when (connection.kind) {
+        GatewayConnectionKind.LOCAL -> GatewaySwitchPlan.SwitchLocalPhone(connection.id)
+        GatewayConnectionKind.URL, GatewayConnectionKind.CLOUD -> {
+            val raw = connection.url?.trim().orEmpty()
+            val parsed = parseDashboardServer(raw, allowConfirmedPrivateHttp = allowConfirmedPrivateHttp)
+            if (parsed is DashboardServerInput.Valid) {
+                GatewaySwitchPlan.SwitchRemoteServer(
+                    connectionId = connection.id,
+                    server = parsed.server,
+                    label = connection.label,
+                )
+            } else {
+                GatewaySwitchPlan.FallbackToPicker(connection.id, "连接缺少有效地址或需先确认私有网络 HTTP")
+            }
+        }
+        GatewayConnectionKind.SSH -> GatewaySwitchPlan.SwitchViaSshTunnel(connection.id, connection.label)
+    }
+
+internal fun resolveActiveGatewayConnectionId(
+    connections: List<SavedGatewayConnection>,
+    activeOrigin: HttpUrl,
+    isLocalPhone: Boolean,
+): String? {
+    if (isLocalPhone) {
+        return connections.firstOrNull { it.kind == GatewayConnectionKind.LOCAL }?.id
+    }
+    val currentDisplay = activeOrigin.toString().trimEnd('/')
+    return connections.firstOrNull { conn ->
+        conn.url?.trimEnd('/').equals(currentDisplay, ignoreCase = true)
+    }?.id
+}
+
+internal fun importThemePackFromBytes(
+    fileName: String,
+    bytes: ByteArray,
+): List<ThemePackV2> {
+    require(bytes.isNotEmpty() && bytes.size.toLong() <= VSIX_MAX_ARCHIVE_BYTES) {
+        "主题文件为空或超过 40 MiB 上限"
+    }
+    val lower = fileName.trim().lowercase(Locale.ROOT)
+    val isZipMagic = bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+    if (lower.endsWith(".vsix")) {
+        return importVsixArchive(bytes).foldedPacks
+    }
+    if (isZipMagic || lower.endsWith(".zip") || lower.endsWith(".hermestheme")) {
+        return runCatching { listOf(readThemePackV2Zip(bytes).pack) }
+            .getOrElse { zipErr ->
+                runCatching { importVsixArchive(bytes).foldedPacks }
+                    .getOrElse { throw zipErr }
+            }
+    }
+    val rawText = bytes.decodeToString(throwOnInvalidSequence = true)
+    val fallbackName =
+        fileName
+            .substringAfterLast('/')
+            .substringBeforeLast('.')
+            .trim()
+            .ifBlank { "导入主题" }
+    return runCatching { listOf(decodeThemePackV2Json(rawText)) }
+        .getOrElse { listOf(importRawVsCodeThemeJson(rawText, fallbackName = fallbackName)) }
+}
+
+internal sealed interface ArtifactOpenAction {
+    data class OpenTextFile(
+        val path: String,
+    ) : ArtifactOpenAction
+
+    data class OpenDirectory(
+        val path: String,
+    ) : ArtifactOpenAction
+
+    data class OpenExternalUrl(
+        val url: String,
+    ) : ArtifactOpenAction
+
+    data class Unavailable(
+        val reason: String,
+    ) : ArtifactOpenAction
+}
+
+internal fun resolveArtifactOpenAction(artifact: TrackedArtifact): ArtifactOpenAction {
+    val cleanPath = artifact.path?.trim()?.takeIf(String::isNotEmpty)
+    if (cleanPath != null && isValidWorkspaceRemotePath(cleanPath)) {
+        val lower = cleanPath.lowercase(Locale.ROOT)
+        val binaryExt =
+            listOf(".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".pdf", ".docx", ".xlsx", ".zip", ".tar", ".gz", ".mp3", ".mp4")
+        return if (artifact.kind == ArtifactFilterKind.IMAGE || binaryExt.any(lower::endsWith)) {
+            ArtifactOpenAction.OpenDirectory(workspaceParentPath(cleanPath).orEmpty())
+        } else {
+            ArtifactOpenAction.OpenTextFile(cleanPath)
+        }
+    }
+    val cleanUrl = artifact.url?.trim()?.takeIf(String::isNotEmpty)
+    if (cleanUrl != null && isAllowedExternalBrowserUrl(cleanUrl)) {
+        return ArtifactOpenAction.OpenExternalUrl(cleanUrl)
+    }
+    return ArtifactOpenAction.Unavailable("该成果缺少可打开的工作区路径或安全 HTTPS 链接")
+}
+
+internal fun deriveSessionLiveMetrics(
+    activeProfile: String?,
+    enhanced: EnhancedAnalyticsSnapshot?,
+    overrideMetrics: SessionLiveMetrics? = null,
+): SessionLiveMetrics =
+    SessionLiveMetrics(
+        model = overrideMetrics?.model ?: enhanced?.models?.firstOrNull()?.model,
+        activeProfile = overrideMetrics?.activeProfile ?: activeProfile?.takeIf(String::isNotBlank),
+        reasoningEffort = overrideMetrics?.reasoningEffort,
+        inputTokens = overrideMetrics?.inputTokens ?: enhanced?.inputTokens,
+        outputTokens = overrideMetrics?.outputTokens ?: enhanced?.outputTokens,
+        cacheReadTokens = overrideMetrics?.cacheReadTokens ?: enhanced?.cacheReadTokens,
+        reasoningTokens = overrideMetrics?.reasoningTokens ?: enhanced?.reasoningTokens,
+        cacheHitRate = overrideMetrics?.cacheHitRate ?: enhanced?.cacheHitRate,
+        estimatedCostUsd = overrideMetrics?.estimatedCostUsd ?: enhanced?.estimatedCostUsd,
+        actualCostUsd = overrideMetrics?.actualCostUsd ?: enhanced?.actualCostUsd,
+        contextUsedTokens = overrideMetrics?.contextUsedTokens ?: enhanced?.contextUsedTokens,
+        contextWindowTokens = overrideMetrics?.contextWindowTokens ?: enhanced?.contextWindowTokens,
+        tokensPerSecond = overrideMetrics?.tokensPerSecond ?: enhanced?.avgTokensPerSecond,
+    )
+
+internal fun buildVoiceConfigPatch(
+    mode: LiveVoiceChatMode,
+    sttProvider: String,
+    ttsProvider: String,
+    geminiModel: String,
+    elevenLabsVoiceId: String,
+): JSONObject =
+    JSONObject().apply {
+        val voice =
+            JSONObject().apply {
+                put("voice_chat_mode", mode.wireValue)
+                if (geminiModel.isNotBlank()) {
+                    put("gemini_live", JSONObject().put("model", geminiModel.trim()))
+                }
+            }
+        put("voice", voice)
+        if (sttProvider.isNotBlank()) {
+            put("stt", JSONObject().put("provider", sttProvider.trim()))
+        }
+        val tts =
+            JSONObject().apply {
+                if (ttsProvider.isNotBlank()) put("provider", ttsProvider.trim())
+                if (elevenLabsVoiceId.isNotBlank()) {
+                    put("elevenlabs", JSONObject().put("voice_id", elevenLabsVoiceId.trim()))
+                }
+            }
+        if (tts.length() > 0) put("tts", tts)
+    }
+
+internal data class PersistedLiveVoicePrefs(
+    val mode: LiveVoiceChatMode? = null,
+    val sttProvider: String? = null,
+    val ttsProvider: String? = null,
+    val geminiModel: String? = null,
+    val elevenLabsVoiceId: String? = null,
+)
+
+internal class LiveVoicePrefsStore(
+    private val prefs: SharedPreferences,
+    private val profile: String,
+) {
+    private val keyPrefix = "live_voice.${profile.trim()}."
+
+    fun load(): PersistedLiveVoicePrefs =
+        PersistedLiveVoicePrefs(
+            mode = prefs.getString("${keyPrefix}mode", null)?.let(LiveVoiceChatMode::fromWire),
+            sttProvider = prefs.getString("${keyPrefix}stt", null)?.takeIf(String::isNotBlank),
+            ttsProvider = prefs.getString("${keyPrefix}tts", null)?.takeIf(String::isNotBlank),
+            geminiModel = prefs.getString("${keyPrefix}gemini_model", null)?.takeIf(String::isNotBlank),
+            elevenLabsVoiceId = prefs.getString("${keyPrefix}elevenlabs_voice", null)?.takeIf(String::isNotBlank),
+        )
+
+    fun save(
+        mode: LiveVoiceChatMode,
+        sttProvider: String,
+        ttsProvider: String,
+        geminiModel: String,
+        elevenLabsVoiceId: String,
+    ) {
+        prefs
+            .edit()
+            .putString("${keyPrefix}mode", mode.wireValue)
+            .putString("${keyPrefix}stt", sttProvider.trim())
+            .putString("${keyPrefix}tts", ttsProvider.trim())
+            .putString("${keyPrefix}gemini_model", geminiModel.trim())
+            .putString("${keyPrefix}elevenlabs_voice", elevenLabsVoiceId.trim())
+            .apply()
+    }
+}
+
+internal class CommandCenterReadStateStore(
+    private val prefs: SharedPreferences,
+) {
+    fun markedReadIds(): Set<String> = readSet(KEY_READ)
+
+    fun markedUnreadIds(): Set<String> = readSet(KEY_UNREAD)
+
+    fun setRead(
+        itemId: String,
+        read: Boolean,
+    ): Pair<Set<String>, Set<String>> {
+        val clean = itemId.trim()
+        if (clean.isEmpty()) return markedReadIds() to markedUnreadIds()
+        val nextRead = markedReadIds().toMutableSet()
+        val nextUnread = markedUnreadIds().toMutableSet()
+        if (read) {
+            nextRead.add(clean)
+            nextUnread.remove(clean)
+        } else {
+            nextRead.remove(clean)
+            nextUnread.add(clean)
+        }
+        val cappedRead = nextRead.toList().takeLast(200).toSet()
+        val cappedUnread = nextUnread.toList().takeLast(200).toSet()
+        prefs
+            .edit()
+            .putString(KEY_READ, JSONArray(cappedRead.toList()).toString())
+            .putString(KEY_UNREAD, JSONArray(cappedUnread.toList()).toString())
+            .apply()
+        return cappedRead to cappedUnread
+    }
+
+    private fun readSet(key: String): Set<String> {
+        val raw = prefs.getString(key, null) ?: return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    (arr.opt(i) as? String)?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    companion object {
+        private const val KEY_READ = "command_center.marked_read.v1"
+        private const val KEY_UNREAD = "command_center.marked_unread.v1"
+    }
+}
+
+internal data class CommandCenterServerTarget(
+    val serverId: String,
+    val serverLabel: String,
+    val allowedProfiles: Set<String>,
+    val activeSessionIdsByProfile: Map<String, List<String>> = emptyMap(),
+    val agentLabels: Map<String, String> = emptyMap(),
+    val localRuns: List<CommandCenterRunInput> = emptyList(),
+    val localApprovals: List<CommandCenterApprovalInput> = emptyList(),
+    val localClarifications: List<CommandCenterClarifyInput> = emptyList(),
+    val localScheduledResults: List<RoutinesInboxItem> = emptyList(),
+    val localDeliveryErrors: List<CommandCenterDeliveryErrorInput> = emptyList(),
+)
+
+internal suspend fun dispatchCommandCenterLoaderRpc(
+    profile: String,
+    method: String,
+    params: JSONObject,
+    callProfile: suspend (profile: String, method: String, params: JSONObject) -> JSONObject,
+    callParityTool: suspend (profile: String, method: String, params: JSONObject) -> JSONObject,
+): JSONObject =
+    when (method) {
+        "inbox.list" -> callProfile(profile, "inbox.list", params)
+        "subagent.roster" -> callProfile(profile, "subagent.roster", JSONObject())
+        else -> callParityTool(profile, method, params)
+    }
+
+internal suspend fun syncCommandCenterScheduledRead(
+    isPrimaryServer: Boolean,
+    read: Boolean,
+    hasLocalRoutine: Boolean,
+    markLocalRoutineRead: suspend () -> Unit,
+    callPrimaryInboxRead: suspend (Boolean) -> Unit,
+    callPeerInboxRead: suspend (Boolean) -> Unit,
+) {
+    when {
+        isPrimaryServer && read && hasLocalRoutine -> markLocalRoutineRead()
+        isPrimaryServer -> callPrimaryInboxRead(read)
+        else -> callPeerInboxRead(read)
+    }
+}
+
+internal sealed interface CommandCenterActionRoute {
+    data class OpenPrimarySession(
+        val profile: String,
+        val sessionId: String,
+    ) : CommandCenterActionRoute
+
+    data class SwitchPeerServer(
+        val serverOriginKey: String,
+        val serverLabel: String,
+        val profile: String,
+        val sessionId: String?,
+    ) : CommandCenterActionRoute
+
+    data class StopPrimarySubagent(
+        val profile: String,
+        val sessionId: String,
+        val subagentId: String,
+    ) : CommandCenterActionRoute
+
+    data class StopPrimaryProcess(
+        val profile: String,
+        val sessionId: String,
+        val processId: String,
+    ) : CommandCenterActionRoute
+
+    data object StopPrimaryActiveTurn : CommandCenterActionRoute
+
+    data class StopPeerSubagent(
+        val serverOriginKey: String,
+        val profile: String,
+        val sessionId: String,
+        val subagentId: String,
+    ) : CommandCenterActionRoute
+
+    data class StopPeerProcess(
+        val serverOriginKey: String,
+        val profile: String,
+        val sessionId: String,
+        val processId: String,
+    ) : CommandCenterActionRoute
+
+    data class SwitchPeerBeforeStop(
+        val serverOriginKey: String,
+        val serverLabel: String,
+    ) : CommandCenterActionRoute
+
+    data object OpenArtifacts : CommandCenterActionRoute
+
+    data class MarkRead(
+        val item: CommandCenterItem,
+        val read: Boolean,
+        val isPrimaryServer: Boolean,
+    ) : CommandCenterActionRoute
+
+    data object NoOp : CommandCenterActionRoute
+}
+
+internal fun resolveCommandCenterActionTarget(
+    action: CommandCenterAction,
+    primaryServerId: String,
+    activeProfile: String,
+): CommandCenterActionRoute {
+    val src = action.item.source
+    val isPrimary = src.serverId.isBlank() || src.serverId.trimEnd('/').equals(primaryServerId.trimEnd('/'), ignoreCase = true)
+    val targetProfile = src.profile.ifBlank { activeProfile }
+    val sid = src.sessionId?.trim()?.takeIf(String::isNotEmpty)
+    val label = src.serverLabel.ifBlank { src.serverId }
+    return when (action) {
+        is CommandCenterAction.JumpToSource,
+        is CommandCenterAction.ApproveOrRespond,
+        is CommandCenterAction.ContinueTask,
+        is CommandCenterAction.ModifyTask,
+        -> {
+            if (!isPrimary) {
+                CommandCenterActionRoute.SwitchPeerServer(
+                    serverOriginKey = src.serverId,
+                    serverLabel = label,
+                    profile = targetProfile,
+                    sessionId = sid,
+                )
+            } else if (sid != null) {
+                CommandCenterActionRoute.OpenPrimarySession(profile = targetProfile, sessionId = sid)
+            } else {
+                CommandCenterActionRoute.NoOp
+            }
+        }
+        is CommandCenterAction.StopTask -> {
+            val subId = src.subagentId?.trim()?.takeIf(String::isNotEmpty)
+            val procId = src.processId?.trim()?.takeIf(String::isNotEmpty)
+            when {
+                isPrimary && subId != null && sid != null ->
+                    CommandCenterActionRoute.StopPrimarySubagent(targetProfile, sid, subId)
+                isPrimary && procId != null && sid != null ->
+                    CommandCenterActionRoute.StopPrimaryProcess(targetProfile, sid, procId)
+                isPrimary ->
+                    CommandCenterActionRoute.StopPrimaryActiveTurn
+                subId != null && sid != null ->
+                    CommandCenterActionRoute.StopPeerSubagent(src.serverId, targetProfile, sid, subId)
+                procId != null && sid != null ->
+                    CommandCenterActionRoute.StopPeerProcess(src.serverId, targetProfile, sid, procId)
+                else ->
+                    CommandCenterActionRoute.SwitchPeerBeforeStop(src.serverId, label)
+            }
+        }
+        is CommandCenterAction.OpenArtifacts -> CommandCenterActionRoute.OpenArtifacts
+        is CommandCenterAction.MarkRead -> CommandCenterActionRoute.MarkRead(action.item, action.read, isPrimary)
+    }
+}
+
+internal suspend fun collectChainedVoiceReplyFromEvents(
+    events: ReceiveChannel<JSONObject>,
+    targetSessionId: String,
+    targetAdmissionId: String? = null,
+    timeoutMs: Long = 90_000L,
+): String? =
+    withTimeoutOrNull(timeoutMs) {
+        val deltas = StringBuilder()
+        for (raw in events) {
+            val ev = NativeEvent.read(raw)
+            if (ev.sessionId.isNotBlank() && ev.sessionId != targetSessionId) continue
+            if (!targetAdmissionId.isNullOrBlank() && ev.admissionId.isNotBlank() && ev.admissionId != targetAdmissionId) {
+                continue
+            }
+            when (ev.type) {
+                "message.delta" -> {
+                    val chunk = if (ev.payload.isNull("text")) "" else ev.payload.optString("text", "")
+                    if (chunk.isNotEmpty()) deltas.append(chunk)
+                }
+                "message.complete" -> {
+                    val wireText = ev.payload.nativeText("text").ifEmpty { ev.payload.nativeText("content") }
+                    val finalReply = wireText.ifBlank { deltas.toString() }.trim()
+                    return@withTimeoutOrNull finalReply.ifEmpty { null }
+                }
+                "error" -> {
+                    val partial = deltas.toString().trim()
+                    return@withTimeoutOrNull partial.ifEmpty { null }
+                }
+            }
+        }
+        deltas.toString().trim().ifEmpty { null }
+    }
+
+internal suspend fun executeChainedVoiceTurn(
+    gateway: NativeGateway,
+    profile: String,
+    sessionId: String?,
+    transcript: String,
+    timeoutMs: Long = 90_000L,
+    onSessionResolved: (String) -> Unit = {},
+): String? {
+    val cleanTranscript = transcript.trim()
+    if (cleanTranscript.isEmpty()) return null
+    val handle = gateway.withProfile(profile).open(receivePrompts = false)
+    return try {
+        val attachment =
+            attachNative(
+                connection = handle,
+                sessionId = sessionId,
+                requestId = Api.newIdempotencyKey(),
+            )
+        onSessionResolved(attachment.sessionId)
+        val submitParams =
+            if (handle.contract == NativeChatContract.SessionAuthority) {
+                JSONObject()
+                    .put("session_id", attachment.sessionId)
+                    .put("submission_id", Api.newIdempotencyKey())
+                    .put("text", cleanTranscript)
+            } else {
+                desktopSubmitParams(attachment.sessionId, cleanTranscript)
+            }
+        val submitReply = handle.call("prompt.submit", submitParams)
+        val admissionId = submitReply.clean("admission_id").takeIf(String::isNotBlank)
+        collectChainedVoiceReplyFromEvents(
+            events = handle.events,
+            targetSessionId = attachment.sessionId,
+            targetAdmissionId = admissionId,
+            timeoutMs = timeoutMs,
+        )
+    } finally {
+        handle.close()
+    }
+}
+
+internal suspend fun loadAndAggregateCommandCenter(
+    loader: CommandCenterGatewayLoader,
+    targets: List<CommandCenterServerTarget>,
+    markedReadIds: Set<String> = emptySet(),
+    markedUnreadIds: Set<String> = emptySet(),
+    nowEpochMs: Long = System.currentTimeMillis(),
+): CommandCenterSnapshot {
+    val slices =
+        targets.map { target ->
+            val remote =
+                try {
+                    loader.loadServerSlice(
+                        serverId = target.serverId,
+                        serverLabel = target.serverLabel,
+                        allowedProfiles = target.allowedProfiles,
+                        activeSessionIdsByProfile = target.activeSessionIdsByProfile,
+                        agentLabels = target.agentLabels,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    CommandCenterServerSlice(
+                        serverId = target.serverId,
+                        serverLabel = target.serverLabel,
+                        allowedProfiles = target.allowedProfiles,
+                        agentLabels = target.agentLabels,
+                        serverError = err.message ?: "无法读取服务器状态",
+                    )
+                }
+            remote.copy(
+                runs = (target.localRuns + remote.runs).distinctBy { "${it.profile}:${it.sessionId}:${it.runId}" },
+                approvals = (target.localApprovals + remote.approvals).distinctBy { "${it.profile}:${it.requestId}" },
+                clarifications = (target.localClarifications + remote.clarifications).distinctBy { "${it.profile}:${it.requestId}" },
+                scheduledResults = (remote.scheduledResults + target.localScheduledResults).distinctBy { "${it.profile}:${it.sessionId}" },
+                deliveryErrors = (target.localDeliveryErrors + remote.deliveryErrors).distinctBy { "${it.profile}:${it.deliveryId}" },
+            )
+        }
+    return CommandCenterAggregator.aggregate(
+        slices = slices,
+        nowEpochMs = nowEpochMs,
+        markedReadIds = markedReadIds,
+        markedUnreadIds = markedUnreadIds,
+    )
+}
+
+private fun readDocumentBytesBounded(
+    context: Context,
+    uri: Uri,
+    maxBytes: Long,
+): Pair<String, ByteArray> {
+    val fileName =
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.trim()?.takeIf(String::isNotEmpty) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf(String::isNotEmpty) ?: "document.bin"
+    val bytes =
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= maxBytes) { "文件超过允许的最大读取上限" }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalStateException("无法读取所选文件")
+    return fileName to bytes
+}
+
 internal fun countRoutinesInboxUnread(
     snapshots: Map<String, RoutinesInboxSnapshot>,
     allowedProfiles: Set<String>,
@@ -451,7 +1246,11 @@ internal fun ParityAnalyticsSplitPane(
     isSplitPane: Boolean,
     onBack: () -> Unit,
     onUnauthorized: (Int) -> Unit,
+    accountKey: String = wave2.accountKey,
+    authorizedBots: List<Pair<String, String>> = emptyList(),
+    liveMetrics: SessionLiveMetrics? = null,
 ) {
+    val context = LocalContext.current
     val owner = remember(wave2, profile, uiAuth) { wave2.analyticsOwner(profile, uiAuth) }
     if (owner == null) {
         ProfileSettingsLayout("模型用量与统计", onBack) {
@@ -460,15 +1259,86 @@ internal fun ParityAnalyticsSplitPane(
         return
     }
     val days = wave2.usage.selectedDays(owner)
-    LaunchedEffect(owner, online) {
+    val statusBarStore =
+        remember(accountKey) {
+            ChatStatusBarConfigStore(context.accountPreferences("chat_status_bar", accountKey), scopeKey = accountKey)
+        }
+    var statusBarConfig by remember(statusBarStore) { mutableStateOf(statusBarStore.load()) }
+    var enhanced by remember(owner, days) { mutableStateOf<EnhancedAnalyticsSnapshot?>(null) }
+    var agentBreakdown by remember(owner, days) { mutableStateOf<List<AgentUsageBreakdown>>(emptyList()) }
+    var refreshNonce by remember(owner) { mutableIntStateOf(0) }
+    val activeLabel =
+        remember(authorizedBots, owner.profile) {
+            authorizedBots.firstOrNull { it.first == owner.profile }?.second ?: owner.profile
+        }
+
+    LaunchedEffect(owner, days, online, refreshNonce) {
         wave2.usage.prepare(owner, online = online, onUnauthorized = onUnauthorized)
+        if (!online) return@LaunchedEffect
+        val primaryResult =
+            wave2.analytics.fetchEnhancedAnalytics(
+                profile = owner.profile,
+                days = days,
+                agentLabel = activeLabel,
+                onUsage = { partial ->
+                    enhanced = partial
+                    if (agentBreakdown.isEmpty()) agentBreakdown = partial.agents
+                },
+            )
+        when (primaryResult) {
+            is CachedProbeResult.Available -> {
+                enhanced = primaryResult.value
+                val collected = primaryResult.value.agents.toMutableList()
+                val others = authorizedBots.filter { it.first != owner.profile }.take(8)
+                for ((otherProfile, otherLabel) in others) {
+                    val otherRes =
+                        runCatching {
+                            wave2.analytics.fetchEnhancedAnalytics(
+                                profile = otherProfile,
+                                days = days,
+                                agentLabel = otherLabel,
+                            )
+                        }.getOrNull()
+                    if (otherRes is CachedProbeResult.Available) {
+                        collected.addAll(otherRes.value.agents)
+                    }
+                }
+                agentBreakdown = collected.distinctBy { it.profile }
+            }
+            is CachedProbeResult.TransientFailure -> {
+                if ((primaryResult.error as? ApiException)?.httpCode == 401) {
+                    onUnauthorized(uiAuth)
+                }
+            }
+            else -> Unit
+        }
     }
+
+    val resolvedLiveMetrics =
+        remember(owner.profile, enhanced, liveMetrics) {
+            deriveSessionLiveMetrics(
+                activeProfile = owner.profile,
+                enhanced = enhanced,
+                overrideMetrics = liveMetrics,
+            )
+        }
     AnalyticsScreen(
         snapshot = wave2.usage.forOwner(owner),
         isSplitPane = isSplitPane,
         onSelectPeriodDays = { wave2.usage.select(owner, it) },
-        onRefresh = { wave2.usage.prepare(owner, online = online, forceDays = days, onUnauthorized = onUnauthorized) },
+        onRefresh = {
+            wave2.usage.prepare(owner, online = online, forceDays = days, onUnauthorized = onUnauthorized)
+            refreshNonce++
+        },
         onBack = onBack,
+        enhanced = enhanced,
+        liveMetrics = resolvedLiveMetrics,
+        agentBreakdown = agentBreakdown,
+        statusBarConfig = statusBarConfig,
+        onUpdateStatusBarConfig = { updated ->
+            statusBarConfig = updated
+            statusBarStore.save(updated)
+        },
     )
 }
 
@@ -557,17 +1427,14 @@ internal fun ParityRouteHost(
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
     onUnauthorized: (Int) -> Unit,
+    artifactTracker: ArtifactDiscoveryTracker? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val serverLabel = if (api.phone != null) "本机" else api.origin.host
+    val authorizedProfileSet = remember(authorizedBots) { authorizedBots.mapTo(mutableSetOf()) { it.first } }
     val openExternalUrl: (String) -> Unit = { raw ->
-        runCatching {
-            val uri = Uri.parse(raw)
-            if (uri.scheme.equals("https", ignoreCase = true)) {
-                context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-            }
-        }
+        openExternalUrlWithCustomTabs(context, raw)
     }
     val copyText: (String) -> Unit = { text ->
         val clip = context.getSystemService(ClipboardManager::class.java)
@@ -653,33 +1520,29 @@ internal fun ParityRouteHost(
                 }
             }
             ParityRoute.CommandCenter ->
-                CommandCenterScreen(
-                    snapshot = commandCenterSnapshot,
-                    onBack = onDismiss,
-                    onAction = { action ->
-                        val sid = action.item.source.sessionId
-                        val targetProfile = action.item.source.profile.ifBlank { activeProfile }
-                        when (action) {
-                            is CommandCenterAction.JumpToSource,
-                            is CommandCenterAction.ApproveOrRespond,
-                            is CommandCenterAction.ContinueTask,
-                            is CommandCenterAction.ModifyTask,
-                            -> {
-                                onDismiss()
-                                if (!sid.isNullOrBlank()) onOpenSession(targetProfile, sid)
-                            }
-                            is CommandCenterAction.StopTask -> {
-                                onDismiss()
-                                onRequestStop()
-                            }
-                            is CommandCenterAction.OpenArtifacts -> {
-                                onNavigateRoute(ParityRoute.WorkspaceFiles())
-                            }
-                            is CommandCenterAction.MarkRead -> {
-                                onDismiss()
-                            }
-                        }
+                ParityCommandCenterRoute(
+                    api = api,
+                    accountKey = accountKey,
+                    serverLabel = serverLabel,
+                    activeProfile = activeProfile,
+                    authorizedBots = authorizedBots,
+                    session = session,
+                    sprint = sprint,
+                    directorySessions = directorySessions,
+                    baseSnapshot = commandCenterSnapshot,
+                    uiAuth = uiAuth,
+                    onOpenSession = { prof, sid ->
+                        onDismiss()
+                        onOpenSession(prof, sid)
                     },
+                    onOpenArtifacts = { onNavigateRoute(ParityRoute.WorkspaceFiles()) },
+                    onRequestStop = {
+                        onDismiss()
+                        onRequestStop()
+                    },
+                    onSwitchServer = onSwitchServer,
+                    onUnauthorized = onUnauthorized,
+                    onBack = onDismiss,
                 )
             ParityRoute.Kanban ->
                 ParityKanbanSplitPane(
@@ -718,6 +1581,8 @@ internal fun ParityRouteHost(
                     isSplitPane = false,
                     onBack = onDismiss,
                     onUnauthorized = onUnauthorized,
+                    accountKey = accountKey,
+                    authorizedBots = authorizedBots,
                 )
             ParityRoute.Plugins ->
                 PluginCenterScreen(
@@ -827,6 +1692,9 @@ internal fun ParityRouteHost(
                     profile = activeProfile,
                     sessionId = session.sessionId,
                     initialPath = route.initialPath,
+                    initialHistoryArtifactSlug = route.initialHistoryArtifactSlug,
+                    sharedArtifactTracker = artifactTracker,
+                    onOpenExternalUrl = openExternalUrl,
                     onAttachToChat = { entry ->
                         onInsertDraft("@file:${entry.path}")
                         onDismiss()
@@ -836,54 +1704,30 @@ internal fun ParityRouteHost(
             ParityRoute.LiveVoice ->
                 ParityLiveVoiceRoute(
                     api = api,
+                    accountKey = accountKey,
                     serverLabel = serverLabel,
                     profile = activeProfile,
                     sessionId = session.sessionId,
                     onBack = onDismiss,
                 )
-            ParityRoute.MobileGrants -> {
-                val subject =
-                    remember(api.origin, dashboardAccount, activeProfile) {
-                        resolveEnrolledMobileGrantSubject(context, api, dashboardAccount, activeProfile)
-                    }
-                ProfileSettingsLayout("手机能力授权与执行账本", onDismiss) {
-                    if (subject != null) {
-                        MobileGrantPolicyOverview(
-                            subject = subject,
-                            store = mobileGrantStore,
-                            coordinator = mobileCoordinator,
-                            activeSessionId = session.sessionId,
-                        )
-                    } else {
-                        SettingsNoticeCard(
-                            text = "当前 Bot（$activeProfileLabel）尚未完成手机配对，请先在「设置 -> 手机能力共享」中完成本机配对后再管理自主授权策略。",
-                            tone = HermesBadgeTone.Neutral,
-                        )
-                    }
-                }
-            }
-            ParityRoute.ThemeGallery -> {
-                val activePack by themeV2Store.active.collectAsState()
-                val installed by themeV2Store.installed.collectAsState()
-                ThemeGalleryScreen(
-                    activePack = activePack,
-                    installedPacks = installed,
-                    onApplyPack = { pack ->
-                        themeV2Store.select(pack)
-                        themePreferences.update(
-                            colorSource = if (pack.useDynamicColor) HermesColorSource.DYNAMIC else HermesColorSource.INDIGO,
-                            themeMode = pack.themeMode,
-                            reduceMotion = pack.reduceMotion,
-                        )
-                    },
-                    onInstallPack = { pack -> themeV2Store.installOrUpdate(pack) },
-                    onRemoveInstalled = { id -> themeV2Store.removeInstalled(id) },
+            ParityRoute.MobileGrants ->
+                ParityMobileGrantsRoute(
+                    api = api,
+                    dashboardAccount = dashboardAccount,
+                    activeProfile = activeProfile,
+                    activeProfileLabel = activeProfileLabel,
+                    sessionId = session.sessionId,
+                    mobileGrantStore = mobileGrantStore,
+                    mobileCoordinator = mobileCoordinator,
                     onBack = onDismiss,
-                    onExportThemePack = { pack ->
-                        copyText(pack.toManifestJson().toString(2))
-                    },
                 )
-            }
+            ParityRoute.ThemeGallery ->
+                ParityThemeGalleryRoute(
+                    themeV2Store = themeV2Store,
+                    themePreferences = themePreferences,
+                    onCopyText = copyText,
+                    onBack = onDismiss,
+                )
             ParityRoute.LanguageSettings -> {
                 val selected by localeManager.currentSelection.collectAsState()
                 val effective by localeManager.effectiveLocale.collectAsState()
@@ -985,11 +1829,18 @@ internal fun ParityRouteHost(
             ParityRoute.LogsViewer ->
                 ParityLogsViewerRoute(
                     api = api,
+                    profile = activeProfile,
+                    directorySessions = directorySessions,
                     onCopyText = copyText,
                     onAnalyzeWithAi = { draft ->
                         onInsertDraft(draft)
                         onDismiss()
                     },
+                    onOpenSession = { prof, sid ->
+                        onDismiss()
+                        onOpenSession(prof, sid)
+                    },
+                    onOpenRoutinesInbox = { onNavigateRoute(ParityRoute.RoutinesInbox) },
                     onBack = onDismiss,
                 )
             ParityRoute.ForeignSessionImport ->
@@ -1046,7 +1897,7 @@ internal fun ParityRouteHost(
                     store = templates,
                     profiles = profiles,
                     attachments = attachments,
-                    canRead = { true },
+                    canRead = { template -> canReadTaskTemplate(template, authorizedProfileSet) },
                     onPlace = { _, text, _ ->
                         onInsertDraft(text)
                         true
@@ -1235,6 +2086,7 @@ private fun ParityGatewayConnectionsRoute(
     onSwitchServer: () -> Unit,
     onUnauthorized: (Int) -> Unit,
 ) {
+    val context = LocalContext.current
     val client =
         remember(api) {
             runCatching { GatewayConnectionClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
@@ -1256,12 +2108,21 @@ private fun ParityGatewayConnectionsRoute(
         return runCatching {
             val registry = client.listConnections()
             val agents = runCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
+            val activeId = resolveActiveGatewayConnectionId(registry.connections, api.origin, api.phone != null)
+            val surfaceNotice =
+                if (registry.surfaceUnsupported) {
+                    GATEWAY_SURFACE_UNSUPPORTED_MESSAGE
+                } else {
+                    uiState.notice
+                }
             uiState =
                 uiState.copy(
                     registry = registry,
+                    activeConnectionId = activeId,
                     cloudMachines = wave2.cloudSnapshot,
                     cloudAgents = agents,
                     loading = false,
+                    notice = surfaceNotice,
                 )
         }.onFailure { err ->
             uiState = uiState.copy(loading = false, error = err.message ?: "无法读取连接列表")
@@ -1269,7 +2130,7 @@ private fun ParityGatewayConnectionsRoute(
     }
     LaunchedEffect(client) { loadAll() }
     val actions =
-        remember(client, wave2, uiAuth) {
+        remember(client, wave2, uiAuth, context, api) {
             object : GatewayConnectionActions {
                 override suspend fun refreshAll() = loadAll()
 
@@ -1308,7 +2169,63 @@ private fun ParityGatewayConnectionsRoute(
                 }
 
                 override suspend fun switchConnection(connection: SavedGatewayConnection): Result<Unit> =
-                    runCatching { onSwitchServer() }
+                    runCatching {
+                        runCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
+                            uiState = uiState.copy(registry = updated)
+                        }
+                        val dashboard = DashboardSessions.get(context)
+                        val alreadyConfirmedHttp =
+                            dashboard.servers.any {
+                                it.display.equals(connection.url?.trim()?.trimEnd('/'), ignoreCase = true)
+                            }
+                        when (val plan = resolveGatewaySwitchTarget(connection, allowConfirmedPrivateHttp = alreadyConfirmedHttp)) {
+                            is GatewaySwitchPlan.SwitchLocalPhone -> {
+                                if (api.phone != null) {
+                                    uiState = uiState.copy(activeConnectionId = connection.id, notice = "当前已连接到本机运行时")
+                                } else {
+                                    dashboard.showPhone()
+                                    onBack()
+                                }
+                            }
+                            is GatewaySwitchPlan.SwitchRemoteServer -> {
+                                if (plan.server.origin == api.origin) {
+                                    uiState = uiState.copy(activeConnectionId = connection.id, notice = "当前已连接到「${plan.label}」")
+                                    return@runCatching
+                                }
+                                if (plan.server !in dashboard.servers) {
+                                    dashboard.addServer(plan.server)
+                                    if (plan.label.isNotBlank()) dashboard.rename(plan.server, plan.label)
+                                }
+                                val switchError = dashboard.switchTo(plan.server)
+                                when {
+                                    switchError == null -> {
+                                        uiState = uiState.copy(activeConnectionId = connection.id, notice = "已切换到「${plan.label}」")
+                                        onBack()
+                                    }
+                                    "请先登录" in switchError || "登录已失效" in switchError -> {
+                                        uiState = uiState.copy(notice = "请完成「${plan.label}」的登录后切换")
+                                        onSwitchServer()
+                                    }
+                                    else -> throw IllegalStateException(switchError)
+                                }
+                            }
+                            is GatewaySwitchPlan.SwitchViaSshTunnel -> {
+                                val tunnel = client.connectSshTunnel(plan.connectionId)
+                                if (!tunnel.connected) {
+                                    throw IllegalStateException("SSH 隧道未能建立连接")
+                                }
+                                val portNote = tunnel.localPort?.let { "（本地端口 $it）" }.orEmpty()
+                                uiState =
+                                    uiState.copy(
+                                        activeConnectionId = connection.id,
+                                        notice = "SSH 隧道「${plan.label}」已就绪$portNote",
+                                    )
+                            }
+                            is GatewaySwitchPlan.FallbackToPicker -> {
+                                onSwitchServer()
+                            }
+                        }
+                    }
 
                 override suspend fun startOAuth(connectionId: String) = runCatching { client.startOAuth(connectionId) }
 
@@ -1355,6 +2272,9 @@ private fun ParityWorkspaceFilesRoute(
     profile: String,
     sessionId: String?,
     initialPath: String?,
+    initialHistoryArtifactSlug: String?,
+    sharedArtifactTracker: ArtifactDiscoveryTracker?,
+    onOpenExternalUrl: (String) -> Unit,
     onAttachToChat: (WorkspaceFileEntry) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -1368,33 +2288,156 @@ private fun ParityWorkspaceFilesRoute(
         ParityOriginNoticeScreen("工作区文件浏览器", onBack)
         return
     }
-    val tracker = remember(accountKey) { ArtifactDiscoveryTracker(context, accountKey) }
-    var uiState by remember(client, profile) {
+    val tracker = sharedArtifactTracker ?: remember(accountKey) { ArtifactDiscoveryTracker(context, accountKey) }
+    fun readTrackedArtifacts(): List<TrackedArtifact> =
+        if (!sessionId.isNullOrBlank()) {
+            tracker.artifactsForSession(sessionId)
+        } else {
+            tracker.allTrackedArtifacts()
+        }
+    var uiState by remember(client, profile, sessionId, tracker) {
         mutableStateOf(
             WorkspaceFileBrowserUiState(
                 serverLabel = serverLabel,
                 serverOrigin = api.origin.toString().trimEnd('/'),
                 profile = profile,
                 sessionId = sessionId,
-                trackedArtifacts = sessionId?.let { tracker.artifactsForSession(it) }.orEmpty(),
+                trackedArtifacts = readTrackedArtifacts(),
                 loading = true,
             ),
         )
     }
+    var pendingDownloadEntry by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    var pendingUploadDir by remember { mutableStateOf<String?>(null) }
+    var inspectedHistoryArtifact by remember(initialHistoryArtifactSlug, sessionId, tracker) {
+        mutableStateOf(
+            initialHistoryArtifactSlug?.let { slug ->
+                sessionId?.let { tracker.get(it, slug) }
+                    ?: tracker.allTrackedArtifacts().firstOrNull { it.slug == slug }
+            },
+        )
+    }
+
     fun loadDir(path: String?) {
         scope.launch {
             uiState = uiState.copy(loading = true, error = null)
             runCatching {
                 val target = path ?: runCatching { client.getDefaultCwd(profile) }.getOrDefault("")
-                client.listFiles(profile = profile, path = target)
+                client.listFiles(profile = profile, path = target, sessionId = sessionId)
             }.onSuccess { listing ->
-                uiState = uiState.copy(listing = listing, loading = false)
+                uiState = uiState.copy(listing = listing, loading = false, trackedArtifacts = readTrackedArtifacts())
             }.onFailure { err ->
                 uiState = uiState.copy(loading = false, error = err.message ?: "无法读取目录")
             }
         }
     }
-    LaunchedEffect(client, profile, initialPath) { loadDir(initialPath) }
+
+    val downloadLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+            val target = pendingDownloadEntry
+            pendingDownloadEntry = null
+            if (uri == null || target == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                uiState = uiState.copy(loading = true, error = null)
+                runCatching {
+                    val download = client.downloadFile(profile = profile, path = target.path, sessionId = sessionId)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(download.bytes)
+                            out.flush()
+                        } ?: throw IllegalStateException("无法写入目标文件")
+                    }
+                    download.bytes.size.toLong()
+                }.onSuccess { savedBytes ->
+                    uiState =
+                        uiState.copy(
+                            loading = false,
+                            notice = "已下载 ${target.name}（${formatArtifactSize(savedBytes)}）",
+                        )
+                }.onFailure { err ->
+                    uiState = uiState.copy(loading = false, error = err.message ?: "下载文件失败")
+                }
+            }
+        }
+
+    val uploadLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val targetDir = pendingUploadDir
+            pendingUploadDir = null
+            if (uri == null || targetDir == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                uiState = uiState.copy(loading = true, error = null)
+                runCatching {
+                    val (rawName, bytes) =
+                        withContext(Dispatchers.IO) {
+                            readDocumentBytesBounded(context, uri, MAX_WORKSPACE_UPLOAD_BYTES)
+                        }
+                    val safeName =
+                        rawName
+                            .replace('/', '_')
+                            .replace('\\', '_')
+                            .trim()
+                            .takeIf(::isSafeWorkspaceLeafName)
+                            ?: "upload-${System.currentTimeMillis()}.bin"
+                    val mime = context.contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+                    client.uploadFile(
+                        profile = profile,
+                        directoryPath = targetDir,
+                        fileName = safeName,
+                        bytes = bytes,
+                        mimeType = mime,
+                    )
+                }.onSuccess { uploaded ->
+                    uiState = uiState.copy(loading = false, notice = "已上传 ${uploaded.name}")
+                    loadDir(targetDir)
+                }.onFailure { err ->
+                    uiState = uiState.copy(loading = false, error = err.message ?: "上传文件失败")
+                }
+            }
+        }
+
+    fun openTextPath(path: String) {
+        scope.launch {
+            uiState = uiState.copy(loading = true, error = null)
+            runCatching { client.readText(profile, path) }
+                .onSuccess { doc ->
+                    if (doc.binary) {
+                        uiState = uiState.copy(loading = false, notice = "该文件为二进制格式，已定位到所在目录供下载查看")
+                        loadDir(workspaceParentPath(path))
+                    } else {
+                        uiState = uiState.copy(openedTextFile = doc, loading = false)
+                    }
+                }.onFailure { err ->
+                    uiState = uiState.copy(loading = false, error = err.message ?: "无法读取文件")
+                }
+        }
+    }
+
+    fun openArtifact(artifact: TrackedArtifact) {
+        when (val action = resolveArtifactOpenAction(artifact)) {
+            is ArtifactOpenAction.OpenTextFile -> openTextPath(action.path)
+            is ArtifactOpenAction.OpenDirectory -> {
+                uiState = uiState.copy(openedTextFile = null, notice = "已定位至 ${artifact.title} 所在目录")
+                loadDir(action.path)
+            }
+            is ArtifactOpenAction.OpenExternalUrl -> {
+                if (!openExternalUrlWithCustomTabs(context, action.url)) {
+                    onOpenExternalUrl(action.url)
+                }
+            }
+            is ArtifactOpenAction.Unavailable -> {
+                uiState = uiState.copy(error = action.reason)
+            }
+        }
+    }
+
+    LaunchedEffect(client, profile, initialPath) {
+        loadDir(initialPath)
+        val preflight = runCatching { client.preflightReportExport(profile) }.getOrNull()
+        if (preflight != null) {
+            uiState = uiState.copy(reportPreflight = preflight)
+        }
+    }
     WorkspaceFileBrowserScreen(
         state = uiState,
         onRefresh = { loadDir(uiState.listing?.path) },
@@ -1403,14 +2446,7 @@ private fun ParityWorkspaceFilesRoute(
             val parent = uiState.listing?.path?.let { workspaceParentPath(it) }
             loadDir(parent)
         },
-        onOpenFile = { entry ->
-            scope.launch {
-                uiState = uiState.copy(loading = true, error = null)
-                runCatching { client.readText(profile, entry.path) }
-                    .onSuccess { doc -> uiState = uiState.copy(openedTextFile = doc, loading = false) }
-                    .onFailure { err -> uiState = uiState.copy(loading = false, error = err.message ?: "无法读取文件") }
-            }
-        },
+        onOpenFile = { entry -> openTextPath(entry.path) },
         onCloseEditor = { uiState = uiState.copy(openedTextFile = null) },
         onSaveTextFile = { path, text ->
             scope.launch {
@@ -1442,18 +2478,157 @@ private fun ParityWorkspaceFilesRoute(
                     .onFailure { err -> uiState = uiState.copy(error = err.message ?: "删除失败") }
             }
         },
+        onDownloadEntry = { entry ->
+            pendingDownloadEntry = entry
+            safeLaunchActivityContract(
+                onLaunch = { downloadLauncher.launch(entry.name.ifBlank { workspaceFileBasename(entry.path) }) },
+                onUnavailable = {
+                    pendingDownloadEntry = null
+                    uiState = uiState.copy(error = "当前设备无法打开系统文件保存选择器")
+                },
+            )
+        },
+        onTriggerUpload = { dirPath ->
+            pendingUploadDir = dirPath
+            safeLaunchActivityContract(
+                onLaunch = { uploadLauncher.launch(arrayOf("*/*")) },
+                onUnavailable = {
+                    pendingUploadDir = null
+                    uiState = uiState.copy(error = "当前设备无法打开系统文件选择器")
+                },
+            )
+        },
+        onExportReport = { sourcePath, format ->
+            val currentDoc = uiState.openedTextFile
+            scope.launch {
+                uiState = uiState.copy(saving = true, error = null)
+                runCatching {
+                    val content =
+                        if (currentDoc != null && currentDoc.path == sourcePath) {
+                            currentDoc.text
+                        } else {
+                            client.readText(profile, sourcePath).text
+                        }
+                    client.exportMarkdownReport(
+                        profile = profile,
+                        sessionId = sessionId.orEmpty().ifBlank { "workspace" },
+                        sourcePath = sourcePath,
+                        markdownContent = content,
+                        format = format,
+                    )
+                }.onSuccess { result ->
+                    val sid = sessionId
+                    if (!sid.isNullOrBlank() && result.outputPath.isNotBlank()) {
+                        val slug =
+                            result.outputName
+                                .lowercase(Locale.ROOT)
+                                .replace(Regex("[^a-z0-9._-]+"), "-")
+                                .trim('-')
+                                .ifBlank { "report-$format" }
+                        tracker.recordCandidates(
+                            serverOrigin = api.origin.toString().trimEnd('/'),
+                            serverLabel = serverLabel,
+                            profile = profile,
+                            sessionId = sid,
+                            candidates =
+                                listOf(
+                                    DiscoveredArtifactCandidate(
+                                        slug = slug,
+                                        title = result.outputName.ifBlank { workspaceFileBasename(result.outputPath) },
+                                        kind = ArtifactFilterKind.FILE,
+                                        sourceKind = ArtifactSourceKind.TOOL_OUTPUT,
+                                        path = result.outputPath,
+                                        mimeType =
+                                            when (format.lowercase(Locale.ROOT)) {
+                                                "pdf" -> "application/pdf"
+                                                "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                                else -> "text/markdown"
+                                            },
+                                        contentHash =
+                                            result.digest
+                                                ?: phoneTextDigest("${result.outputPath}:${System.currentTimeMillis()}"),
+                                        summary = "导出 ${format.uppercase(Locale.ROOT)} 报告",
+                                    ),
+                                ),
+                        )
+                    }
+                    uiState =
+                        uiState.copy(
+                            saving = false,
+                            notice = "已导出 ${result.outputName.ifBlank { format.uppercase(Locale.ROOT) }}",
+                            trackedArtifacts = readTrackedArtifacts(),
+                        )
+                    loadDir(workspaceParentPath(result.outputPath) ?: uiState.listing?.path)
+                }.onFailure { err ->
+                    uiState = uiState.copy(saving = false, error = err.message ?: "导出报告失败")
+                }
+            }
+        },
         onAttachToChat = onAttachToChat,
         onDismissArtifact = { sid, slug ->
             tracker.dismiss(sid, slug)
-            uiState = uiState.copy(trackedArtifacts = tracker.artifactsForSession(sid))
+            uiState = uiState.copy(trackedArtifacts = readTrackedArtifacts())
         },
+        onOpenArtifact = ::openArtifact,
         onBack = onBack,
+    )
+
+    inspectedHistoryArtifact?.let { artifact ->
+        ParityArtifactVersionHistoryDialog(
+            artifact = artifact,
+            onOpen = {
+                inspectedHistoryArtifact = null
+                openArtifact(artifact)
+            },
+            onDismiss = { inspectedHistoryArtifact = null },
+        )
+    }
+}
+
+@Composable
+private fun ParityArtifactVersionHistoryDialog(
+    artifact: TrackedArtifact,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val formatter = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${artifact.title} · 版本历史 (${artifact.versions.size}/$MAX_VERSIONS_PER_ARTIFACT)") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "来源: ${artifact.provenanceSummary}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                artifact.versions.asReversed().forEach { v ->
+                    val time = formatter.format(Instant.ofEpochMilli(v.timestampMs))
+                    val size = v.sizeBytes?.let { " · ${formatArtifactSize(it)}" }.orEmpty()
+                    Text(
+                        text = "v${v.versionNumber} · $time$size · ${v.summary.ifBlank { v.sourceKind.wireValue }}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpen) { Text("打开最新版本") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
     )
 }
 
 @Composable
 private fun ParityLiveVoiceRoute(
     api: Api,
+    accountKey: String,
     serverLabel: String,
     profile: String,
     sessionId: String?,
@@ -1469,67 +2644,90 @@ private fun ParityLiveVoiceRoute(
         ParityOriginNoticeScreen("实时全双工语音通话", onBack)
         return
     }
+    val prefsStore =
+        remember(accountKey, profile) {
+            LiveVoicePrefsStore(context.accountPreferences("live_voice_prefs", accountKey), profile)
+        }
+    var chainedSessionId by remember(client, profile, sessionId) { mutableStateOf(sessionId) }
+    val mediaSession =
+        remember(api, context, profile) {
+            LiveVoiceMediaSession(
+                context = context.applicationContext,
+                origin = api.origin,
+                authenticatedClient = api.authenticatedHttpClient,
+                nativeGateway = api.nativeGateway,
+                onChainedUserTurn = { turnProfile, sid, transcript ->
+                    executeChainedVoiceTurn(
+                        gateway = api.nativeGateway,
+                        profile = turnProfile,
+                        sessionId = chainedSessionId ?: sid,
+                        transcript = transcript,
+                        onSessionResolved = { resolved -> chainedSessionId = resolved },
+                    )
+                },
+            )
+        }
+    val mediaSnapshot by mediaSession.state.collectAsState()
     var uiState by remember(client, profile) {
+        val persisted = prefsStore.load()
         mutableStateOf(
             LiveVoiceCallUiState(
                 serverLabel = serverLabel,
                 profile = profile,
+                selectedMode = persisted.mode ?: LiveVoiceChatMode.AUTO,
+                selectedSttProvider = persisted.sttProvider ?: VoiceSttProvider.LOCAL.wireValue,
+                selectedTtsProvider = persisted.ttsProvider ?: VoiceTtsProvider.EDGE.wireValue,
+                selectedGeminiModel = persisted.geminiModel.orEmpty(),
+                selectedElevenLabsVoiceId = persisted.elevenLabsVoiceId.orEmpty(),
                 loading = true,
             ),
         )
     }
     var activeLiveSessionId by remember(client, profile) { mutableStateOf<String?>(null) }
     var activeLiveEngine by remember(client, profile) { mutableStateOf(LiveVoiceChatMode.GPT_LIVE) }
+    var creatingSession by remember(client, profile) { mutableStateOf(false) }
 
-    fun refresh() {
+    fun persistVoiceSelection(next: LiveVoiceCallUiState) {
+        prefsStore.save(
+            mode = next.selectedMode,
+            sttProvider = next.selectedSttProvider,
+            ttsProvider = next.selectedTtsProvider,
+            geminiModel = next.selectedGeminiModel,
+            elevenLabsVoiceId = next.selectedElevenLabsVoiceId,
+        )
         scope.launch {
-            uiState = uiState.copy(loading = true, error = null)
             runCatching {
-                val config = client.getVoiceConfig(profile)
-                val status = client.getLiveStatus(profile)
-                val gemini = runCatching { client.listGeminiLiveModels(profile) }.getOrDefault(emptyList())
-                val eleven = runCatching { client.listElevenLabsVoices(profile) }.getOrDefault(emptyList())
-                uiState =
-                    uiState.copy(
-                        config = config,
-                        status = status,
-                        selectedMode = config.voiceChatMode,
-                        selectedSttProvider = config.sttProvider,
-                        selectedTtsProvider = config.ttsProvider,
-                        selectedGeminiModel = config.geminiLiveModel,
-                        selectedElevenLabsVoiceId = config.elevenLabsVoiceId,
-                        geminiModels = gemini,
-                        elevenLabsVoices = eleven,
-                        loading = false,
-                    )
-            }.onFailure { err ->
-                uiState = uiState.copy(loading = false, error = err.message ?: "无法读取语音配置")
+                client.updateVoiceConfig(
+                    mode = next.selectedMode,
+                    sttProvider = next.selectedSttProvider,
+                    ttsProvider = next.selectedTtsProvider,
+                    geminiModel = next.selectedGeminiModel.ifBlank { null },
+                    elevenLabsVoiceId = next.selectedElevenLabsVoiceId.ifBlank { null },
+                    profile = profile,
+                )
             }
         }
     }
-    LaunchedEffect(client, profile) { refresh() }
-    DisposableEffect(client, profile) {
-        onDispose {
-            val sid = activeLiveSessionId
-            val engine = activeLiveEngine
-            activeLiveSessionId = null
-            if (!sid.isNullOrBlank()) {
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    runCatching { client.releaseLiveSession(sid, profile, engine) }
+
+    fun startVoiceCallInternal() {
+        if (creatingSession) return
+        creatingSession = true
+        scope.launch {
+            try {
+                uiState = uiState.copy(error = null)
+                val chosenMode = uiState.selectedMode
+                if (chosenMode == LiveVoiceChatMode.CHAINED) {
+                    val chainedGrant = LiveVoiceSessionGrant.chained(bargeInEnabled = uiState.config.bargeInSupported)
+                    activeLiveSessionId = null
+                    activeLiveEngine = LiveVoiceChatMode.CHAINED
+                    mediaSession.start(chainedGrant, profile = profile, chatSessionId = sessionId, scope = scope)
+                    return@launch
                 }
-            }
-        }
-    }
-    LiveVoiceCallScreen(
-        state = uiState,
-        onStartCall = {
-            scope.launch {
-                uiState = uiState.copy(phase = LiveVoiceCallPhase.CONNECTING, error = null)
                 runCatching {
                     client.createLiveSession(
                         request =
                             LiveVoiceSessionRequest(
-                                mode = uiState.selectedMode,
+                                mode = chosenMode,
                                 chatSessionId = sessionId,
                                 model = uiState.selectedGeminiModel.ifBlank { null },
                                 voice = uiState.selectedElevenLabsVoiceId.ifBlank { null },
@@ -1541,29 +2739,141 @@ private fun ParityLiveVoiceRoute(
                 }.onSuccess { grant ->
                     activeLiveSessionId = grant.releaseId ?: grant.liveSessionId
                     activeLiveEngine = grant.resolvedEngine
-                    uiState = uiState.copy(phase = LiveVoiceCallPhase.LISTENING)
+                    mediaSession.start(grant, profile = profile, chatSessionId = sessionId, scope = scope)
                 }.onFailure { err ->
-                    uiState = uiState.copy(phase = LiveVoiceCallPhase.IDLE, error = err.message ?: "无法发起实时语音")
+                    val canFallbackChained =
+                        chosenMode == LiveVoiceChatMode.AUTO &&
+                            (err as? ApiException)?.httpCode in setOf(404, 501, 503)
+                    if (canFallbackChained) {
+                        val chainedGrant = LiveVoiceSessionGrant.chained(bargeInEnabled = uiState.config.bargeInSupported)
+                        activeLiveSessionId = null
+                        activeLiveEngine = LiveVoiceChatMode.CHAINED
+                        mediaSession.start(chainedGrant, profile = profile, chatSessionId = sessionId, scope = scope)
+                    } else {
+                        uiState = uiState.copy(error = err.message ?: "无法发起实时语音")
+                    }
                 }
+            } finally {
+                creatingSession = false
+            }
+        }
+    }
+
+    val micPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                startVoiceCallInternal()
+            } else {
+                uiState = uiState.copy(error = "需要麦克风权限才能发起实时语音通话")
+            }
+        }
+
+    fun refresh() {
+        scope.launch {
+            uiState = uiState.copy(loading = true, error = null)
+            runCatching {
+                val config = client.getVoiceConfig(profile)
+                val status = client.getLiveStatus(profile)
+                val gemini = runCatching { client.listGeminiLiveModels(profile) }.getOrDefault(emptyList())
+                val eleven = runCatching { client.listElevenLabsVoices(profile) }.getOrDefault(emptyList())
+                val persisted = prefsStore.load()
+                uiState =
+                    uiState.copy(
+                        config = config,
+                        status = status,
+                        selectedMode = persisted.mode ?: config.voiceChatMode,
+                        selectedSttProvider = persisted.sttProvider ?: config.sttProvider,
+                        selectedTtsProvider = persisted.ttsProvider ?: config.ttsProvider,
+                        selectedGeminiModel = persisted.geminiModel ?: config.geminiLiveModel,
+                        selectedElevenLabsVoiceId = persisted.elevenLabsVoiceId ?: config.elevenLabsVoiceId,
+                        geminiModels = gemini,
+                        elevenLabsVoices = eleven,
+                        loading = false,
+                    )
+            }.onFailure { err ->
+                uiState = uiState.copy(loading = false, error = err.message ?: "无法读取语音配置")
+            }
+        }
+    }
+    LaunchedEffect(client, profile) { refresh() }
+    DisposableEffect(mediaSession, client, profile) {
+        onDispose {
+            mediaSession.close()
+            val sid = activeLiveSessionId
+            val engine = activeLiveEngine
+            activeLiveSessionId = null
+            if (!sid.isNullOrBlank()) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    runCatching { client.releaseLiveSession(sid, profile, engine) }
+                }
+            }
+        }
+    }
+    val resolvedPhase =
+        if (creatingSession && mediaSnapshot.phase in setOf(LiveVoiceCallPhase.IDLE, LiveVoiceCallPhase.ENDED)) {
+            LiveVoiceCallPhase.CONNECTING
+        } else {
+            mediaSnapshot.phase
+        }
+    val liveUiState =
+        uiState.copy(
+            phase = resolvedPhase,
+            captions = mediaSnapshot.captions,
+            muted = mediaSnapshot.muted,
+            speakerphone = mediaSnapshot.speakerphone,
+            error = uiState.error ?: mediaSnapshot.lastError,
+        )
+    LiveVoiceCallScreen(
+        state = liveUiState,
+        onStartCall = {
+            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                startVoiceCallInternal()
+            } else {
+                safeLaunchActivityContract(
+                    onLaunch = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                    onUnavailable = { uiState = uiState.copy(error = "无法拉起麦克风权限授权界面，请在系统设置中开启权限") },
+                )
             }
         },
         onEndCall = {
             val sid = activeLiveSessionId
             val engine = activeLiveEngine
             activeLiveSessionId = null
-            uiState = uiState.copy(phase = LiveVoiceCallPhase.IDLE)
+            mediaSession.stop("通话已结束")
+            uiState = uiState.copy(error = null)
             if (!sid.isNullOrBlank()) {
                 scope.launch { runCatching { client.releaseLiveSession(sid, profile, engine) } }
             }
         },
-        onTriggerBargeIn = { uiState = uiState.copy(phase = LiveVoiceCallPhase.INTERRUPTED_BARGE_IN) },
-        onToggleMute = { uiState = uiState.copy(muted = !uiState.muted) },
-        onToggleSpeakerphone = { uiState = uiState.copy(speakerphone = !uiState.speakerphone) },
-        onSelectMode = { mode -> uiState = uiState.copy(selectedMode = mode) },
-        onSelectSttProvider = { p -> uiState = uiState.copy(selectedSttProvider = p) },
-        onSelectTtsProvider = { p -> uiState = uiState.copy(selectedTtsProvider = p) },
-        onSelectGeminiModel = { m -> uiState = uiState.copy(selectedGeminiModel = m) },
-        onSelectElevenLabsVoice = { v -> uiState = uiState.copy(selectedElevenLabsVoiceId = v) },
+        onTriggerBargeIn = { mediaSession.triggerBargeIn() },
+        onResumeListening = { mediaSession.resumeListeningAfterBargeIn() },
+        onToggleMute = { mediaSession.toggleMute() },
+        onToggleSpeakerphone = { mediaSession.toggleSpeakerphone() },
+        onSelectMode = { mode ->
+            val next = uiState.copy(selectedMode = mode)
+            uiState = next
+            persistVoiceSelection(next)
+        },
+        onSelectSttProvider = { p ->
+            val next = uiState.copy(selectedSttProvider = p)
+            uiState = next
+            persistVoiceSelection(next)
+        },
+        onSelectTtsProvider = { p ->
+            val next = uiState.copy(selectedTtsProvider = p)
+            uiState = next
+            persistVoiceSelection(next)
+        },
+        onSelectGeminiModel = { m ->
+            val next = uiState.copy(selectedGeminiModel = m)
+            uiState = next
+            persistVoiceSelection(next)
+        },
+        onSelectElevenLabsVoice = { v ->
+            val next = uiState.copy(selectedElevenLabsVoiceId = v)
+            uiState = next
+            persistVoiceSelection(next)
+        },
         onRefreshConfig = ::refresh,
         onOpenSystemTtsSettings = { openSystemTtsSettings(context) },
         onBack = onBack,
@@ -1878,6 +3188,502 @@ private fun ParityVaultAndConfigRoute(
 }
 
 @Composable
+private fun ParityCommandCenterRoute(
+    api: Api,
+    accountKey: String,
+    serverLabel: String,
+    activeProfile: String,
+    authorizedBots: List<Pair<String, String>>,
+    session: SessionState,
+    sprint: SprintWorkspaceController,
+    directorySessions: List<DirectorySession>,
+    baseSnapshot: CommandCenterSnapshot,
+    uiAuth: Int,
+    onOpenSession: (profile: String, sessionId: String) -> Unit,
+    onOpenArtifacts: () -> Unit,
+    onRequestStop: () -> Unit,
+    onSwitchServer: () -> Unit,
+    onUnauthorized: (Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val readStateStore =
+        remember(accountKey) {
+            CommandCenterReadStateStore(context.accountPreferences("command_center_read_state", accountKey))
+        }
+    var markedReadIds by remember(readStateStore) { mutableStateOf(readStateStore.markedReadIds()) }
+    var markedUnreadIds by remember(readStateStore) { mutableStateOf(readStateStore.markedUnreadIds()) }
+    var lastSlices by remember(api.origin, accountKey) { mutableStateOf<List<CommandCenterServerSlice>>(emptyList()) }
+    var snapshot by remember(baseSnapshot) { mutableStateOf(baseSnapshot) }
+    var refreshing by remember { mutableStateOf(false) }
+
+    val primaryServerId = remember(api.origin) { api.origin.toString().trimEnd('/') }
+    val allowedProfiles = remember(authorizedBots, activeProfile) {
+        authorizedBots.mapTo(mutableSetOf()) { it.first }.ifEmpty { setOf(activeProfile) }
+    }
+    val agentLabels = remember(authorizedBots) { authorizedBots.toMap() }
+
+    fun buildLocalPrimaryTarget(): CommandCenterServerTarget {
+        val localRuns =
+            buildList {
+                if (session.live != null && session.live?.finished == false) {
+                    add(
+                        CommandCenterRunInput(
+                            runId = session.live?.startedAt?.toString() ?: session.key,
+                            profile = session.botProfile ?: activeProfile,
+                            agentLabel = agentLabels[session.botProfile ?: activeProfile].orEmpty(),
+                            sessionId = session.sessionId ?: session.key,
+                            sessionTitle = session.displayTitle.ifBlank { "当前会话" },
+                            stage = CommandCenterStage.STREAMING,
+                            title = session.displayTitle.ifBlank { "当前会话" },
+                            updatedAtEpochMs = session.live?.startedAt ?: System.currentTimeMillis(),
+                            canContinue = true,
+                        ),
+                    )
+                }
+                directorySessions
+                    .filter { it.running && it.sessionId != session.sessionId }
+                    .take(12)
+                    .forEach { entry ->
+                        val prof = entry.sessionId.sessionProfile() ?: activeProfile
+                        add(
+                            CommandCenterRunInput(
+                                runId = "dir:${entry.sessionId}",
+                                profile = prof,
+                                agentLabel = agentLabels[prof].orEmpty(),
+                                sessionId = entry.sessionId,
+                                sessionTitle = entry.title.ifBlank { entry.sessionId },
+                                stage = CommandCenterStage.STREAMING,
+                                title = entry.title.ifBlank { entry.sessionId },
+                                updatedAtEpochMs = entry.startedAt * 1000L,
+                            ),
+                        )
+                    }
+            }
+        val activeSessionsByProfile =
+            buildMap<String, List<String>> {
+                allowedProfiles.forEach { prof ->
+                    val sids =
+                        buildList {
+                            if (prof == (session.botProfile ?: activeProfile)) {
+                                session.sessionId?.takeIf(String::isNotBlank)?.let(::add)
+                            }
+                            directorySessions
+                                .filter { it.running && (it.sessionId.sessionProfile() ?: activeProfile) == prof }
+                                .mapTo(this) { it.sessionId }
+                        }.distinct().take(8)
+                    if (sids.isNotEmpty()) put(prof, sids)
+                }
+            }
+        val localScheduled =
+            sprint.routinesSnapshots
+                .filterKeys { it in allowedProfiles }
+                .values
+                .flatMap { it.items }
+        return CommandCenterServerTarget(
+            serverId = primaryServerId,
+            serverLabel = serverLabel,
+            allowedProfiles = allowedProfiles,
+            activeSessionIdsByProfile = activeSessionsByProfile,
+            agentLabels = agentLabels,
+            localRuns = localRuns,
+            localScheduledResults = localScheduled,
+        )
+    }
+
+    fun refreshCommandCenter() {
+        scope.launch {
+            refreshing = true
+            try {
+                val primaryTarget = buildLocalPrimaryTarget()
+                val primaryLoader =
+                    CommandCenterGatewayLoader(
+                        rpc = { _, prof, method, params ->
+                            dispatchCommandCenterLoaderRpc(
+                                profile = prof,
+                                method = method,
+                                params = params,
+                                callProfile = { p, m, args -> api.nativeGateway.callProfile(p, m, args) },
+                                callParityTool = { p, m, args -> api.nativeGateway.callParityTool(p, m, args) },
+                            )
+                        },
+                        authGeneration = { api.nativeGateway.authenticationGeneration },
+                    )
+                val primaryRemote =
+                    runCatching {
+                        primaryLoader.loadServerSlice(
+                            serverId = primaryTarget.serverId,
+                            serverLabel = primaryTarget.serverLabel,
+                            allowedProfiles = primaryTarget.allowedProfiles,
+                            activeSessionIdsByProfile = primaryTarget.activeSessionIdsByProfile,
+                            agentLabels = primaryTarget.agentLabels,
+                        )
+                    }.getOrElse { err ->
+                        CommandCenterServerSlice(
+                            serverId = primaryTarget.serverId,
+                            serverLabel = primaryTarget.serverLabel,
+                            allowedProfiles = primaryTarget.allowedProfiles,
+                            agentLabels = primaryTarget.agentLabels,
+                            serverError = err.message ?: "无法读取当前服务器状态",
+                        )
+                    }
+                val mergedPrimary =
+                    primaryRemote.copy(
+                        runs = (primaryTarget.localRuns + primaryRemote.runs).distinctBy { "${it.profile}:${it.sessionId}:${it.runId}" },
+                        scheduledResults =
+                            (primaryRemote.scheduledResults + primaryTarget.localScheduledResults)
+                                .distinctBy { "${it.profile}:${it.sessionId}" },
+                    )
+
+                val peerSlices = mutableListOf<CommandCenterServerSlice>()
+                val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
+                if (dashboard != null) {
+                    val peers =
+                        dashboard.servers
+                            .filter { it.origin != api.origin && dashboard.savedServerCredentialUserId(it) != null }
+                            .take(4)
+                    for (peer in peers) {
+                        val peerLabel = dashboard.label(peer)?.takeIf(String::isNotBlank) ?: peer.origin.host
+                        val peerSlice =
+                            runCatching {
+                                dashboard.withSavedPeerApi(peer.originKey) { peerApi ->
+                                    val peerDirectory =
+                                        runCatching { peerApi.nativeGateway.profileDirectory().profiles.toSet() }
+                                            .getOrDefault(setOf("default"))
+                                    val peerLoader =
+                                        CommandCenterGatewayLoader(
+                                            rpc = { _, prof, method, params ->
+                                                dispatchCommandCenterLoaderRpc(
+                                                    profile = prof,
+                                                    method = method,
+                                                    params = params,
+                                                    callProfile = { p, m, args -> peerApi.nativeGateway.callProfile(p, m, args) },
+                                                    callParityTool = { p, m, args -> peerApi.nativeGateway.callParityTool(p, m, args) },
+                                                )
+                                            },
+                                            authGeneration = { peerApi.nativeGateway.authenticationGeneration },
+                                        )
+                                    peerLoader.loadServerSlice(
+                                        serverId = peer.originKey,
+                                        serverLabel = peerLabel,
+                                        allowedProfiles = peerDirectory,
+                                    )
+                                }
+                            }.getOrElse { err ->
+                                CommandCenterServerSlice(
+                                    serverId = peer.originKey,
+                                    serverLabel = peerLabel,
+                                    allowedProfiles = emptySet(),
+                                    serverError = err.message ?: "远端服务器暂不可达",
+                                )
+                            }
+                        peerSlices.add(peerSlice)
+                    }
+                }
+
+                val allSlices = listOf(mergedPrimary) + peerSlices
+                lastSlices = allSlices
+                snapshot =
+                    CommandCenterAggregator.aggregate(
+                        slices = allSlices,
+                        markedReadIds = markedReadIds,
+                        markedUnreadIds = markedUnreadIds,
+                    )
+            } finally {
+                refreshing = false
+            }
+        }
+    }
+
+    LaunchedEffect(api, activeProfile, authorizedBots) { refreshCommandCenter() }
+
+    CommandCenterScreen(
+        snapshot = snapshot,
+        refreshing = refreshing,
+        onRefresh = ::refreshCommandCenter,
+        onBack = onBack,
+        onAction = { action ->
+            when (val target = resolveCommandCenterActionTarget(action, primaryServerId, activeProfile)) {
+                is CommandCenterActionRoute.OpenPrimarySession -> {
+                    onOpenSession(target.profile, target.sessionId)
+                }
+                is CommandCenterActionRoute.SwitchPeerServer -> {
+                    scope.launch {
+                        val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
+                        val peer =
+                            dashboard?.servers?.firstOrNull {
+                                it.originKey.equals(target.serverOriginKey, ignoreCase = true) ||
+                                    it.display.equals(target.serverOriginKey.trimEnd('/'), ignoreCase = true)
+                            }
+                        if (dashboard == null || peer == null) {
+                            Toast.makeText(context, "请先切换到目标服务器「${target.serverLabel}」", Toast.LENGTH_SHORT).show()
+                            onSwitchServer()
+                            return@launch
+                        }
+                        val err = dashboard.switchTo(peer)
+                        when {
+                            err == null -> {
+                                Toast.makeText(context, "已切换到「${target.serverLabel}」", Toast.LENGTH_SHORT).show()
+                                onBack()
+                            }
+                            "请先登录" in err || "登录已失效" in err -> {
+                                Toast.makeText(context, "请完成「${target.serverLabel}」登录后查看", Toast.LENGTH_SHORT).show()
+                                onSwitchServer()
+                            }
+                            else -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                is CommandCenterActionRoute.StopPrimarySubagent -> {
+                    val controlClient =
+                        SubagentControlClient { prof, method, params ->
+                            api.nativeGateway.callParityTool(profile = prof, method = method, params = params)
+                        }
+                    scope.launch {
+                        runCatching { controlClient.interruptSubagent(target.profile, target.sessionId, target.subagentId) }
+                            .onSuccess { refreshCommandCenter() }
+                            .onFailure { Toast.makeText(context, it.message ?: "中断子代理失败", Toast.LENGTH_SHORT).show() }
+                    }
+                }
+                is CommandCenterActionRoute.StopPrimaryProcess -> {
+                    val controlClient =
+                        SubagentControlClient { prof, method, params ->
+                            api.nativeGateway.callParityTool(profile = prof, method = method, params = params)
+                        }
+                    scope.launch {
+                        runCatching { controlClient.killProcess(target.profile, target.sessionId, target.processId) }
+                            .onSuccess { refreshCommandCenter() }
+                            .onFailure { Toast.makeText(context, it.message ?: "停止后台进程失败", Toast.LENGTH_SHORT).show() }
+                    }
+                }
+                CommandCenterActionRoute.StopPrimaryActiveTurn -> onRequestStop()
+                is CommandCenterActionRoute.StopPeerSubagent -> {
+                    scope.launch {
+                        val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
+                        if (dashboard == null) {
+                            Toast.makeText(context, "无法连接远端服务器", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        runCatching {
+                            dashboard.withSavedPeerApi(target.serverOriginKey) { peerApi ->
+                                val peerControl =
+                                    SubagentControlClient { prof, method, params ->
+                                        peerApi.nativeGateway.callParityTool(profile = prof, method = method, params = params)
+                                    }
+                                peerControl.interruptSubagent(target.profile, target.sessionId, target.subagentId)
+                            }
+                        }.onSuccess { refreshCommandCenter() }
+                            .onFailure { Toast.makeText(context, it.message ?: "中断远端子代理失败", Toast.LENGTH_SHORT).show() }
+                    }
+                }
+                is CommandCenterActionRoute.StopPeerProcess -> {
+                    scope.launch {
+                        val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
+                        if (dashboard == null) {
+                            Toast.makeText(context, "无法连接远端服务器", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        runCatching {
+                            dashboard.withSavedPeerApi(target.serverOriginKey) { peerApi ->
+                                val peerControl =
+                                    SubagentControlClient { prof, method, params ->
+                                        peerApi.nativeGateway.callParityTool(profile = prof, method = method, params = params)
+                                    }
+                                peerControl.killProcess(target.profile, target.sessionId, target.processId)
+                            }
+                        }.onSuccess { refreshCommandCenter() }
+                            .onFailure { Toast.makeText(context, it.message ?: "停止远端进程失败", Toast.LENGTH_SHORT).show() }
+                    }
+                }
+                is CommandCenterActionRoute.SwitchPeerBeforeStop -> {
+                    Toast.makeText(context, "请先切换到「${target.serverLabel}」后再停止该会话任务", Toast.LENGTH_SHORT).show()
+                }
+                CommandCenterActionRoute.OpenArtifacts -> onOpenArtifacts()
+                is CommandCenterActionRoute.MarkRead -> {
+                    val (nextRead, nextUnread) = readStateStore.setRead(target.item.id, target.read)
+                    markedReadIds = nextRead
+                    markedUnreadIds = nextUnread
+                    if (lastSlices.isNotEmpty()) {
+                        snapshot =
+                            CommandCenterAggregator.aggregate(
+                                slices = lastSlices,
+                                markedReadIds = nextRead,
+                                markedUnreadIds = nextUnread,
+                            )
+                    } else {
+                        snapshot =
+                            snapshot.copy(
+                                items =
+                                    snapshot.items.map { existing ->
+                                        if (existing.id == target.item.id) existing.copy(unread = !target.read) else existing
+                                    },
+                            )
+                    }
+                    val sid = target.item.source.sessionId?.trim()?.takeIf(String::isNotEmpty)
+                    val targetProfile = target.item.source.profile.ifBlank { activeProfile }
+                    if (target.item.category == CommandCenterCategory.SCHEDULED_RESULT && sid != null) {
+                        scope.launch {
+                            val matchingRoutine =
+                                sprint.routinesSnapshots[targetProfile]?.items?.firstOrNull { it.sessionId == sid }
+                            runCatching {
+                                syncCommandCenterScheduledRead(
+                                    isPrimaryServer = target.isPrimaryServer,
+                                    read = target.read,
+                                    hasLocalRoutine = matchingRoutine != null,
+                                    markLocalRoutineRead = {
+                                        if (matchingRoutine != null) {
+                                            sprint.markRoutineRead(matchingRoutine, uiAuth, onUnauthorized)
+                                        }
+                                    },
+                                    callPrimaryInboxRead = { isRead ->
+                                        api.nativeGateway.callInboxRead(profile = targetProfile, sessionId = sid, read = isRead)
+                                    },
+                                    callPeerInboxRead = { isRead ->
+                                        val dashboard = DashboardSessions.get(context)
+                                        dashboard.withSavedPeerApi(target.item.source.serverId) { peerApi ->
+                                            peerApi.nativeGateway.callInboxRead(profile = targetProfile, sessionId = sid, read = isRead)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                CommandCenterActionRoute.NoOp -> Unit
+            }
+        },
+    )
+}
+
+@Composable
+private fun ParityMobileGrantsRoute(
+    api: Api,
+    dashboardAccount: DashboardAccount?,
+    activeProfile: String,
+    activeProfileLabel: String,
+    sessionId: String?,
+    mobileGrantStore: MobileGrantStore,
+    mobileCoordinator: MobileExecutionCoordinator,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    var enrollmentRefreshTick by remember { mutableIntStateOf(0) }
+    var showPairingPanel by remember(activeProfile) { mutableStateOf(false) }
+    val subject =
+        remember(api.origin, dashboardAccount, activeProfile, enrollmentRefreshTick) {
+            resolveEnrolledMobileGrantSubject(context, api, dashboardAccount, activeProfile)
+        }
+    ProfileSettingsLayout("手机能力授权与执行账本", onBack) {
+        if (subject != null) {
+            MobileGrantPolicyOverview(
+                subject = subject,
+                store = mobileGrantStore,
+                coordinator = mobileCoordinator,
+                activeSessionId = sessionId,
+            )
+            HermesButton(
+                text = if (showPairingPanel) "收起本机配对与共享配置" else "管理本机配对与手机共享",
+                style = HermesButtonStyle.Text,
+                onClick = { showPairingPanel = !showPairingPanel },
+            )
+            if (showPairingPanel) {
+                MobileSharingPanel(profile = activeProfile)
+            }
+        } else {
+            SettingsNoticeCard(
+                text = "当前 Bot（$activeProfileLabel）尚未完成手机配对。点击下方按钮完成本机配对后，即可在此管理日历、提醒、通讯录、健康、定位与后台自主授权策略。",
+                tone = HermesBadgeTone.Warning,
+            )
+            HermesButton(
+                text = if (showPairingPanel) "刷新配对状态" else "立即配对本机手机",
+                style = HermesButtonStyle.Primary,
+                onClick = {
+                    if (showPairingPanel) {
+                        enrollmentRefreshTick++
+                    } else {
+                        showPairingPanel = true
+                    }
+                },
+            )
+            if (showPairingPanel) {
+                MobileSharingPanel(profile = activeProfile)
+                HermesButton(
+                    text = "已完成配对，进入自主授权管理",
+                    style = HermesButtonStyle.Tonal,
+                    onClick = { enrollmentRefreshTick++ },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParityThemeGalleryRoute(
+    themeV2Store: ThemeV2Store,
+    themePreferences: HermesThemePreferences,
+    onCopyText: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val activePack by themeV2Store.active.collectAsState()
+    val installed by themeV2Store.installed.collectAsState()
+
+    fun applyThemePack(pack: ThemePackV2) {
+        themeV2Store.select(pack)
+        themePreferences.update(
+            colorSource = if (pack.useDynamicColor) HermesColorSource.DYNAMIC else HermesColorSource.INDIGO,
+            themeMode = pack.themeMode,
+            reduceMotion = pack.reduceMotion,
+        )
+    }
+
+    val themeImportLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                runCatching {
+                    val (fileName, bytes) =
+                        withContext(Dispatchers.IO) {
+                            readDocumentBytesBounded(context, uri, VSIX_MAX_ARCHIVE_BYTES)
+                        }
+                    importThemePackFromBytes(fileName, bytes)
+                }.onSuccess { importedPacks ->
+                    if (importedPacks.isEmpty()) {
+                        Toast.makeText(context, "未在所选文件中找到可用主题", Toast.LENGTH_SHORT).show()
+                    } else {
+                        importedPacks.forEach { pack -> themeV2Store.installOrUpdate(pack) }
+                        val first = importedPacks.first()
+                        applyThemePack(first)
+                        Toast.makeText(context, "已导入并应用主题：${first.name}", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(context, "主题导入失败：${err.message ?: "格式不受支持"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+    ThemeGalleryScreen(
+        activePack = activePack,
+        installedPacks = installed,
+        onApplyPack = ::applyThemePack,
+        onInstallPack = { pack -> themeV2Store.installOrUpdate(pack) },
+        onRemoveInstalled = { id -> themeV2Store.removeInstalled(id) },
+        onBack = onBack,
+        onExportThemePack = { pack ->
+            onCopyText(pack.toManifestJson().toString(2))
+        },
+        onImportThemePackFile = {
+            safeLaunchActivityContract(
+                onLaunch = { themeImportLauncher.launch(arrayOf("*/*")) },
+                onUnavailable = { Toast.makeText(context, "当前设备无法打开系统文件选择器", Toast.LENGTH_SHORT).show() },
+            )
+        },
+    )
+}
+
+@Composable
 private fun ParitySystemDiagnosticsRoute(
     api: Api,
     serverLabel: String,
@@ -1886,6 +3692,7 @@ private fun ParitySystemDiagnosticsRoute(
     onOpenLogsViewer: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val client =
         remember(api) {
@@ -1904,6 +3711,9 @@ private fun ParitySystemDiagnosticsRoute(
             ),
         )
     }
+    var pendingDownloadArchive by remember { mutableStateOf<String?>(null) }
+    var pendingImportKeepHost by remember { mutableStateOf(false) }
+
     fun refresh() {
         scope.launch {
             uiState = uiState.copy(loading = true, error = null)
@@ -1925,43 +3735,236 @@ private fun ParitySystemDiagnosticsRoute(
             }
         }
     }
+
+    val backupSaveLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            val archive = pendingDownloadArchive
+            pendingDownloadArchive = null
+            if (uri == null || archive.isNullOrBlank()) return@rememberLauncherForActivityResult
+            scope.launch {
+                uiState = uiState.copy(loading = true, error = null, notice = null)
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            client.downloadBackup(archive = archive, destination = out, profile = profile)
+                        } ?: throw IllegalStateException("无法打开保存路径")
+                    }
+                }.onSuccess { bytes ->
+                    uiState = uiState.copy(loading = false, notice = "备份已保存（${formatByteSize(bytes)}）")
+                }.onFailure { err ->
+                    uiState = uiState.copy(loading = false, error = err.message ?: "下载备份失败")
+                }
+            }
+        }
+
+    val backupImportLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val keepHost = pendingImportKeepHost
+            scope.launch {
+                uiState = uiState.copy(loading = true, error = null, notice = null)
+                runCatching {
+                    val (fileName, zipBytes) =
+                        withContext(Dispatchers.IO) {
+                            readDocumentBytesBounded(context, uri, MAX_BACKUP_IMPORT_BYTES)
+                        }
+                    val receipt =
+                        client.importBackupUpload(
+                            filename = fileName,
+                            zipBytes = zipBytes,
+                            profile = profile,
+                            force = true,
+                            keepHost = keepHost,
+                        )
+                    pollOpsActionUntilComplete(
+                        pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
+                        onUpdate = { polled -> uiState = uiState.copy(importStatus = polled) },
+                    )
+                }.onSuccess { finalStatus ->
+                    val ok = finalStatus.exitCode == null || finalStatus.exitCode == 0
+                    uiState =
+                        uiState.copy(
+                            loading = false,
+                            importStatus = finalStatus,
+                            notice = if (ok) "备份已导入恢复" else null,
+                            error = if (ok) null else "备份导入未成功（退出码 ${finalStatus.exitCode}）",
+                        )
+                    refresh()
+                }.onFailure { err ->
+                    uiState = uiState.copy(loading = false, error = err.message ?: "导入备份失败")
+                }
+            }
+        }
+
     LaunchedEffect(client, profile) { refresh() }
     SystemDiagnosticsScreen(
         state = uiState,
         onRefresh = ::refresh,
-        onStartGateway = { scope.launch { runCatching { client.startGateway(profile) }.onSuccess { refresh() } } },
-        onStopGateway = { interrupt ->
-            scope.launch { runCatching { client.stopGateway(profile = profile, interrupt = interrupt) }.onSuccess { refresh() } }
+        onStartGateway = {
+            scope.launch {
+                uiState = uiState.copy(error = null, notice = null)
+                runCatching { client.startGateway(profile) }
+                    .onSuccess {
+                        uiState = uiState.copy(notice = "已发送启动指令")
+                        refresh()
+                    }.onFailure { err -> uiState = uiState.copy(error = err.message ?: "启动 Gateway 失败") }
+            }
         },
-        onRestartGateway = { scope.launch { runCatching { client.restartGateway(profile) }.onSuccess { refresh() } } },
+        onStopGateway = { interrupt ->
+            scope.launch {
+                uiState = uiState.copy(error = null, notice = null)
+                runCatching { client.stopGateway(profile = profile, interrupt = interrupt) }
+                    .onSuccess {
+                        uiState = uiState.copy(notice = "已发送停止指令")
+                        refresh()
+                    }.onFailure { err -> uiState = uiState.copy(error = err.message ?: "停止 Gateway 失败") }
+            }
+        },
+        onRestartGateway = {
+            scope.launch {
+                uiState = uiState.copy(error = null, notice = null, recoveryState = GatewayRecoveryState.Restarting)
+                runCatching {
+                    client.restartGateway(profile)
+                    client.awaitGatewayRecovery(profile = profile) { recovery ->
+                        uiState = uiState.copy(recoveryState = recovery)
+                    }
+                }.onSuccess { recovery ->
+                    when (recovery) {
+                        is GatewayRecoveryState.Recovered -> {
+                            uiState =
+                                uiState.copy(
+                                    status = recovery.status,
+                                    recoveryState = recovery,
+                                    notice = "Hermes Gateway 已重启并恢复运行",
+                                )
+                            refresh()
+                        }
+                        is GatewayRecoveryState.TimedOut -> {
+                            uiState = uiState.copy(recoveryState = recovery, error = recovery.message)
+                        }
+                        is GatewayRecoveryState.Failed -> {
+                            uiState = uiState.copy(recoveryState = recovery, error = recovery.message)
+                        }
+                        else -> Unit
+                    }
+                }.onFailure { err ->
+                    uiState =
+                        uiState.copy(
+                            recoveryState = GatewayRecoveryState.Failed(err.message ?: "重启失败"),
+                            error = err.message ?: "重启 Gateway 失败",
+                        )
+                }
+            }
+        },
         onRunDoctor = {
             scope.launch {
+                uiState = uiState.copy(error = null, notice = null)
                 runCatching {
                     val receipt = client.runDoctor(profile)
-                    val polled = client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
-                    uiState = uiState.copy(doctorStatus = polled)
+                    pollOpsActionUntilComplete(
+                        pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
+                        onUpdate = { polled ->
+                            uiState =
+                                uiState.copy(
+                                    doctorStatus = polled,
+                                    doctorFindings = parseDiagnosticFindings(polled.lines),
+                                )
+                        },
+                    )
+                }.onSuccess { finalStatus ->
+                    uiState =
+                        uiState.copy(
+                            doctorStatus = finalStatus,
+                            doctorFindings = parseDiagnosticFindings(finalStatus.lines),
+                            notice = if (finalStatus.running) "Doctor 仍在后台运行，请稍后刷新" else "Doctor 检查已完成",
+                        )
+                }.onFailure { err ->
+                    uiState = uiState.copy(error = err.message ?: "运行 Doctor 失败")
                 }
             }
         },
         onRunSecurityAudit = {
             scope.launch {
+                uiState = uiState.copy(error = null, notice = null)
                 runCatching {
                     val receipt = client.runSecurityAudit(profile)
-                    val polled = client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
-                    uiState = uiState.copy(securityAuditStatus = polled)
+                    pollOpsActionUntilComplete(
+                        pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
+                        onUpdate = { polled ->
+                            uiState =
+                                uiState.copy(
+                                    securityAuditStatus = polled,
+                                    securityAuditFindings = parseDiagnosticFindings(polled.lines),
+                                )
+                        },
+                    )
+                }.onSuccess { finalStatus ->
+                    uiState =
+                        uiState.copy(
+                            securityAuditStatus = finalStatus,
+                            securityAuditFindings = parseDiagnosticFindings(finalStatus.lines),
+                            notice = if (finalStatus.running) "安全审计仍在后台运行，请稍后刷新" else "安全审计已完成",
+                        )
+                }.onFailure { err ->
+                    uiState = uiState.copy(error = err.message ?: "运行安全审计失败")
                 }
             }
         },
         onCreateBackup = { paused ->
             scope.launch {
-                runCatching { client.createBackup(profile = profile, routinesPaused = paused) }.onSuccess { receipt ->
-                    uiState = uiState.copy(lastBackupReceipt = receipt, notice = "备份任务已创建")
+                uiState = uiState.copy(error = null, notice = null)
+                runCatching {
+                    val receipt = client.createBackup(profile = profile, routinesPaused = paused)
+                    uiState = uiState.copy(lastBackupReceipt = receipt, notice = "备份任务已创建，正在打包…")
+                    pollOpsActionUntilComplete(
+                        pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
+                        onUpdate = { polled -> uiState = uiState.copy(backupStatus = polled) },
+                    )
+                }.onSuccess { finalStatus ->
+                    uiState =
+                        uiState.copy(
+                            backupStatus = finalStatus,
+                            notice =
+                                when {
+                                    finalStatus.running -> "备份仍在后台打包，请稍后刷新"
+                                    finalStatus.exitCode == null || finalStatus.exitCode == 0 -> "备份已就绪，可点击下载"
+                                    else -> null
+                                },
+                            error =
+                                if (!finalStatus.running && finalStatus.exitCode != null && finalStatus.exitCode != 0) {
+                                    "备份打包失败（退出码 ${finalStatus.exitCode}）"
+                                } else {
+                                    null
+                                },
+                        )
+                }.onFailure { err ->
+                    uiState = uiState.copy(error = err.message ?: "创建备份失败")
                 }
             }
         },
+        onDownloadBackup = { archive ->
+            pendingDownloadArchive = archive
+            val defaultName = archive.substringAfterLast('/').ifBlank { "hermes-backup.zip" }
+            safeLaunchActivityContract(
+                onLaunch = { backupSaveLauncher.launch(defaultName) },
+                onUnavailable = {
+                    pendingDownloadArchive = null
+                    uiState = uiState.copy(error = "当前设备无法打开系统文件保存选择器")
+                },
+            )
+        },
+        onPickImportBackup = { keepHost ->
+            pendingImportKeepHost = keepHost
+            safeLaunchActivityContract(
+                onLaunch = {
+                    backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                },
+                onUnavailable = { uiState = uiState.copy(error = "当前设备无法打开系统文件选择器") },
+            )
+        },
         onConfirmDebugShare = { consent ->
             scope.launch {
-                uiState = uiState.copy(debugShareBusy = true)
+                uiState = uiState.copy(debugShareBusy = true, error = null)
                 runCatching { client.shareDebugReport(consent = consent, profile = profile) }
                     .onSuccess { outcome -> uiState = uiState.copy(debugShareBusy = false, debugShareOutcome = outcome) }
                     .onFailure { err -> uiState = uiState.copy(debugShareBusy = false, error = err.message) }
@@ -1976,10 +3979,15 @@ private fun ParitySystemDiagnosticsRoute(
 @Composable
 private fun ParityLogsViewerRoute(
     api: Api,
+    profile: String,
+    directorySessions: List<DirectorySession>,
     onCopyText: (String) -> Unit,
     onAnalyzeWithAi: (String) -> Unit,
+    onOpenSession: (profile: String, sessionId: String) -> Unit,
+    onOpenRoutinesInbox: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val client =
         remember(api) {
@@ -1990,35 +3998,125 @@ private fun ParityLogsViewerRoute(
         return
     }
     var uiState by remember(client) { mutableStateOf(LogsViewerUiState(loading = true)) }
-    fun refresh(file: ServerLogFile = uiState.selectedFile) {
-        scope.launch {
-            uiState = uiState.copy(loading = true, error = null)
-            runCatching { client.fetchLogs(file = file, lines = 300) }
-                .onSuccess { batch ->
-                    uiState =
-                        uiState.copy(
-                            selectedFile = file,
-                            entries = batch.entries,
-                            availableComponents = batch.availableComponents,
-                            loading = false,
-                        )
-                }.onFailure { err ->
-                    uiState = uiState.copy(loading = false, error = err.message ?: "无法读取日志")
+    var pendingExportLogContent by remember { mutableStateOf<String?>(null) }
+
+    suspend fun fetchFilteredLogs(
+        file: ServerLogFile = uiState.selectedFile,
+        level: LogLevelFilter = uiState.levelFilter,
+        component: String? = uiState.componentFilter,
+        search: String = uiState.searchQuery,
+        silent: Boolean = false,
+    ) {
+        if (!silent) uiState = uiState.copy(loading = true, error = null)
+        runCatching {
+            client.fetchLogs(
+                file = file,
+                lines = 300,
+                level = level,
+                component = component,
+                search = search.takeIf(String::isNotBlank),
+                profile = profile,
+            )
+        }.onSuccess { batch ->
+            val filtered = filterLogEntriesLocally(batch.entries, level, component, search)
+            val mergedComponents =
+                if (component == null) {
+                    batch.availableComponents
+                } else {
+                    (uiState.availableComponents + batch.availableComponents + component).distinct().sorted()
                 }
+            uiState =
+                uiState.copy(
+                    selectedFile = file,
+                    entries = filtered,
+                    availableComponents = mergedComponents,
+                    loading = false,
+                    error = null,
+                )
+        }.onFailure { err ->
+            if (!silent) {
+                uiState = uiState.copy(loading = false, error = err.message ?: "无法读取日志")
+            }
         }
     }
-    LaunchedEffect(client) { refresh() }
+
+    val exportLogLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            val content = pendingExportLogContent
+            pendingExportLogContent = null
+            if (uri == null || content == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                runCatching {
+                    val safeText = LocalLogRedactor.redactFailClosed(content, includeBanner = false)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(safeText.encodeToByteArray())
+                            out.flush()
+                        } ?: throw IllegalStateException("无法写入日志文件")
+                    }
+                }.onSuccess {
+                    Toast.makeText(context, "脱敏日志已导出保存", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    uiState = uiState.copy(error = err.message ?: "导出日志失败")
+                }
+            }
+        }
+
+    LaunchedEffect(client, uiState.selectedFile, uiState.levelFilter, uiState.componentFilter, uiState.searchQuery) {
+        if (uiState.searchQuery.isNotBlank()) {
+            delay(LOG_SEARCH_DEBOUNCE_MS)
+        }
+        fetchFilteredLogs(silent = false)
+    }
+
+    LaunchedEffect(client, uiState.liveFollow, uiState.selectedFile, uiState.levelFilter, uiState.componentFilter, uiState.searchQuery) {
+        if (!uiState.liveFollow) return@LaunchedEffect
+        while (isActive) {
+            delay(LIVE_LOG_POLL_INTERVAL_MS)
+            fetchFilteredLogs(silent = true)
+        }
+    }
+
     LogsViewerScreen(
         state = uiState,
-        onSelectFile = { refresh(it) },
-        onSelectLevel = { uiState = uiState.copy(levelFilter = it) },
-        onSelectComponent = { uiState = uiState.copy(componentFilter = it) },
-        onSearchChange = { uiState = uiState.copy(searchQuery = it) },
-        onToggleLiveFollow = { uiState = uiState.copy(liveFollow = it) },
-        onRefresh = { refresh() },
+        onSelectFile = { nextFile ->
+            uiState = uiState.copy(selectedFile = nextFile, componentFilter = null)
+        },
+        onSelectLevel = { nextLevel ->
+            uiState = uiState.copy(levelFilter = nextLevel)
+        },
+        onSelectComponent = { nextComp ->
+            uiState = uiState.copy(componentFilter = nextComp)
+        },
+        onSearchChange = { nextQuery ->
+            uiState = uiState.copy(searchQuery = nextQuery)
+        },
+        onToggleLiveFollow = { follow ->
+            uiState = uiState.copy(liveFollow = follow)
+        },
+        onRefresh = { scope.launch { fetchFilteredLogs(silent = false) } },
         onCopyRedacted = onCopyText,
-        onShareRedacted = onCopyText,
+        onShareRedacted = { redacted ->
+            shareRedactedLogText(context, redacted, fallbackCopy = onCopyText)
+        },
+        onExportRedacted = { filename, content ->
+            pendingExportLogContent = content
+            safeLaunchActivityContract(
+                onLaunch = { exportLogLauncher.launch(filename.ifBlank { "hermes-redacted.log" }) },
+                onUnavailable = {
+                    pendingExportLogContent = null
+                    uiState = uiState.copy(error = "当前设备无法打开系统文件保存选择器")
+                },
+            )
+        },
         onAnalyzeWithAi = onAnalyzeWithAi,
+        onOpenFailedTask = { taskRef ->
+            when (val target = resolveLogTaskReference(taskRef, directorySessions, profile)) {
+                is LogTaskRefTarget.OpenSession -> onOpenSession(target.profile, target.sessionId)
+                LogTaskRefTarget.OpenRoutinesInbox -> onOpenRoutinesInbox()
+                is LogTaskRefTarget.AnalyzeWithAi -> onAnalyzeWithAi(target.prompt)
+            }
+        },
         onBack = onBack,
     )
 }
