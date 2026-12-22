@@ -157,7 +157,7 @@ class OnboardingTest {
             assertEquals("nous", wsState.selectedThemeId)
             wsClient.start(OnboardingConnectionChoice.LOCAL_DEVICE)
             wsClient.setRun("ws-run-1", OnboardingStep.FIRST_AGENT)
-            assertTrue(wsClient.skip("user_skipped").skipped)
+            assertTrue(wsClient.skip("user_skipped", sessionId = "ws-sess-1").skipped)
             assertEquals(
                 listOf("onboarding.state", "onboarding.start", "onboarding.set_run", "onboarding.skip"),
                 wsCalls.map { it.first },
@@ -199,7 +199,7 @@ class OnboardingTest {
 
                 client.start(OnboardingConnectionChoice.SELF_HOSTED)
                 client.setRun("run-123", OnboardingStep.FIRST_AGENT)
-                val skipped = client.skip("user_skipped")
+                val skipped = client.skip("user_skipped", sessionId = "sess-123")
                 assertTrue(skipped.skipped)
 
                 val methods = List(4) { JSONObject(server.takeRequest().body.readUtf8()).getString("method") }
@@ -239,6 +239,139 @@ class OnboardingTest {
                 ) as OnboardingServerRequest.ThemeApply
             assertEquals("everforest", apply.presetId)
             assertEquals("v9", apply.skinEtag)
+
+            // Explicit JSON null values must decode to Kotlin null, never literal "null".
+            val nullApply =
+                parseOnboardingServerRequest(
+                    "theme.apply",
+                    JSONObject(
+                        """{"preset_id": "nous", "accent": null, "skin_etag": null}""",
+                    ),
+                ) as OnboardingServerRequest.ThemeApply
+            assertEquals("nous", nullApply.presetId)
+            assertNull(nullApply.accent)
+            assertNull(nullApply.skinEtag)
+        }
+
+    @Test
+    fun parseRemoteStateAndRpcParamsMatchLiveV108WireContract() =
+        runBlocking {
+            // Exact live Hermes v1.0.8 onboarding.state response with explicit JSON nulls.
+            val liveIdle =
+                OnboardingRpcClient.parseRemoteState(
+                    JSONObject(
+                        """{"run": false, "eligible": false, "session_id": null, "run_id": null}""",
+                    ),
+                )
+            assertFalse(liveIdle.runDue)
+            assertFalse(liveIdle.eligible)
+            assertTrue(liveIdle.completed)
+            assertFalse(liveIdle.skipped)
+            assertNull(liveIdle.sessionId)
+            assertNull(liveIdle.activeRunId)
+            assertNull(liveIdle.currentBeat)
+            assertNull(liveIdle.selectedThemeId)
+            assertNull(liveIdle.selectedAccent)
+
+            // Active live v1.0.8 onboarding chat session.
+            val liveActive =
+                OnboardingRpcClient.parseRemoteState(
+                    JSONObject(
+                        """{"run": true, "eligible": true, """ +
+                            """"session_id": "sess-1", "run_id": "run-1"}""",
+                    ),
+                )
+            assertTrue(liveActive.runDue)
+            assertTrue(liveActive.eligible)
+            assertFalse(liveActive.completed)
+            assertEquals("sess-1", liveActive.sessionId)
+            assertEquals("run-1", liveActive.activeRunId)
+
+            // Sessionless live v1.0.8 guide progress.
+            val liveSessionless =
+                OnboardingRpcClient.parseRemoteState(
+                    JSONObject(
+                        """{"run": true, "eligible": true, "step": "model", "started": true}""",
+                    ),
+                )
+            assertTrue(liveSessionless.runDue)
+            assertTrue(liveSessionless.started)
+            assertFalse(liveSessionless.completed)
+            assertEquals(OnboardingStep.PROVIDER_SETUP.id, liveSessionless.currentBeat)
+
+            // Sessionless default step before start must not force a mid-flow beat.
+            val liveSessionlessDone =
+                OnboardingRpcClient.parseRemoteState(
+                    JSONObject(
+                        """{"run": false, "eligible": false, """ +
+                            """"step": "preferences", "started": false}""",
+                    ),
+                )
+            assertTrue(liveSessionlessDone.completed)
+            assertNull(liveSessionlessDone.currentBeat)
+
+            // Verify RPC request payloads never emit extra="forbid" keys rejected by v1.0.8.
+            val sent = mutableListOf<Pair<String, JSONObject>>()
+            val client =
+                OnboardingRpcClient(
+                    transport =
+                        OnboardingGatewayTransport { method, params ->
+                            sent.add(method to params)
+                            when (method) {
+                                "onboarding.start" ->
+                                    JSONObject(
+                                        """{"session_id": "s-9", "stored_session_id": "s-9", """ +
+                                            """"resumed": false, "run_id": "r-9"}""",
+                                    )
+                                "onboarding.skip" -> JSONObject("""{"skipped": true}""")
+                                else ->
+                                    JSONObject(
+                                        """{"run": false, "eligible": false, """ +
+                                            """"session_id": null, "run_id": null}""",
+                                    )
+                            }
+                        },
+                )
+            val started = client.start(OnboardingConnectionChoice.SELF_HOSTED, locale = "zh-CN")
+            assertEquals("s-9", started.sessionId)
+            assertEquals("r-9", started.activeRunId)
+            assertFalse(started.resumed)
+            assertEquals("remote", sent[0].second.getString("facts_source"))
+            assertEquals("zh-CN", sent[0].second.getString("locale"))
+            assertFalse(sent[0].second.has("connection_mode"))
+
+            client.setRun("r-9", OnboardingStep.PROVIDER_SETUP)
+            assertTrue(sent[1].second.getBoolean("run"))
+            assertEquals("model", sent[1].second.getString("step"))
+            assertTrue(sent[1].second.getBoolean("sessionless"))
+            assertFalse(sent[1].second.has("run_id"))
+            assertFalse(sent[1].second.has("beat"))
+
+            val skipped = client.skip(sessionId = "s-9")
+            assertTrue(skipped.skipped)
+            assertEquals("onboarding.skip", sent[2].first)
+            assertEquals("s-9", sent[2].second.getString("session_id"))
+            assertFalse(sent[2].second.has("reason"))
+
+            // Calling skip() without a sessionId delegates to sessionless onboarding.set_run
+            // instead of calling onboarding.skip({}) (which fails with 4001 missing session_id).
+            val defaultSkipped = client.skip()
+            assertTrue(defaultSkipped.completed)
+            assertEquals("onboarding.set_run", sent[3].first)
+            assertFalse(sent[3].second.getBoolean("run"))
+            assertTrue(sent[3].second.getBoolean("sessionless"))
+
+            val blankSkipped = client.skip(sessionId = "   ")
+            assertTrue(blankSkipped.completed)
+            assertEquals("onboarding.set_run", sent[4].first)
+            assertFalse(sent[4].second.getBoolean("run"))
+            assertTrue(sent[4].second.getBoolean("sessionless"))
+
+            val sessionlessSkipped = client.markSkippedSessionless()
+            assertTrue(sessionlessSkipped.completed)
+            assertEquals("onboarding.set_run", sent[5].first)
+            assertFalse(sent[5].second.getBoolean("run"))
+            assertTrue(sent[5].second.getBoolean("sessionless"))
         }
 
     private class InMemoryOnboardingPrefs : SharedPreferences {

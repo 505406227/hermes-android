@@ -337,7 +337,8 @@ internal object FeatureDiscoveryCatalog {
 }
 
 /**
- * Upstream `onboarding.*` RPC & server-request contract (`tui_gateway/methods_onboarding.py`).
+ * Upstream `onboarding.*` RPC & server-request contract (`tui_gateway/methods_onboarding.py`,
+ * `tui_gateway/contracts/profiles_vault_complete_foreign_subagents.py`).
  */
 @Immutable
 internal data class RemoteOnboardingState(
@@ -348,6 +349,11 @@ internal data class RemoteOnboardingState(
     val selectedThemeId: String?,
     val selectedAccent: String?,
     val updatedAtEpochSeconds: Long,
+    val runDue: Boolean = !completed && !skipped,
+    val eligible: Boolean = true,
+    val sessionId: String? = null,
+    val started: Boolean = false,
+    val resumed: Boolean = false,
 )
 
 @Immutable
@@ -375,6 +381,12 @@ internal sealed interface OnboardingServerRequest {
     ) : OnboardingServerRequest
 }
 
+private fun JSONObject.optNonBlankString(key: String): String? =
+    if (isNull(key)) null else optString(key, "").trim().takeIf { it.isNotEmpty() }
+
+private fun JSONArray.optNonBlankString(index: Int): String? =
+    if (isNull(index)) null else optString(index, "").trim().takeIf { it.isNotEmpty() }
+
 internal fun parseOnboardingServerRequest(
     method: String,
     params: JSONObject,
@@ -382,9 +394,12 @@ internal fun parseOnboardingServerRequest(
     when (method) {
         "setup_beat" ->
             OnboardingServerRequest.SetupBeat(
-                beatId = params.optString("beat_id", params.optString("id", "default")),
-                title = params.optString("title", ""),
-                prompt = params.optString("prompt", ""),
+                beatId =
+                    params.optNonBlankString("beat_id")
+                        ?: params.optNonBlankString("id")
+                        ?: "default",
+                title = params.optNonBlankString("title") ?: "",
+                prompt = params.optNonBlankString("prompt") ?: "",
             )
         "tour" -> {
             val stepsArr = params.optJSONArray("steps") ?: JSONArray()
@@ -392,11 +407,16 @@ internal fun parseOnboardingServerRequest(
                 buildList {
                     for (i in 0 until stepsArr.length()) {
                         val step = stepsArr.optJSONObject(i) ?: continue
-                        add(DiscoveryTourStep(step.optString("title", ""), step.optString("body", "")))
+                        add(
+                            DiscoveryTourStep(
+                                title = step.optNonBlankString("title") ?: "",
+                                body = step.optNonBlankString("body") ?: "",
+                            ),
+                        )
                     }
                 }
             OnboardingServerRequest.Tour(
-                sceneId = params.optString("scene", ""),
+                sceneId = params.optNonBlankString("scene") ?: "",
                 steps = steps,
             )
         }
@@ -405,7 +425,7 @@ internal fun parseOnboardingServerRequest(
             val presets =
                 buildList {
                     for (i in 0 until arr.length()) {
-                        arr.optString(i, "").takeIf { it.isNotBlank() }?.let(::add)
+                        arr.optNonBlankString(i)?.let(::add)
                     }
                 }
             OnboardingServerRequest.ThemePick(
@@ -415,9 +435,12 @@ internal fun parseOnboardingServerRequest(
         }
         "theme.apply" ->
             OnboardingServerRequest.ThemeApply(
-                presetId = params.optString("preset_id", params.optString("theme", ThemePresetCatalog.windowLight.id)),
-                accent = params.optString("accent", "").takeIf { it.isNotBlank() },
-                skinEtag = params.optString("skin_etag", "").takeIf { it.isNotBlank() },
+                presetId =
+                    params.optNonBlankString("preset_id")
+                        ?: params.optNonBlankString("theme")
+                        ?: ThemePresetCatalog.windowLight.id,
+                accent = params.optNonBlankString("accent"),
+                skinEtag = params.optNonBlankString("skin_etag"),
             )
         else -> null
     }
@@ -445,14 +468,36 @@ internal fun NativeGatewayConnection.asOnboardingTransport(): OnboardingGatewayT
 internal class OnboardingRpcClient(
     private val transport: OnboardingGatewayTransport,
 ) {
-    suspend fun fetchState(): RemoteOnboardingState {
-        val result = transport.call("onboarding.state", JSONObject())
+    suspend fun fetchState(
+        sessionless: Boolean = false,
+        assumeFresh: Boolean = false,
+    ): RemoteOnboardingState {
+        val params = JSONObject()
+        if (sessionless) params.put("sessionless", true)
+        if (assumeFresh) params.put("assume_fresh", true)
+        val result = transport.call("onboarding.state", params)
         return parseRemoteState(result)
     }
 
-    suspend fun start(connectionMode: OnboardingConnectionChoice? = null): RemoteOnboardingState {
+    suspend fun start(
+        connectionMode: OnboardingConnectionChoice? = null,
+        rerun: Boolean = false,
+        freshLaunch: Boolean = false,
+        locale: String? = null,
+    ): RemoteOnboardingState {
         val params = JSONObject()
-        if (connectionMode != null) params.put("connection_mode", connectionMode.id)
+        if (connectionMode != null) {
+            val factsSource =
+                if (connectionMode == OnboardingConnectionChoice.LOCAL_DEVICE) {
+                    "local"
+                } else {
+                    "remote"
+                }
+            params.put("facts_source", factsSource)
+        }
+        if (rerun) params.put("rerun", true)
+        if (freshLaunch) params.put("fresh_launch", true)
+        locale?.trim()?.takeIf { it.isNotEmpty() }?.let { params.put("locale", it) }
         val result = transport.call("onboarding.start", params)
         return parseRemoteState(result)
     }
@@ -461,19 +506,46 @@ internal class OnboardingRpcClient(
         runId: String,
         step: OnboardingStep,
     ): RemoteOnboardingState {
-        val params =
-            JSONObject()
-                .put("run_id", runId)
-                .put("beat", step.id)
+        val wireStep =
+            if (step == OnboardingStep.PROVIDER_SETUP) {
+                "model"
+            } else {
+                "preferences"
+            }
+        return setRun(run = true, step = wireStep, sessionless = true)
+    }
+
+    suspend fun setRun(
+        run: Boolean,
+        step: String? = null,
+        sessionless: Boolean = true,
+        restart: Boolean = false,
+        markProfileOffered: Boolean = false,
+    ): RemoteOnboardingState {
+        val params = JSONObject().put("run", run)
+        if (sessionless) params.put("sessionless", true)
+        if (step == "preferences" || step == "model") params.put("step", step)
+        if (restart) params.put("restart", true)
+        if (markProfileOffered) params.put("mark_profile_offered", true)
         val result = transport.call("onboarding.set_run", params)
         return parseRemoteState(result)
     }
 
-    suspend fun skip(reason: String = "user_skipped"): RemoteOnboardingState {
-        val params = JSONObject().put("reason", reason)
+    suspend fun skip(
+        reason: String = "user_skipped",
+        sessionId: String? = null,
+    ): RemoteOnboardingState {
+        val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanSessionId == null) {
+            return markSkippedSessionless()
+        }
+        val params = JSONObject().put("session_id", cleanSessionId)
         val result = transport.call("onboarding.skip", params)
         return parseRemoteState(result)
     }
+
+    suspend fun markSkippedSessionless(): RemoteOnboardingState =
+        setRun(run = false, sessionless = true)
 
     companion object {
         private val sharedHttpClient: OkHttpClient by lazy {
@@ -531,15 +603,53 @@ internal class OnboardingRpcClient(
             )
         }
 
-        internal fun parseRemoteState(result: JSONObject): RemoteOnboardingState =
-            RemoteOnboardingState(
-                completed = result.optBoolean("completed", false),
-                skipped = result.optBoolean("skipped", false),
-                activeRunId = result.optString("run_id", "").takeIf { it.isNotBlank() },
-                currentBeat = result.optString("current_beat", "").takeIf { it.isNotBlank() },
-                selectedThemeId = result.optString("theme_id", "").takeIf { it.isNotBlank() },
-                selectedAccent = result.optString("accent", "").takeIf { it.isNotBlank() },
+        internal fun parseRemoteState(result: JSONObject): RemoteOnboardingState {
+            val sessionId =
+                result.optNonBlankString("session_id")
+                    ?: result.optNonBlankString("stored_session_id")
+            val activeRunId = result.optNonBlankString("run_id")
+            val hasRun = result.has("run") && !result.isNull("run")
+            val hasEligible = result.has("eligible") && !result.isNull("eligible")
+            val hasCompleted = result.has("completed") && !result.isNull("completed")
+            val skipped = result.optBoolean("skipped", false)
+            val started = result.optBoolean("started", false)
+            val resumed = result.optBoolean("resumed", false)
+            val runDue =
+                if (hasRun) {
+                    result.optBoolean("run", false)
+                } else {
+                    !result.optBoolean("completed", false) && !skipped
+                }
+            val eligible = if (hasEligible) result.optBoolean("eligible", false) else true
+            val completed =
+                when {
+                    hasCompleted -> result.optBoolean("completed", false)
+                    hasRun -> !runDue && !skipped && activeRunId == null && sessionId == null
+                    else -> false
+                }
+            val currentBeat =
+                result.optNonBlankString("current_beat")
+                    ?: result.optNonBlankString("step")?.takeIf { started }?.let { step ->
+                        when (step) {
+                            "model" -> OnboardingStep.PROVIDER_SETUP.id
+                            "preferences" -> OnboardingStep.BASIC_PREFERENCES.id
+                            else -> step
+                        }
+                    }
+            return RemoteOnboardingState(
+                completed = completed,
+                skipped = skipped,
+                activeRunId = activeRunId,
+                currentBeat = currentBeat,
+                selectedThemeId = result.optNonBlankString("theme_id"),
+                selectedAccent = result.optNonBlankString("accent"),
                 updatedAtEpochSeconds = result.optLong("updated_at", 0L),
+                runDue = runDue,
+                eligible = eligible,
+                sessionId = sessionId,
+                started = started,
+                resumed = resumed,
             )
+        }
     }
 }
