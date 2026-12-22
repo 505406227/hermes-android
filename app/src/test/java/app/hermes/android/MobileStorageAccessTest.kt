@@ -1,0 +1,282 @@
+package app.hermes.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+
+class MobileStorageAccessTest {
+    private class FakeStorageBackend : StorageGrantBackend {
+        var rawJson: String? = null
+        val osPermissions = LinkedHashMap<String, PersistedUriPermissionState>()
+        var allFilesGranted: Boolean = false
+
+        override fun loadRawJson(): String? = rawJson
+
+        override fun saveRawJson(serialized: String): Boolean {
+            rawJson = serialized
+            return true
+        }
+
+        override fun persistedUriPermissions(): List<PersistedUriPermissionState> = osPermissions.values.toList()
+
+        override fun takePersistablePermission(
+            treeUri: String,
+            writable: Boolean,
+        ) {
+            val prev = osPermissions[treeUri]
+            osPermissions[treeUri] =
+                PersistedUriPermissionState(
+                    uri = treeUri,
+                    read = true,
+                    write = writable || (prev?.write == true),
+                )
+        }
+
+        override fun releasePersistablePermission(
+            treeUri: String,
+            releaseRead: Boolean,
+            releaseWrite: Boolean,
+        ) {
+            val prev = osPermissions[treeUri] ?: return
+            val nextRead = if (releaseRead) false else prev.read
+            val nextWrite = if (releaseWrite) false else prev.write
+            if (!nextRead && !nextWrite) {
+                osPermissions.remove(treeUri)
+            } else {
+                osPermissions[treeUri] = prev.copy(read = nextRead, write = nextWrite)
+            }
+        }
+
+        override fun isAllFilesAccessGranted(): Boolean = allFilesGranted
+    }
+
+    @Test
+    fun supportsMultipleSimultaneousFoldersAndStrictProfileSiteIsolation() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend, clock = { Instant.parse("2026-05-10T00:00:00Z") })
+
+        val f1 =
+            manager.grantFolder(
+                owner = "acct-1",
+                profile = "bot-a",
+                treeUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments",
+                label = "Documents",
+                writable = true,
+                siteKey = "https://srv-a.example",
+            )
+        val f2 =
+            manager.grantFolder(
+                owner = "acct-1",
+                profile = "bot-a",
+                treeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownloads",
+                label = "Downloads",
+                writable = true,
+                siteKey = "https://srv-a.example",
+            )
+        val f3 =
+            manager.grantFolder(
+                owner = "acct-1",
+                profile = "bot-a",
+                treeUri = "content://com.android.externalstorage.documents/tree/primary%3AWork",
+                label = "Work",
+                writable = false,
+                siteKey = "https://srv-a.example",
+            )
+        manager.grantFolder(
+            owner = "acct-1",
+            profile = "bot-b",
+            treeUri = "content://com.android.externalstorage.documents/tree/primary%3ANotes",
+            label = "Notes",
+            writable = true,
+            siteKey = "https://srv-b.example",
+        )
+
+        assertEquals(listOf(f1.id, f2.id, f3.id), manager.listFolders("acct-1", "bot-a").map { it.id })
+        assertEquals(1, manager.listFolders("acct-1", "bot-b").size)
+        assertEquals(0, manager.listFolders("acct-2", "bot-a").size)
+
+        // Revoking site B leaves site A untouched.
+        assertEquals(1, manager.revokeAllForSite("https://srv-b.example"))
+        assertEquals(3, manager.listFolders("acct-1", "bot-a").size)
+        assertEquals(0, manager.listFolders("acct-1", "bot-b").size)
+    }
+
+    @Test
+    fun referenceCountedUriReleasePreservesSharedReadWhenWritableBotRevokes() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend)
+        val sharedUri = "content://com.android.externalstorage.documents/tree/primary%3AShared"
+
+        val writableGrant =
+            manager.grantFolder("acct-1", "bot-writer", sharedUri, "Shared", writable = true, siteKey = "site-1")
+        val readOnlyGrant =
+            manager.grantFolder("acct-1", "bot-reader", sharedUri, "Shared", writable = false, siteKey = "site-1")
+
+        assertTrue(backend.osPermissions[sharedUri]?.read == true)
+        assertTrue(backend.osPermissions[sharedUri]?.write == true)
+
+        // Revoking writable bot releases write permission but keeps read for bot-reader.
+        assertTrue(manager.revokeFolder(writableGrant.id))
+        assertTrue(backend.osPermissions[sharedUri]?.read == true)
+        assertFalse(backend.osPermissions[sharedUri]?.write == true)
+
+        // Revoking last holder releases read permission completely.
+        assertTrue(manager.revokeFolder(readOnlyGrant.id))
+        assertFalse(backend.osPermissions.containsKey(sharedUri))
+
+        // Re-granting an existing writable folder as read-only releases OS write permission immediately.
+        val soloUri = "content://com.android.externalstorage.documents/tree/primary%3ASolo"
+        manager.grantFolder("acct-1", "bot-solo", soloUri, "Solo", writable = true, siteKey = "site-1")
+        assertTrue(backend.osPermissions[soloUri]?.write == true)
+        manager.grantFolder("acct-1", "bot-solo", soloUri, "Solo", writable = false, siteKey = "site-1")
+        assertTrue(backend.osPermissions[soloUri]?.read == true)
+        assertFalse(backend.osPermissions[soloUri]?.write == true)
+
+        // When another bot still holds write on the same URI, re-granting one bot read-only preserves OS write.
+        manager.grantFolder("acct-1", "bot-a", soloUri, "Solo", writable = true, siteKey = "site-1")
+        manager.grantFolder("acct-1", "bot-b", soloUri, "Solo", writable = true, siteKey = "site-1")
+        manager.grantFolder("acct-1", "bot-a", soloUri, "Solo", writable = false, siteKey = "site-1")
+        assertTrue(backend.osPermissions[soloUri]?.write == true)
+    }
+
+    @Test
+    fun reconcileDetectsSystemRevocationsAndWriteDowngrades() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend)
+        val uriKeep = "content://docs/tree/keep"
+        val uriDowngrade = "content://docs/tree/downgrade"
+        val uriRevoked = "content://docs/tree/revoked"
+
+        manager.grantFolder("u1", "p1", uriKeep, "Keep", writable = true, siteKey = "s1")
+        manager.grantFolder("u1", "p1", uriDowngrade, "Downgrade", writable = true, siteKey = "s1")
+        manager.grantFolder("u1", "p1", uriRevoked, "Revoked", writable = true, siteKey = "s1")
+
+        // Simulate external OS revocation & write strip + All-Files toggle enabled.
+        backend.osPermissions.remove(uriRevoked)
+        backend.osPermissions[uriDowngrade] = PersistedUriPermissionState(uriDowngrade, read = true, write = false)
+        backend.allFilesGranted = true
+
+        val report = manager.reconcile("u1", "p1")
+        assertTrue(report.allFilesAccessGranted)
+        assertEquals(2, report.activeFolders.size)
+        assertEquals(listOf(uriRevoked), report.revokedBySystem.map { it.treeUri })
+        assertEquals(listOf(uriDowngrade), report.downgradedToReadOnly.map { it.treeUri })
+        assertFalse(report.activeFolders.first { it.treeUri == uriDowngrade }.writable)
+    }
+
+    @Test
+    fun batchWriteLifts6MiBAndSingleFileCapsWhileBlockingTraversalAndDisallowedWrites() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend)
+        val uri = "content://docs/tree/project"
+
+        val folder =
+            manager.grantFolder(
+                owner = "u1",
+                profile = "p1",
+                treeUri = uri,
+                label = "Project",
+                writable = true,
+                siteKey = "s1",
+                maxFileBytes = null,
+                allowBatchWrites = true,
+            )
+
+        // 15 files including a 50 MiB asset (> 6 MiB) are allowed when authorized!
+        val largeBatch =
+            (1..15).map { idx ->
+                StorageBatchWriteItem(
+                    relativePath = "exports/asset_$idx.bin",
+                    byteSize = if (idx == 1) 50L * 1024L * 1024L else 128L * 1024L,
+                )
+            }
+        val allowed = manager.authorizeBatchWrite("u1", "p1", folder.id, largeBatch)
+        assertTrue(allowed is StorageBatchWriteDecision.Allowed)
+        assertEquals(15, (allowed as StorageBatchWriteDecision.Allowed).items.size)
+        assertTrue(allowed.totalBytes > 50L * 1024L * 1024L)
+
+        // Path traversal rejected.
+        val traversal =
+            manager.authorizeBatchWrite(
+                "u1",
+                "p1",
+                folder.id,
+                listOf(StorageBatchWriteItem("../escape.txt", 10L)),
+            )
+        assertTrue(traversal is StorageBatchWriteDecision.Denied)
+
+        // User-configured maxFileBytes respected.
+        val capped =
+            manager.grantFolder(
+                owner = "u1",
+                profile = "p1",
+                treeUri = "content://docs/tree/capped",
+                label = "Capped",
+                writable = true,
+                siteKey = "s1",
+                maxFileBytes = 1024L,
+                allowBatchWrites = false,
+            )
+        assertTrue(
+            manager.authorizeBatchWrite(
+                "u1",
+                "p1",
+                capped.id,
+                listOf(StorageBatchWriteItem("big.txt", 2048L)),
+            ) is StorageBatchWriteDecision.Denied,
+        )
+        assertTrue(
+            manager.authorizeBatchWrite(
+                "u1",
+                "p1",
+                capped.id,
+                listOf(
+                    StorageBatchWriteItem("a.txt", 100L),
+                    StorageBatchWriteItem("b.txt", 100L),
+                ),
+            ) is StorageBatchWriteDecision.Denied,
+        )
+
+        // Downgrading folder to read-only blocks subsequent writes immediately.
+        manager.downgradeFolderToReadOnly(folder.id)
+        assertTrue(
+            manager.authorizeBatchWrite(
+                "u1",
+                "p1",
+                folder.id,
+                listOf(StorageBatchWriteItem("ok.txt", 10L)),
+            ) is StorageBatchWriteDecision.Denied,
+        )
+    }
+
+    @Test
+    fun permissionReturnTrackerAndChannelGuidanceReportExactTransitions() {
+        var granted = false
+        val tracker = StoragePermissionReturnTracker { granted }
+
+        assertEquals(StorageSettingsReturnOutcome.Unchanged, tracker.onReturnToForeground())
+
+        tracker.markLaunched(PendingStorageSettingsAction.ALL_FILES_ACCESS)
+        assertTrue(tracker.hasPendingCheck)
+        assertEquals(StorageSettingsReturnOutcome.CancelledOrDenied, tracker.onReturnToForeground())
+        assertFalse(tracker.hasPendingCheck)
+
+        tracker.markLaunched(PendingStorageSettingsAction.ALL_FILES_ACCESS)
+        granted = true
+        assertEquals(StorageSettingsReturnOutcome.Granted, tracker.onReturnToForeground())
+
+        tracker.markLaunched(PendingStorageSettingsAction.ALL_FILES_ACCESS)
+        granted = false
+        assertEquals(StorageSettingsReturnOutcome.Revoked, tracker.onReturnToForeground())
+
+        val sideload = storageChannelGuidance(StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE)
+        assertTrue(sideload.allFilesAccessAllowed)
+        assertEquals(StorageGrantMode.SAF_TREE_PERSISTED, sideload.recommendedPrimaryMode)
+
+        val play = storageChannelGuidance(StorageDistributionChannel.GOOGLE_PLAY_STORE)
+        assertFalse(play.allFilesAccessAllowed)
+        assertEquals(StorageGrantMode.SAF_TREE_PERSISTED, play.recommendedPrimaryMode)
+    }
+}

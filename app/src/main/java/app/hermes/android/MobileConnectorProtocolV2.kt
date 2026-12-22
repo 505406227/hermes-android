@@ -1,0 +1,798 @@
+package app.hermes.android
+
+import android.util.Base64
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+internal const val MOBILE_CONNECTOR_PROTOCOL_VERSION = 2
+internal const val MOBILE_CONNECTOR_MAX_CLAIM_BATCH = 4
+internal const val MOBILE_CONNECTOR_LEASE_SECONDS = 35
+internal const val MOBILE_CONNECTOR_MAX_RESULT_BYTES = 128_000
+internal const val MOBILE_CONNECTOR_MAX_ARGS_BYTES = 16_000
+internal const val MOBILE_CONNECTOR_MAX_GRANTS = 16
+internal const val MOBILE_CONNECTOR_MAX_FEATURES = 64
+internal const val MOBILE_CONNECTOR_MAX_CALENDARS = 128
+internal const val MOBILE_CONNECTOR_MIN_TOKEN_LENGTH = 32
+internal const val MOBILE_CONNECTOR_MAX_TOKEN_LENGTH = 128
+
+internal val MOBILE_CONNECTOR_VALID_GRANTS: Set<String> =
+    setOf(
+        "calendar.read",
+        "calendar.write",
+        "reminders.read",
+        "reminders.write",
+        "health.read",
+        "health.write",
+        "location.read",
+        "contacts.read",
+        "alarms.manage",
+    )
+
+internal val MOBILE_CONNECTOR_SUPPORTED_FEATURES: Set<String> =
+    setOf(
+        "reminders.update",
+        "reminders.query",
+    )
+
+internal val MOBILE_CONNECTOR_CONTACT_FIELDS: Set<String> =
+    setOf("phone", "email", "birthday", "address")
+
+internal val MOBILE_CONNECTOR_HEALTH_WRITE_METRICS: Set<String> =
+    setOf(
+        "weight",
+        "body_fat",
+        "dietary_energy",
+        "protein",
+        "carbohydrates",
+        "fat",
+        "sugar",
+        "fiber",
+        "sodium",
+        "caffeine",
+        "water",
+        "mindful_minutes",
+    )
+
+internal val MOBILE_CONNECTOR_HEALTH_METRICS: Set<String> =
+    MOBILE_CONNECTOR_HEALTH_WRITE_METRICS +
+        setOf(
+            "steps",
+            "walking_running_distance",
+            "cycling_distance",
+            "flights_climbed",
+            "active_energy",
+            "resting_energy",
+            "exercise_minutes",
+            "stand_minutes",
+            "heart_rate",
+            "resting_heart_rate",
+            "walking_heart_rate",
+            "heart_rate_variability",
+            "vo2_max",
+            "respiratory_rate",
+            "blood_oxygen",
+            "blood_pressure",
+            "blood_glucose",
+            "wrist_temperature",
+            "lean_body_mass",
+            "body_mass_index",
+            "height",
+            "sleep",
+            "workouts",
+        )
+
+internal val MOBILE_CONNECTOR_RESULT_STATUSES: Set<String> =
+    setOf("succeeded", "unavailable", "failed")
+
+private val v2DeviceIdRegex = Regex("[A-Za-z0-9_-]{1,128}")
+private val v2RequestIdRegex = Regex("[A-Za-z0-9_-]{1,96}")
+private val v2LeaseRegex = Regex("[A-Za-z0-9_-]{32}")
+private val v2InstallIdRegex = Regex("[0-9a-f]{64}")
+private val v2InstallKeyRegex = Regex("[A-Za-z0-9_-]{32,256}")
+private val v2PairSources = setOf("config", "environment", "plugin")
+private val v2LoopbackHosts = setOf("localhost", "127.0.0.1", "::1")
+
+internal sealed class MobileConnectorProtocolException(
+    val httpCode: Int,
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
+
+/** HTTP 401: missing/short device token or expired dashboard session. */
+internal class MobileDeviceTokenRequiredException(
+    message: String = "设备配对令牌缺失或登录已失效",
+) : MobileConnectorProtocolException(401, message)
+
+/** HTTP 403: device_id + token rejected by bridge; dashboard session remains valid. */
+internal class MobileDeviceTokenRejectedException(
+    message: String = "设备配对令牌已失效，请重新登记设备",
+) : MobileConnectorProtocolException(403, message)
+
+/** HTTP 409: bridge/pairing refusal (stale lease, revoked request, or conflicting install key). */
+internal class MobileConnectorConflictException(
+    message: String = "连接器拒绝了此次请求",
+) : MobileConnectorProtocolException(409, message)
+
+/** HTTP 503: profile storage locked or temporarily unavailable (safe to retry). */
+internal class MobileConnectorBusyException(
+    message: String = "连接器存储繁忙，请稍后重试",
+) : MobileConnectorProtocolException(503, message)
+
+/** HTTP 400 / 404 / 415 / 422 or other non-retryable protocol error. */
+internal class MobileConnectorRequestException(
+    httpCode: Int,
+    message: String,
+) : MobileConnectorProtocolException(httpCode, message)
+
+internal data class MobileSetupInfo(
+    val protocolVersion: Int,
+    val pluginVersion: String,
+    val state: String,
+    val profiles: List<String>,
+)
+
+internal data class MobileDeviceCalendarScope(
+    val id: String,
+    val title: String,
+    val writable: Boolean,
+) {
+    init {
+        require(id.isNotEmpty() && id.length <= 256) { "Invalid calendar id length" }
+    }
+
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("id", id)
+            .put("title", title.take(300))
+            .put("writable", writable)
+}
+
+internal data class MobileDeviceScope(
+    val calendarIds: List<String> = emptyList(),
+    val calendars: List<MobileDeviceCalendarScope> = emptyList(),
+    val healthMetrics: List<String> = emptyList(),
+    val healthWriteMetrics: List<String> = emptyList(),
+    val contactFields: List<String> = emptyList(),
+) {
+    init {
+        require(calendarIds.size <= MOBILE_CONNECTOR_MAX_CALENDARS) { "Too many calendar ids" }
+        require(calendars.size <= MOBILE_CONNECTOR_MAX_CALENDARS) { "Too many calendar descriptors" }
+        require(calendarIds.all { it.isNotEmpty() && it.length <= 256 }) { "Invalid calendar id" }
+        val idSet = calendarIds.toSet()
+        require(calendars.all { it.id in idSet }) { "Calendar details must belong to calendar_ids" }
+        require(healthMetrics.all { it in MOBILE_CONNECTOR_HEALTH_METRICS }) { "Unknown health metric" }
+        require(healthWriteMetrics.all { it in MOBILE_CONNECTOR_HEALTH_WRITE_METRICS }) {
+            "Unknown health write metric"
+        }
+        require(contactFields.all { it in MOBILE_CONNECTOR_CONTACT_FIELDS }) { "Unknown contact field" }
+    }
+
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("calendar_ids", JSONArray(calendarIds.distinct().sorted()))
+            .put("calendars", JSONArray(calendars.sortedBy { it.id }.map { it.toJson() }))
+            .put("health_metrics", JSONArray(healthMetrics.distinct().sorted()))
+            .put("health_write_metrics", JSONArray(healthWriteMetrics.distinct().sorted()))
+            .put("contact_fields", JSONArray(contactFields.distinct().sorted()))
+
+    companion object {
+        val EMPTY = MobileDeviceScope()
+    }
+}
+
+internal data class MobileDeviceRegistration(
+    val deviceId: String,
+    val name: String,
+    val token: String,
+    val grants: Set<String>,
+    val scope: MobileDeviceScope = MobileDeviceScope.EMPTY,
+    val features: Set<String> = emptySet(),
+) {
+    init {
+        require(v2DeviceIdRegex.matches(deviceId)) { "Invalid device_id" }
+        require(name.isNotBlank() && name.length <= 128) { "Invalid device name" }
+        require(token.length in MOBILE_CONNECTOR_MIN_TOKEN_LENGTH..MOBILE_CONNECTOR_MAX_TOKEN_LENGTH) {
+            "Device token must be 32..128 chars"
+        }
+        require(grants.size <= MOBILE_CONNECTOR_MAX_GRANTS) { "Too many grants" }
+        require(grants.all { it in MOBILE_CONNECTOR_VALID_GRANTS }) { "Unknown grant" }
+        require(features.size <= MOBILE_CONNECTOR_MAX_FEATURES) { "Too many features" }
+    }
+
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("name", name)
+            .put("grants", JSONArray(grants.sorted()))
+            .put("token", token)
+            .put("scope", scope.toJson())
+            .put("features", JSONArray(features.sorted()))
+
+    /**
+     * Deterministic fingerprint of the wire payload. Upstream `bridge.db` cancels ALL in-flight
+     * and cached requests whenever `PUT /devices/{id}` changes `scope` or `features`, so callers
+     * should skip re-registering when the fingerprint has not changed.
+     */
+    fun canonicalFingerprint(): String = toJson().toString()
+}
+
+internal data class MobileClaimedRequest(
+    val id: String,
+    val profile: String,
+    val deviceId: String,
+    val operation: String,
+    val arguments: JSONObject,
+    val status: String,
+    val createdAt: Double,
+    val expiresAt: Double,
+    val lease: String,
+)
+
+internal data class MobileRequestRecord(
+    val id: String,
+    val profile: String,
+    val deviceId: String?,
+    val operation: String,
+    val arguments: JSONObject,
+    val status: String,
+    val createdAt: Double,
+    val expiresAt: Double,
+    val result: JSONObject?,
+)
+
+internal data class MobileDeviceResultPayload(
+    val status: String,
+    val data: Any? = null,
+    val error: String? = null,
+    val observedAt: Instant = Instant.now(),
+) {
+    init {
+        require(status in MOBILE_CONNECTOR_RESULT_STATUSES) { "Invalid device result status: $status" }
+    }
+
+    fun toJson(): JSONObject =
+        JSONObject().apply {
+            put("status", status)
+            if (data != null) put("data", data)
+            if (error != null) put("error", error)
+            put("observed_at", observedAt.toString())
+        }
+
+    fun encodedByteSize(): Int = toJson().toString().toByteArray(Charsets.UTF_8).size
+
+    fun validateSizeLimit() {
+        val bytes = encodedByteSize()
+        require(bytes <= MOBILE_CONNECTOR_MAX_RESULT_BYTES) {
+            "Device result exceeds 128000 byte limit ($bytes bytes)"
+        }
+    }
+}
+
+internal data class MobilePushPairStatus(
+    val paired: Boolean,
+    val installId: String?,
+    val relayUrl: String?,
+    val source: String?,
+    val notificationsReady: Boolean,
+)
+
+internal data class MobilePushPairResult(
+    val installKey: String,
+    val installId: String,
+    val previewKey: String,
+    val relayUrl: String,
+    val source: String,
+    val notificationsReady: Boolean,
+)
+
+internal fun validateConnectorRelayUrl(relayUrl: String): String {
+    require(relayUrl.isNotEmpty()) { "Relay URL is required" }
+    require(relayUrl.none { it.isWhitespace() || it.code < 0x20 || it.code >= 0x7F }) {
+        "Relay URL must not contain whitespace or control characters"
+    }
+    require('?' !in relayUrl && '#' !in relayUrl) {
+        "Relay URL must not carry a query string or fragment"
+    }
+    val parsed = requireNotNull(relayUrl.toHttpUrlOrNull()) { "Relay URL is invalid" }
+    require(parsed.username.isEmpty() && parsed.password.isEmpty()) {
+        "Relay URL must not carry userinfo"
+    }
+    val allowedScheme = parsed.isHttps || (parsed.scheme == "http" && parsed.host in v2LoopbackHosts)
+    require(allowedScheme) { "Relay URL must start with https:// (http:// only for localhost)" }
+    return relayUrl.trimEnd('/')
+}
+
+internal fun validateConnectorInstallKey(installKey: String): String {
+    require(v2InstallKeyRegex.matches(installKey)) {
+        "Install key must be 32..256 URL-safe ASCII characters"
+    }
+    return installKey
+}
+
+internal fun Api.mobileConnectorV2(
+    profile: String,
+    guard: () -> Unit = {},
+): MobileConnectorProtocolV2 = MobileConnectorProtocolV2(this, profile, guard)
+
+/**
+ * Full Hermes Mobile App Connector protocol v2 client (`hermes-mobile-app-connector` >= 2.0.4).
+ *
+ * Uses `protocol_version == 2` capability checks instead of a hardcoded plugin-version allowlist,
+ * separates HTTP 403 (device token rejected) from HTTP 401 (missing token / expired dashboard
+ * session), enforces the 128 KB result cap, and supports full `/pair` and `/sessions/silent` routes.
+ */
+internal class MobileConnectorProtocolV2(
+    private val api: Api,
+    private val profile: String,
+    private val guard: () -> Unit = {},
+) {
+    private val owner = requireNotNull(api.identity) { "Authenticated dashboard identity required" }
+    private val generation = api.nativeGateway.authenticationGeneration
+    private val http =
+        api.authenticatedHttpClient
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(1, 4, TimeUnit.SECONDS))
+            .cache(null)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    private val base = requireNotNull(api.origin.resolve("/api/plugins/hermes-mobile-app-connector/"))
+
+    init {
+        require(nativeProfileName.matches(profile) && profile !in setOf("current", "all")) {
+            "Invalid profile name: $profile"
+        }
+    }
+
+    suspend fun setup(): MobileSetupInfo {
+        val info = send(method = "GET", path = "setup", includeProfile = false)
+        val protocol = (info.opt("protocol_version") as? Number)?.toInt()
+        if (protocol != MOBILE_CONNECTOR_PROTOCOL_VERSION) {
+            throw MobileSetupProblem("手机连接器协议不兼容", SharingAvailability.Incompatible)
+        }
+        val state = info.opt("state") as? String
+        if (state != "ready") {
+            throw MobileSetupProblem("手机连接器尚未就绪", SharingAvailability.Starting)
+        }
+        val profilesJson =
+            info.optJSONArray("profiles")
+                ?: throw MobileSetupProblem("未能核实连接器的 Bot 范围", SharingAvailability.InvalidScope)
+        val profiles = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (index in 0 until profilesJson.length()) {
+            val name = profilesJson.opt(index)
+            if (name !is String || name.isBlank() || !seen.add(name)) {
+                throw MobileSetupProblem("连接器返回的 Bot 名单不完整或重复", SharingAvailability.InvalidScope)
+            }
+            profiles.add(name)
+        }
+        if (profile !in seen) {
+            throw MobileSetupProblem("连接器未列出此 Bot", SharingAvailability.Unlisted)
+        }
+        val version = (info.opt("plugin_version") as? String)?.trim().orEmpty()
+        if (version.isEmpty()) {
+            throw MobileSetupProblem("连接器未报告版本号", SharingAvailability.Incompatible)
+        }
+        return MobileSetupInfo(
+            protocolVersion = protocol,
+            pluginVersion = version,
+            state = state,
+            profiles = profiles,
+        )
+    }
+
+    suspend fun registerDevice(registration: MobileDeviceRegistration) {
+        val response =
+            send(
+                method = "PUT",
+                path = "devices/${registration.deviceId}",
+                body = registration.toJson(),
+            )
+        require(response.optString("status") == "registered") { "Unexpected device registration status" }
+    }
+
+    /**
+     * Registers only when [registration] differs from [lastSyncedFingerprint], preventing
+     * gratuitous `PUT /devices/{id}` churn that would cancel in-flight requests in upstream
+     * `bridge.db`. Returns the new canonical fingerprint.
+     */
+    suspend fun registerDeviceIfChanged(
+        registration: MobileDeviceRegistration,
+        lastSyncedFingerprint: String?,
+    ): String {
+        val nextFingerprint = registration.canonicalFingerprint()
+        if (nextFingerprint == lastSyncedFingerprint) {
+            return nextFingerprint
+        }
+        registerDevice(registration)
+        return nextFingerprint
+    }
+
+    /** Upstream has no DELETE /devices/{id}; empty grants & scope cancel pending work and unpair. */
+    suspend fun unpairDevice(
+        binding: MobileBinding,
+        name: String = "Hermes Android",
+    ) {
+        registerDevice(
+            MobileDeviceRegistration(
+                deviceId = binding.id,
+                name = name,
+                token = binding.token,
+                grants = emptySet(),
+                scope = MobileDeviceScope.EMPTY,
+                features = emptySet(),
+            ),
+        )
+    }
+
+    suspend fun claimPending(binding: MobileBinding): List<MobileClaimedRequest> {
+        require(binding.token.length >= MOBILE_CONNECTOR_MIN_TOKEN_LENGTH) { "Device token too short" }
+        val response =
+            send(
+                method = "POST",
+                path = "devices/${binding.id}/pending",
+                body = JSONObject(),
+                deviceToken = binding.token,
+            )
+        val rows = response.getJSONArray("requests")
+        require(rows.length() <= MOBILE_CONNECTOR_MAX_CLAIM_BATCH) {
+            "Connector returned more than $MOBILE_CONNECTOR_MAX_CLAIM_BATCH claimed requests"
+        }
+        val seen = mutableSetOf<String>()
+        return List(rows.length()) { idx ->
+            val row = rows.getJSONObject(idx)
+            val id = row.getString("id")
+            val rowProfile = row.getString("profile")
+            val rowDevice = row.getString("device_id")
+            val status = row.getString("status")
+            val lease = row.getString("lease")
+            val operation = row.getString("operation")
+            val createdAt = (row.get("created_at") as Number).toDouble()
+            val expiresAt = (row.get("expires_at") as Number).toDouble()
+            require(rowProfile == profile && rowDevice == binding.id && status == "running") {
+                "Claimed request metadata mismatch"
+            }
+            require(createdAt.isFinite() && expiresAt.isFinite() && createdAt >= 0.0 && expiresAt > createdAt) {
+                "Invalid claimed request timestamps"
+            }
+            require(v2RequestIdRegex.matches(id) && seen.add(id) && v2LeaseRegex.matches(lease)) {
+                "Invalid claimed request id or lease"
+            }
+            require(row.isNull("result")) { "Claimed request must not carry a prior result" }
+            MobileClaimedRequest(
+                id = id,
+                profile = rowProfile,
+                deviceId = rowDevice,
+                operation = operation,
+                arguments = row.getJSONObject("arguments"),
+                status = status,
+                createdAt = createdAt,
+                expiresAt = expiresAt,
+                lease = lease,
+            )
+        }.sortedBy { it.expiresAt }
+    }
+
+    suspend fun submitResult(
+        binding: MobileBinding,
+        request: MobileClaimedRequest,
+        result: MobileDeviceResultPayload,
+        maxRetries: Int = 2,
+    ): MobileRequestRecord {
+        require(v2RequestIdRegex.matches(request.id)) { "Invalid request_id" }
+        require(v2LeaseRegex.matches(request.lease)) { "Invalid lease" }
+        require(binding.token.length >= MOBILE_CONNECTOR_MIN_TOKEN_LENGTH) { "Device token too short" }
+        result.validateSizeLimit()
+        val resultJson = result.toJson()
+        val payload = JSONObject().put("lease", request.lease).put("result", resultJson)
+        var lastError: Throwable? = null
+        val attempts = maxOf(1, maxRetries + 1)
+        for (attempt in 0 until attempts) {
+            try {
+                val raw =
+                    send(
+                        method = "POST",
+                        path = "devices/${binding.id}/results/${request.id}",
+                        body = payload,
+                        deviceToken = binding.token,
+                    )
+                return verifyCompletedRecord(parseRequestRecord(raw), binding, request, resultJson)
+            } catch (busy: MobileConnectorBusyException) {
+                lastError = busy
+                if (attempt + 1 < attempts) {
+                    delay(150L * (attempt + 1))
+                }
+            } catch (conflict: MobileConnectorConflictException) {
+                // Re-read the recorded state: if an earlier attempt landed before response loss, accept it.
+                val recorded = runCatching { getRequest(request.id) }.getOrNull()
+                if (recorded != null && matchesCompletedRecord(recorded, binding, request, resultJson)) {
+                    return recorded
+                }
+                throw conflict
+            } catch (network: IOException) {
+                if (network is MobileConnectorProtocolException) throw network
+                lastError = network
+                val recorded = runCatching { getRequest(request.id) }.getOrNull()
+                if (recorded != null && matchesCompletedRecord(recorded, binding, request, resultJson)) {
+                    return recorded
+                }
+                if (attempt + 1 < attempts) {
+                    delay(150L * (attempt + 1))
+                }
+            }
+        }
+        throw lastError ?: IOException("Failed to submit device request result")
+    }
+
+    suspend fun getRequest(requestId: String): MobileRequestRecord {
+        require(v2RequestIdRegex.matches(requestId)) { "Invalid request_id" }
+        val raw = send(method = "GET", path = "requests/$requestId")
+        return parseRequestRecord(raw)
+    }
+
+    suspend fun getPairStatus(): MobilePushPairStatus =
+        parsePairStatus(send(method = "GET", path = "pair"))
+
+    suspend fun pairPush(
+        relayUrl: String,
+        installKey: String? = null,
+    ): MobilePushPairResult {
+        val cleanUrl = validateConnectorRelayUrl(relayUrl)
+        val body =
+            JSONObject()
+                .put("relay_url", cleanUrl)
+                .apply {
+                    if (installKey != null) {
+                        put("install_key", validateConnectorInstallKey(installKey))
+                    }
+                }
+        val raw = send(method = "POST", path = "pair", body = body)
+        return parsePairResult(raw)
+    }
+
+    suspend fun unpairPush(): MobilePushPairStatus =
+        parsePairStatus(send(method = "DELETE", path = "pair"))
+
+    suspend fun getSilentSessions(): List<String> {
+        val raw = send(method = "GET", path = "sessions/silent")
+        val array = raw.getJSONArray("silent")
+        return List(array.length()) { index ->
+            val id = array.opt(index)
+            require(id is String && id.isNotBlank()) { "Invalid silent session id" }
+            id
+        }
+    }
+
+    private fun parseRequestRecord(row: JSONObject): MobileRequestRecord {
+        val id = row.getString("id")
+        val rowProfile = row.getString("profile")
+        val deviceId = if (row.isNull("device_id")) null else row.getString("device_id")
+        val operation = row.getString("operation")
+        val arguments = row.getJSONObject("arguments")
+        val status = row.getString("status")
+        val createdAt = (row.get("created_at") as Number).toDouble()
+        val expiresAt = (row.get("expires_at") as Number).toDouble()
+        val result = if (row.isNull("result")) null else row.getJSONObject("result")
+        require(createdAt.isFinite() && expiresAt.isFinite()) { "Invalid request record timestamps" }
+        return MobileRequestRecord(
+            id = id,
+            profile = rowProfile,
+            deviceId = deviceId,
+            operation = operation,
+            arguments = arguments,
+            status = status,
+            createdAt = createdAt,
+            expiresAt = expiresAt,
+            result = result,
+        )
+    }
+
+    private fun matchesCompletedRecord(
+        record: MobileRequestRecord,
+        binding: MobileBinding,
+        request: MobileClaimedRequest,
+        expectedResult: JSONObject,
+    ): Boolean =
+        record.profile == profile &&
+            record.deviceId == binding.id &&
+            record.id == request.id &&
+            record.operation == request.operation &&
+            record.status == expectedResult.optString("status") &&
+            record.result != null &&
+            sameV2Json(record.result, expectedResult) &&
+            sameV2Json(record.arguments, request.arguments)
+
+    private fun verifyCompletedRecord(
+        record: MobileRequestRecord,
+        binding: MobileBinding,
+        request: MobileClaimedRequest,
+        expectedResult: JSONObject,
+    ): MobileRequestRecord {
+        require(matchesCompletedRecord(record, binding, request, expectedResult)) {
+            "Server completion record disagreed with submitted result"
+        }
+        return record
+    }
+
+    private fun parsePairStatus(info: JSONObject): MobilePushPairStatus {
+        val expectedKeys = setOf("paired", "install_id", "relay_url", "source", "notifications_ready")
+        require(info.keys().asSequence().toSet() == expectedKeys) { "Unexpected /pair response fields" }
+        val paired = info.get("paired") as Boolean
+        val notificationsReady = info.get("notifications_ready") as Boolean
+        val installId = if (info.isNull("install_id")) null else info.getString("install_id")
+        val relayUrl = if (info.isNull("relay_url")) null else info.getString("relay_url")
+        val source = if (info.isNull("source")) null else info.getString("source")
+        require(installId == null || v2InstallIdRegex.matches(installId)) { "Invalid install_id digest" }
+        require(source == null || source in v2PairSources) { "Unknown pairing source" }
+        if (relayUrl != null) validateConnectorRelayUrl(relayUrl)
+        if (paired) {
+            require(installId != null && relayUrl != null && source != null) {
+                "Paired status must include install_id, relay_url, and source"
+            }
+        }
+        return MobilePushPairStatus(
+            paired = paired,
+            installId = installId,
+            relayUrl = relayUrl,
+            source = source,
+            notificationsReady = notificationsReady,
+        )
+    }
+
+    private fun parsePairResult(info: JSONObject): MobilePushPairResult {
+        val expectedKeys =
+            setOf("install_key", "install_id", "preview_key", "relay_url", "source", "notifications_ready")
+        require(info.keys().asSequence().toSet() == expectedKeys) {
+            "Unexpected POST /pair response fields"
+        }
+        val installKey = info.getString("install_key")
+        val installId = info.getString("install_id")
+        val previewKey = info.getString("preview_key")
+        val relayUrl = info.getString("relay_url")
+        val source = info.getString("source")
+        val notificationsReady = info.get("notifications_ready") as Boolean
+        require(installKey.isNotEmpty() && v2InstallIdRegex.matches(installId)) { "Invalid install key/id" }
+        require(source in v2PairSources) { "Unknown pairing source" }
+        require(decodePreviewKeyBytes(previewKey).size == 32) { "preview_key must decode to 32 bytes" }
+        if (relayUrl.isNotEmpty()) validateConnectorRelayUrl(relayUrl)
+        return MobilePushPairResult(
+            installKey = installKey,
+            installId = installId,
+            previewKey = previewKey,
+            relayUrl = relayUrl,
+            source = source,
+            notificationsReady = notificationsReady,
+        )
+    }
+
+    private suspend fun send(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        deviceToken: String? = null,
+        includeProfile: Boolean = true,
+    ): JSONObject =
+        suspendCancellableCoroutine { continuation ->
+            val check =
+                NativeWriteGuard {
+                    continuation.context.ensureActive()
+                    check(api.identity == owner && generation == api.nativeGateway.authenticationGeneration)
+                    guard()
+                }
+            val url = base.newBuilder().addPathSegments(path)
+            if (includeProfile) url.addQueryParameter("profile", profile)
+            val requestBuilder = Request.Builder().url(url.build()).tag(NativeWriteGuard::class.java, check)
+            if (deviceToken != null) {
+                requestBuilder.header(DEVICE_HEADER, deviceToken)
+            }
+            val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+            val payloadBytes = (body?.toString() ?: "{}").toByteArray(Charsets.UTF_8)
+            when (method) {
+                "GET" -> requestBuilder.get()
+                "DELETE" -> requestBuilder.delete()
+                "PUT" ->
+                    requestBuilder.put(
+                        OneShotRequestBody(
+                            requireNotNull(body).toString().toByteArray(Charsets.UTF_8),
+                            jsonMediaType,
+                        ),
+                    )
+                "POST" -> requestBuilder.post(OneShotRequestBody(payloadBytes, jsonMediaType))
+                else -> error("Unsupported HTTP method: $method")
+            }
+
+            val call = http.newCall(requestBuilder.build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) = continuation.resumeWith(Result.failure(e))
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        continuation.resumeWith(
+                            runCatching {
+                                response.use { res ->
+                                    if (res.code != 200) {
+                                        throw mapHttpError(res.code, deviceToken != null, readDetailSafe(res))
+                                    }
+                                    check.verify()
+                                    res.readCapabilityJson() as JSONObject
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+        }
+
+    private fun readDetailSafe(response: Response): String? =
+        runCatching {
+            val raw = response.peekBody(4096).string()
+            if (raw.isBlank()) return@runCatching null
+            val detail = JSONObject(raw).opt("detail")
+            (detail as? String)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { sanitizeFreeTextHostPaths(it).take(512) }
+        }.getOrNull()
+
+    private fun mapHttpError(
+        code: Int,
+        hasDeviceToken: Boolean,
+        detail: String?,
+    ): MobileConnectorProtocolException =
+        when (code) {
+            401 -> MobileDeviceTokenRequiredException(detail ?: "设备配对令牌缺失或登录已失效")
+            403 ->
+                if (hasDeviceToken) {
+                    MobileDeviceTokenRejectedException(detail ?: "设备配对令牌已失效，请重新登记设备")
+                } else {
+                    MobileConnectorRequestException(403, detail ?: "当前账号无权访问此连接器接口")
+                }
+            409 -> MobileConnectorConflictException(detail ?: "连接器拒绝了此次请求")
+            503 -> MobileConnectorBusyException(detail ?: "连接器存储繁忙，请稍后重试")
+            else -> MobileConnectorRequestException(code, detail ?: "连接器请求失败 (HTTP $code)")
+        }
+}
+
+private fun decodePreviewKeyBytes(encoded: String): ByteArray =
+    try {
+        java.util.Base64.getDecoder().decode(encoded)
+    } catch (_: Throwable) {
+        Base64.decode(encoded, Base64.DEFAULT)
+    }
+
+private fun sameV2Json(
+    a: Any?,
+    b: Any?,
+): Boolean =
+    when {
+        a === b -> true
+        a is JSONObject && b is JSONObject ->
+            a.length() == b.length() &&
+                a.keys().asSequence().all { key -> b.has(key) && sameV2Json(a.opt(key), b.opt(key)) }
+        a is JSONArray && b is JSONArray ->
+            a.length() == b.length() &&
+                (0 until a.length()).all { idx -> sameV2Json(a.opt(idx), b.opt(idx)) }
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        else -> a == b
+    }

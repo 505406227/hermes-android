@@ -1,0 +1,938 @@
+package app.hermes.android
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.CalendarContract.Attendees
+import android.provider.CalendarContract.Calendars
+import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Instances
+import android.provider.CalendarContract.Reminders
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+internal enum class CalendarRecurrenceFrequency(
+    val rruleToken: String,
+) {
+    DAILY("DAILY"),
+    WEEKLY("WEEKLY"),
+    MONTHLY("MONTHLY"),
+    YEARLY("YEARLY"),
+    ;
+
+    companion object {
+        fun fromToken(token: String): CalendarRecurrenceFrequency? =
+            entries.firstOrNull { it.rruleToken.equals(token.trim(), ignoreCase = true) }
+    }
+}
+
+internal data class CalendarRecurrenceRule(
+    val frequency: CalendarRecurrenceFrequency,
+    val interval: Int = 1,
+    val byDay: Set<DayOfWeek> = emptySet(),
+    val count: Int? = null,
+    val until: Instant? = null,
+) {
+    init {
+        require(interval in 1..365) { "Recurrence interval must be 1..365" }
+        require(count == null || count in 1..1000) { "Recurrence count must be 1..1000" }
+        require(count == null || until == null) { "Recurrence cannot specify both COUNT and UNTIL" }
+    }
+
+    fun toRRule(): String =
+        buildList {
+            add("FREQ=${frequency.rruleToken}")
+            if (interval > 1) add("INTERVAL=$interval")
+            if (byDay.isNotEmpty()) {
+                val ordered = DayOfWeek.entries.filter { it in byDay }.joinToString(",") { it.toRRuleCode() }
+                add("BYDAY=$ordered")
+            }
+            if (count != null) add("COUNT=$count")
+            if (until != null) add("UNTIL=${rruleUntilFormatter.format(until.atOffset(ZoneOffset.UTC))}")
+        }.joinToString(";")
+
+    companion object {
+        private val rruleUntilFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
+
+        fun parse(rrule: String): CalendarRecurrenceRule {
+            val cleaned = rrule.trim().removePrefix("RRULE:")
+            val parts =
+                cleaned
+                    .split(';')
+                    .filter { it.isNotBlank() }
+                    .associate { token ->
+                        val eq = token.indexOf('=')
+                        require(eq > 0 && eq < token.lastIndex) { "Malformed RRULE segment: $token" }
+                        token.substring(0, eq).uppercase() to token.substring(eq + 1)
+                    }
+            val freq =
+                CalendarRecurrenceFrequency.fromToken(requireNotNull(parts["FREQ"]) { "RRULE missing FREQ" })
+                    ?: throw IllegalArgumentException("Unsupported FREQ: ${parts["FREQ"]}")
+            val interval = parts["INTERVAL"]?.toInt() ?: 1
+            val byDay =
+                parts["BYDAY"]
+                    ?.split(',')
+                    ?.filter { it.isNotBlank() }
+                    ?.map { dayFromRRuleCode(it) }
+                    ?.toSet()
+                    .orEmpty()
+            val count = parts["COUNT"]?.toInt()
+            val until = parts["UNTIL"]?.let { parseRRuleUntil(it) }
+            return CalendarRecurrenceRule(freq, interval, byDay, count, until)
+        }
+
+        private fun DayOfWeek.toRRuleCode(): String =
+            when (this) {
+                DayOfWeek.MONDAY -> "MO"
+                DayOfWeek.TUESDAY -> "TU"
+                DayOfWeek.WEDNESDAY -> "WE"
+                DayOfWeek.THURSDAY -> "TH"
+                DayOfWeek.FRIDAY -> "FR"
+                DayOfWeek.SATURDAY -> "SA"
+                DayOfWeek.SUNDAY -> "SU"
+            }
+
+        private fun dayFromRRuleCode(code: String): DayOfWeek =
+            when (code.trim().uppercase()) {
+                "MO" -> DayOfWeek.MONDAY
+                "TU" -> DayOfWeek.TUESDAY
+                "WE" -> DayOfWeek.WEDNESDAY
+                "TH" -> DayOfWeek.THURSDAY
+                "FR" -> DayOfWeek.FRIDAY
+                "SA" -> DayOfWeek.SATURDAY
+                "SU" -> DayOfWeek.SUNDAY
+                else -> throw IllegalArgumentException("Invalid BYDAY token: $code")
+            }
+
+        private fun parseRRuleUntil(raw: String): Instant =
+            when {
+                raw.endsWith("Z") && raw.length == 16 ->
+                    Instant.from(
+                        DateTimeFormatter
+                            .ofPattern("yyyyMMdd'T'HHmmssX")
+                            .parse(raw),
+                    )
+                raw.length == 8 ->
+                    LocalDate
+                        .parse(raw, DateTimeFormatter.BASIC_ISO_DATE)
+                        .atStartOfDay(ZoneOffset.UTC)
+                        .toInstant()
+                else -> Instant.parse(raw)
+            }
+    }
+}
+
+internal data class MobileCalendarInfo(
+    val id: String,
+    val providerId: Long,
+    val title: String,
+    val accountName: String,
+    val accountType: String,
+    val writable: Boolean,
+    val primary: Boolean = false,
+    val color: Int? = null,
+) {
+    fun toScopeEntry(): MobileDeviceCalendarScope =
+        MobileDeviceCalendarScope(id = id, title = title, writable = writable)
+}
+
+internal data class MobileCalendarEventRecord(
+    val id: String,
+    val calendarId: String,
+    val title: String,
+    val start: Instant,
+    val end: Instant,
+    val allDay: Boolean = false,
+    val notes: String? = null,
+    val location: String? = null,
+    val timezone: String = ZoneId.systemDefault().id,
+    val rrule: String? = null,
+    val reminderMinutes: List<Int> = emptyList(),
+    val availability: String = "busy",
+    val status: String = "confirmed",
+) {
+    fun toWireJson(): JSONObject =
+        JSONObject().apply {
+            put("id", id)
+            put("calendar_id", calendarId)
+            put("title", title)
+            put("start", start.toString())
+            put("end", end.toString())
+            put("all_day", allDay)
+            if (!notes.isNullOrEmpty()) put("notes", notes)
+            if (!location.isNullOrEmpty()) put("location", location)
+            put("timezone", timezone)
+            if (!rrule.isNullOrEmpty()) put("rrule", rrule)
+            if (reminderMinutes.isNotEmpty()) put("reminder_minutes", JSONArray(reminderMinutes.sorted()))
+            put("availability", availability)
+            put("status", status)
+        }
+}
+
+internal data class MobileCalendarCreateInput(
+    val title: String,
+    val start: Instant,
+    val end: Instant,
+    val notes: String? = null,
+    val location: String? = null,
+    val calendarId: String? = null,
+    val allDay: Boolean = false,
+    val timezone: ZoneId = ZoneId.systemDefault(),
+    val rrule: String? = null,
+    val reminderMinutes: List<Int> = emptyList(),
+)
+
+internal data class MobileCalendarUpdateInput(
+    val eventId: String,
+    val title: String? = null,
+    val start: Instant? = null,
+    val end: Instant? = null,
+    val notes: String? = null,
+    val clearNotes: Boolean = false,
+    val location: String? = null,
+    val clearLocation: Boolean = false,
+    val calendarId: String? = null,
+    val allDay: Boolean? = null,
+    val timezone: ZoneId? = null,
+    val rrule: String? = null,
+    val clearRrule: Boolean = false,
+    val reminderMinutes: List<Int>? = null,
+)
+
+internal data class CalendarConflictPair(
+    val first: MobileCalendarEventRecord,
+    val second: MobileCalendarEventRecord,
+    val overlapStart: Instant,
+    val overlapEnd: Instant,
+)
+
+internal data class CalendarFreeSlot(
+    val start: Instant,
+    val end: Instant,
+) {
+    val durationMinutes: Long get() = Duration.between(start, end).toMinutes()
+}
+
+internal interface CalendarProviderBackend {
+    fun hasReadPermission(): Boolean
+
+    fun hasWritePermission(): Boolean
+
+    fun listCalendars(includeReadOnly: Boolean = true): List<MobileCalendarInfo>
+
+    fun queryEvents(
+        calendarIds: Set<String>,
+        start: Instant,
+        end: Instant,
+        zone: ZoneId,
+    ): List<MobileCalendarEventRecord>
+
+    fun getEventById(eventId: String): MobileCalendarEventRecord?
+
+    fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord
+
+    fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord
+
+    fun deleteEvent(eventId: String): Boolean
+}
+
+/**
+ * Full Android `CalendarContract` read/create/update/delete + reminders/recurrence executor.
+ *
+ * Returns real event titles, notes, locations, times, alarms, and recurrence rules (no busy-only
+ * downgrade or artificial 50-interval cap) while enforcing explicit per-calendar scope boundaries.
+ */
+internal class MobileCalendarExecutor(
+    private val backend: CalendarProviderBackend,
+    private val clock: () -> Instant = Instant::now,
+    private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
+) {
+    fun listCalendars(includeReadOnly: Boolean = true): List<MobileCalendarInfo> {
+        check(backend.hasReadPermission()) { "Calendar read permission not granted" }
+        return backend.listCalendars(includeReadOnly)
+    }
+
+    /** Executes v2.0.4 `calendar.events` wire request with full event metadata. */
+    fun executeWireEvents(
+        arguments: JSONObject,
+        allowedCalendarIds: Set<String>,
+        maxEvents: Int? = null,
+    ): JSONObject {
+        check(backend.hasReadPermission()) { "Calendar read permission not granted" }
+        require(allowedCalendarIds.isNotEmpty()) { "No calendars are shared with this agent" }
+        val start = parseIsoInstantWithTimezone(arguments.optString("start"), "start")
+        val end = parseIsoInstantWithTimezone(arguments.optString("end"), "end")
+        require(end.isAfter(start)) { "end must be after start" }
+
+        val requestedIds = parseRequestedCalendarIds(arguments, allowedCalendarIds)
+        val events =
+            backend
+                .queryEvents(requestedIds, start, end, zoneProvider())
+                .filter { it.end.isAfter(start) && it.start.isBefore(end) }
+                .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
+        val bounded = if (maxEvents != null && maxEvents > 0) events.take(maxEvents) else events
+        return JSONObject()
+            .put("events", JSONArray(bounded.map { it.toWireJson() }))
+            .put("count", bounded.size)
+            .put("total", events.size)
+            .put("start", start.toString())
+            .put("end", end.toString())
+            .put("calendar_ids", JSONArray(requestedIds.sorted()))
+    }
+
+    /** Executes v2.0.4 `calendar.create` (plus optional location, reminder_minutes, rrule, all_day). */
+    fun executeWireCreate(
+        arguments: JSONObject,
+        writableCalendarIds: Set<String>,
+        defaultCalendarId: String? = null,
+    ): JSONObject {
+        check(backend.hasWritePermission()) { "Calendar write permission not granted" }
+        require(writableCalendarIds.isNotEmpty()) { "No writable calendars are shared with this agent" }
+        val title = arguments.optString("title").trim()
+        require(title.isNotEmpty() && title.length <= 1000) { "Event title is required (1..1000 chars)" }
+        val start = parseIsoInstantWithTimezone(arguments.optString("start"), "start")
+        val end = parseIsoInstantWithTimezone(arguments.optString("end"), "end")
+        require(end.isAfter(start)) { "end must be after start" }
+        val notes = arguments.optString("notes").takeIf { arguments.has("notes") && !arguments.isNull("notes") }
+        val location =
+            arguments.optString("location").takeIf { arguments.has("location") && !arguments.isNull("location") }
+        val allDay = arguments.optBoolean("all_day", false)
+        val rrule =
+            arguments
+                .optString("rrule")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.also { CalendarRecurrenceRule.parse(it) }
+        val reminders = parseReminderMinutes(arguments)
+        val targetCalendarId =
+            resolveTargetWritableCalendar(
+                requested =
+                    arguments
+                        .optString("calendar_id")
+                        .trim()
+                        .takeIf { it.isNotEmpty() },
+                writableCalendarIds = writableCalendarIds,
+                defaultCalendarId = defaultCalendarId,
+            )
+        val created =
+            backend.createEvent(
+                MobileCalendarCreateInput(
+                    title = title,
+                    start = start,
+                    end = end,
+                    notes = notes,
+                    location = location,
+                    calendarId = targetCalendarId,
+                    allDay = allDay,
+                    timezone = zoneProvider(),
+                    rrule = rrule,
+                    reminderMinutes = reminders,
+                ),
+            )
+        return created.toWireJson().put("created", true)
+    }
+
+    fun updateEvent(
+        input: MobileCalendarUpdateInput,
+        writableCalendarIds: Set<String>,
+    ): MobileCalendarEventRecord {
+        check(backend.hasWritePermission()) { "Calendar write permission not granted" }
+        require(input.eventId.isNotBlank()) { "eventId is required" }
+        val existing = requireNotNull(backend.getEventById(input.eventId)) { "Event not found: ${input.eventId}" }
+        require(existing.calendarId in writableCalendarIds) {
+            "Calendar ${existing.calendarId} is not shared for writing"
+        }
+        if (input.calendarId != null) {
+            require(input.calendarId in writableCalendarIds) {
+                "Destination calendar ${input.calendarId} is not shared for writing"
+            }
+        }
+        val nextStart = input.start ?: existing.start
+        val nextEnd = input.end ?: existing.end
+        require(nextEnd.isAfter(nextStart)) { "end must be after start" }
+        if (input.title != null) {
+            require(input.title.trim().isNotEmpty() && input.title.length <= 1000) { "Invalid event title" }
+        }
+        if (input.rrule != null) {
+            CalendarRecurrenceRule.parse(input.rrule)
+        }
+        input.reminderMinutes?.forEach { minutes ->
+            require(minutes in 0..40_320) { "Reminder minutes out of range: $minutes" }
+        }
+        return backend.updateEvent(input)
+    }
+
+    fun deleteEvent(
+        eventId: String,
+        writableCalendarIds: Set<String>,
+    ): Boolean {
+        check(backend.hasWritePermission()) { "Calendar write permission not granted" }
+        require(eventId.isNotBlank()) { "eventId is required" }
+        val existing = requireNotNull(backend.getEventById(eventId)) { "Event not found: $eventId" }
+        require(existing.calendarId in writableCalendarIds) {
+            "Calendar ${existing.calendarId} is not shared for deletion"
+        }
+        return backend.deleteEvent(eventId)
+    }
+
+    /** Finds all overlapping non-canceled busy event pairs. */
+    fun findConflicts(events: List<MobileCalendarEventRecord>): List<CalendarConflictPair> {
+        val active =
+            events
+                .filter { it.availability != "free" && it.status != "canceled" && it.end.isAfter(it.start) }
+                .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end })
+        val conflicts = mutableListOf<CalendarConflictPair>()
+        for (i in active.indices) {
+            val a = active[i]
+            for (j in i + 1 until active.size) {
+                val b = active[j]
+                if (!b.start.isBefore(a.end)) break
+                val overlapStart = maxOf(a.start, b.start)
+                val overlapEnd = minOf(a.end, b.end)
+                if (overlapEnd.isAfter(overlapStart)) {
+                    conflicts.add(CalendarConflictPair(a, b, overlapStart, overlapEnd))
+                }
+            }
+        }
+        return conflicts
+    }
+
+    /** Finds contiguous free gaps of at least [minDuration] inside [windowStart]..[windowEnd]. */
+    fun findFreeSlots(
+        events: List<MobileCalendarEventRecord>,
+        windowStart: Instant,
+        windowEnd: Instant,
+        minDuration: Duration,
+    ): List<CalendarFreeSlot> {
+        require(windowEnd.isAfter(windowStart)) { "windowEnd must be after windowStart" }
+        require(!minDuration.isZero && !minDuration.isNegative) { "minDuration must be positive" }
+        val busy =
+            events
+                .filter { it.availability != "free" && it.status != "canceled" }
+                .mapNotNull { event ->
+                    val s = maxOf(event.start, windowStart)
+                    val e = minOf(event.end, windowEnd)
+                    if (e.isAfter(s)) s to e else null
+                }.sortedBy { it.first }
+        val slots = mutableListOf<CalendarFreeSlot>()
+        var cursor = windowStart
+        for ((busyStart, busyEnd) in busy) {
+            if (busyStart.isAfter(cursor) && Duration.between(cursor, busyStart) >= minDuration) {
+                slots.add(CalendarFreeSlot(cursor, busyStart))
+            }
+            if (busyEnd.isAfter(cursor)) cursor = busyEnd
+        }
+        if (windowEnd.isAfter(cursor) && Duration.between(cursor, windowEnd) >= minDuration) {
+            slots.add(CalendarFreeSlot(cursor, windowEnd))
+        }
+        return slots
+    }
+
+    private fun parseRequestedCalendarIds(
+        arguments: JSONObject,
+        allowedCalendarIds: Set<String>,
+    ): Set<String> {
+        if (!arguments.has("calendar_ids") || arguments.isNull("calendar_ids")) {
+            return allowedCalendarIds
+        }
+        val array = arguments.getJSONArray("calendar_ids")
+        if (array.length() == 0) return allowedCalendarIds
+        val selected = mutableSetOf<String>()
+        for (i in 0 until array.length()) {
+            val id = array.optString(i).trim()
+            require(id.isNotEmpty() && id in allowedCalendarIds) {
+                "Calendar '$id' is not shared with this agent"
+            }
+            selected.add(id)
+        }
+        return selected
+    }
+
+    private fun resolveTargetWritableCalendar(
+        requested: String?,
+        writableCalendarIds: Set<String>,
+        defaultCalendarId: String?,
+    ): String {
+        if (requested != null) {
+            require(requested in writableCalendarIds) {
+                "Calendar '$requested' is not shared for writing"
+            }
+            return requested
+        }
+        if (defaultCalendarId != null && defaultCalendarId in writableCalendarIds) {
+            return defaultCalendarId
+        }
+        if (writableCalendarIds.size == 1) {
+            return writableCalendarIds.first()
+        }
+        val primary =
+            backend
+                .listCalendars(includeReadOnly = false)
+                .firstOrNull { it.primary && it.id in writableCalendarIds }
+        if (primary != null) return primary.id
+        throw IllegalArgumentException(
+            "Multiple writable calendars are shared; pass calendar_id from mobile_devices",
+        )
+    }
+
+    private fun parseReminderMinutes(arguments: JSONObject): List<Int> {
+        if (!arguments.has("reminder_minutes") || arguments.isNull("reminder_minutes")) return emptyList()
+        val raw = arguments.get("reminder_minutes")
+        val list =
+            when (raw) {
+                is Number -> listOf(raw.toInt())
+                is JSONArray -> List(raw.length()) { idx -> (raw.get(idx) as Number).toInt() }
+                else -> throw IllegalArgumentException("reminder_minutes must be an integer or list of integers")
+            }
+        list.forEach { minutes ->
+            require(minutes in 0..40_320) { "reminder_minutes must be between 0 and 40320" }
+        }
+        return list.distinct().sorted()
+    }
+}
+
+internal fun parseIsoInstantWithTimezone(
+    raw: String,
+    fieldName: String,
+): Instant {
+    val trimmed = raw.trim()
+    require(trimmed.isNotEmpty()) { "$fieldName is an ISO 8601 date and time with timezone" }
+    return try {
+        OffsetDateTime.parse(trimmed).toInstant()
+    } catch (_: Exception) {
+        throw IllegalArgumentException("$fieldName is an ISO 8601 date and time with timezone")
+    }
+}
+
+private val rfc2445DurationRegex =
+    Regex("^P(?:(\\d+)W)?(?:(\\d+)D)?(?:T?(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?)?$", RegexOption.IGNORE_CASE)
+
+/**
+ * Parses both ISO-8601 (`PT3600S`, `P1DT2H`) and Android CalendarProvider RFC 2445 (`P3600S`,
+ * `P1D`, `P2W`) duration strings into positive milliseconds.
+ */
+internal fun parseCalendarProviderDurationMillis(raw: String?): Long? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    runCatching { Duration.parse(trimmed).toMillis() }.getOrNull()?.takeIf { it > 0L }?.let { return it }
+    val match = rfc2445DurationRegex.matchEntire(trimmed) ?: return null
+    val weeks = match.groupValues[1].toLongOrNull() ?: 0L
+    val days = match.groupValues[2].toLongOrNull() ?: 0L
+    val hours = match.groupValues[3].toLongOrNull() ?: 0L
+    val minutes = match.groupValues[4].toLongOrNull() ?: 0L
+    val seconds = match.groupValues[5].toLongOrNull() ?: 0L
+    val hasAnyPart = match.groupValues.drop(1).any { it.isNotEmpty() }
+    if (!hasAnyPart) return null
+    val totalSeconds =
+        weeks * 7L * 86_400L +
+            days * 86_400L +
+            hours * 3_600L +
+            minutes * 60L +
+            seconds
+    return (totalSeconds * 1000L).takeIf { it > 0L }
+}
+
+/**
+ * Converts a local-timezone all-day range to the UTC-midnight `[dtstart, dtend]` millisecond
+ * timestamps required by Android `CalendarContract.Events` when `ALL_DAY = 1`.
+ */
+internal fun toCalendarProviderAllDayRange(
+    start: Instant,
+    end: Instant,
+    zone: ZoneId,
+): Pair<Long, Long> {
+    val startDate = start.atZone(zone).toLocalDate()
+    val endZoned = end.atZone(zone)
+    val exclusiveEndDate =
+        if (endZoned.toLocalTime() == LocalTime.MIDNIGHT && endZoned.toLocalDate().isAfter(startDate)) {
+            endZoned.toLocalDate()
+        } else {
+            maxOf(startDate.plusDays(1), endZoned.toLocalDate().plusDays(1))
+        }
+    val utcStartMs = startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val utcEndMs = exclusiveEndDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    return utcStartMs to utcEndMs
+}
+
+internal fun normalizeCalendarInstanceTime(
+    millis: Long,
+    allDay: Boolean,
+    zone: ZoneId,
+): Long {
+    if (!allDay) return millis
+    return Instant
+        .ofEpochMilli(millis)
+        .atZone(ZoneOffset.UTC)
+        .toLocalDate()
+        .atStartOfDay(zone)
+        .toInstant()
+        .toEpochMilli()
+}
+
+internal class AndroidCalendarProviderBackend(
+    context: Context,
+) : CalendarProviderBackend {
+    private val app = context.applicationContext
+    private val resolver = app.contentResolver
+
+    override fun hasReadPermission(): Boolean =
+        app.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    override fun hasWritePermission(): Boolean =
+        hasReadPermission() &&
+            app.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    override fun listCalendars(includeReadOnly: Boolean): List<MobileCalendarInfo> {
+        check(hasReadPermission()) { "READ_CALENDAR not granted" }
+        val minLevel =
+            if (includeReadOnly) Calendars.CAL_ACCESS_READ else Calendars.CAL_ACCESS_CONTRIBUTOR
+        val projection =
+            arrayOf(
+                Calendars._ID,
+                Calendars.CALENDAR_DISPLAY_NAME,
+                Calendars.ACCOUNT_NAME,
+                Calendars.ACCOUNT_TYPE,
+                Calendars.CALENDAR_ACCESS_LEVEL,
+                Calendars.IS_PRIMARY,
+                Calendars.CALENDAR_COLOR,
+            )
+        return checkNotNull(
+            resolver.query(
+                Calendars.CONTENT_URI,
+                projection,
+                "${Calendars.VISIBLE} = 1 AND ${Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
+                arrayOf(minLevel.toString()),
+                Calendars.CALENDAR_DISPLAY_NAME,
+            ),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    if (id <= 0L) continue
+                    val title = cursor.getString(1).orEmpty().ifBlank { "日历" }
+                    val access = cursor.getInt(4)
+                    add(
+                        MobileCalendarInfo(
+                            id = id.toString(),
+                            providerId = id,
+                            title = title,
+                            accountName = cursor.getString(2).orEmpty(),
+                            accountType = cursor.getString(3).orEmpty(),
+                            writable = access >= Calendars.CAL_ACCESS_CONTRIBUTOR,
+                            primary = cursor.getInt(5) == 1,
+                            color = if (cursor.isNull(6)) null else cursor.getInt(6),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun queryEvents(
+        calendarIds: Set<String>,
+        start: Instant,
+        end: Instant,
+        zone: ZoneId,
+    ): List<MobileCalendarEventRecord> {
+        check(hasReadPermission()) { "READ_CALENDAR not granted" }
+        val numericIds = calendarIds.mapNotNull { it.toLongOrNull() }
+        if (numericIds.isEmpty()) return emptyList()
+        val uriBuilder = Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(uriBuilder, start.minusSeconds(86_400).toEpochMilli())
+        ContentUris.appendId(uriBuilder, end.plusSeconds(86_400).toEpochMilli())
+        val placeholders = numericIds.joinToString(",") { "?" }
+        val projection =
+            arrayOf(
+                Instances.EVENT_ID,
+                Instances.CALENDAR_ID,
+                Instances.TITLE,
+                Instances.DESCRIPTION,
+                Instances.EVENT_LOCATION,
+                Instances.BEGIN,
+                Instances.END,
+                Instances.ALL_DAY,
+                Instances.EVENT_TIMEZONE,
+                Instances.RRULE,
+                Instances.AVAILABILITY,
+                Instances.STATUS,
+                Instances.SELF_ATTENDEE_STATUS,
+            )
+        val rows =
+            checkNotNull(
+                resolver.query(
+                    uriBuilder.build(),
+                    projection,
+                    "${Instances.CALENDAR_ID} IN ($placeholders)",
+                    numericIds.map(Long::toString).toTypedArray(),
+                    "${Instances.BEGIN} ASC",
+                ),
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        if (cursor.getInt(11) == Events.STATUS_CANCELED ||
+                            cursor.getInt(12) == Attendees.ATTENDEE_STATUS_DECLINED
+                        ) {
+                            continue
+                        }
+                        val eventId = cursor.getLong(0)
+                        val calId = cursor.getLong(1)
+                        val allDay = cursor.getInt(7) != 0
+                        val beginMs = normalizeCalendarInstanceTime(cursor.getLong(5), allDay, zone)
+                        val endMs = normalizeCalendarInstanceTime(cursor.getLong(6), allDay, zone)
+                        add(
+                            MobileCalendarEventRecord(
+                                id = eventId.toString(),
+                                calendarId = calId.toString(),
+                                title = cursor.getString(2).orEmpty(),
+                                start = Instant.ofEpochMilli(beginMs),
+                                end = Instant.ofEpochMilli(maxOf(endMs, beginMs)),
+                                allDay = allDay,
+                                notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
+                                location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
+                                timezone = cursor.getString(8).orEmpty().ifBlank { zone.id },
+                                rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
+                                reminderMinutes = queryEventReminders(eventId),
+                                availability = mapAvailability(cursor.getInt(10)),
+                                status = mapStatus(cursor.getInt(11)),
+                            ),
+                        )
+                    }
+                }
+            }
+        return rows
+    }
+
+    override fun getEventById(eventId: String): MobileCalendarEventRecord? {
+        check(hasReadPermission()) { "READ_CALENDAR not granted" }
+        val numericId = eventId.toLongOrNull() ?: return null
+        val uri = ContentUris.withAppendedId(Events.CONTENT_URI, numericId)
+        val projection =
+            arrayOf(
+                Events._ID,
+                Events.CALENDAR_ID,
+                Events.TITLE,
+                Events.DESCRIPTION,
+                Events.EVENT_LOCATION,
+                Events.DTSTART,
+                Events.DTEND,
+                Events.ALL_DAY,
+                Events.EVENT_TIMEZONE,
+                Events.RRULE,
+                Events.AVAILABILITY,
+                Events.STATUS,
+                Events.DELETED,
+                Events.DURATION,
+            )
+        return resolver.query(uri, projection, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst() || cursor.getInt(12) != 0) return@use null
+            val allDay = cursor.getInt(7) != 0
+            val localZone = ZoneId.systemDefault()
+            val rawStartMs = cursor.getLong(5)
+            val rawEndMs =
+                if (!cursor.isNull(6)) {
+                    cursor.getLong(6)
+                } else {
+                    val durationMs = parseCalendarProviderDurationMillis(cursor.getString(13)) ?: 0L
+                    rawStartMs + durationMs
+                }
+            val startMs = normalizeCalendarInstanceTime(rawStartMs, allDay, localZone)
+            val endMs = normalizeCalendarInstanceTime(rawEndMs, allDay, localZone)
+            MobileCalendarEventRecord(
+                id = cursor.getLong(0).toString(),
+                calendarId = cursor.getLong(1).toString(),
+                title = cursor.getString(2).orEmpty(),
+                start = Instant.ofEpochMilli(startMs),
+                end = Instant.ofEpochMilli(maxOf(endMs, startMs)),
+                allDay = allDay,
+                notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
+                location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
+                timezone = cursor.getString(8).orEmpty().ifBlank { localZone.id },
+                rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
+                reminderMinutes = queryEventReminders(numericId),
+                availability = mapAvailability(cursor.getInt(10)),
+                status = mapStatus(cursor.getInt(11)),
+            )
+        }
+    }
+
+    override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord {
+        check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
+        val calId = requireNotNull(input.calendarId?.toLongOrNull()) { "Numeric calendarId required" }
+        val (dtStartMs, dtEndMs) =
+            if (input.allDay) {
+                toCalendarProviderAllDayRange(input.start, input.end, input.timezone)
+            } else {
+                input.start.toEpochMilli() to input.end.toEpochMilli()
+            }
+        val values =
+            ContentValues().apply {
+                put(Events.CALENDAR_ID, calId)
+                put(Events.TITLE, input.title)
+                if (input.notes != null) put(Events.DESCRIPTION, input.notes)
+                if (input.location != null) put(Events.EVENT_LOCATION, input.location)
+                put(Events.DTSTART, dtStartMs)
+                put(Events.ALL_DAY, if (input.allDay) 1 else 0)
+                put(Events.EVENT_TIMEZONE, if (input.allDay) "UTC" else input.timezone.id)
+                if (!input.rrule.isNullOrEmpty()) {
+                    put(Events.RRULE, input.rrule)
+                    put(Events.DURATION, formatProviderDuration(dtStartMs, dtEndMs, input.allDay))
+                } else {
+                    put(Events.DTEND, dtEndMs)
+                }
+            }
+        val uri = checkNotNull(resolver.insert(Events.CONTENT_URI, values)) { "Failed to insert event" }
+        val eventId = ContentUris.parseId(uri)
+        check(eventId > 0L) { "Invalid inserted event id" }
+        replaceEventReminders(eventId, input.reminderMinutes)
+        return checkNotNull(getEventById(eventId.toString())) { "Failed to read back created event" }
+    }
+
+    override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord {
+        check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
+        val eventId = requireNotNull(input.eventId.toLongOrNull()) { "Numeric eventId required" }
+        val existing = requireNotNull(getEventById(input.eventId)) { "Event not found" }
+        val nextAllDay = input.allDay ?: existing.allDay
+        val nextZone =
+            input.timezone
+                ?: runCatching { ZoneId.of(existing.timezone) }.getOrElse { ZoneId.systemDefault() }
+        val values =
+            ContentValues().apply {
+                input.title?.let { put(Events.TITLE, it) }
+                when {
+                    input.clearNotes -> putNull(Events.DESCRIPTION)
+                    input.notes != null -> put(Events.DESCRIPTION, input.notes)
+                }
+                when {
+                    input.clearLocation -> putNull(Events.EVENT_LOCATION)
+                    input.location != null -> put(Events.EVENT_LOCATION, input.location)
+                }
+                input.calendarId?.toLongOrNull()?.let { put(Events.CALENDAR_ID, it) }
+                if (input.allDay != null) {
+                    put(Events.ALL_DAY, if (nextAllDay) 1 else 0)
+                }
+                if (input.allDay != null || input.timezone != null) {
+                    put(Events.EVENT_TIMEZONE, if (nextAllDay) "UTC" else nextZone.id)
+                }
+                val nextStart = input.start ?: existing.start
+                val nextEnd = input.end ?: existing.end
+                val nextRrule =
+                    when {
+                        input.clearRrule -> null
+                        input.rrule != null -> input.rrule
+                        else -> existing.rrule
+                    }
+                val timeChanged =
+                    input.start != null ||
+                        input.end != null ||
+                        input.allDay != null ||
+                        input.rrule != null ||
+                        input.clearRrule
+                if (timeChanged) {
+                    val (dtStartMs, dtEndMs) =
+                        if (nextAllDay) {
+                            toCalendarProviderAllDayRange(nextStart, nextEnd, nextZone)
+                        } else {
+                            nextStart.toEpochMilli() to nextEnd.toEpochMilli()
+                        }
+                    put(Events.DTSTART, dtStartMs)
+                    if (!nextRrule.isNullOrEmpty()) {
+                        put(Events.RRULE, nextRrule)
+                        putNull(Events.DTEND)
+                        put(Events.DURATION, formatProviderDuration(dtStartMs, dtEndMs, nextAllDay))
+                    } else {
+                        putNull(Events.RRULE)
+                        putNull(Events.DURATION)
+                        put(Events.DTEND, dtEndMs)
+                    }
+                }
+            }
+        if (values.size() > 0) {
+            val uri = ContentUris.withAppendedId(Events.CONTENT_URI, eventId)
+            val updatedRows = resolver.update(uri, values, null, null)
+            check(updatedRows > 0) { "Calendar provider did not update event $eventId" }
+        }
+        if (input.reminderMinutes != null) {
+            replaceEventReminders(eventId, input.reminderMinutes)
+        }
+        return checkNotNull(getEventById(input.eventId)) { "Failed to read back updated event" }
+    }
+
+    override fun deleteEvent(eventId: String): Boolean {
+        check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
+        val numericId = eventId.toLongOrNull() ?: return false
+        val uri = ContentUris.withAppendedId(Events.CONTENT_URI, numericId)
+        return resolver.delete(uri, null, null) > 0
+    }
+
+    private fun queryEventReminders(eventId: Long): List<Int> =
+        resolver
+            .query(
+                Reminders.CONTENT_URI,
+                arrayOf(Reminders.MINUTES),
+                "${Reminders.EVENT_ID} = ?",
+                arrayOf(eventId.toString()),
+                "${Reminders.MINUTES} ASC",
+            )?.use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val minutes = cursor.getInt(0)
+                        if (minutes >= 0) add(minutes)
+                    }
+                }.distinct()
+            }.orEmpty()
+
+    private fun replaceEventReminders(
+        eventId: Long,
+        minutesList: List<Int>,
+    ) {
+        resolver.delete(Reminders.CONTENT_URI, "${Reminders.EVENT_ID} = ?", arrayOf(eventId.toString()))
+        for (minutes in minutesList.distinct().sorted()) {
+            val values =
+                ContentValues().apply {
+                    put(Reminders.EVENT_ID, eventId)
+                    put(Reminders.MINUTES, minutes)
+                    put(Reminders.METHOD, Reminders.METHOD_ALERT)
+                }
+            resolver.insert(Reminders.CONTENT_URI, values)
+        }
+    }
+
+    private fun formatProviderDuration(
+        dtStartMs: Long,
+        dtEndMs: Long,
+        allDay: Boolean,
+    ): String {
+        val seconds = maxOf(60L, (dtEndMs - dtStartMs) / 1000L)
+        return if (allDay) {
+            val days = maxOf(1L, seconds / 86_400L)
+            "P${days}D"
+        } else {
+            "PT${seconds}S"
+        }
+    }
+
+    private fun mapAvailability(value: Int): String =
+        when (value) {
+            Events.AVAILABILITY_FREE -> "free"
+            Events.AVAILABILITY_TENTATIVE -> "tentative"
+            else -> "busy"
+        }
+
+    private fun mapStatus(value: Int): String =
+        when (value) {
+            Events.STATUS_TENTATIVE -> "tentative"
+            Events.STATUS_CANCELED -> "canceled"
+            else -> "confirmed"
+        }
+}
