@@ -22,18 +22,89 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okio.ByteString.Companion.encodeUtf8
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal val PARITY_WATCHED_SYSTEM_PERMISSION_REQUESTS: List<SystemPermissionRequest> =
+    listOf(
+        SystemPermissionRequest(SystemPermissionDestination.APP_NOTIFICATIONS),
+        SystemPermissionRequest(SystemPermissionDestination.EXACT_ALARM),
+        SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS),
+        SystemPermissionRequest(SystemPermissionDestination.OVERLAY),
+        SystemPermissionRequest(SystemPermissionDestination.ACCESSIBILITY),
+        SystemPermissionRequest(SystemPermissionDestination.UNKNOWN_APP_SOURCES),
+        SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+    )
+
+internal suspend fun triggerDueParityRetries(
+    controller: ErrorRecoveryController,
+    context: RetryContextSnapshot,
+    isTurnRunning: () -> Boolean,
+    executeRetry: suspend () -> Unit,
+    onExecutedOnce: suspend () -> Unit = { controller.dismissError() },
+    taskId: String? = null,
+    nowMs: Long = System.currentTimeMillis(),
+): List<RetryExecutionOutcome> {
+    val preflight = RetryAfterPreflightGuard { isTurnRunning() }
+    val executor =
+        RetryAfterExecutor {
+            try {
+                executeRetry()
+                Result.success(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
+    val outcomes =
+        if (taskId != null) {
+            listOf(
+                controller.scheduler.triggerDueTask(
+                    taskId = taskId,
+                    context = context,
+                    preflightGuard = preflight,
+                    executor = executor,
+                    nowMs = nowMs,
+                ),
+            )
+        } else {
+            controller.scheduler.triggerAllDue(
+                context = context,
+                preflightGuard = preflight,
+                executor = executor,
+                nowMs = nowMs,
+            )
+        }
+    if (outcomes.any { it is RetryExecutionOutcome.ExecutedOnce }) {
+        onExecutedOnce()
+    }
+    return outcomes
+}
+
+internal const val ACTION_HEALTH_CONNECT_SHOW_PERMISSIONS_RATIONALE =
+    "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE"
+internal const val ACTION_HEALTH_CONNECT_VIEW_PERMISSION_USAGE =
+    "android.intent.action.VIEW_PERMISSION_USAGE"
 
 internal sealed interface ParityInboundAction {
     data class DeepLink(
@@ -51,18 +122,27 @@ internal sealed interface ParityInboundAction {
     data class ExternalHandoff(
         val handoff: ParsedExternalHandoff,
     ) : ParityInboundAction
+
+    data object HealthConnectPermissionsRationale : ParityInboundAction
 }
 
 internal fun parityAccountHash(accountIdentity: String?): String? {
     val clean = accountIdentity?.trim()?.takeIf(String::isNotEmpty) ?: return null
-    return clean.encodeUtf8().sha256().hex().take(24)
+    return externalHandoffAccountHash(clean)
 }
+
+internal fun isHealthConnectPermissionsRationaleAction(action: String?): Boolean =
+    action == ACTION_HEALTH_CONNECT_SHOW_PERMISSIONS_RATIONALE ||
+        action == ACTION_HEALTH_CONNECT_VIEW_PERMISSION_USAGE
 
 internal fun extractParityInboundAction(
     intent: Intent?,
     expectedAccountHash: String?,
 ): ParityInboundAction? {
     if (intent == null) return null
+    if (isHealthConnectPermissionsRationaleAction(intent.action)) {
+        return ParityInboundAction.HealthConnectPermissionsRationale
+    }
     parseExternalHandoffIntent(intent, expectedAccountHash)?.let {
         return ParityInboundAction.ExternalHandoff(it)
     }
@@ -88,6 +168,7 @@ internal fun requiresParityConfirmation(action: ParityInboundAction): Boolean =
         is ParityInboundAction.LauncherShortcut -> false
         is ParityInboundAction.QuickTile -> false
         is ParityInboundAction.ExternalHandoff -> false
+        ParityInboundAction.HealthConnectPermissionsRationale -> false
     }
 
 internal fun parityConfirmationSummary(action: ParityInboundAction): Pair<String, String>? {
@@ -160,7 +241,6 @@ internal fun mapCommandPaletteSystemAction(action: CommandPaletteSystemAction): 
         CommandPaletteSystemAction.RESTART_HERMES,
         -> ParityRoute.SystemDiagnostics
         CommandPaletteSystemAction.OPEN_LOGS -> ParityRoute.LogsViewer
-        CommandPaletteSystemAction.IMPORT_AGENT -> ParityRoute.ForeignSessionImport
         CommandPaletteSystemAction.SWITCH_SERVER -> ParityRoute.GatewayConnections
         CommandPaletteSystemAction.OPEN_MODEL_PICKER -> ParityRoute.ModelAdvanced
         CommandPaletteSystemAction.OPEN_PLAN_AND_QUOTA -> ParityRoute.AccountPlan
@@ -168,6 +248,7 @@ internal fun mapCommandPaletteSystemAction(action: CommandPaletteSystemAction): 
         CommandPaletteSystemAction.OPEN_INBOX -> ParityRoute.RoutinesInbox
         CommandPaletteSystemAction.OPEN_COMMAND_CENTER -> ParityRoute.CommandCenter
         CommandPaletteSystemAction.NEW_CHAT,
+        CommandPaletteSystemAction.IMPORT_AGENT,
         CommandPaletteSystemAction.EXPORT_SESSION,
         CommandPaletteSystemAction.EXPORT_AGENT,
         CommandPaletteSystemAction.RECONNECT_SERVER,
@@ -217,6 +298,12 @@ internal class ParityRootState(
     val artifactTracker: ArtifactDiscoveryTracker,
     val capabilityClient: CapabilityManagementClient,
     val memoryClient: MemoryEditorClient,
+    val timelineNavigator: ConversationTimelineNavigator,
+    val keepAwakeController: KeepAwakeController,
+    val agentProgressProjector: AgentProgressProjector,
+    val agentProgressPublisher: AgentProgressNotificationPublisher,
+    val unreadSyncController: SessionUnreadSyncController,
+    val chatStatusBarConfigStore: ChatStatusBarConfigStore,
 ) {
     var activeRoute by mutableStateOf<ParityRoute?>(null)
     var settingsHubOpen by mutableStateOf(false)
@@ -224,12 +311,33 @@ internal class ParityRootState(
     var pendingConfirmation by mutableStateOf<ParityInboundAction?>(null)
     var activeSpotlightCue by mutableStateOf<DiscoveryCue?>(null)
     var showFourTierStop by mutableStateOf(false)
+    var showWhatsNew by mutableStateOf(false)
+    var activeChatStatusBarConfig by mutableStateOf(chatStatusBarConfigStore.load())
+    var onboardingAutoChecked by mutableStateOf(false)
     var onCommandPaletteTarget: ((CommandPaletteTarget, CommandPaletteItem) -> Unit)? = null
+
+    fun triggerDiscoveryCueForScene(scene: FeatureScene) {
+        if (activeSpotlightCue != null) return
+        val cue = onboardingStore.nextCueForScene(scene) ?: return
+        activeSpotlightCue = cue
+    }
 
     fun openRoute(route: ParityRoute) {
         settingsHubOpen = false
         activeChatOverlay = null
         activeRoute = route
+        when (route) {
+            ParityRoute.Plugins,
+            ParityRoute.SkillCurator,
+            -> triggerDiscoveryCueForScene(FeatureScene.CAPABILITIES_CENTER)
+            ParityRoute.StarMap -> triggerDiscoveryCueForScene(FeatureScene.MEMORY_STAR_MAP)
+            ParityRoute.MobileGrants -> triggerDiscoveryCueForScene(FeatureScene.MOBILE_ACTIONS_GRANTS)
+            ParityRoute.GitReview,
+            ParityRoute.Terminal,
+            -> triggerDiscoveryCueForScene(FeatureScene.GIT_REVIEW_TERMINAL)
+            ParityRoute.ThemeGallery -> triggerDiscoveryCueForScene(FeatureScene.THEME_GALLERY)
+            else -> Unit
+        }
     }
 
     fun openHub() {
@@ -249,6 +357,7 @@ internal class ParityRootState(
         settingsHubOpen = false
         activeChatOverlay = null
         showFourTierStop = false
+        showWhatsNew = false
         commandPaletteController.close()
     }
 }
@@ -274,7 +383,13 @@ internal fun rememberParityRootState(
                 onDispatchTarget = { target, item -> stateRef.onCommandPaletteTarget?.invoke(target, item) },
             )
         val retryStore = SharedPreferencesRetryAfterTaskStore(appCtx.accountPreferences("retry_after_tasks", accountKey))
-        val errorRecoveryController = ErrorRecoveryController(RetryAfterScheduler(retryStore))
+        val errorRecoveryController =
+            ErrorRecoveryController(
+                RetryAfterScheduler(
+                    store = retryStore,
+                    backend = WorkManagerRetryAfterBackend(appCtx),
+                ),
+            )
         val onboardingStore = OnboardingStore(appCtx.accountPreferences("onboarding_v1", accountKey), scopeKey = accountKey)
         val mobileGrantStore = MobileGrantStore.forContext(appCtx)
         val mobileCoordinator = MobileExecutionCoordinator(mobileGrantStore)
@@ -299,6 +414,23 @@ internal fun rememberParityRootState(
                 client = api.authenticatedHttpClient,
                 identity = { api.identity },
             )
+        val timelineNavigator = ConversationTimelineNavigator()
+        val keepAwakeController = KeepAwakeController(AndroidPhoneKeepAwakeBackend(appCtx))
+        val agentProgressProjector = AgentProgressProjector()
+        val agentProgressPublisher = AgentProgressNotificationPublisher(appCtx)
+        val unreadSyncGateway =
+            SessionBatchHttpClient(
+                base = api.origin,
+                client = api.authenticatedHttpClient,
+                identity = { api.identity },
+                generation = { api.nativeGateway.authenticationGeneration },
+            )
+        val unreadSyncController = SessionUnreadSyncController(unreadSyncGateway)
+        val chatStatusBarConfigStore =
+            ChatStatusBarConfigStore(
+                prefs = appCtx.accountPreferences("chat_status_bar", accountKey),
+                scopeKey = accountKey,
+            )
         ParityRootState(
             serverRequestRouter = serverRequestRouter,
             webPreviewHost = webPreviewHost,
@@ -314,7 +446,93 @@ internal fun rememberParityRootState(
             artifactTracker = artifactTracker,
             capabilityClient = capabilityClient,
             memoryClient = memoryClient,
+            timelineNavigator = timelineNavigator,
+            keepAwakeController = keepAwakeController,
+            agentProgressProjector = agentProgressProjector,
+            agentProgressPublisher = agentProgressPublisher,
+            unreadSyncController = unreadSyncController,
+            chatStatusBarConfigStore = chatStatusBarConfigStore,
         ).also { stateRef = it }
+    }
+}
+
+internal fun buildParityQueueControlTransport(
+    api: Api,
+    profile: String,
+): QueueControlTransport =
+    object : QueueControlTransport {
+        private val rpc = buildGatewayRpcCaller(api, profile)
+
+        override suspend fun resumeServerQueue(request: QueueResumeRequest): JSONObject =
+            rpc.call(request.method, request.params()) {}
+
+        override suspend fun cancelServerRow(request: QueueCancelRequest): JSONObject =
+            rpc.call(request.method, request.params()) {}
+
+        override suspend fun resolveUnknownRow(request: QueueResolveUnknownRequest): JSONObject =
+            rpc.call(request.method, request.params()) {}
+
+        override suspend fun changeServerRow(change: QueueChange): JSONObject =
+            rpc.call(change.method, change.params()) {}
+
+        override suspend fun executeStopStep(step: StopRpcStep): JSONObject =
+            rpc.call(step.method, step.params) {}
+    }
+
+internal fun dispatchParityErrorRecoveryAction(
+    action: ErrorRecoveryAction,
+    armedTask: ArmedRetryTask?,
+    onDismiss: () -> Unit,
+    onRetryInPlace: () -> Unit,
+    onArmRetryAfter: () -> Unit,
+    onCancelArmedRetry: (String) -> Unit,
+    onRestoreDraft: () -> Unit,
+    onInspectPartialResults: () -> Unit,
+    onCompactContext: () -> Unit,
+    onOpenRoute: (ParityRoute) -> Unit,
+    onReconnectServer: () -> Unit,
+    onSwitchServer: () -> Unit,
+    onNewChat: () -> Unit,
+) {
+    when (action.kind) {
+        ErrorRecoveryActionKind.RETRY_IN_PLACE -> {
+            onDismiss()
+            onRetryInPlace()
+        }
+        ErrorRecoveryActionKind.ARM_RETRY_AFTER -> onArmRetryAfter()
+        ErrorRecoveryActionKind.CANCEL_ARMED_RETRY -> armedTask?.taskId?.let(onCancelArmedRetry)
+        ErrorRecoveryActionKind.RECOVER_DRAFT -> {
+            onRestoreDraft()
+            onDismiss()
+        }
+        ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS -> {
+            onInspectPartialResults()
+            onDismiss()
+        }
+        ErrorRecoveryActionKind.COMPACT_CONTEXT -> {
+            onCompactContext()
+            onDismiss()
+        }
+        ErrorRecoveryActionKind.SWITCH_MODEL -> onOpenRoute(ParityRoute.ModelAdvanced)
+        ErrorRecoveryActionKind.SWITCH_PROVIDER,
+        ErrorRecoveryActionKind.OPEN_ENDPOINT_SETTINGS,
+        -> onOpenRoute(ParityRoute.Providers)
+        ErrorRecoveryActionKind.OPEN_PLAN_AND_QUOTA -> onOpenRoute(ParityRoute.AccountPlan)
+        ErrorRecoveryActionKind.OPEN_LOGS -> onOpenRoute(ParityRoute.LogsViewer)
+        ErrorRecoveryActionKind.RUN_DOCTOR,
+        ErrorRecoveryActionKind.RESTART_LOCAL_RUNTIME,
+        -> onOpenRoute(ParityRoute.SystemDiagnostics)
+        ErrorRecoveryActionKind.FREE_STORAGE -> onOpenRoute(ParityRoute.AutoArchive)
+        ErrorRecoveryActionKind.OPEN_PERMISSIONS_OR_GRANTS -> onOpenRoute(ParityRoute.MobileGrants)
+        ErrorRecoveryActionKind.RECONNECT -> {
+            onDismiss()
+            onReconnectServer()
+        }
+        ErrorRecoveryActionKind.RELOGIN -> onSwitchServer()
+        ErrorRecoveryActionKind.START_NEW_CHAT -> {
+            onDismiss()
+            onNewChat()
+        }
     }
 }
 
@@ -542,15 +760,39 @@ internal fun ParityRootOverlaysHost(
     onConsumeInboundAction: () -> Unit,
     uiAuth: Int,
     online: Boolean,
+    workgroupRooms: List<HostedGroupRoom> = emptyList(),
+    projects: List<ProjectListing> = emptyList(),
+    capabilitySnapshots: Map<String, ProfileCapabilitySnapshot> = emptyMap(),
+    libraryArtifacts: List<SafeLibraryArtifact> = emptyList(),
+    slashCapabilities: SlashCommandCapabilities? = null,
+    currentModelLabel: String? = null,
+    activeGoal: SessionGoalSnapshot? = null,
+    activeSubagents: List<ActiveStopSubagent> = emptyList(),
+    activeProcesses: List<ActiveStopProcess> = emptyList(),
+    serverQueue: ServerQueue? = null,
     onInsertDraft: (String) -> Unit,
     onSendSlashCommand: (String) -> Unit,
     onOpenSession: (profile: String, sessionId: String) -> Unit,
     onStopCurrentTurn: () -> Unit,
     onJumpToTimelineRow: (Long?) -> Unit,
+    onRestoreReadingPosition: (ChatReadingPosition) -> Unit = {},
+    onLoadEarlierHistory: () -> Unit = {},
+    onSearchInConversation: (String) -> Unit = {},
+    onExecuteInlineEdit: (ChatMsg, String) -> Unit = { _, text -> onInsertDraft(text) },
+    onExecuteBranchFromMessage: (ChatMsg, String?) -> Unit = { _, text -> if (!text.isNullOrBlank()) onInsertDraft(text) },
+    onAttachImageUris: (List<Uri>) -> Unit = {},
     onPauseLocalQueue: () -> Unit,
     onResumeQueue: () -> Unit,
     onRunSingleLocalQueued: (String) -> Unit,
     onRemoveLocalQueued: (String) -> Unit,
+    onRetryLastError: () -> Unit = {},
+    onRestoreRecoveredDraft: () -> Unit = {},
+    onInspectPartialResults: () -> Unit = {},
+    onCompactContext: () -> Unit = {},
+    onOpenAgentManagement: (profile: String?) -> Unit = {},
+    onExportSession: () -> Unit = {},
+    onReconnectServer: () -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
     onOpenScheduledTasks: (profile: String?) -> Unit,
     onOpenLibrary: (profile: String?) -> Unit,
     onOpenSettings: (profile: String?) -> Unit,
@@ -563,6 +805,69 @@ internal fun ParityRootOverlaysHost(
 ) {
     val context = LocalContext.current
     val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    // Re-probe Android 14+ special & notification permissions automatically on return from OS Settings.
+    // On revocation, immediately stop dependent foreground/notification actions and NEVER auto-replay on re-grant.
+    val permissionRouter =
+        rememberSystemPermissionRouter(
+            watchedRequests = PARITY_WATCHED_SYSTEM_PERMISSION_REQUESTS,
+            onReturnOutcome = { outcome ->
+                val notice =
+                    when (outcome) {
+                        is SystemPermissionReturnOutcome.GrantedNow ->
+                            "已开启「${outcome.destination.titleZh}」"
+                        is SystemPermissionReturnOutcome.RevokedNow -> {
+                            if (outcome.destination == SystemPermissionDestination.APP_NOTIFICATIONS) {
+                                parity.agentProgressPublisher.dismiss()
+                            }
+                            "已关闭「${outcome.destination.titleZh}」，相关动作已停止"
+                        }
+                        is SystemPermissionReturnOutcome.StillDenied ->
+                            "「${outcome.destination.titleZh}」仍未授权"
+                        is SystemPermissionReturnOutcome.UnchangedGranted,
+                        is SystemPermissionReturnOutcome.CompletedReturn,
+                        -> null
+                    }
+                if (notice != null) {
+                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+    val permissionStatuses by permissionRouter.statuses.collectAsState()
+    val notificationsDenied =
+        permissionStatuses[SystemPermissionDestination.APP_NOTIFICATIONS] == SystemPermissionStatus.DENIED
+    LaunchedEffect(notificationsDenied) {
+        if (notificationsDenied) {
+            parity.agentProgressPublisher.dismiss()
+        }
+    }
+
+    // Reconcile directory unread state & clear optimistic unread guard when viewing an active remote session.
+    val unreadOwnerKey = remember(accountKey, activeProfile) { "$accountKey:$activeProfile" }
+    LaunchedEffect(unreadOwnerKey, directorySessions) {
+        val refreshTick = parity.unreadSyncController.nextRefreshTick()
+        val rows = directorySessions.associate { it.sessionId to false }
+        parity.unreadSyncController.confirmFromListPage(unreadOwnerKey, rows, refreshTick)
+    }
+    val openedRemoteSid = session.sessionId?.takeIf(String::isNotBlank).orEmpty()
+    LaunchedEffect(unreadOwnerKey, openedRemoteSid, online) {
+        if (openedRemoteSid.isEmpty() || !online) return@LaunchedEffect
+        if (parity.unreadSyncController.effectiveUnread(unreadOwnerKey, openedRemoteSid, serverUnread = false)) {
+            parity.unreadSyncController.setUnread(
+                ownerKey = unreadOwnerKey,
+                profile = activeProfile,
+                sessionId = openedRemoteSid,
+                unread = false,
+                currentServerUnread = true,
+            )
+        }
+    }
+    DisposableEffect(unreadOwnerKey) {
+        onDispose { parity.unreadSyncController.clearScope(unreadOwnerKey) }
+    }
+
     SideEffect {
         parity.onCommandPaletteTarget = { target, _ ->
             dispatchParityCommandPaletteTarget(
@@ -572,6 +877,10 @@ internal fun ParityRootOverlaysHost(
                 onNewChat = onNewChat,
                 onSelectBot = onSelectBot,
                 onOpenSession = onOpenSession,
+                onOpenAgentManagement = onOpenAgentManagement,
+                onExportSession = onExportSession,
+                onReconnectServer = onReconnectServer,
+                onCheckUpdates = onCheckUpdates,
                 onOpenScheduledTasks = onOpenScheduledTasks,
                 onOpenLibrary = onOpenLibrary,
                 onInsertDraft = onInsertDraft,
@@ -592,9 +901,61 @@ internal fun ParityRootOverlaysHost(
             activeRunCount = commandCenterSnapshot.counts.activeRuns,
         )
     }
+
+    // Keep-Awake & Agent Live Progress notifications bound strictly to active runs & account scope.
+    val currentTurnRunning = session.live != null && session.live?.finished == false
+    val activeRunKey = session.live?.startedAt?.toString() ?: session.sessionId ?: session.key
+    LaunchedEffect(currentTurnRunning, activeRunKey, commandCenterSnapshot.counts.activeRuns) {
+        if (currentTurnRunning || commandCenterSnapshot.counts.activeRuns > 0) {
+            parity.keepAwakeController.onRunStarted(activeRunKey)
+        } else {
+            parity.keepAwakeController.onRunStopped(null)
+        }
+        val originStr = api.origin.toString().trimEnd('/')
+        val localRuns =
+            buildList {
+                if (currentTurnRunning) {
+                    val toolCalls = session.live?.parts?.count { it is Part.Tool } ?: 0
+                    val needsAttention =
+                        session.live?.hasOpenApproval == true || session.live?.hasOpenClarification == true
+                    val stage =
+                        when {
+                            needsAttention -> AgentLiveStage.WAITING
+                            toolCalls > 0 -> AgentLiveStage.TOOL
+                            else -> AgentLiveStage.WRITING
+                        }
+                    add(
+                        LocalAgentRunProgress(
+                            serverOrigin = originStr,
+                            accountId = accountKey,
+                            profileKey = activeProfile,
+                            agentDisplayName = activeProfileLabel,
+                            sessionKey = session.sessionId ?: session.key,
+                            stage = stage,
+                            toolCalls = toolCalls,
+                            attentionNeeded = needsAttention,
+                            attentionLabel = if (needsAttention) "待确认" else null,
+                            stoppable = true,
+                        ),
+                    )
+                }
+            }
+        val allowed = authorizedBots.mapTo(mutableSetOf()) { it.first }
+        val spec =
+            parity.agentProgressProjector.project(
+                localRuns = localRuns,
+                allowedProfiles = allowed,
+                activeServerOrigin = originStr,
+                activeAccountId = accountKey,
+            )
+        parity.agentProgressPublisher.publish(spec)
+    }
+
     DisposableEffect(accountKey) {
         onDispose {
             parity.serverRequestRouter.clearForAccountBoundary()
+            parity.keepAwakeController.onRunStopped(null)
+            parity.agentProgressPublisher.dismiss()
             NotificationQuickReplySupport.clearOnAccountChange(context)
         }
     }
@@ -607,42 +968,303 @@ internal fun ParityRootOverlaysHost(
             .forEach { parity.serverRequestRouter.revokeProfile(it) }
     }
 
-    // Keep Command Palette data snapshot in sync with live sessions/bots/artifacts.
-    LaunchedEffect(accountKey, activeProfile, session.sessionId, authorizedBots, online) {
+    // First-launch onboarding auto-trigger + remote reconciliation + upgrade-only What's New sheet.
+    LaunchedEffect(accountKey, online, activeProfile) {
+        if (online) {
+            val capturedRev = parity.onboardingStore.state.value.localRevision
+            runCatching {
+                val rpc = buildGatewayRpcCaller(api, activeProfile)
+                val onboardingClient =
+                    OnboardingRpcClient(
+                        OnboardingGatewayTransport { method, params -> rpc.call(method, params) {} },
+                    )
+                val remote = onboardingClient.fetchState(sessionless = true)
+                parity.onboardingStore.reconcileRemote(remote, capturedRev)
+            }
+        }
+        if (!parity.onboardingAutoChecked) {
+            parity.onboardingAutoChecked = true
+            val snap = parity.onboardingStore.state.value
+            if (snap.shouldShowInitialFlow && parity.activeRoute == null) {
+                parity.openRoute(ParityRoute.OnboardingReplay)
+            } else if (parity.onboardingStore.shouldShowWhatsNew(FeatureDiscoveryCatalog.latestWhatsNew.versionCode)) {
+                parity.showWhatsNew = true
+            } else {
+                parity.triggerDiscoveryCueForScene(FeatureScene.CHAT_FIRST_OPEN)
+            }
+        }
+    }
+    LaunchedEffect(session.displayHistory.size) {
+        if (session.displayHistory.size >= 12) {
+            parity.triggerDiscoveryCueForScene(FeatureScene.TIMELINE_FIRST_LONG_CHAT)
+        }
+    }
+    LaunchedEffect(parity.commandPaletteController.visible) {
+        if (parity.commandPaletteController.visible) {
+            parity.triggerDiscoveryCueForScene(FeatureScene.COMMAND_PALETTE)
+        }
+    }
+
+    // Lazily enrich live Command Palette domains (scheduled tasks, plugins, toolsets) when palette opens.
+    var liveScheduledTasks by remember(accountKey, activeProfile) { mutableStateOf<List<ScheduledTask>>(emptyList()) }
+    var livePlugins by remember(accountKey, activeProfile) { mutableStateOf<List<HubAgentPlugin>>(emptyList()) }
+    var liveToolsets by remember(accountKey, activeProfile) { mutableStateOf<List<ToolsetItem>>(emptyList()) }
+    LaunchedEffect(parity.commandPaletteController.visible, accountKey, activeProfile, online) {
+        if (!parity.commandPaletteController.visible || !online) return@LaunchedEffect
+        runCatching { api.scheduledTasks(activeProfile).list() }.onSuccess { liveScheduledTasks = it }
+        runCatching { parity.capabilityClient.getPluginsHub(activeProfile).plugins }.onSuccess { livePlugins = it }
+        runCatching { parity.capabilityClient.listToolsets(activeProfile) }.onSuccess { liveToolsets = it }
+    }
+
+    // Keep Command Palette 17-domain data snapshot in sync with live sessions/messages/bots/capabilities.
+    LaunchedEffect(
+        accountKey,
+        activeProfile,
+        session.sessionId,
+        session.displayHistory.size,
+        directorySessions,
+        authorizedBots,
+        workgroupRooms,
+        projects,
+        capabilitySnapshots,
+        libraryArtifacts,
+        liveScheduledTasks,
+        livePlugins,
+        liveToolsets,
+        sprint.modelCatalogs[activeProfile],
+        currentModelLabel,
+        parity.errorRecoveryController.activeReport,
+        online,
+    ) {
+        val originStr = api.origin.toString().trimEnd('/')
         val scopeMeta =
             CommandPaletteScope(
-                serverOrigin = api.origin.toString().trimEnd('/'),
+                serverOrigin = originStr,
                 accountId = accountKey,
                 profileId = activeProfile,
                 sessionId = session.sessionId,
             )
+        val profileLabels = authorizedBots.toMap()
+        val allowedProfileSet = authorizedBots.mapTo(mutableSetOf()) { it.first }
         val agents =
             authorizedBots.map { (prof, label) ->
+                val summary = profiles.summaries[prof]
+                val catalog = sprint.modelCatalogs[prof]
                 CommandPaletteAgentEntry(
                     profileId = prof,
                     displayName = label,
+                    description = summary?.title.orEmpty(),
+                    currentModel = catalog?.currentModel?.takeIf(String::isNotBlank),
                     isCurrent = prof == activeProfile,
+                )
+            }
+        val sessions =
+            directorySessions
+                .filter { entry ->
+                    val owner = entry.sessionId.sessionProfile() ?: activeProfile
+                    owner in allowedProfileSet
+                }.take(80)
+                .map { entry ->
+                    val owner = entry.sessionId.sessionProfile() ?: activeProfile
+                    CommandPaletteSessionEntry(
+                        sessionId = entry.sessionId,
+                        title = entry.title.ifBlank { entry.sessionId },
+                        profileId = owner,
+                        profileLabel = profileLabels[owner] ?: owner,
+                        updatedAtMs = entry.lastActiveAt * 1000L,
+                        pinned = entry.pinned,
+                        archived = entry.archived,
+                    )
+                }
+        val activeSid = session.sessionId ?: session.key
+        val messages =
+            session.displayHistory
+                .takeLast(40)
+                .mapIndexedNotNull { idx, msg ->
+                    val text = msg.plainText.trim()
+                    if (text.isEmpty()) return@mapIndexedNotNull null
+                    CommandPaletteMessageEntry(
+                        messageId = msg.serverId?.toString() ?: "local-$idx",
+                        sessionId = activeSid,
+                        sessionTitle = session.displayTitle.ifBlank { "当前会话" },
+                        snippet = text.take(120),
+                        role = msg.role,
+                        profileId = session.botProfile ?: activeProfile,
+                        sentAtMs = msg.sentAt,
+                    )
+                }
+        val workgroups =
+            workgroupRooms.map { room ->
+                CommandPaletteWorkgroupEntry(
+                    workgroupId = room.key,
+                    name = room.name,
+                    membersSummary = "${room.members.size} 位成员",
+                    updatedAtMs = room.updatedAt,
+                )
+            }
+        val projectEntries =
+            projects.map { listing ->
+                CommandPaletteProjectEntry(
+                    projectId = listing.project.id,
+                    name = listing.project.name,
+                    pathOrSummary = listing.project.directories.firstOrNull() ?: listing.project.description,
+                    sharedBotCount = listing.project.record?.agents?.size ?: 1,
+                )
+            }
+        val trackedArtifacts = parity.artifactTracker.allTrackedArtifacts()
+        val artifactEntries =
+            (
+                libraryArtifacts.take(40).map { item ->
+                    CommandPaletteArtifactEntry(
+                        artifactId = item.id,
+                        title = item.title,
+                        kindLabel = item.kind.name,
+                        profileId = item.profile,
+                        updatedAtMs = item.timestampMs,
+                    )
+                } +
+                    trackedArtifacts.take(30).map { tracked ->
+                        CommandPaletteArtifactEntry(
+                            artifactId = tracked.slug,
+                            title = tracked.title,
+                            kindLabel = tracked.kind.name,
+                            profileId = tracked.profile,
+                            updatedAtMs = tracked.updatedAtMs,
+                        )
+                    }
+            ).distinctBy { it.artifactId }
+        val fileEntries =
+            trackedArtifacts.take(40).mapNotNull { tracked ->
+                val path = tracked.path?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                CommandPaletteFileEntry(
+                    path = path,
+                    displayName = tracked.title,
+                    locationSummary = path,
+                    sessionId = tracked.sessionId,
+                    profileId = tracked.profile,
+                )
+            }
+        val capSnap = capabilitySnapshots[activeProfile]
+        val skillEntries =
+            capSnap?.skills.orEmpty().map { sk ->
+                CommandPaletteSkillEntry(
+                    skillId = sk.name,
+                    name = sk.name,
+                    description = sk.description,
+                    enabled = sk.enabled,
+                    profileId = activeProfile,
+                )
+            }
+        val toolEntries =
+            buildList {
+                liveToolsets.forEach { ts ->
+                    add(
+                        CommandPaletteToolEntry(
+                            toolName = ts.name,
+                            displayName = ts.label.ifBlank { ts.name },
+                            description = ts.description,
+                            toolsetOrServer = ts.platformLabel.ifBlank { ts.platform },
+                            profileId = activeProfile,
+                        ),
+                    )
+                }
+                capSnap?.mcpServers.orEmpty().forEach { mcp ->
+                    add(
+                        CommandPaletteToolEntry(
+                            toolName = "mcp:${mcp.name}",
+                            displayName = mcp.name,
+                            description = if (mcp.enabled) "MCP 已启用" else "MCP 未启用",
+                            toolsetOrServer = "MCP",
+                            profileId = activeProfile,
+                        ),
+                    )
+                }
+            }
+        val pluginEntries =
+            livePlugins.map { pl ->
+                CommandPalettePluginEntry(
+                    pluginId = pl.name,
+                    name = pl.name,
+                    description = pl.description,
+                    enabled = !pl.userHidden && pl.runtimeStatus != "disabled",
+                    profileId = activeProfile,
+                )
+            }
+        val catalog = sprint.modelCatalogs[activeProfile]
+        val providerEntries =
+            catalog?.providers.orEmpty().map { prov ->
+                CommandPaletteProviderEntry(
+                    slug = prov.slug,
+                    name = prov.name,
+                    authenticated = prov.authenticated,
+                    modelCount = prov.models.size,
+                )
+            }
+        val modelEntries =
+            catalog?.let { cat ->
+                cat.providers.flatMap { prov ->
+                    prov.models.take(25).map { modelId ->
+                        CommandPaletteModelEntry(
+                            modelId = modelId,
+                            displayName = modelId,
+                            providerSlug = prov.slug,
+                            providerName = prov.name,
+                            isCurrent = modelId == cat.currentModel && prov.slug == cat.currentProvider,
+                            authenticated = prov.authenticated,
+                        )
+                    }
+                }
+            }.orEmpty()
+        val scheduledEntries =
+            liveScheduledTasks.map { task ->
+                CommandPaletteScheduledTaskEntry(
+                    taskId = task.id,
+                    name = task.name,
+                    scheduleSummary = task.schedule.display.ifBlank { task.schedule.value.ifBlank { task.next } },
+                    ownerProfileId = task.profile ?: activeProfile,
+                    paused = !task.enabled || task.state.equals("paused", ignoreCase = true),
                 )
             }
         val activeRun =
             CommandPaletteActiveRunSnapshot(
-                isRunning = session.live != null && session.live?.finished == false,
+                isRunning = currentTurnRunning,
+                runId = session.live?.startedAt?.toString(),
                 sessionId = session.sessionId,
                 queuedCount = session.queue.entries.size,
+                activeSubagentCount = activeSubagents.size,
                 pendingApprovalCount = commandCenterSnapshot.counts.pendingApprovals,
                 pendingClarificationCount = commandCenterSnapshot.counts.pendingClarifications,
+                hasActiveError = parity.errorRecoveryController.activeReport != null,
+                statusSummary = if (currentTurnRunning) "回复进行中" else "",
             )
         parity.commandPaletteController.updateSnapshot(
             CommandPaletteDataSourceSnapshot(
                 scope = scopeMeta,
                 connected = online,
+                currentModelLabel = currentModelLabel ?: catalog?.currentModel?.takeIf(String::isNotBlank),
+                defaultModelLabel = catalog?.currentModel?.takeIf(String::isNotBlank),
+                activeSessionId = session.sessionId,
+                activeProfileId = activeProfile,
+                sessions = sessions,
+                messages = messages,
                 agents = agents,
+                workgroups = workgroups,
+                projects = projectEntries,
+                artifacts = artifactEntries,
+                files = fileEntries,
+                skills = skillEntries,
+                tools = toolEntries,
+                plugins = pluginEntries,
+                models = modelEntries,
+                providers = providerEntries,
+                scheduledTasks = scheduledEntries,
                 activeRun = activeRun,
+                slashCapabilities = slashCapabilities ?: SlashCommandCapabilities(sessionAuthority = true),
             ),
         )
     }
 
-    // Dispatch inbound deep links, launcher shortcuts, quick tiles, and external text handoffs.
+    // Dispatch inbound deep links, launcher shortcuts, quick tiles, Health Connect rationale, and handoffs.
     LaunchedEffect(pendingInboundAction, authorizedBots) {
         val action = pendingInboundAction ?: return@LaunchedEffect
         onConsumeInboundAction()
@@ -692,7 +1314,7 @@ internal fun ParityRootOverlaysHost(
         },
     )
 
-    // 4. Structured Error Recovery Host
+    // 4. Structured Error Recovery Host (with real Retry / Arm / Cancel / Draft / Partial / Compact actions)
     val retryScope =
         remember(api.origin, accountKey, activeProfile, session.sessionId, uiAuth) {
             RetryExecutionScope(
@@ -703,10 +1325,105 @@ internal fun ParityRootOverlaysHost(
                 authEpoch = uiAuth.toLong(),
             )
         }
+    val latestRetryScope by rememberUpdatedState(retryScope)
+    val latestOnRetryLastError by rememberUpdatedState(onRetryLastError)
+    val latestTurnRunning by rememberUpdatedState(currentTurnRunning)
+
+    fun buildLiveRetryContext(): RetryContextSnapshot =
+        RetryContextSnapshot(
+            activeServerOrigin = latestRetryScope.serverOrigin,
+            activeAccountId = latestRetryScope.accountId,
+            activeBotProfile = latestRetryScope.botProfile,
+            activeSessionId = latestRetryScope.sessionId,
+            currentAuthEpoch = latestRetryScope.authEpoch,
+        )
+
+    LaunchedEffect(accountKey, parity.errorRecoveryController) {
+        parity.errorRecoveryController.scheduler.restoreAfterProcessRestart(buildLiveRetryContext())
+    }
+    DisposableEffect(accountKey, parity.errorRecoveryController) {
+        val delegate =
+            object : RetryAfterBackgroundRuntime.Delegate {
+                override suspend fun onBackgroundRetryWake(
+                    context: Context,
+                    taskId: String,
+                ) {
+                    triggerDueParityRetries(
+                        controller = parity.errorRecoveryController,
+                        context = buildLiveRetryContext(),
+                        isTurnRunning = { latestTurnRunning },
+                        executeRetry = { withContext(Dispatchers.Main.immediate) { latestOnRetryLastError() } },
+                        onExecutedOnce = {
+                            withContext(Dispatchers.Main.immediate) {
+                                parity.errorRecoveryController.dismissError()
+                            }
+                        },
+                        taskId = taskId,
+                    )
+                }
+            }
+        RetryAfterBackgroundRuntime.delegate = delegate
+        onDispose {
+            if (RetryAfterBackgroundRuntime.delegate === delegate) {
+                RetryAfterBackgroundRuntime.delegate = null
+            }
+        }
+    }
+    val armedRetryTasks by parity.errorRecoveryController.scheduler.tasks.collectAsState()
+    val nextArmedRetry =
+        armedRetryTasks
+            .filter {
+                it.status == ArmedRetryStatus.ARMED &&
+                    it.scope.sessionScopeKey == retryScope.sessionScopeKey
+            }.minByOrNull { it.retryAtEpochMs }
+    val nextArmedTaskId = nextArmedRetry?.taskId.orEmpty()
+    val nextArmedRetryAtMs = nextArmedRetry?.retryAtEpochMs ?: 0L
+    LaunchedEffect(nextArmedTaskId, nextArmedRetryAtMs, retryScope) {
+        if (nextArmedTaskId.isEmpty() || nextArmedRetryAtMs <= 0L) return@LaunchedEffect
+        val waitMs = (nextArmedRetryAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
+        triggerDueParityRetries(
+            controller = parity.errorRecoveryController,
+            context = buildLiveRetryContext(),
+            isTurnRunning = { latestTurnRunning },
+            executeRetry = { withContext(Dispatchers.Main.immediate) { latestOnRetryLastError() } },
+            onExecutedOnce = {
+                withContext(Dispatchers.Main.immediate) {
+                    parity.errorRecoveryController.dismissError()
+                }
+            },
+            taskId = nextArmedTaskId,
+        )
+    }
+    DisposableEffect(lifecycle, retryScope) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val snapshot = buildLiveRetryContext()
+                    parity.errorRecoveryController.onScreenReturned(snapshot)
+                    scope.launch {
+                        triggerDueParityRetries(
+                            controller = parity.errorRecoveryController,
+                            context = snapshot,
+                            isTurnRunning = { latestTurnRunning },
+                            executeRetry = { withContext(Dispatchers.Main.immediate) { latestOnRetryLastError() } },
+                            onExecutedOnce = {
+                                withContext(Dispatchers.Main.immediate) {
+                                    parity.errorRecoveryController.dismissError()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val turnOrRequestId = session.live?.startedAt?.toString() ?: session.key
     ErrorRecoveryHost(
         controller = parity.errorRecoveryController,
         scope = retryScope,
-        turnOrRequestId = session.live?.startedAt?.toString() ?: session.key,
+        turnOrRequestId = turnOrRequestId,
         payloadText = session.input,
         actionHandler =
             object : ErrorRecoveryActionHandler {
@@ -715,23 +1432,42 @@ internal fun ParityRootOverlaysHost(
                     report: StructuredErrorReport,
                     armedTask: ArmedRetryTask?,
                 ) {
-                    when (action.kind) {
-                        ErrorRecoveryActionKind.SWITCH_MODEL,
-                        ErrorRecoveryActionKind.SWITCH_PROVIDER,
-                        -> parity.openRoute(ParityRoute.Providers)
-                        ErrorRecoveryActionKind.OPEN_PLAN_AND_QUOTA -> parity.openRoute(ParityRoute.AccountPlan)
-                        ErrorRecoveryActionKind.OPEN_LOGS -> parity.openRoute(ParityRoute.LogsViewer)
-                        ErrorRecoveryActionKind.RUN_DOCTOR -> parity.openRoute(ParityRoute.SystemDiagnostics)
-                        ErrorRecoveryActionKind.RECONNECT,
-                        ErrorRecoveryActionKind.RELOGIN,
-                        -> onSwitchServer()
-                        else -> parity.errorRecoveryController.dismissError()
-                    }
+                    dispatchParityErrorRecoveryAction(
+                        action = action,
+                        armedTask = armedTask,
+                        onDismiss = parity.errorRecoveryController::dismissError,
+                        onRetryInPlace = onRetryLastError,
+                        onArmRetryAfter = {
+                            val outcome =
+                                parity.errorRecoveryController.armRetryOnce(
+                                    scope = retryScope,
+                                    turnOrRequestId = turnOrRequestId,
+                                    payloadText = session.input,
+                                )
+                            val feedback =
+                                when (outcome) {
+                                    is ArmRetryOutcome.Armed -> "已预约恢复后自动重试一次"
+                                    is ArmRetryOutcome.Rejected -> outcome.detail
+                                }
+                            Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
+                        },
+                        onCancelArmedRetry = { taskId ->
+                            parity.errorRecoveryController.cancelArmedRetry(taskId)
+                            Toast.makeText(context, "已取消预约重试", Toast.LENGTH_SHORT).show()
+                        },
+                        onRestoreDraft = onRestoreRecoveredDraft,
+                        onInspectPartialResults = onInspectPartialResults,
+                        onCompactContext = onCompactContext,
+                        onOpenRoute = parity::openRoute,
+                        onReconnectServer = onReconnectServer,
+                        onSwitchServer = onSwitchServer,
+                        onNewChat = onNewChat,
+                    )
                 }
             },
     )
 
-    // 5. Progressive Feature Discovery Spotlight Overlay
+    // 5. Progressive Feature Discovery Spotlight Overlay & Upgrade What's New Sheet
     FeatureSpotlightOverlay(
         cue = parity.activeSpotlightCue,
         onAcknowledge = { cue ->
@@ -743,6 +1479,20 @@ internal fun ParityRootOverlaysHost(
             parity.activeSpotlightCue = null
         },
     )
+    if (parity.showWhatsNew) {
+        WhatsNewSheet(
+            release = FeatureDiscoveryCatalog.latestWhatsNew,
+            onDismiss = {
+                parity.showWhatsNew = false
+                parity.onboardingStore.markWhatsNewSeen(FeatureDiscoveryCatalog.latestWhatsNew.versionCode)
+            },
+            onTryThemes = {
+                parity.showWhatsNew = false
+                parity.onboardingStore.markWhatsNewSeen(FeatureDiscoveryCatalog.latestWhatsNew.versionCode)
+                parity.openRoute(ParityRoute.ThemeGallery)
+            },
+        )
+    }
 
     // 6. Mandatory Confirmation Dialog for Plugin/Skill Install & Blueprint Deep Links
     parity.pendingConfirmation?.let { pendingAction ->
@@ -777,28 +1527,76 @@ internal fun ParityRootOverlaysHost(
         }
     }
 
-    // 7. Four-Tier Granular Stop Sheet
+    // 7. Four-Tier Granular Stop Sheet (Current Turn, Entire Goal, Background Process, Specific Subagent)
     if (parity.showFourTierStop) {
+        val sid = session.sessionId ?: session.key
+        var liveActiveGoal by remember(sid, activeProfile, activeGoal) { mutableStateOf(activeGoal) }
+        LaunchedEffect(sid, activeProfile, uiAuth) {
+            val remoteSid = session.sessionId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+            val profileEpoch = sprint.captureProfileEpoch(activeProfile)
+            val sessionEpoch = sprint.captureSessionEpoch(session.key)
+            runCatching {
+                sprint.withAttachedAuthoritySession(
+                    session = session,
+                    profile = activeProfile,
+                    allowSessionControl = false,
+                    authGen = uiAuth,
+                    epoch = profileEpoch,
+                    sessionEpoch = sessionEpoch,
+                ) { handle ->
+                    val reply = handle.connection.call("session.control.read", JSONObject().put("session_id", remoteSid))
+                    reply.sessionGoal(handle.attached.snapshot.nativeText("replay_epoch"))
+                }
+            }.getOrNull()?.let { fetched -> liveActiveGoal = fetched }
+        }
         val targets =
-            remember(session.sessionId, session.live) {
-                val sid = session.sessionId ?: session.key
-                listOf(
-                    GranularStopTarget(
-                        id = "stop-turn:$sid",
-                        tier = StopGranularityTier.CURRENT_TURN,
-                        title = StopGranularityTier.CURRENT_TURN.title,
-                        subtitle = StopGranularityTier.CURRENT_TURN.scopeNote,
+            remember(sid, currentTurnRunning, session.live?.native?.generation, liveActiveGoal, activeProcesses, activeSubagents) {
+                val built =
+                    buildGranularStopTargets(
                         sessionId = sid,
-                        steps = emptyList(),
-                    ),
-                )
+                        turnRunning = currentTurnRunning,
+                        executionGeneration = session.live?.native?.generation,
+                        holdQueueOnTurnStop = true,
+                        activeGoal = liveActiveGoal,
+                        activeProcesses = activeProcesses,
+                        activeSubagents = activeSubagents,
+                    )
+                built.ifEmpty {
+                    listOf(
+                        GranularStopTarget(
+                            id = "stop-turn:$sid",
+                            tier = StopGranularityTier.CURRENT_TURN,
+                            title = StopGranularityTier.CURRENT_TURN.title,
+                            subtitle = StopGranularityTier.CURRENT_TURN.scopeNote,
+                            sessionId = sid,
+                            steps = emptyList(),
+                        ),
+                    )
+                }
             }
+        val stopTransport = remember(api, activeProfile) { buildParityQueueControlTransport(api, activeProfile) }
         FourTierStopSheet(
             targets = targets,
             onConfirmStop = { target ->
                 parity.showFourTierStop = false
-                onStopCurrentTurn()
-                Toast.makeText(context, "已请求停止：${target.title}", Toast.LENGTH_SHORT).show()
+                if (target.tier == StopGranularityTier.CURRENT_TURN) {
+                    onStopCurrentTurn()
+                    Toast.makeText(context, "已请求停止：${target.title}", Toast.LENGTH_SHORT).show()
+                } else {
+                    if (target.tier == StopGranularityTier.ENTIRE_GOAL_OR_TASK && currentTurnRunning) {
+                        onStopCurrentTurn()
+                    }
+                    scope.launch {
+                        var failedMsg: String? = null
+                        for (step in target.steps) {
+                            runCatching { stopTransport.executeStopStep(step) }
+                                .onFailure { err -> failedMsg = err.message ?: "停止指令未获服务端确认" }
+                            if (failedMsg != null) break
+                        }
+                        val toastText = failedMsg ?: "已执行：${target.title}"
+                        Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+                    }
+                }
             },
             onDismiss = { parity.showFourTierStop = false },
         )
@@ -817,13 +1615,22 @@ internal fun ParityRootOverlaysHost(
             session = session,
             sprint = sprint,
             directorySessions = directorySessions,
+            serverQueue = serverQueue,
+            uiAuth = uiAuth,
             onInsertDraft = onInsertDraft,
             onJumpToTimelineRow = onJumpToTimelineRow,
+            onRestoreReadingPosition = onRestoreReadingPosition,
+            onLoadEarlierHistory = onLoadEarlierHistory,
+            onSearchInConversation = onSearchInConversation,
+            onExecuteInlineEdit = onExecuteInlineEdit,
+            onExecuteBranchFromMessage = onExecuteBranchFromMessage,
+            onAttachImageUris = onAttachImageUris,
             onPauseLocalQueue = onPauseLocalQueue,
             onResumeQueue = onResumeQueue,
             onRunSingleLocalQueued = onRunSingleLocalQueued,
             onRemoveLocalQueued = onRemoveLocalQueued,
             onOpenRoute = { route -> parity.openRoute(route) },
+            onOpenAgentManagement = onOpenAgentManagement,
             onOpenScheduledTasks = onOpenScheduledTasks,
             onOpenSettings = onOpenSettings,
             onOpenSession = onOpenSession,
@@ -832,7 +1639,7 @@ internal fun ParityRootOverlaysHost(
         )
     }
 
-    // 9. Chapter 5 Settings Hub Dialog
+    // 9. Chapter 5 Settings Hub Dialog (with Onboarding Replay & What's New controls)
     if (parity.settingsHubOpen) {
         WorkspaceDialog(onClose = { parity.settingsHubOpen = false }) {
             ParitySettingsHubScreen(
@@ -842,6 +1649,18 @@ internal fun ParityRootOverlaysHost(
                     parity.commandPaletteController.open()
                 },
                 onBack = { parity.settingsHubOpen = false },
+                onReplayOnboarding = {
+                    parity.onboardingStore.replayOnboarding()
+                    parity.openRoute(ParityRoute.OnboardingReplay)
+                },
+                onReplayDiscoveryTips = {
+                    parity.onboardingStore.replayAllDiscovery()
+                    Toast.makeText(context, "已重置所有场景功能提示", Toast.LENGTH_SHORT).show()
+                },
+                onOpenWhatsNew = {
+                    parity.settingsHubOpen = false
+                    parity.showWhatsNew = true
+                },
             )
         }
     }
@@ -875,7 +1694,10 @@ internal fun ParityRootOverlaysHost(
             directorySessions = directorySessions,
             uiAuth = uiAuth,
             online = online,
-            onDismiss = { parity.activeRoute = null },
+            onDismiss = {
+                parity.activeRoute = null
+                parity.activeChatStatusBarConfig = parity.chatStatusBarConfigStore.load()
+            },
             onNavigateRoute = { next -> parity.openRoute(next) },
             onInsertDraft = onInsertDraft,
             onSendSlashCommand = onSendSlashCommand,
@@ -885,6 +1707,7 @@ internal fun ParityRootOverlaysHost(
             onSwitchServer = onSwitchServer,
             onSignOut = onSignOut,
             onUnauthorized = onUnauthorized,
+            artifactTracker = parity.artifactTracker,
         )
     }
 }
@@ -959,6 +1782,9 @@ private fun executeConfirmedParityInboundAction(
                 onInsertDraft(action.handoff.prompt)
             }
         }
+        ParityInboundAction.HealthConnectPermissionsRationale -> {
+            parity.openRoute(ParityRoute.MobileGrants)
+        }
     }
 }
 
@@ -974,13 +1800,22 @@ private fun ParityChatOverlayHost(
     session: SessionState,
     sprint: SprintWorkspaceController,
     directorySessions: List<DirectorySession>,
+    serverQueue: ServerQueue?,
+    uiAuth: Int,
     onInsertDraft: (String) -> Unit,
     onJumpToTimelineRow: (Long?) -> Unit,
+    onRestoreReadingPosition: (ChatReadingPosition) -> Unit,
+    onLoadEarlierHistory: () -> Unit,
+    onSearchInConversation: (String) -> Unit,
+    onExecuteInlineEdit: (ChatMsg, String) -> Unit,
+    onExecuteBranchFromMessage: (ChatMsg, String?) -> Unit,
+    onAttachImageUris: (List<Uri>) -> Unit,
     onPauseLocalQueue: () -> Unit,
     onResumeQueue: () -> Unit,
     onRunSingleLocalQueued: (String) -> Unit,
     onRemoveLocalQueued: (String) -> Unit,
     onOpenRoute: (ParityRoute) -> Unit,
+    onOpenAgentManagement: (String?) -> Unit,
     onOpenScheduledTasks: (String?) -> Unit,
     onOpenSettings: (String?) -> Unit,
     onOpenSession: (String, String) -> Unit,
@@ -1007,7 +1842,6 @@ private fun ParityChatOverlayHost(
                     )
                 }
             var bookmarkedIds by remember(bookmarkScope) { mutableStateOf(bookmarkStore.bookmarksFor(bookmarkScope)) }
-            var questionsOnly by remember(sid) { mutableStateOf(false) }
             val nodes =
                 remember(session.displayHistory.size, bookmarkedIds) {
                     deriveLoadedTimelineNodes(session.displayHistory, bookmarkedIds)
@@ -1015,17 +1849,57 @@ private fun ParityChatOverlayHost(
             ConversationTimelineSheet(
                 nodes = nodes,
                 activeIndex = (nodes.size - 1).coerceAtLeast(0),
-                questionsOnlyReadingMode = questionsOnly,
-                canReturnToPreviousPosition = false,
+                questionsOnlyReadingMode = parity.timelineNavigator.questionsOnlyReadingMode,
+                canReturnToPreviousPosition = parity.timelineNavigator.canReturnToPreviousPosition,
+                hasMoreTimelineHistory = !session.noMore,
+                loadingTimelineHistory = session.loadingMore,
                 onJumpToNode = { node ->
-                    onJumpToTimelineRow(node.serverRowId)
+                    val plan =
+                        parity.timelineNavigator.planJump(
+                            sessionKey = session.key,
+                            node = node,
+                            remoteEntries = emptyList(),
+                            hasMoreEarlierHistory = !session.noMore,
+                            currentReadingPosition = session.readingPosition,
+                        )
+                    when (plan) {
+                        is TimelineJumpPlan.RevealLoaded -> {
+                            onJumpToTimelineRow(plan.location.rowId)
+                            if (plan.shouldLoadEarlierHistory) onLoadEarlierHistory()
+                        }
+                        is TimelineJumpPlan.LoadAndRevealRemote -> {
+                            onLoadEarlierHistory()
+                            onJumpToTimelineRow(plan.aroundRowId)
+                        }
+                    }
                     onDismiss()
                 },
-                onReturnToPreviousPosition = { onDismiss() },
-                onToggleQuestionsOnly = { questionsOnly = it },
+                onReturnToPreviousPosition = {
+                    parity.timelineNavigator.returnReadingPosition?.let(onRestoreReadingPosition)
+                    onDismiss()
+                },
+                onToggleQuestionsOnly = { enabled ->
+                    parity.timelineNavigator.questionsOnlyReadingMode = enabled
+                },
                 onToggleBookmark = { node ->
                     bookmarkedIds = bookmarkStore.toggle(bookmarkScope, node.id)
                 },
+                onBranchFromNode = { node ->
+                    val targetMsg =
+                        node.localMessageIndex?.let { session.displayHistory.getOrNull(it) }
+                            ?: node.serverRowId?.let { rid -> session.displayHistory.firstOrNull { it.serverId == rid } }
+                    if (targetMsg != null) {
+                        onDismiss()
+                        onExecuteBranchFromMessage(targetMsg, null)
+                    } else {
+                        Toast.makeText(context, "请先加载该条历史消息后再创建分支", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onSearchInConversation = { query ->
+                    onSearchInConversation(query)
+                    onDismiss()
+                },
+                onLoadMoreTimelineHistory = onLoadEarlierHistory,
                 onDismiss = onDismiss,
             )
         }
@@ -1075,11 +1949,11 @@ private fun ParityChatOverlayHost(
                         initialText = overlay.message.plainText,
                         subsequentTurnCount = subsequentTurns,
                         onSubmitInPlace = { edited ->
-                            onInsertDraft(edited)
+                            onExecuteInlineEdit(overlay.message, edited)
                             onDismiss()
                         },
                         onBranchInstead = { edited ->
-                            onInsertDraft(edited)
+                            onExecuteBranchFromMessage(overlay.message, edited)
                             onDismiss()
                         },
                         onCancel = onDismiss,
@@ -1119,8 +1993,9 @@ private fun ParityChatOverlayHost(
             }
         }
         ParityChatOverlay.SessionBatch -> {
+            val batchOwnerKey = remember(accountKey, activeProfile) { "$accountKey:$activeProfile" }
             val batchController =
-                remember(api, accountKey, activeProfile) {
+                remember(api, accountKey, activeProfile, parity.unreadSyncController) {
                     val gateway =
                         SessionBatchHttpClient(
                             base = api.origin,
@@ -1128,20 +2003,29 @@ private fun ParityChatOverlayHost(
                             identity = { api.identity },
                             generation = { api.nativeGateway.authenticationGeneration },
                         )
-                    SessionBatchController(gateway).apply {
-                        bindScope("$accountKey:$activeProfile")
+                    SessionBatchController(
+                        gateway = gateway,
+                        unreadSync = parity.unreadSyncController,
+                    ).apply {
+                        bindScope(batchOwnerKey)
                         enterSelection(session.sessionId)
                     }
                 }
+            val unreadRevision = parity.unreadSyncController.revision
             val snapshots =
-                remember(directorySessions, activeProfile) {
+                remember(directorySessions, activeProfile, batchOwnerKey, unreadRevision) {
                     directorySessions.map { item ->
                         SessionFlagsSnapshot(
                             sessionId = item.sessionId,
                             profile = activeProfile,
                             archived = item.archived,
                             pinned = item.pinned,
-                            unread = false,
+                            unread =
+                                parity.unreadSyncController.effectiveUnread(
+                                    ownerKey = batchOwnerKey,
+                                    sessionId = item.sessionId,
+                                    serverUnread = false,
+                                ),
                         )
                     }
                 }
@@ -1173,8 +2057,9 @@ private fun ParityChatOverlayHost(
             }
         }
         ParityChatOverlay.QueueAndStop -> {
+            val queueTransport = remember(api, activeProfile) { buildParityQueueControlTransport(api, activeProfile) }
             val queueController =
-                remember(accountKey, activeProfile, api) {
+                remember(accountKey, activeProfile, api, queueTransport) {
                     val store =
                         BusyInputModeStore(
                             SharedPrefsBusyModeStorage(context.accountPreferences("busy_input_mode", accountKey)),
@@ -1183,9 +2068,33 @@ private fun ParityChatOverlayHost(
                         GatewayBusyInputModeClient { method, params ->
                             buildGatewayRpcCaller(api, activeProfile).call(method, params) {}
                         }
-                    QueueExecutionController(store, modeGateway, queueTransport = null, profile = activeProfile)
+                    QueueExecutionController(
+                        modeStore = store,
+                        modeGateway = modeGateway,
+                        queueTransport = queueTransport,
+                        profile = activeProfile,
+                    )
                 }
+            var liveServerQueue by remember(session.sessionId, activeProfile, serverQueue) { mutableStateOf(serverQueue) }
+            LaunchedEffect(session.sessionId, activeProfile, uiAuth) {
+                val remoteSid = session.sessionId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+                val profileEpoch = sprint.captureProfileEpoch(activeProfile)
+                val sessionEpoch = sprint.captureSessionEpoch(session.key)
+                runCatching {
+                    sprint.withAttachedAuthoritySession(
+                        session = session,
+                        profile = activeProfile,
+                        allowSessionControl = false,
+                        authGen = uiAuth,
+                        epoch = profileEpoch,
+                        sessionEpoch = sessionEpoch,
+                    ) { handle ->
+                        handle.attached.serverQueue()
+                    }
+                }.getOrNull()?.let { fetched -> liveServerQueue = fetched }
+            }
             LaunchedEffect(queueController) { queueController.refreshBusyMode() }
+            LaunchedEffect(queueController, liveServerQueue) { queueController.syncServerQueueState(liveServerQueue) }
             val localEntries =
                 session.queue.entries.map { entry ->
                     LocalQueuedEntry(
@@ -1198,7 +2107,8 @@ private fun ParityChatOverlayHost(
             val effectiveQueueState =
                 queueController.state.copy(
                     localPaused = session.queue.paused,
-                    serverHeld = sprint.serverQueueHeld[session.key] == true,
+                    serverHeld = liveServerQueue?.held == true || sprint.serverQueueHeld[session.key] == true,
+                    hasLostUnknownRows = liveServerQueue?.hasLostUnknownRows == true,
                 )
             WorkspaceDialog(onClose = onDismiss) {
                 ProfileSettingsLayout("发送队列与停止控制", onDismiss) {
@@ -1209,12 +2119,43 @@ private fun ParityChatOverlayHost(
                     )
                     QueueExecutionPanel(
                         uiState = effectiveQueueState,
-                        serverQueue = null,
+                        serverQueue = liveServerQueue,
                         localEntries = localEntries,
                         onPauseLocal = onPauseLocalQueue,
-                        onResumeQueue = onResumeQueue,
+                        onResumeQueue = {
+                            val currentSq = liveServerQueue
+                            val sid = session.sessionId
+                            if (currentSq != null && currentSq.held && !sid.isNullOrBlank()) {
+                                scope.launch {
+                                    if (queueController.resumeQueue(sid, currentSq)) {
+                                        onResumeQueue()
+                                    }
+                                }
+                            } else {
+                                onResumeQueue()
+                            }
+                        },
                         onRunSingleLocalNow = { entry -> onRunSingleLocalQueued(entry.id) },
                         onRemoveLocal = { entry -> onRemoveLocalQueued(entry.id) },
+                        onSteerServerRow =
+                            liveServerQueue?.let { sq ->
+                                { row ->
+                                    scope.launch {
+                                        val change = QueueChange(sq.sessionId, sq.epoch, row, sq.running, edit = null)
+                                        if (sq.accepts(change)) {
+                                            runCatching { queueTransport.changeServerRow(change) }
+                                        }
+                                    }
+                                }
+                            },
+                        onCancelServerRow =
+                            liveServerQueue?.let { sq ->
+                                { row -> scope.launch { queueController.cancelServerRow(sq, row.id) } }
+                            },
+                        onDiscardLostRow =
+                            liveServerQueue?.let { sq ->
+                                { row -> scope.launch { queueController.discardLostUnknownRow(sq, row.id) } }
+                            },
                     )
                 }
             }
@@ -1246,7 +2187,14 @@ private fun ParityChatOverlayHost(
                             ArtifactDiscoveryCard(
                                 artifact = artifact,
                                 onOpen = { onOpenRoute(ParityRoute.WorkspaceFiles(artifact.path)) },
-                                onViewHistory = { onOpenRoute(ParityRoute.WorkspaceFiles()) },
+                                onViewHistory = {
+                                    onOpenRoute(
+                                        ParityRoute.WorkspaceFiles(
+                                            initialPath = artifact.path,
+                                            initialHistoryArtifactSlug = artifact.slug,
+                                        ),
+                                    )
+                                },
                                 onDismiss = {
                                     parity.artifactTracker.dismiss(sid, artifact.slug)
                                     items = parity.artifactTracker.artifactsForSession(sid)
@@ -1309,7 +2257,11 @@ private fun ParityChatOverlayHost(
                                 payload = payload,
                                 onInsertInline = onInsertDraft,
                                 onAttachImageUris = { uris ->
-                                    Toast.makeText(context, "已识别 ${uris.size} 张剪贴板图片", Toast.LENGTH_SHORT).show()
+                                    val parsed = uris.mapNotNull { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+                                    if (parsed.isNotEmpty()) {
+                                        onAttachImageUris(parsed)
+                                        Toast.makeText(context, "已导入 ${parsed.size} 张剪贴板图片到草稿", Toast.LENGTH_SHORT).show()
+                                    }
                                 },
                             )
                             val notice = parity.smartPasteController.noticeFor(session.key)
@@ -1397,7 +2349,10 @@ private fun ParityChatOverlayHost(
                 onOpenMemory = { onOpenRoute(ParityRoute.MemoryEditor) },
                 onOpenCapabilities = { onOpenRoute(ParityRoute.Plugins) },
                 onOpenStats = { onOpenRoute(ParityRoute.Analytics) },
-                onOpenExportImport = { onOpenRoute(ParityRoute.ForeignSessionImport) },
+                onOpenExportImport = {
+                    onDismiss()
+                    onOpenAgentManagement(overlay.profile)
+                },
                 onOpenSettings = {
                     onDismiss()
                     onOpenSettings(overlay.profile)
@@ -1462,6 +2417,10 @@ internal fun dispatchParityCommandPaletteTarget(
     onNewChat: () -> Unit,
     onSelectBot: (String) -> Unit,
     onOpenSession: (profile: String, sessionId: String) -> Unit,
+    onOpenAgentManagement: (profile: String?) -> Unit = {},
+    onExportSession: () -> Unit = {},
+    onReconnectServer: () -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
     onOpenScheduledTasks: (profile: String?) -> Unit,
     onOpenLibrary: (profile: String?) -> Unit,
     onInsertDraft: (String) -> Unit,
@@ -1473,6 +2432,12 @@ internal fun dispatchParityCommandPaletteTarget(
             when {
                 mapped != null -> parity.openRoute(mapped)
                 target.action == CommandPaletteSystemAction.NEW_CHAT -> onNewChat()
+                target.action == CommandPaletteSystemAction.IMPORT_AGENT ||
+                    target.action == CommandPaletteSystemAction.EXPORT_AGENT ->
+                    onOpenAgentManagement(target.profileId ?: activeProfile)
+                target.action == CommandPaletteSystemAction.EXPORT_SESSION -> onExportSession()
+                target.action == CommandPaletteSystemAction.RECONNECT_SERVER -> onReconnectServer()
+                target.action == CommandPaletteSystemAction.CHECK_UPDATES -> onCheckUpdates()
                 target.action == CommandPaletteSystemAction.OPEN_ARTIFACTS_LIBRARY -> onOpenLibrary(target.profileId ?: activeProfile)
                 target.action == CommandPaletteSystemAction.OPEN_SCHEDULED_TASKS -> onOpenScheduledTasks(target.profileId ?: activeProfile)
                 else -> Unit

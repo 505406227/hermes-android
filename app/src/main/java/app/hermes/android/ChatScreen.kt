@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -196,6 +197,17 @@ internal fun ChatScreen(
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
     libraryActions: LibraryActions? = null,
     onOpenBranches: (() -> Unit)? = null,
+    onOpenTimelineSheet: (() -> Unit)? = null,
+    onTimelineJumpToNode: ((ConversationTimelineNode) -> Unit)? = null,
+    timelineBookmarkedIds: Set<String> = emptySet(),
+    questionsOnlyReadingMode: Boolean = false,
+    onExitQuestionsOnly: (() -> Unit)? = null,
+    onOpenInlineEditModal: ((ChatMsg) -> Unit)? = null,
+    statusBarConfig: ChatStatusBarConfig? = null,
+    liveMetrics: SessionLiveMetrics? = null,
+    onOpenAnalytics: (() -> Unit)? = null,
+    upstreamSlashCapabilities: UpstreamSlashCapabilities? = null,
+    onUpstreamSlashCommand: ((UpstreamSlashCommandSpec) -> Unit)? = null,
 ) {
     val fillReply = PhoneAssist.rememberReplyFiller(phoneAssistAccount.takeUnless { minimal || !allowHistory || !allowChat })
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
@@ -224,6 +236,11 @@ internal fun ChatScreen(
             pendingRewindRecovery == null &&
             transcriptRequest == null
     val messages = if (allowHistory) session.displayHistory else emptyList()
+    val v2Style = LocalThemePackV2Style.current
+    val timelineNodes =
+        remember(messages, timelineBookmarkedIds) {
+            deriveLoadedTimelineNodes(messages, timelineBookmarkedIds)
+        }
     val live = if (allowHistory && !session.previewUnavailable) session.live else null
     val forkPreview = if (allowHistory) session.forkPreview else emptyList()
     val subagentTurns = if (allowHistory && !session.previewUnavailable) session.retainedSubagents else emptyList()
@@ -1148,13 +1165,18 @@ internal fun ChatScreen(
                                 val fold = folds.getOrNull(idx)
                                 val m = entry.message
                                 if (fold?.isVisible(m.parts) == false) continue
+                                if (questionsOnlyReadingMode && m.role != "user") continue
                                 // Skip synthetic history-only rows whose sole visible parts were inline subagents
                                 if (m.role == "assistant" && m.parts.isNotEmpty() && m.parts.all { it is Part.Subagent }) {
                                     continue
                                 }
                                 val spacerGap =
                                     if (previousRole != null) {
-                                        if (previousRole == "user" && m.role == "assistant") 5.dp else 10.dp
+                                        if (previousRole == "user" && m.role == "assistant") {
+                                            (v2Style.density.messageSpacing * 0.5f).coerceAtLeast(4.dp)
+                                        } else {
+                                            v2Style.density.messageSpacing
+                                        }
                                     } else {
                                         null
                                     }
@@ -1290,6 +1312,12 @@ internal fun ChatScreen(
                                                     } else {
                                                         null
                                                     },
+                                                onOpenInlineEditModal =
+                                                    if (canEditThisUser && onOpenInlineEditModal != null) {
+                                                        { onOpenInlineEditModal(m) }
+                                                    } else {
+                                                        null
+                                                    },
                                                 onWorkgroupProposal =
                                                     reviewWorkgroup
                                                         ?.takeIf { row.historyIndex != null && m !== visibleCachedMatch }
@@ -1409,6 +1437,46 @@ internal fun ChatScreen(
                             }
                         }
                     }
+                }
+                if (questionsOnlyReadingMode && onExitQuestionsOnly != null) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primaryContainer)
+                                .clickable(onClick = onExitQuestionsOnly)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("questions-only-mode-banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "仅看提问模式 · 点击显示全部回复",
+                            style = typography.labelMedium,
+                            color = scheme.onPrimaryContainer,
+                        )
+                    }
+                }
+                if (!minimal &&
+                    locationSharingRoom == null &&
+                    allowHistory &&
+                    timelineNodes.size >= 2 &&
+                    onOpenTimelineSheet != null &&
+                    onTimelineJumpToNode != null
+                ) {
+                    ConversationTimelineEdgeRail(
+                        nodes = timelineNodes,
+                        activeIndex = (timelineNodes.size - 1).coerceAtLeast(0),
+                        onJumpToNode = onTimelineJumpToNode,
+                        onOpenSheet = onOpenTimelineSheet,
+                        questionsOnlyActive = questionsOnlyReadingMode,
+                        modifier =
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 6.dp),
+                    )
                 }
             }
         }
@@ -1601,6 +1669,51 @@ internal fun ChatScreen(
                 onSlashCommand
             }
 
+        if (!minimal && allowHistory && statusBarConfig != null && liveMetrics != null) {
+            val metricsToShow =
+                if (v2Style.layout == LayoutPreset.POWER) {
+                    statusBarConfig.visibleItems().take(6)
+                } else {
+                    statusBarConfig.portraitDisplayedItems()
+                }
+            if (metricsToShow.isNotEmpty()) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 3.dp)
+                            .testTag("chat-custom-status-bar"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    metricsToShow.forEach { metric ->
+                        val chipText = formatChatStatusBarChip(metric, liveMetrics)
+                        Box(
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(scheme.surfaceContainerHigh)
+                                    .then(
+                                        if (onOpenAnalytics != null) {
+                                            Modifier.clickable(onClick = onOpenAnalytics)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ).padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = chipText,
+                                style = typography.labelSmall.tabular(),
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (editing == null) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
                 ChatComposer(
@@ -1626,6 +1739,8 @@ internal fun ChatScreen(
                     editorFocus = editorFocus,
                     slashCapabilities = if (minimal) null else slashCapabilities,
                     onSlashCommand = if (minimal) null else handleSlashSelect,
+                    upstreamSlashCapabilities = if (minimal) null else upstreamSlashCapabilities,
+                    onUpstreamSlashCommand = if (minimal) null else onUpstreamSlashCommand,
                     pendingRewindRecovery = pendingRewindRecovery,
                     onRestorePendingRewind = onRestorePendingRewind,
                     onCheckPendingRewindProgress = onCheckPendingRewindProgress,
@@ -1846,6 +1961,7 @@ private fun MinimalMessageContainer(
     toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
     onEditResendRequest: (() -> Unit)? = null,
+    onOpenInlineEditModal: (() -> Unit)? = null,
     onWorkgroupProposal: ((WorkgroupProposal) -> Unit)? = null,
     listeningSession: String? = null,
     listeningProfile: String? = null,
@@ -1875,16 +1991,21 @@ private fun MinimalMessageContainer(
             return
         }
         val interject = m.interjectionLabel
-        val bubbleShape = if (interject == INTERJECT_LABEL) {
-            RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
-        } else {
-            RoundedCornerShape(16.dp)
-        }
+        val v2Style = LocalThemePackV2Style.current
+        val corner = v2Style.bubbleShape.cornerRadius
+        val tail = v2Style.bubbleShape.tailCornerRadius
+        val bubbleShape =
+            if (interject == INTERJECT_LABEL) {
+                RoundedCornerShape(topStart = corner, topEnd = tail, bottomEnd = corner, bottomStart = corner)
+            } else {
+                RoundedCornerShape(topStart = corner, topEnd = corner, bottomEnd = tail, bottomStart = corner)
+            }
         // Resolve in the row, retaining the lookup's live account, access and local-file reads.
         val attachments = if (m.attachmentNames.isEmpty()) emptyList() else messageAttachments(m)
         val hasVisualAttachments = attachments.isNotEmpty()
         val copyText = (m.structuredSearchText ?: body).trim()
         val editCallback = onEditResendRequest?.takeIf { sent == null && copyText.isNotBlank() }
+        val modalEditCallback = onOpenInlineEditModal?.takeIf { sent == null && copyText.isNotBlank() }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Column(
                 Modifier
@@ -1893,8 +2014,8 @@ private fun MinimalMessageContainer(
                     .clip(bubbleShape)
                     .background(scheme.primaryContainer)
                     .padding(
-                        horizontal = if (hasVisualAttachments) 12.dp else 16.dp,
-                        vertical = if (hasVisualAttachments) 10.dp else 11.dp,
+                        horizontal = if (hasVisualAttachments) 12.dp else v2Style.density.horizontalPadding,
+                        vertical = if (hasVisualAttachments) 10.dp else v2Style.density.bubbleVerticalPadding,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (hasVisualAttachments) 8.dp else 4.dp),
             ) {
@@ -1922,7 +2043,20 @@ private fun MinimalMessageContainer(
                     Text(interject, style = typography.labelMedium, color = scheme.error)
                 }
             }
-            OwnMessageActions(copyText, editCallback)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OwnMessageActions(copyText, editCallback)
+                if (modalEditCallback != null) {
+                    HermesIconButton(
+                        AppIconName.Branch,
+                        "原地编辑或创建分支",
+                        compact = true,
+                        onClick = modalEditCallback,
+                    )
+                }
+            }
         }
         return
     }

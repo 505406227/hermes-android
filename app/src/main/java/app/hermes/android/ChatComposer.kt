@@ -127,6 +127,8 @@ internal fun ChatComposer(
     editorFocus: FocusRequester = remember { FocusRequester() },
     slashCapabilities: SlashCommandCapabilities? = null,
     onSlashCommand: ((SlashCommandSpec) -> Unit)? = null,
+    upstreamSlashCapabilities: UpstreamSlashCapabilities? = null,
+    onUpstreamSlashCommand: ((UpstreamSlashCommandSpec) -> Unit)? = null,
     pendingRewindRecovery: PendingRewindRecovery? = null,
     onRestorePendingRewind: (() -> Unit)? = null,
     onCheckPendingRewindProgress: (() -> Unit)? = null,
@@ -210,6 +212,7 @@ internal fun ChatComposer(
         mutableStateOf<String?>(null)
     }
 
+    val useUpstreamSlash = upstreamSlashCapabilities != null && onUpstreamSlashCommand != null
     val slashOverlayVisible =
         writable &&
             locationSharingRoom == null &&
@@ -217,11 +220,17 @@ internal fun ChatComposer(
             !queue.hasSources &&
             voiceState !is VoiceDictationState.Recording &&
             voiceState !is VoiceDictationState.Transcribing &&
-            slashCapabilities != null &&
-            onSlashCommand != null &&
             !dismissedSuggestions &&
-            remember(input, slashCapabilities) {
-                filterSlashCommands(input, slashCapabilities).isNotEmpty()
+            if (useUpstreamSlash) {
+                remember(input, upstreamSlashCapabilities) {
+                    filterUpstreamSlashCommands(input, upstreamSlashCapabilities).isNotEmpty()
+                }
+            } else {
+                slashCapabilities != null &&
+                    onSlashCommand != null &&
+                    remember(input, slashCapabilities) {
+                        filterSlashCommands(input, slashCapabilities).isNotEmpty()
+                    }
             }
 
     val isGroupChat = locationSharingRoom != null
@@ -511,11 +520,20 @@ internal fun ChatComposer(
                 )
             }
 
-            if (slashOverlayVisible) {
+            val localSlashCapabilities = slashCapabilities
+            val localOnSlashCommand = onSlashCommand
+            if (slashOverlayVisible && upstreamSlashCapabilities != null && onUpstreamSlashCommand != null) {
+                UpstreamSlashCommandOverlay(
+                    input = input,
+                    capabilities = upstreamSlashCapabilities,
+                    onSelect = { spec -> onUpstreamSlashCommand(spec) },
+                    modifier = Modifier.heightIn(max = detailLimit).zIndex(2f),
+                )
+            } else if (slashOverlayVisible && localSlashCapabilities != null && localOnSlashCommand != null) {
                 SlashCommandOverlay(
                     input = input,
-                    capabilities = slashCapabilities,
-                    onSelect = { spec -> onSlashCommand(spec) },
+                    capabilities = localSlashCapabilities,
+                    onSelect = { spec -> localOnSlashCommand(spec) },
                     modifier = Modifier.heightIn(max = detailLimit).zIndex(2f),
                 )
             } else if (mentionOverlayVisible) {
