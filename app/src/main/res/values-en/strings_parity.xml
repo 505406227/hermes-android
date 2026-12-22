@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navigation & Shell -->
+    <string name="parity_nav_chats">Chats</string>
+    <string name="parity_nav_agents">Agents</string>
+    <string name="parity_nav_command_center">Command Center</string>
+    <string name="parity_nav_inbox">Inbox</string>
+    <string name="parity_nav_files">Files &amp; Artifacts</string>
+    <string name="parity_nav_capabilities">Capabilities</string>
+    <string name="parity_nav_memory">Memory &amp; Star Map</string>
+    <string name="parity_nav_routines">Routines</string>
+    <string name="parity_nav_channels">Channels</string>
+    <string name="parity_nav_git">Git &amp; Review</string>
+    <string name="parity_nav_terminal">Terminal</string>
+    <string name="parity_nav_analytics">Usage &amp; Stats</string>
+    <string name="parity_nav_settings">Settings</string>
+    <string name="parity_nav_search_palette">Search &amp; Command Palette</string>
+
+    <!-- Common Actions -->
+    <string name="parity_action_confirm">Confirm</string>
+    <string name="parity_action_cancel">Cancel</string>
+    <string name="parity_action_save">Save</string>
+    <string name="parity_action_delete">Delete</string>
+    <string name="parity_action_edit">Edit</string>
+    <string name="parity_action_refresh">Refresh</string>
+    <string name="parity_action_retry">Retry</string>
+    <string name="parity_action_close">Close</string>
+    <string name="parity_action_copy">Copy</string>
+    <string name="parity_action_share">Share</string>
+    <string name="parity_action_export">Export</string>
+    <string name="parity_action_import">Import</string>
+    <string name="parity_action_connect">Connect</string>
+    <string name="parity_action_disconnect">Disconnect</string>
+    <string name="parity_action_stop">Stop</string>
+    <string name="parity_action_resume">Resume</string>
+
+    <!-- Chat, Queue & Timeline -->
+    <string name="parity_chat_new">New Chat</string>
+    <string name="parity_chat_input_hint">Message Hermes or type / for commands…</string>
+    <string name="parity_chat_send">Send</string>
+    <string name="parity_chat_queue">Queue</string>
+    <string name="parity_chat_steer">Steer</string>
+    <string name="parity_chat_interrupt">Interrupt Turn</string>
+    <string name="parity_chat_queue_paused">Queue is paused. Tap Resume to continue.</string>
+    <string name="parity_chat_timeline_title">Question Timeline</string>
+    <string name="parity_chat_questions_only">Questions only</string>
+    <string name="parity_chat_branch_here">Branch from here</string>
+    <string name="parity_chat_auto_archive">Auto-Archive Inactive Chats</string>
+    <string name="parity_chat_auto_archive_days">Archive chats inactive for %1$d days (pinned exempt)</string>
+
+    <!-- Servers, Connections & Account/Plan -->
+    <string name="parity_servers_title">Servers &amp; Gateways</string>
+    <string name="parity_servers_launch_mode">Startup Launch Policy</string>
+    <string name="parity_servers_ssh_tunnel">SSH Tunnel</string>
+    <string name="parity_servers_cloud_title">Hermes Cloud Machines</string>
+    <string name="parity_servers_wake">Wake Instance</string>
+    <string name="parity_account_title">Account &amp; Plan</string>
+    <string name="parity_account_self_hosted">Self-Hosted / Local Mode (Nous sign-in optional)</string>
+    <string name="parity_account_plan_credits">Subscription Credits</string>
+    <string name="parity_account_topup_credits">Top-Up Balance</string>
+    <string name="parity_account_auto_reload">Auto-Reload Settings</string>
+    <string name="parity_account_open_portal">Manage in Nous Portal</string>
+    <string name="parity_account_step_up">Verify Billing Scope</string>
+
+    <!-- Providers & Models -->
+    <string name="parity_providers_title">AI &amp; Cloud Providers</string>
+    <string name="parity_models_title">Models &amp; Reasoning</string>
+    <string name="parity_models_reasoning">Reasoning Effort</string>
+    <string name="parity_models_fast_mode">Fast Mode</string>
+    <string name="parity_models_fallback">Fallback Policy</string>
+    <string name="parity_models_auxiliary">Auxiliary Models</string>
+    <string name="parity_models_subagents">Subagent Routing</string>
+
+    <!-- Approvals & Security -->
+    <string name="parity_approval_title">Approval Required</string>
+    <string name="parity_approval_allow_once">Allow Once</string>
+    <string name="parity_approval_allow_session">Allow for Session</string>
+    <string name="parity_approval_allow_always">Always Allow</string>
+    <string name="parity_approval_deny">Deny</string>
+    <string name="parity_approval_deny_reason_hint">Reason for denial (optional)</string>
+    <string name="parity_security_revoke_all">Revoke Access Immediately</string>
+    <string name="parity_security_debug_consent">Review redaction and retention before sharing debug logs</string>
+
+    <!-- Error Recovery -->
+    <string name="parity_error_title">Task Encountered an Error</string>
+    <string name="parity_error_switch_model">Switch Model</string>
+    <string name="parity_error_relogin">Sign In Again</string>
+    <string name="parity_error_open_logs">View Logs</string>
+    <string name="parity_error_arm_retry">Retry Once When Ready</string>
+    <string name="parity_error_cancel_retry">Cancel Scheduled Retry</string>
+    <string name="parity_error_retry_countdown">Retrying in %1$s (%2$s)</string>
+
+    <!-- Web Preview, Capabilities, Memory & System -->
+    <string name="parity_preview_comment_mode">Comment Mode</string>
+    <string name="parity_preview_add_to_composer">Add Comments to Composer</string>
+    <string name="parity_curator_title">Skill Curator</string>
+    <string name="parity_starmap_title">Memory Star Map</string>
+    <string name="parity_starmap_share_layout">Share Layout Only</string>
+    <string name="parity_system_status_title">System Status &amp; Diagnostics</string>
+    <string name="parity_system_run_doctor">Run Doctor</string>
+    <string name="parity_system_security_audit">Security Audit</string>
+    <string name="parity_system_backup">Create Backup</string>
+    <string name="parity_system_logs">Live Logs</string>
+    <string name="parity_voice_live_title">Live Voice</string>
+    <string name="parity_themes_title">Appearance &amp; Themes</string>
+    <string name="parity_themes_marketplace">VS Code Theme Marketplace</string>
+
+    <!-- Onboarding & Language Settings -->
+    <string name="parity_onboarding_welcome">Welcome to Hermes</string>
+    <string name="parity_onboarding_skip">Skip</string>
+    <string name="parity_onboarding_next">Next</string>
+    <string name="parity_onboarding_finish">Get Started</string>
+    <string name="parity_language_title">App Language</string>
+    <string name="parity_language_system">System Default</string>
+    <string name="parity_language_system_desc">Follows Android system language (currently: %1$s)</string>
+    <string name="parity_language_rtl_badge">RTL Right-to-Left</string>
+    <string name="parity_language_native_note">Uses Android 14+ native per-app language switching with immediate layout updates and no process restart.</string>
+    <string name="parity_language_open_system_settings">Android App Language Settings</string>
+</resources>

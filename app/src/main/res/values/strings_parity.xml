@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navigation & Shell -->
+    <string name="parity_nav_chats">对话</string>
+    <string name="parity_nav_agents">Agent</string>
+    <string name="parity_nav_command_center">指挥中心</string>
+    <string name="parity_nav_inbox">收件箱</string>
+    <string name="parity_nav_files">文件与成果</string>
+    <string name="parity_nav_capabilities">能力中心</string>
+    <string name="parity_nav_memory">记忆与星图</string>
+    <string name="parity_nav_routines">定时任务</string>
+    <string name="parity_nav_channels">消息渠道</string>
+    <string name="parity_nav_git">Git 与审查</string>
+    <string name="parity_nav_terminal">内置终端</string>
+    <string name="parity_nav_analytics">用量统计</string>
+    <string name="parity_nav_settings">设置</string>
+    <string name="parity_nav_search_palette">全局搜索与命令面板</string>
+
+    <!-- Common Actions -->
+    <string name="parity_action_confirm">确认</string>
+    <string name="parity_action_cancel">取消</string>
+    <string name="parity_action_save">保存</string>
+    <string name="parity_action_delete">删除</string>
+    <string name="parity_action_edit">编辑</string>
+    <string name="parity_action_refresh">刷新</string>
+    <string name="parity_action_retry">重试</string>
+    <string name="parity_action_close">关闭</string>
+    <string name="parity_action_copy">复制</string>
+    <string name="parity_action_share">分享</string>
+    <string name="parity_action_export">导出</string>
+    <string name="parity_action_import">导入</string>
+    <string name="parity_action_connect">连接</string>
+    <string name="parity_action_disconnect">断开连接</string>
+    <string name="parity_action_stop">停止</string>
+    <string name="parity_action_resume">恢复</string>
+
+    <!-- Chat, Queue & Timeline -->
+    <string name="parity_chat_new">新对话</string>
+    <string name="parity_chat_input_hint">输入消息或 / 指令…</string>
+    <string name="parity_chat_send">发送</string>
+    <string name="parity_chat_queue">排队发送</string>
+    <string name="parity_chat_steer">插话引导</string>
+    <string name="parity_chat_interrupt">打断当前回合</string>
+    <string name="parity_chat_queue_paused">队列已暂停，点击恢复后继续执行</string>
+    <string name="parity_chat_timeline_title">提问时间轴</string>
+    <string name="parity_chat_questions_only">只看提问</string>
+    <string name="parity_chat_branch_here">从此处创建分支</string>
+    <string name="parity_chat_auto_archive">不活跃自动归档</string>
+    <string name="parity_chat_auto_archive_days">超过 %1$d 天未活跃自动归档（置顶除外）</string>
+
+    <!-- Servers, Connections & Account/Plan -->
+    <string name="parity_servers_title">服务器与 Gateway</string>
+    <string name="parity_servers_launch_mode">启动连接策略</string>
+    <string name="parity_servers_ssh_tunnel">SSH 隧道</string>
+    <string name="parity_servers_cloud_title">Hermes Cloud 托管实例</string>
+    <string name="parity_servers_wake">唤醒开机</string>
+    <string name="parity_account_title">账号与套餐</string>
+    <string name="parity_account_self_hosted">自托管 / 本地模式（无需 Nous 登录）</string>
+    <string name="parity_account_plan_credits">订阅套餐额度</string>
+    <string name="parity_account_topup_credits">一次性充值余额</string>
+    <string name="parity_account_auto_reload">自动充值设置</string>
+    <string name="parity_account_open_portal">前往 Nous Portal 管理</string>
+    <string name="parity_account_step_up">完成账单权限验证</string>
+
+    <!-- Providers & Models -->
+    <string name="parity_providers_title">AI 与云服务提供商</string>
+    <string name="parity_models_title">模型与推理设置</string>
+    <string name="parity_models_reasoning">推理强度</string>
+    <string name="parity_models_fast_mode">快速模式</string>
+    <string name="parity_models_fallback">模型回退策略</string>
+    <string name="parity_models_auxiliary">辅助任务模型</string>
+    <string name="parity_models_subagents">子代理路由</string>
+
+    <!-- Approvals & Security -->
+    <string name="parity_approval_title">需要确认操作</string>
+    <string name="parity_approval_allow_once">仅本次允许</string>
+    <string name="parity_approval_allow_session">本会话允许</string>
+    <string name="parity_approval_allow_always">始终允许</string>
+    <string name="parity_approval_deny">拒绝</string>
+    <string name="parity_approval_deny_reason_hint">拒绝原因（可选）</string>
+    <string name="parity_security_revoke_all">立即撤销授权</string>
+    <string name="parity_security_debug_consent">分享诊断日志前请确认脱敏与保留策略</string>
+
+    <!-- Error Recovery -->
+    <string name="parity_error_title">任务遇到错误</string>
+    <string name="parity_error_switch_model">切换模型</string>
+    <string name="parity_error_relogin">重新登录</string>
+    <string name="parity_error_open_logs">查看日志</string>
+    <string name="parity_error_arm_retry">恢复后重试一次</string>
+    <string name="parity_error_cancel_retry">取消定时重试</string>
+    <string name="parity_error_retry_countdown">将在 %1$s 后自动重试（%2$s）</string>
+
+    <!-- Web Preview, Capabilities, Memory & System -->
+    <string name="parity_preview_comment_mode">元素批注模式</string>
+    <string name="parity_preview_add_to_composer">添加批注到输入框</string>
+    <string name="parity_curator_title">Skill Curator 自动整理</string>
+    <string name="parity_starmap_title">记忆星图</string>
+    <string name="parity_starmap_share_layout">仅分享图谱布局</string>
+    <string name="parity_system_status_title">系统状态与诊断</string>
+    <string name="parity_system_run_doctor">运行 Doctor 检查</string>
+    <string name="parity_system_security_audit">安全审计</string>
+    <string name="parity_system_backup">创建备份</string>
+    <string name="parity_system_logs">实时日志</string>
+    <string name="parity_voice_live_title">实时语音对话</string>
+    <string name="parity_themes_title">外观与主题</string>
+    <string name="parity_themes_marketplace">VS Code 主题市场</string>
+
+    <!-- Onboarding & Language Settings -->
+    <string name="parity_onboarding_welcome">欢迎使用 Hermes</string>
+    <string name="parity_onboarding_skip">跳过引导</string>
+    <string name="parity_onboarding_next">下一步</string>
+    <string name="parity_onboarding_finish">开始使用</string>
+    <string name="parity_language_title">应用语言</string>
+    <string name="parity_language_system">跟随系统</string>
+    <string name="parity_language_system_desc">与 Android 系统应用语言保持一致（当前：%1$s）</string>
+    <string name="parity_language_rtl_badge">RTL 从右到左</string>
+    <string name="parity_language_native_note">支持 Android 14+ 原生分应用语言切换，即时生效且无需重启进程。</string>
+    <string name="parity_language_open_system_settings">Android 系统应用语言设置</string>
+</resources>

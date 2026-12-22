@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigate_back">Back</string>
+    <string name="phone_assist_label">Hermes Android · Phone Assist</string>
+    <string name="phone_assist_description">When enabled, Hermes can read visible text in apps you permit. Text is sent to your chosen Bot when you ask a question, request an action, or start live assistance. Region captures are shared only when you attach them. Actions such as taps, scrolls, or typing run only at your instruction and can be paused or stopped from the floating bubble at any time.</string>
+    <string name="workspace_widget_name">Hermes Messages</string>
+    <string name="workspace_widget_description">Pinned Bots, unread messages, and pending items</string>
+    <string name="workspace_widget_messages">Messages</string>
+    <string name="workspace_widget_new">New Chat</string>
+</resources>

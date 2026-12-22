@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navigation & Shell -->
+    <string name="parity_nav_chats">المحادثات</string>
+    <string name="parity_nav_agents">الوكلاء</string>
+    <string name="parity_nav_command_center">مركز القيادة</string>
+    <string name="parity_nav_inbox">صندوق الوارد</string>
+    <string name="parity_nav_files">الملفات والمخرجات</string>
+    <string name="parity_nav_capabilities">مركز القدرات</string>
+    <string name="parity_nav_memory">الذاكرة وخريطة النجوم</string>
+    <string name="parity_nav_routines">المهام المجدولة</string>
+    <string name="parity_nav_channels">قنوات المراسلة</string>
+    <string name="parity_nav_git">Git والمراجعة</string>
+    <string name="parity_nav_terminal">الطرفية المدمجة</string>
+    <string name="parity_nav_analytics">الاستخدام والإحصاءات</string>
+    <string name="parity_nav_settings">الإعدادات</string>
+    <string name="parity_nav_search_palette">البحث الشامل ولوحة الأوامر</string>
+
+    <!-- Common Actions -->
+    <string name="parity_action_confirm">تأكيد</string>
+    <string name="parity_action_cancel">إلغاء</string>
+    <string name="parity_action_save">حفظ</string>
+    <string name="parity_action_delete">حذف</string>
+    <string name="parity_action_edit">تعديل</string>
+    <string name="parity_action_refresh">تحديث</string>
+    <string name="parity_action_retry">إعادة المحاولة</string>
+    <string name="parity_action_close">إغلاق</string>
+    <string name="parity_action_copy">نسخ</string>
+    <string name="parity_action_share">مشاركة</string>
+    <string name="parity_action_export">تصدير</string>
+    <string name="parity_action_import">استيراد</string>
+    <string name="parity_action_connect">اتصال</string>
+    <string name="parity_action_disconnect">قطع الاتصال</string>
+    <string name="parity_action_stop">إيقاف</string>
+    <string name="parity_action_resume">استئناف</string>
+
+    <!-- Chat, Queue & Timeline -->
+    <string name="parity_chat_new">محادثة جديدة</string>
+    <string name="parity_chat_input_hint">اكتب رسالة أو أمر /…</string>
+    <string name="parity_chat_send">إرسال</string>
+    <string name="parity_chat_queue">إضافة للطابور</string>
+    <string name="parity_chat_steer">توجيه أثناء التنفيذ</string>
+    <string name="parity_chat_interrupt">مقاطعة الجولة الحالية</string>
+    <string name="parity_chat_queue_paused">تم إيقاف الطابور مؤقتًا. اضغط استئناف للمتابعة.</string>
+    <string name="parity_chat_timeline_title">الخط الزمني للأسئلة</string>
+    <string name="parity_chat_questions_only">الأسئلة فقط</string>
+    <string name="parity_chat_branch_here">إنشاء فرع من هنا</string>
+    <string name="parity_chat_auto_archive">الأرشفة التلقائية للمحادثات الخاملة</string>
+    <string name="parity_chat_auto_archive_days">أرشفة المحادثات الخاملة لأكثر من %1$d يومًا (باستثناء المثبّتة)</string>
+
+    <!-- Servers, Connections & Account/Plan -->
+    <string name="parity_servers_title">الخوادم وبوابات Gateway</string>
+    <string name="parity_servers_launch_mode">سياسة الاتصال عند البدء</string>
+    <string name="parity_servers_ssh_tunnel">نفق SSH</string>
+    <string name="parity_servers_cloud_title">خوادم Hermes Cloud المستضافة</string>
+    <string name="parity_servers_wake">إيقاظ الخادم</string>
+    <string name="parity_account_title">الحساب والباقة</string>
+    <string name="parity_account_self_hosted">وضع الاستضافة الذاتية / المحلي (تسجيل Nous اختياري)</string>
+    <string name="parity_account_plan_credits">رصيد الاشتراك</string>
+    <string name="parity_account_topup_credits">رصيد الشحن الإضافي</string>
+    <string name="parity_account_auto_reload">إعدادات الشحن التلقائي</string>
+    <string name="parity_account_open_portal">الإدارة عبر بوابة Nous</string>
+    <string name="parity_account_step_up">التحقق من صلاحية الفوترة</string>
+
+    <!-- Providers & Models -->
+    <string name="parity_providers_title">مزوّدو الذكاء الاصطناعي والسحابة</string>
+    <string name="parity_models_title">النماذج والاستدلال</string>
+    <string name="parity_models_reasoning">مستوى الاستدلال</string>
+    <string name="parity_models_fast_mode">الوضع السريع</string>
+    <string name="parity_models_fallback">سياسة النموذج الاحتياطي</string>
+    <string name="parity_models_auxiliary">النماذج المساعدة</string>
+    <string name="parity_models_subagents">توجيه الوكلاء الفرعيين</string>
+
+    <!-- Approvals & Security -->
+    <string name="parity_approval_title">موافقة مطلوبة</string>
+    <string name="parity_approval_allow_once">السماح هذه المرة</string>
+    <string name="parity_approval_allow_session">السماح لهذه الجلسة</string>
+    <string name="parity_approval_allow_always">السماح دائمًا</string>
+    <string name="parity_approval_deny">رفض</string>
+    <string name="parity_approval_deny_reason_hint">سبب الرفض (اختياري)</string>
+    <string name="parity_security_revoke_all">سحب الصلاحيات فورًا</string>
+    <string name="parity_security_debug_consent">يرجى مراجعة التنقيح ومدة الاحتفاظ قبل مشاركة السجلات</string>
+
+    <!-- Error Recovery -->
+    <string name="parity_error_title">واجهت المهمة خطأً</string>
+    <string name="parity_error_switch_model">تبديل النموذج</string>
+    <string name="parity_error_relogin">إعادة تسجيل الدخول</string>
+    <string name="parity_error_open_logs">عرض السجلات</string>
+    <string name="parity_error_arm_retry">إعادة المحاولة مرة واحدة عند الجاهزية</string>
+    <string name="parity_error_cancel_retry">إلغاء إعادة المحاولة المجدولة</string>
+    <string name="parity_error_retry_countdown">إعادة المحاولة خلال %1$s (%2$s)</string>
+
+    <!-- Web Preview, Capabilities, Memory & System -->
+    <string name="parity_preview_comment_mode">وضع التعليق على العناصر</string>
+    <string name="parity_preview_add_to_composer">إضافة التعليقات إلى المحرر</string>
+    <string name="parity_curator_title">منظّم المهارات التلقائي</string>
+    <string name="parity_starmap_title">خريطة نجوم الذاكرة</string>
+    <string name="parity_starmap_share_layout">مشاركة التخطيط فقط</string>
+    <string name="parity_system_status_title">حالة النظام والتشخيص</string>
+    <string name="parity_system_run_doctor">تشغيل فحص Doctor</string>
+    <string name="parity_system_security_audit">تدقيق الأمان</string>
+    <string name="parity_system_backup">إنشاء نسخة احتياطية</string>
+    <string name="parity_system_logs">السجلات المباشرة</string>
+    <string name="parity_voice_live_title">المحادثة الصوتية المباشرة</string>
+    <string name="parity_themes_title">المظهر والسمات</string>
+    <string name="parity_themes_marketplace">سوق سمات VS Code</string>
+
+    <!-- Onboarding & Language Settings -->
+    <string name="parity_onboarding_welcome">مرحبًا بك في Hermes</string>
+    <string name="parity_onboarding_skip">تخطي</string>
+    <string name="parity_onboarding_next">التالي</string>
+    <string name="parity_onboarding_finish">ابدأ الاستخدام</string>
+    <string name="parity_language_title">لغة التطبيق</string>
+    <string name="parity_language_system">لغة النظام الافتراضية</string>
+    <string name="parity_language_system_desc">يتبع لغة نظام Android (حاليًا: %1$s)</string>
+    <string name="parity_language_rtl_badge">RTL من اليمين إلى اليسار</string>
+    <string name="parity_language_native_note">يستخدم ميزة لغة التطبيق الأصلية في Android 14+ مع تحديث فوري للتخطيط دون إعادة تشغيل العملية.</string>
+    <string name="parity_language_open_system_settings">إعدادات لغة التطبيق في Android</string>
+</resources>

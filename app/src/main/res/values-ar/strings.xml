@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigate_back">رجوع</string>
+    <string name="phone_assist_label">Hermes Android · مساعد الهاتف</string>
+    <string name="phone_assist_description">عند التفعيل، يمكن لـ Hermes قراءة النص الظاهر في التطبيقات التي تسمح بها. يُرسل النص إلى الوكيل المختار عند طرح سؤال أو طلب إجراء. لا تُشارك لقطات الشاشة إلا عند إرفاقها صراحة، وتُنفَّذ الإجراءات فقط بأمرك ويمكن إيقافها في أي وقت.</string>
+    <string name="workspace_widget_name">رسائل Hermes</string>
+    <string name="workspace_widget_description">الوكلاء المثبتون والرسائل غير المقروءة والمهام المعلّقة</string>
+    <string name="workspace_widget_messages">الرسائل</string>
+    <string name="workspace_widget_new">محادثة جديدة</string>
+</resources>
