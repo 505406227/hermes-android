@@ -140,6 +140,44 @@ internal object RelayFirebaseClient {
         }
 }
 
+internal sealed interface RelayFcmRouteOutcome {
+    data object Ignored : RelayFcmRouteOutcome
+
+    data object DispatchedRelaySync : RelayFcmRouteOutcome
+
+    data class DispatchedConnectorWake(
+        val outcome: ConnectorWakeDispatchOutcome,
+    ) : RelayFcmRouteOutcome
+}
+
+/**
+ * Pure FCM data-message router verifying silent-data, sender authority, and enrollment before
+ * dispatching either relay notification sync (`hermes_sync=1`) or mobile connector wake
+ * (`hermes_wake=1`, `device_id=...`).
+ */
+internal fun routeRelayFcmMessage(
+    hasNotification: Boolean,
+    senderId: String?,
+    expectedSenderId: String?,
+    data: Map<String, String>,
+    relayAuthorized: Boolean,
+    onRelaySync: () -> Unit,
+    onConnectorWake: (Map<String, String>, Boolean) -> ConnectorWakeDispatchOutcome,
+): RelayFcmRouteOutcome {
+    if (hasNotification) return RelayFcmRouteOutcome.Ignored
+    val senderMatches = !expectedSenderId.isNullOrBlank() && senderId == expectedSenderId
+    if (!senderMatches || !relayAuthorized) return RelayFcmRouteOutcome.Ignored
+    if (data == mapOf("hermes_sync" to "1")) {
+        onRelaySync()
+        return RelayFcmRouteOutcome.DispatchedRelaySync
+    }
+    if (data[EXTRA_CONNECTOR_WAKE_FLAG]?.trim() == "1") {
+        val outcome = onConnectorWake(data, true)
+        return RelayFcmRouteOutcome.DispatchedConnectorWake(outcome)
+    }
+    return RelayFcmRouteOutcome.Ignored
+}
+
 /** FCM supplies a wake signal only. It never selects a conversation, sets a
  * badge, submits an approval or carries the Dashboard session. */
 class RelayMessagingService : FirebaseMessagingService() {
@@ -181,13 +219,23 @@ class RelayMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val config = project ?: return
-        if (message.notification == null &&
-            message.from == config.application.split(':')[1] &&
-            message.data == mapOf("hermes_sync" to "1") &&
-            RelayFirebaseClient.authorized(this) == config
-        ) {
-            RelayJobs.request(applicationContext, urgent = true)
-        }
+        val expectedSender = config.application.split(':').getOrNull(1)
+        val authorized = RelayFirebaseClient.authorized(this) == config
+        routeRelayFcmMessage(
+            hasNotification = message.notification != null,
+            senderId = message.from,
+            expectedSenderId = expectedSender,
+            data = message.data,
+            relayAuthorized = authorized,
+            onRelaySync = { RelayJobs.request(applicationContext, urgent = true) },
+            onConnectorWake = { data, senderAuthorized ->
+                MobileConnectorWakeHandler.handleFcmData(
+                    context = applicationContext,
+                    data = data,
+                    senderAuthorized = senderAuthorized,
+                )
+            },
+        )
     }
 
     override fun onDeletedMessages() {

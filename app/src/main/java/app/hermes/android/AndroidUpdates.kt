@@ -1,10 +1,8 @@
 package app.hermes.android
 
-import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -70,33 +68,38 @@ internal object AndroidUpdates {
             schedule = { next -> if (publisher) schedule(app, next != null) },
             initialAutomatic = settings.getBoolean(Preference, false),
             persistAutomatic = { settings.edit().putBoolean(Preference, it).apply() },
-            cancelDownloadJob = { app.getSystemService(JobScheduler::class.java)?.cancel(Fetch) },
+            cancelDownloadJob = { cancelLegacyJob(app) },
             journal = journal(app),
         )
     }
 
     fun canRun(job: Int, automatic: Boolean) = job == Hourly || (job == Fetch && automatic)
 
-    /** Do not re-register an existing periodic job on every resume: that resets Android's clock. */
+    /** Cancels WorkManager update fetch and any legacy JobScheduler update jobs on upgrade. */
+    fun cancelLegacyJob(app: Context) {
+        runCatching { RelayWorkManagerSync.cancelUpdateDownload(app) }
+        runCatching { RelayWorkManagerSync.migrateFromLegacyJobScheduler(app) }
+        runCatching { app.getSystemService(JobScheduler::class.java)?.cancel(Fetch) }
+    }
+
+    internal fun scheduleUpdatesViaWorkManager(
+        automaticDownload: Boolean,
+        scheduler: RelayWorkScheduler,
+        legacyCanceller: LegacyJobCanceller? = null,
+        flagStore: MigrationFlagStore? = null,
+    ) {
+        if (legacyCanceller != null && flagStore != null) {
+            RelayWorkManagerSync.migrateFromLegacyJobScheduler(legacyCanceller, flagStore)
+        }
+        RelayWorkManagerSync.scheduleUpdates(
+            automaticDownload = automaticDownload,
+            scheduler = scheduler,
+        )
+    }
+
+    /** Delegates periodic update checks and unmetered APK fetches to WorkManager 2.12.0 (`KEEP` preserves clock). */
     private fun schedule(app: Context, download: Boolean) {
-        val scheduler = app.getSystemService(JobScheduler::class.java) ?: return
-        val component = ComponentName(app, AppUpdateService::class.java)
-        val hourly = scheduler.getPendingJob(Hourly)
-        if (hourly == null || hourly.intervalMillis != UpdateInterval || hourly.service != component) {
-            check(scheduler.schedule(JobInfo.Builder(Hourly, component)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(UpdateInterval, 5 * 60_000L)
-                .setPersisted(true).build()) == JobScheduler.RESULT_SUCCESS)
-        }
-        val pending = scheduler.getPendingJob(Fetch)
-        if (download && pending == null) {
-            check(scheduler.schedule(JobInfo.Builder(Fetch, component)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-                .setRequiresStorageNotLow(true)
-                .setPersisted(true).build()) == JobScheduler.RESULT_SUCCESS)
-        } else if (!download && pending != null) {
-            scheduler.cancel(Fetch)
-        }
+        runCatching { RelayWorkManagerSync.scheduleUpdates(app, automaticDownload = download) }
     }
 
     private val signingFlags
@@ -151,6 +154,7 @@ class AppUpdateService : JobService() {
     private val workers = mutableMapOf<Int, Job>()
 
     override fun onStartJob(params: JobParameters): Boolean {
+        runCatching { RelayWorkManagerSync.migrateFromLegacyJobScheduler(applicationContext) }
         val updates = AndroidUpdates.get(this) ?: return false
         val id = params.jobId
         if (!AndroidUpdates.canRun(id, updates.automatic.value)) return false

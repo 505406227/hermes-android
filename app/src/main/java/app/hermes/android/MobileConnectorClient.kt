@@ -12,6 +12,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 internal const val DEVICE_HEADER = "X-Hermes-Mobile-Device-Token"
@@ -19,6 +20,39 @@ private val mobileId = Regex("[A-Za-z0-9_-]{1,96}")
 private val mobileLease = Regex("[A-Za-z0-9_-]{32}")
 
 internal fun supportsMobileActions(version: String) = version == "2.0.3" || version == "2.0.4"
+
+/** Protocol v2 capability check without a hardcoded upper plugin-version ceiling. */
+internal fun supportsMobileActions(setup: MobileSetupInfo): Boolean =
+    setup.protocolVersion == MOBILE_CONNECTOR_PROTOCOL_VERSION && setup.pluginVersion != "2.0.2"
+
+internal fun ConnectorWireRegistration.toMobileDeviceRegistration(
+    binding: MobileBinding,
+    deviceName: String = "Hermes Android",
+): MobileDeviceRegistration {
+    val calendars =
+        calendarAliases.map { alias ->
+            MobileDeviceCalendarScope(
+                id = alias.id,
+                title = alias.title,
+                writable = alias.writable,
+            )
+        }
+    return MobileDeviceRegistration(
+        deviceId = binding.id,
+        name = deviceName,
+        token = binding.token,
+        grants = grants,
+        scope =
+            MobileDeviceScope(
+                calendarIds = calendars.map { it.id },
+                calendars = calendars,
+                healthMetrics = healthMetrics.sorted(),
+                healthWriteMetrics = healthWriteMetrics.sorted(),
+                contactFields = contactFields.sorted(),
+            ),
+        features = features,
+    )
+}
 
 internal class MobileBinding(
     val id: String,
@@ -56,10 +90,19 @@ internal class MobileConnectorClient(
             .callTimeout(8, TimeUnit.SECONDS)
             .build()
     private val base = requireNotNull(api.origin.resolve("/api/plugins/hermes-mobile-app-connector/"))
+    internal val v2: MobileConnectorProtocolV2 by lazy { api.mobileConnectorV2(profile, guard) }
+    private val lastSyncedFingerprints = ConcurrentHashMap<String, String>()
 
     init {
         require(nativeProfileName.matches(profile) && profile !in setOf("current", "all"))
     }
+
+    /**
+     * Protocol v2 setup check powered by [MobileConnectorProtocolV2]: validates
+     * `protocol_version == 2`, `state == "ready"`, and profile membership without hardcoding a
+     * `{"2.0.2","2.0.3","2.0.4"}` upper plugin-version ceiling.
+     */
+    suspend fun setupV2(): MobileSetupInfo = v2.setup()
 
     suspend fun setup(): String {
         val info = send("setup")
@@ -114,14 +157,95 @@ internal class MobileConnectorClient(
                 .put("scope", scope)
                 .put("features", JSONArray())
         require(send("devices/${binding.id}", body).get("status") == "registered")
+        lastSyncedFingerprints.remove(binding.id)
     }
+
+    /**
+     * Multi-grant V2 device registration honoring `#41` zero-scope-churn rule: supports
+     * simultaneous calendar, reminders/alarms, location, contacts, and health scopes plus
+     * `features: ["reminders.update", "reminders.query"]`, skipping redundant `PUT /devices/{id}`
+     * when the canonical wire fingerprint has not changed.
+     */
+    suspend fun register(
+        binding: MobileBinding,
+        registration: ConnectorWireRegistration,
+        deviceName: String = "Hermes Android",
+    ): String {
+        val deviceRegistration = registration.toMobileDeviceRegistration(binding, deviceName)
+        val previous = lastSyncedFingerprints[binding.id]
+        val next = v2.registerDeviceIfChanged(deviceRegistration, previous)
+        lastSyncedFingerprints[binding.id] = next
+        return next
+    }
+
+    suspend fun registerMultiGrant(
+        binding: MobileBinding,
+        grants: Set<String>,
+        scope: MobileDeviceScope = MobileDeviceScope.EMPTY,
+        features: Set<String> = emptySet(),
+        deviceName: String = "Hermes Android",
+    ): String {
+        val deviceRegistration =
+            MobileDeviceRegistration(
+                deviceId = binding.id,
+                name = deviceName,
+                token = binding.token,
+                grants = grants,
+                scope = scope,
+                features = features,
+            )
+        val previous = lastSyncedFingerprints[binding.id]
+        val next = v2.registerDeviceIfChanged(deviceRegistration, previous)
+        lastSyncedFingerprints[binding.id] = next
+        return next
+    }
+
+    suspend fun unpairV2(
+        binding: MobileBinding,
+        deviceName: String = "Hermes Android",
+    ) {
+        lastSyncedFingerprints.remove(binding.id)
+        v2.unpairDevice(binding, deviceName)
+    }
+
+    suspend fun claimV2(binding: MobileBinding): List<MobileClaimedRequest> = v2.claimPending(binding)
+
+    suspend fun completeV2(
+        binding: MobileBinding,
+        request: MobileClaimedRequest,
+        result: MobileDeviceResultPayload,
+    ): MobileRequestRecord = v2.submitResult(binding, request, result)
+
+    fun clearSyncedFingerprint(deviceId: String) {
+        lastSyncedFingerprints.remove(deviceId)
+    }
+
+    /** Builds a [ConnectorBackgroundTransport] backed by protocol v2 with zero-scope-churn sync. */
+    fun asBackgroundTransport(
+        binding: MobileBinding,
+        deviceName: String = "Hermes Android",
+        executor: suspend (MobileClaimedRequest, Boolean) -> ConnectorBackgroundExecResult,
+    ): ConnectorBackgroundTransport =
+        object : ConnectorBackgroundTransport {
+            override suspend fun syncRegistration(registration: ConnectorWireRegistration) {
+                register(binding, registration, deviceName)
+            }
+
+            override suspend fun claimPending(): List<MobileClaimedRequest> = claimV2(binding)
+
+            override suspend fun executeAndSubmit(
+                request: MobileClaimedRequest,
+                screenUnlocked: Boolean,
+            ): ConnectorBackgroundExecResult = executor(request, screenUnlocked)
+        }
 
     /** The connector's pairing belongs to the server install. Never request its key or change its pairing. */
     suspend fun pushConfiguration(): ServerPushConfiguration = parseServerPushConfiguration(send("pair"))
 
     suspend fun pushTarget(): RelayTarget {
-        if (setup() !in setOf("2.0.3", "2.0.4")) {
-            throw MobileSetupProblem("此连接器版本仅支持查看配置。登记提醒需 2.0.3 或 2.0.4。", SharingAvailability.UnverifiedVersion)
+        val info = setupV2()
+        if (!supportsMobileActions(info)) {
+            throw MobileSetupProblem("此连接器版本仅支持查看配置。登记提醒需 2.0.3 及以上版本。", SharingAvailability.UnverifiedVersion)
         }
         return RelayTarget.fromPairing(send("pair"))
     }
