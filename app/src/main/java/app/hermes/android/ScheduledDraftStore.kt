@@ -29,6 +29,7 @@ internal data class ScheduledDraft(
     val provider: String? = null,
     val reasoningEffort: String? = null,
     val pausedInstall: String? = null,
+    val rawScheduleExpr: String? = null,
 ) {
     override fun toString() = "ScheduledDraft(redacted)"
 }
@@ -208,6 +209,7 @@ internal class ScheduledDraftStore(
                         put("provider", provider)
                         put("reasoningEffort", reasoningEffort)
                         put("pausedInstall", pausedInstall)
+                        if (!rawScheduleExpr.isNullOrBlank()) put("rawScheduleExpr", rawScheduleExpr)
                     }
                 }.toString()
     }
@@ -251,6 +253,7 @@ internal class ScheduledDraftStore(
                 provider = optional("provider"),
                 reasoningEffort = optional("reasoningEffort"),
                 pausedInstall = optional("pausedInstall")?.also { require(json.has("draftId") && validCronInstall.matches(it)) },
+                rawScheduleExpr = optional("rawScheduleExpr"),
             )
         require(form.day in 1..31 && form.interval in cronIntervalRange(form.unit))
         // Earlier versions only recorded an id after a partially completed create.

@@ -33,14 +33,37 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
         } else {
             sanitizeApprovalFreeText(payload.nativeText("description"))
         }
+    val allowPermanent = !carriesEdit && payload.optBoolean("allow_permanent", false)
+    val sandboxObj = payload.optJSONObject("sandbox")
+
+    fun fieldText(key: String): String? =
+        (payload.opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+            ?: (sandboxObj?.opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+
+    val kind = fieldText("kind")?.take(64)
+    val path = fieldText("path")?.take(512)?.let(::sanitizeApprovalFreeText)
+    val access = fieldText("access")?.take(64)
+    val host = fieldText("host")?.take(256)
+    val risk = fieldText("risk")?.take(256)?.let(::sanitizeApprovalFreeText)
+    val toolName = fieldText("tool_name")?.take(128)
+    // Per v1.0.8 OpenRPC ApprovalRequestParams: access requires path and network requires host.
+    if (kind.equals("access", ignoreCase = true) && path.isNullOrBlank()) return null
+    if (kind.equals("network", ignoreCase = true) && host.isNullOrBlank()) return null
     return ApprovalInfo(
-        requestId,
-        safeCommand,
-        safeDescription,
-        choices,
-        edit,
-        editUnavailable,
-        payload.promptDeadline(),
+        requestId = requestId,
+        command = safeCommand,
+        description = safeDescription,
+        choices = choices,
+        edit = edit,
+        editUnavailable = editUnavailable,
+        expiresAt = payload.promptDeadline(),
+        allowPermanent = allowPermanent,
+        kind = kind,
+        path = path,
+        access = access,
+        host = host,
+        risk = risk,
+        toolName = toolName,
     )
 }
 
@@ -754,6 +777,7 @@ internal fun Part.Approval.canRespond(choice: String, contract: NativeChatContra
         "deny" -> true
         "once" -> !editUnavailable
         "session" -> contract == NativeChatContract.SessionAuthority && edit == null && !editUnavailable
+        "always" -> allowPermanent && edit == null && !editUnavailable
         else -> false
     }
 
@@ -762,18 +786,38 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
     generation: Long?,
     prompt: Part.Approval,
     choice: String,
+    reason: String? = null,
 ): NativePromptStatus {
     require(prompt.canRespond(choice, contract))
+    val cleanReason =
+        if (choice == "deny") {
+            reason?.trim()?.takeIf(String::isNotEmpty)?.take(500)
+        } else {
+            null
+        }
     if (contract == NativeChatContract.PlainDesktop) {
-        val result =
-            call("approval.respond", JSONObject().put("session_id", sessionId).put("request_id", prompt.requestId).put("choice", choice))
+        val params =
+            JSONObject()
+                .put("session_id", sessionId)
+                .put("request_id", prompt.requestId)
+                .put("choice", choice)
+                .apply { if (cleanReason != null) put("reason", cleanReason) }
+        val result = call("approval.respond", params)
         return when (result.opt("resolved")) {
             true, 1 -> NativePromptStatus.Resolved
             false, 0 -> NativePromptStatus.Expired
             else -> throw invalidPromptReply()
         }
     }
-    return respondToPrompt("approval.respond", sessionId, requireNotNull(generation), prompt.requestId, "choice", choice)
+    return respondToPrompt(
+        "approval.respond",
+        sessionId,
+        requireNotNull(generation),
+        prompt.requestId,
+        "choice",
+        choice,
+        reason = cleanReason,
+    )
 }
 
 internal suspend fun NativeGatewayConnection.submitNativeClarification(
@@ -844,18 +888,19 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
     id: String,
     field: String,
     value: String,
+    reason: String? = null,
 ): NativePromptStatus {
     require(sessionId.isNotBlank() && generation >= 0 && id.isNotBlank())
+    val params =
+        JSONObject()
+            .put("session_id", sessionId)
+            .put("execution_generation", generation)
+            .put("prompt_id", id)
+            .put(field, value)
+            .apply { if (reason != null) put("reason", reason) }
     val reply =
         try {
-            call(
-                method,
-                JSONObject()
-                    .put("session_id", sessionId)
-                    .put("execution_generation", generation)
-                    .put("prompt_id", id)
-                    .put(field, value),
-            )
+            call(method, params)
         } catch (error: NativeGatewayRpcException) {
             if (error.reason == "stale_generation" || error.reason == "not_found") {
                 return NativePromptStatus.Expired

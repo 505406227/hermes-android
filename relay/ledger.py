@@ -6,6 +6,8 @@ doesn't receive Dashboard credentials, preview keys, Bot names or user IDs.
 
 import base64
 import hashlib
+import json
+import math
 import re
 import secrets
 import sqlite3
@@ -17,12 +19,20 @@ VERSION = 1
 LEASE = 30 * 86400
 RESULT_LIFETIME = 86400
 PROMPT_LIFETIME = 1800
+DEVICE_WAKE_LIFETIME = 300
+ACTIVITY_TTL_MIN = 1
+ACTIVITY_TTL_MAX = 86400
+ACTIVITY_MAX_AGENTS = 32
 PAGE = 48
 ID = re.compile(r"[a-f0-9]{64}")
 DEVICE = re.compile(r"[a-f0-9]{32}")
 FID = re.compile(r"[A-Za-z0-9_-]{22}")
 APP_KEY = re.compile(r"[A-Za-z0-9_-]{32,256}")
 SESSION = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,255}")
+ACTIVITY_SOURCE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+PROFILE_KEY = re.compile(r"[A-Za-z0-9_-]{1,128}")
+DEVICE_WAKE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+ACTIVITY_STATUSES = {"thinking", "tool", "writing", "waiting", "idle"}
 RESULTS = {"reply", "delivery", "turn_error"}
 REQUESTS = {"approval", "clarify", "input"}
 
@@ -62,6 +72,19 @@ CREATE TABLE IF NOT EXISTS local_results(
     install TEXT NOT NULL, event TEXT NOT NULL,
     winner TEXT, attempt TEXT, posted INTEGER NOT NULL DEFAULT 0,
     consumed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(install,event));
+CREATE TABLE IF NOT EXISTS activities(
+    install TEXT NOT NULL, profile_key TEXT NOT NULL,
+    source TEXT NOT NULL, seq INTEGER NOT NULL,
+    updated INTEGER NOT NULL, expires INTEGER NOT NULL,
+    ttl_seconds INTEGER NOT NULL, snapshot TEXT NOT NULL,
+    PRIMARY KEY(install,profile_key));
+CREATE INDEX IF NOT EXISTS activities_expiry ON activities(expires);
+CREATE TABLE IF NOT EXISTS device_wakes(
+    device TEXT PRIMARY KEY, install TEXT NOT NULL,
+    target_device_id TEXT NOT NULL, requested INTEGER NOT NULL,
+    expires INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
+    next_try INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS device_wakes_next ON device_wakes(next_try);
 """
 
 
@@ -94,6 +117,56 @@ def matches(pattern, text):
 
 def valid_number(value):
     return type(value) is int and 0 <= value < 2**53
+
+
+def valid_timestamp(value):
+    return (type(value) is int or type(value) is float) and math.isfinite(value) and 0 <= value < 2**53
+
+
+def clean_scalar_text(value, max_len):
+    return type(value) is str and 1 <= len(value) <= max_len and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def parse_activity_snapshot(payload):
+    """Validate and project only opaque Live Activity fields from connector v2.0.4."""
+    require(type(payload) is dict)
+    require(type(payload.get("v")) is int and payload["v"] == VERSION)
+    source = payload.get("source")
+    profile_key = payload.get("profile_key")
+    seq = payload.get("seq")
+    ttl_seconds = payload.get("ttl_seconds")
+    agents = payload.get("agents")
+    require(matches(ACTIVITY_SOURCE, source))
+    require(matches(PROFILE_KEY, profile_key))
+    require(valid_number(seq))
+    require(type(ttl_seconds) is int and ACTIVITY_TTL_MIN <= ttl_seconds <= ACTIVITY_TTL_MAX)
+    require(type(agents) is list and len(agents) <= ACTIVITY_MAX_AGENTS)
+    normalized = []
+    for entry in agents:
+        require(type(entry) is dict)
+        session_key = entry.get("session_key")
+        require(clean_scalar_text(session_key, 256))
+        started_at = entry.get("started_at")
+        require(started_at is None or valid_timestamp(started_at))
+        tool_calls = entry.get("tool_calls", 0)
+        require(valid_number(tool_calls))
+        status = entry.get("status")
+        require(type(status) is str and status in ACTIVITY_STATUSES)
+        attention = entry.get("attention")
+        require(attention is None or type(attention) is bool or clean_scalar_text(attention, 64))
+        item = {
+            "session_key": session_key,
+            "started_at": started_at,
+            "tool_calls": tool_calls,
+            "attention": attention,
+            "status": status,
+        }
+        entry_profile = entry.get("profile_key")
+        if entry_profile is not None:
+            require(matches(PROFILE_KEY, entry_profile))
+            item["profile_key"] = entry_profile
+        normalized.append(item)
+    return source, profile_key, seq, ttl_seconds, normalized
 
 
 def load_event(payload):
@@ -170,6 +243,10 @@ class Ledger:
             "UPDATE devices SET fid=NULL,wake=0,revoked=1 WHERE expires<=? AND revoked=0",
             (now,),
         )
+        db.execute("DELETE FROM activities WHERE expires<=?", (now,))
+        db.execute("DELETE FROM device_wakes WHERE expires<=?", (now,))
+        db.execute("""DELETE FROM device_wakes WHERE NOT EXISTS (
+                      SELECT 1 FROM devices d WHERE d.device=device_wakes.device AND d.revoked=0 AND d.fid IS NOT NULL)""")
 
     def notify(self, key, body):
         install = digest(key)
@@ -200,6 +277,175 @@ class Ledger:
     @staticmethod
     def retire(db, device):
         db.execute("UPDATE devices SET fid=NULL,wake=0,revoked=1 WHERE device=?", (device,))
+        db.execute("DELETE FROM device_wakes WHERE device=?", (device,))
+
+    def record_activity(self, key, body):
+        require(matches(APP_KEY, key) and type(body) is dict)
+        install = digest(key)
+        now = int(self.clock())
+        with self.transaction() as db:
+            require(db.execute("SELECT 1 FROM owners WHERE install=?", (install,)).fetchone(), 401, "unknown")
+            self.clean(db, now)
+            source, profile_key, seq, ttl_seconds, agents = parse_activity_snapshot(body)
+            existing = db.execute(
+                "SELECT source,seq,expires FROM activities WHERE install=? AND profile_key=?",
+                (install, profile_key),
+            ).fetchone()
+            if existing and existing["expires"] > now and existing["source"] == source and seq < existing["seq"]:
+                return {"status": "stale", "seq": existing["seq"], "expires": existing["expires"]}
+            expires = now + ttl_seconds
+            snapshot = json.dumps(agents, separators=(",", ":"), allow_nan=False)
+            db.execute(
+                """INSERT INTO activities(install,profile_key,source,seq,updated,expires,ttl_seconds,snapshot)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(install,profile_key) DO UPDATE SET
+                   source=excluded.source,seq=excluded.seq,updated=excluded.updated,
+                   expires=excluded.expires,ttl_seconds=excluded.ttl_seconds,snapshot=excluded.snapshot""",
+                (install, profile_key, source, seq, now, expires, ttl_seconds, snapshot),
+            )
+            return {"status": "accepted", "seq": seq, "expires": expires}
+
+    @staticmethod
+    def _query_activities(db, install, now, profile_key=None):
+        if profile_key is not None:
+            require(matches(PROFILE_KEY, profile_key))
+            rows = db.execute(
+                """SELECT source,profile_key,seq,updated,expires,ttl_seconds,snapshot
+                   FROM activities WHERE install=? AND profile_key=? AND expires>?
+                   ORDER BY updated DESC, profile_key ASC""",
+                (install, profile_key, now),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT source,profile_key,seq,updated,expires,ttl_seconds,snapshot
+                   FROM activities WHERE install=? AND expires>?
+                   ORDER BY updated DESC, profile_key ASC""",
+                (install, now),
+            ).fetchall()
+        return [
+            {
+                "v": VERSION,
+                "source": row["source"],
+                "profile_key": row["profile_key"],
+                "seq": row["seq"],
+                "updated": row["updated"],
+                "expires": row["expires"],
+                "ttl_seconds": row["ttl_seconds"],
+                "agents": json.loads(row["snapshot"]),
+            }
+            for row in rows
+        ]
+
+    def get_activity_by_device_token(self, token, *, device=None, install=None, scope=None, profile_key=None):
+        require(matches(APP_KEY, token), 401, "unknown")
+        if device is not None:
+            require(matches(DEVICE, device))
+        if install is not None:
+            require(matches(ID, install))
+        if scope is not None:
+            require(matches(ID, scope))
+        if profile_key is not None:
+            require(matches(PROFILE_KEY, profile_key))
+        proof = digest(token)
+        now = int(self.clock())
+        with self.transaction() as db:
+            self.clean(db, now)
+            candidates = db.execute("SELECT * FROM devices WHERE proof=?", (proof,)).fetchall()
+            row = None
+            for candidate in candidates:
+                if secrets.compare_digest(candidate["proof"], proof):
+                    if device is not None and candidate["device"] != device:
+                        continue
+                    if install is not None and candidate["install"] != install:
+                        continue
+                    row = candidate
+                    break
+            require(row is not None, 401, "unknown")
+            owner = db.execute("SELECT scope FROM owners WHERE install=?", (row["install"],)).fetchone()
+            require(owner is not None, 401, "unknown")
+            if scope is not None:
+                require(owner["scope"] == scope, 401, "unknown")
+            require(not row["revoked"], 403, "revoked")
+            activities = self._query_activities(db, row["install"], now, profile_key)
+            return {"v": VERSION, "now": now, "activities": activities}
+
+    def request_device_wake(self, key, device_id, body=None):
+        require(matches(APP_KEY, key), 401, "unknown")
+        require(matches(DEVICE_WAKE_ID, device_id))
+        if body is not None:
+            require(type(body) is dict)
+        install = digest(key)
+        now = int(self.clock())
+        with self.transaction() as db:
+            require(db.execute("SELECT 1 FROM owners WHERE install=?", (install,)).fetchone(), 401, "unknown")
+            self.clean(db, now)
+            exact = db.execute(
+                "SELECT * FROM devices WHERE install=? AND device=?",
+                (install, device_id),
+            ).fetchone()
+            if exact is not None:
+                targets = [exact] if (not exact["revoked"] and exact["expires"] > now and exact["fid"] is not None) else []
+            else:
+                targets = db.execute(
+                    """SELECT * FROM devices
+                       WHERE install=? AND revoked=0 AND expires>? AND fid IS NOT NULL
+                       ORDER BY device LIMIT 16""",
+                    (install, now),
+                ).fetchall()
+            expires = now + DEVICE_WAKE_LIFETIME
+            for target in targets:
+                db.execute(
+                    """INSERT INTO device_wakes(device,install,target_device_id,requested,expires,failures,next_try)
+                       VALUES(?,?,?,?,?,0,?)
+                       ON CONFLICT(device) DO UPDATE SET
+                       target_device_id=excluded.target_device_id,
+                       requested=excluded.requested,
+                       expires=excluded.expires,
+                       failures=0,
+                       next_try=excluded.next_try""",
+                    (target["device"], install, device_id, now, expires, now),
+                )
+            return {"status": "queued" if targets else "skipped", "device_id": device_id, "woken": len(targets)}
+
+    def next_device_wake(self):
+        now = int(self.clock())
+        with self.transaction() as db:
+            self.clean(db, now)
+            row = db.execute(
+                """SELECT w.device, w.install, w.target_device_id, w.requested, w.failures,
+                          d.fid, d.revision
+                   FROM device_wakes w
+                   JOIN devices d ON d.device=w.device
+                   WHERE d.revoked=0 AND d.fid IS NOT NULL AND w.expires>? AND w.next_try<=?
+                   ORDER BY w.next_try LIMIT 1""",
+                (now, now),
+            ).fetchone()
+            if row:
+                db.execute("UPDATE device_wakes SET next_try=? WHERE device=?", (now + 60, row["device"]))
+            return row
+
+    def device_wake_result(self, row, outcome):
+        with self.transaction() as db:
+            if outcome == "invalid":
+                db.execute(
+                    "UPDATE devices SET wake=0,fid=NULL WHERE device=? AND fid=? AND revision=? AND revoked=0",
+                    (row["device"], row["fid"], row["revision"]),
+                )
+                db.execute(
+                    "DELETE FROM device_wakes WHERE device=? AND requested=?",
+                    (row["device"], row["requested"]),
+                )
+            elif outcome == "sent" or row["failures"] >= 4:
+                db.execute(
+                    "DELETE FROM device_wakes WHERE device=? AND requested=?",
+                    (row["device"], row["requested"]),
+                )
+            else:
+                retry = int(self.clock()) + 5 * (2 ** row["failures"])
+                db.execute(
+                    "UPDATE device_wakes SET failures=failures+1,next_try=? WHERE device=? AND requested=?",
+                    (retry, row["device"], row["requested"]),
+                )
 
     def revoke(self, device):
         require(matches(DEVICE, device))
@@ -512,6 +758,7 @@ class Ledger:
             "result": {"event", "attempt", "action"},
             "retire": set(),
             "firebase": {"package"},
+            "activity": set(),
         }
         require(op in fields, 404, "missing")
         if op == "sync" and "associations" in p:
@@ -519,6 +766,8 @@ class Ledger:
             fields[op].add("associations")
         if op == "bind" and "through" in p:
             fields[op].add("through")
+        if op == "activity" and "profile_key" in p:
+            fields[op].add("profile_key")
         base = {"v", "install", "scope", "device", "revision"}
         require(set(p) == base | fields[op])
         require(type(p["v"]) is int and p["v"] == VERSION)
@@ -552,6 +801,8 @@ class Ledger:
             elif op == "firebase":
                 require(firebase and p["package"] == firebase["package"], 404, "unconfigured")
                 result = {"firebase": firebase}
+            elif op == "activity":
+                result = {"activities": self._query_activities(db, install, now, p.get("profile_key"))}
             else:
                 result = self.event_op(db, op, row, p)
             return {**reply, **result}

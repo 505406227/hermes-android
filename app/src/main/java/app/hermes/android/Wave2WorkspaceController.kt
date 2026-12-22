@@ -20,6 +20,67 @@ import org.json.JSONObject
 import java.io.File
 
 /**
+ * Live availability projection for all Wave 2 & Sprint workspace surfaces so `KanbanBoardScreen`,
+ * `RoutinesInboxScreen`, `AnalyticsScreen`, `ForeignSessionImportInlinePanel`, and
+ * `TaskTemplateDialog` are gated strictly by real capability/server checks rather than hardcoded flags.
+ */
+internal data class WorkspaceFeatureAvailability(
+    val kanbanAvailable: Boolean,
+    val routinesInboxSupported: Boolean,
+    val analyticsAvailable: Boolean,
+    val foreignSessionImportAvailable: Boolean,
+    val taskTemplateDialogAvailable: Boolean,
+    val subagentAvailable: Boolean = true,
+) {
+    val splitPanes: Set<SplitSecondaryPane>
+        get() =
+            computeAvailableSplitPanes(
+                kanbanAvailable = kanbanAvailable,
+                routinesInboxSupported = routinesInboxSupported,
+                analyticsAvailable = analyticsAvailable,
+                subagentAvailable = subagentAvailable,
+            )
+}
+
+internal fun resolveWorkspaceFeatureAvailability(
+    loggedIn: Boolean,
+    kanbanAvailable: Boolean,
+    kanbanSupport: CapabilitySupport,
+    routinesSnapshot: RoutinesInboxSnapshot?,
+    routinesSupport: CapabilitySupport,
+    isSessionAuthority: Boolean,
+    analyticsAvailable: Boolean,
+    foreignImportSupported: Boolean,
+    subagentAvailable: Boolean = true,
+): WorkspaceFeatureAvailability {
+    if (!loggedIn) {
+        return WorkspaceFeatureAvailability(
+            kanbanAvailable = false,
+            routinesInboxSupported = false,
+            analyticsAvailable = false,
+            foreignSessionImportAvailable = false,
+            taskTemplateDialogAvailable = false,
+            subagentAvailable = false,
+        )
+    }
+    val kanbanEnabled = kanbanAvailable || kanbanSupport == CapabilitySupport.SUPPORTED
+    val routinesEnabled =
+        isSessionAuthority &&
+            (
+                routinesSnapshot?.supported == true ||
+                    (routinesSupport != CapabilitySupport.UNSUPPORTED && routinesSnapshot?.error == null)
+            )
+    return WorkspaceFeatureAvailability(
+        kanbanAvailable = kanbanEnabled,
+        routinesInboxSupported = routinesEnabled,
+        analyticsAvailable = analyticsAvailable,
+        foreignSessionImportAvailable = foreignImportSupported,
+        taskTemplateDialogAvailable = true,
+        subagentAvailable = subagentAvailable,
+    )
+}
+
+/**
  * Pure helper computing the set of visible split-screen secondary panes for the current server.
  * Always keeps CRON and LIBRARY available; gates SUBAGENT by session authority contract, and
  * gates KANBAN, ROUTINES_INBOX, and ANALYTICS by live server capability probes so unavailable
@@ -174,6 +235,7 @@ internal class Wave2WorkspaceController(
         ReportExports(serverDeliveries, ReportLedger(appContext.accountPreferences("library_reports", accountKey)), appContext.cacheDir)
 
     private var boundaryEpoch: Long = 0L
+    private var lastProbedCapabilitiesScope: String? = null
     private val inFlightExternalPreviews = mutableSetOf<String>()
     private val failedExternalPreviews = mutableSetOf<String>()
     private val voiceRecorder = recorder ?: AndroidMediaVoiceRecorder(appContext)
@@ -256,16 +318,100 @@ internal class Wave2WorkspaceController(
     }
 
     // ------------------------------------------------------------------------
-    // Split Workspace State
+    // Split Workspace State & Live Feature Capability Unwiring
     // ------------------------------------------------------------------------
 
-    fun availableSplitPanes(subagentAvailable: Boolean = true): Set<SplitSecondaryPane> =
-        computeAvailableSplitPanes(
-            kanbanAvailable = false,
-            routinesInboxSupported = false,
-            analyticsAvailable = false,
+    fun workspaceFeatureAvailability(
+        subagentAvailable: Boolean = true,
+        profile: String? = api.nativeGateway.currentProfile,
+        authGen: Int = currentAuthGeneration(),
+        isSessionAuthority: Boolean = true,
+    ): WorkspaceFeatureAvailability {
+        val cleanProfile = profile?.trim()?.takeIf(String::isNotEmpty)
+        val allowedProfile = cleanProfile?.takeIf(isProfileAllowed)
+        val gatewayAuthGen = api.nativeGateway.authenticationGeneration
+        val connGen = allowedProfile?.let { api.nativeGateway.withProfile(it).currentConnectionGeneration } ?: 0L
+        val kanbanSupport =
+            sprint.capabilityCache.support(
+                GatewayCapabilityKey(
+                    dashboardOrigin = api.origin.toString(),
+                    accountKey = accountKey,
+                    authGeneration = gatewayAuthGen,
+                    canonicalProfile = "default",
+                    connectionGeneration = 0L,
+                    methodOrEndpoint = "/api/kanban/boards",
+                ),
+            )
+        val routinesSnapshot = allowedProfile?.let { sprint.routinesSnapshots[it] ?: sprint.routinesInbox.cachedSnapshot(it) }
+        val routinesSupport =
+            if (allowedProfile != null) {
+                sprint.capabilityCache.support(
+                    GatewayCapabilityKey(
+                        dashboardOrigin = api.origin.toString(),
+                        accountKey = accountKey,
+                        authGeneration = gatewayAuthGen,
+                        canonicalProfile = allowedProfile,
+                        connectionGeneration = connGen,
+                        methodOrEndpoint = "inbox.list",
+                    ),
+                )
+            } else {
+                CapabilitySupport.UNSUPPORTED
+            }
+        val analyticsOk =
+            if (allowedProfile != null) {
+                analyticsOwner(allowedProfile, authGen)?.let { usage.available(it) } ?: true
+            } else {
+                isCurrentAuth(authGen)
+            }
+        return resolveWorkspaceFeatureAvailability(
+            loggedIn = isCurrentAuth(authGen),
+            kanbanAvailable = kanbanAvailable,
+            kanbanSupport = kanbanSupport,
+            routinesSnapshot = routinesSnapshot,
+            routinesSupport = routinesSupport,
+            isSessionAuthority = isSessionAuthority && allowedProfile != null,
+            analyticsAvailable = analyticsOk,
+            foreignImportSupported = foreignImportSupported,
             subagentAvailable = subagentAvailable,
         )
+    }
+
+    fun probeWorkspaceCapabilities(
+        profile: String?,
+        authGen: Int,
+        isSessionAuthority: Boolean = true,
+        onUnauthorized: (Int) -> Unit = {},
+    ) {
+        val capturedEpoch = boundaryEpoch
+        if (!isCurrent(authGen, capturedEpoch)) return
+        val allowedProfile = profile?.trim()?.takeIf { it.isNotEmpty() && isProfileAllowed(it) }
+        val scopeKey = "$capturedEpoch:$authGen:${allowedProfile.orEmpty()}:$isSessionAuthority"
+        if (lastProbedCapabilitiesScope == scopeKey) return
+        lastProbedCapabilitiesScope = scopeKey
+        probeAndLoadKanban(authGen = authGen, onUnauthorized = onUnauthorized)
+        if (allowedProfile != null) {
+            if (isSessionAuthority) {
+                sprint.refreshRoutinesInbox(listOf(allowedProfile), authGen, onUnauthorized)
+            }
+            analyticsOwner(allowedProfile, authGen)?.let { owner ->
+                usage.prepare(owner, online = true, onUnauthorized = onUnauthorized)
+            }
+        }
+    }
+
+    fun availableSplitPanes(
+        subagentAvailable: Boolean = true,
+        profile: String? = api.nativeGateway.currentProfile,
+        authGen: Int = currentAuthGeneration(),
+        isSessionAuthority: Boolean = true,
+    ): Set<SplitSecondaryPane> =
+        workspaceFeatureAvailability(
+            subagentAvailable = subagentAvailable,
+            profile = profile,
+            authGen = authGen,
+            isSessionAuthority = isSessionAuthority,
+        ).splitPanes
 
     fun toggleSplit(
         availablePanes: Set<SplitSecondaryPane>,
@@ -1657,6 +1803,7 @@ internal class Wave2WorkspaceController(
 
     fun clearForAccountBoundary(cacheDir: File = appContext.cacheDir) {
         boundaryEpoch++
+        lastProbedCapabilitiesScope = null
         confirmedDeliveries.clear()
         resetVoiceForSessionSwitch()
         voiceUnavailable.clear()

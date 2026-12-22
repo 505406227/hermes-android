@@ -103,7 +103,7 @@ internal fun isValidCronRoomDeliveryTarget(target: String): Boolean = CRON_ROOM_
 internal fun shouldShowCronReasoningEffortField(
     isEditingExisting: Boolean,
     allowEdit: Boolean,
-): Boolean = isEditingExisting && allowEdit
+): Boolean = allowEdit
 
 internal val ISO_WEEKDAY_SHORT_LABELS: Map<Int, String> =
     mapOf(
@@ -514,12 +514,16 @@ internal fun buildCronTaskPayload(
     advancedOptions: CronAdvancedOptionsInput? = null,
     originalAdvancedOptions: CronAdvancedOptionsInput? = null,
     allowedRoomTargets: Set<String> = emptySet(),
-    allowReasoningEffortWrite: Boolean = original != null,
+    allowReasoningEffortWrite: Boolean = true,
+    extendedOptions: CronExtendedFieldsInput? = null,
+    replacePreservedSchedule: Boolean = false,
 ): JSONObject {
-    require(original != null || input.prompt.isNotBlank()) { "请填写任务内容" }
+    val scriptOnly = extendedOptions?.noAgent == true && !extendedOptions.script.isNullOrBlank()
+    require(original != null || input.prompt.isNotBlank() || scriptOnly) { "请填写任务内容或脚本命令" }
     val cleanName =
         when {
-            original == null && input.name.isBlank() -> taskNameFromPrompt(input.prompt)
+            original == null && input.name.isBlank() ->
+                taskNameFromPrompt(input.prompt.ifBlank { extendedOptions?.script.orEmpty() })
             original?.name == input.name -> input.name
             else -> input.name.trim()
         }
@@ -596,28 +600,31 @@ internal fun buildCronTaskPayload(
         require(cleanGrace in 1..1440) { "宽限时间须在 1 至 1440 分钟之间" }
     }
     val cleanReasoning =
-        if (original != null && allowReasoningEffortWrite) {
+        if (allowReasoningEffortWrite) {
             advancedOptions?.reasoningEffort?.trim()?.takeIf(String::isNotEmpty)
         } else {
             null
         }
     if (cleanReasoning != null) {
-        require(cleanReasoning in allowedReasoningEfforts) { "请重新选择思考等级" }
+        require(cleanReasoning in sessionReasoningEfforts) { "请重新选择思考等级" }
     }
 
     return JSONObject().apply {
         if (original?.name != cleanName) put("name", cleanName)
         if (original?.prompt != input.prompt) put("prompt", input.prompt)
 
+        val hasRawSchedule = !extendedOptions?.rawScheduleExpr.isNullOrBlank()
         val shouldWriteSchedule =
-            when {
-                original == null -> {
-                    requireNotNull(input.schedule) { "请选择执行时间" }
-                    true
+            !hasRawSchedule &&
+                when {
+                    original == null -> {
+                        requireNotNull(input.schedule) { "请选择执行时间" }
+                        true
+                    }
+                    input.schedule == null -> false
+                    preserveOriginal || originalParsed == null -> replacePreservedSchedule
+                    else -> !sameCronSchedule(input.schedule, originalParsed)
                 }
-                preserveOriginal || input.schedule == null || originalParsed == null -> false
-                else -> !sameCronSchedule(input.schedule, originalParsed)
-            }
         if (shouldWriteSchedule && input.schedule != null) {
             put("schedule", serializeCronSchedule(input.schedule, effectiveZone, now, onceDate))
         }
@@ -645,6 +652,7 @@ internal fun buildCronTaskPayload(
         if (cleanReasoning != null && cleanReasoning != originalAdvancedOptions?.reasoningEffort?.trim()?.takeIf(String::isNotEmpty)) {
             put("reasoning_effort", cleanReasoning)
         }
+        applyCronExtendedFieldsToPayload(this, original, extendedOptions, creating = original == null)
         require(original != null || has("schedule")) { "请选择执行时间" }
     }
 }

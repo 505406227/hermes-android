@@ -410,7 +410,9 @@ class SideAttachmentUploadTest {
                         .put("attachments", rows),
                 ),
             )
-            assertFalse(
+            // Ordinary composer prompt.submit supports validated media.attach_bytes clip receipts,
+            // while still rejecting non-clip media paths and never widening session.steer or /review.
+            assertTrue(
                 chatCallAllowed(
                     authority,
                     "prompt.submit",
@@ -418,6 +420,19 @@ class SideAttachmentUploadTest {
                         .put("text", draft)
                         .put("submission_id", "sample")
                         .put("attachments", rows),
+                ),
+            )
+            assertFalse(
+                chatCallAllowed(
+                    authority,
+                    "prompt.submit",
+                    JSONObject(base.toString())
+                        .put("text", draft)
+                        .put("submission_id", "sample")
+                        .put(
+                            "attachments",
+                            JSONArray().put(JSONObject().put("path", "/tmp/voice.mp4").put("mime", "video/mp4")),
+                        ),
                 ),
             )
             assertFalse(

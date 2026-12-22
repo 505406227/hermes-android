@@ -53,6 +53,7 @@ class PausedCronTest {
         server.url("/"),
         OkHttpClient(),
         profile,
+        allowItemWrites = false,
         writeGuard = NativeWriteGuard(guard),
     )
 

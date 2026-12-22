@@ -82,6 +82,7 @@ internal class NativeGatewaySocket(
     internal val onDevice: Boolean = false,
     private val deviceEndpoint: PhoneEndpoint? = null,
     private val stoppedPhoneWork: StoppedPhoneWork = StoppedPhoneWork(),
+    private val serverRequestRouter: ServerRequestRouter? = null,
 ) : WebSocketListener() {
     private val lock = Any()
     internal val hello = NativeHello(accountIdentity, profile)
@@ -900,29 +901,76 @@ internal class NativeGatewaySocket(
         synchronized(lock) {
             if (socket !== webSocket || isClosed) return
             if (frame.has("method")) {
-                when (frame.opt("method")) {
+                when (val method = frame.opt("method") as? String) {
                     "event" ->
                         if (!frame.has("id")) {
                             frame.optJSONObject("params")?.let { eventParams ->
                                 outcome = acceptEvent(eventParams)
                             }
                         }
-                    "clarify" -> if (readyEvent != null) acceptReverse(frame)
-                    "approval" -> if (readyEvent?.authorityReady() == false) acceptDesktopApproval(frame)
+                    "clarify" -> {
+                        val handled = readyEvent != null && acceptReverse(frame)
+                        if (!handled) {
+                            extractJsonRpcRequestId(frame)?.let { id ->
+                                webSocket.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+                            }
+                        }
+                    }
+                    "approval" -> {
+                        val handled = readyEvent?.authorityReady() == false && acceptDesktopApproval(frame)
+                        if (!handled) {
+                            extractJsonRpcRequestId(frame)?.let { id ->
+                                webSocket.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+                            }
+                        }
+                    }
                     "device.authorize", "device.exec", "device.release", "device.cancel" -> {
-                        val id = deviceRequestId(frame) ?: return
+                        val id = deviceRequestId(frame)
+                        if (id == null) {
+                            extractJsonRpcRequestId(frame)?.let { rawId ->
+                                webSocket.send(buildJsonRpcNotShownErrorFrame(rawId, method = method).toString())
+                            }
+                            return
+                        }
                         val link = bridge
                         if (link != null && readyEvent != null) {
                             link.receive(frame)
                         } else {
-                            webSocket.send(JSONObject().put("jsonrpc", "2.0").put("id", id)
-                                .put("error", JSONObject().put("code", 4403).put("message", "Phone access disabled")).toString())
+                            webSocket.send(
+                                JSONObject()
+                                    .put("jsonrpc", "2.0")
+                                    .put("id", id)
+                                    .put("error", JSONObject().put("code", 4403).put("message", "Phone access disabled"))
+                                    .toString(),
+                            )
                         }
                     }
-                    else -> if (deviceRequests) {
-                        deviceRequestId(frame)?.let { id ->
-                            webSocket.send(JSONObject().put("jsonrpc", "2.0").put("id", id)
-                                .put("error", JSONObject().put("code", -32601).put("message", "Method not found")).toString())
+                    else -> {
+                        // NEVER silently drop any server-initiated JSON-RPC request carrying an `id`!
+                        val requestId = extractJsonRpcRequestId(frame)
+                        if (requestId != null) {
+                            val activeRouter = serverRequestRouter ?: ServerRequestBridge.routerFor(accountIdentity)
+                            if (method != null && readyEvent != null && activeRouter != null) {
+                                activeRouter.dispatch(
+                                    method = method,
+                                    requestId = requestId,
+                                    params = frame.optJSONObject("params"),
+                                    profile = profile,
+                                    accountIdentity = accountIdentity,
+                                    connectionGeneration = connectionGeneration,
+                                    sendFrame = { replyFrame ->
+                                        synchronized(lock) {
+                                            if (socket === webSocket && !isClosed) {
+                                                webSocket.send(replyFrame.toString())
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    },
+                                )
+                            } else {
+                                webSocket.send(buildJsonRpcNotShownErrorFrame(requestId, method = method).toString())
+                            }
                         }
                     }
                 }
@@ -1119,8 +1167,13 @@ internal class NativeGatewaySocket(
         if (readyEvent == null || !matchesProfile(params)) return EventOutcome()
         if (type == "request.cancel") {
             val request = params.optJSONObject("payload")
+            val cancelledId = request?.optString("id").orEmpty()
             if (request?.optString("method")?.startsWith("device.") == true) {
-                bridge?.withdraw(params.optString("session_id"), request.optString("id"))
+                bridge?.withdraw(params.optString("session_id"), cancelledId)
+            }
+            if (cancelledId.isNotBlank()) {
+                val activeRouter = serverRequestRouter ?: ServerRequestBridge.routerFor(accountIdentity)
+                activeRouter?.cancelRequest(profile, connectionGeneration, cancelledId)
             }
         }
         if (type == "model_catalog.changed") {
@@ -1223,45 +1276,50 @@ internal class NativeGatewaySocket(
         }
     }
 
-    private fun acceptDesktopApproval(frame: JSONObject) {
-        val params = frame.optJSONObject("params") ?: return
-        val sessionId = params.string("session_id") ?: return
-        if (!matchesProfile(params) || !frame.has("id") || params.string("request_id") == null) return
+    private fun acceptDesktopApproval(frame: JSONObject): Boolean {
+        val params = frame.optJSONObject("params") ?: return false
+        val sessionId = params.string("session_id") ?: return false
+        if (!matchesProfile(params) || !frame.has("id") || params.string("request_id") == null) return false
         val recipient = controller(sessionId, "")
         if (recipient == null) {
-            attaching?.record(ScopedFrame(sessionId, frame, reverse = true))
+            val binder = attaching ?: return false
+            binder.record(ScopedFrame(sessionId, frame, reverse = true))
         } else {
             offer(recipient, frame.copyJson())
         }
+        return true
     }
 
-    private fun acceptReverse(frame: JSONObject) {
-        if (readyEvent?.authorityReady() != true || frame.optJSONObject("params")?.let(::matchesProfile) != true) return
-        if (frame.has("result") || frame.has("error")) return
-        val id = frame.string("id")?.takeIf { it.startsWith("srq-") && it.length > 4 } ?: return
-        val sessionId = frame.optJSONObject("params")?.string("session_id") ?: return
+    private fun acceptReverse(frame: JSONObject): Boolean {
+        if (readyEvent?.authorityReady() != true || frame.optJSONObject("params")?.let(::matchesProfile) != true) return false
+        if (frame.has("result") || frame.has("error")) return false
+        val id = frame.string("id")?.takeIf { it.startsWith("srq-") && it.length > 4 } ?: return false
+        val sessionId = frame.optJSONObject("params")?.string("session_id") ?: return false
         val execution = sessions[sessionId]?.takeUnless { it.replayGap }?.execution
         val scoped = ScopedFrame(sessionId, frame, reverse = true, execution = execution)
+        val recorded = attaching != null
         attaching?.record(scoped.copy(frame = frame.copyJson()))
-        if (execution != null) deliverReverse(scoped, id, execution)
+        val delivered = if (execution != null) deliverReverse(scoped, id, execution) else false
+        return delivered || recorded
     }
 
     private fun deliverReverse(
         scoped: ScopedFrame,
         id: String,
         execution: NativeAdmission,
-    ) {
-        val route = sessions[scoped.sessionId] ?: return
-        val owner = controller(scoped.sessionId, route.epoch) ?: return
-        if (deliveredReverse[id] === owner ||
-            route.replayGap ||
+    ): Boolean {
+        val route = sessions[scoped.sessionId] ?: return false
+        val owner = controller(scoped.sessionId, route.epoch) ?: return false
+        if (deliveredReverse[id] === owner) return true
+        if (route.replayGap ||
             route.execution != execution ||
             !reverseRequests.remember(id, NativeGatewayReverseIdentity(scoped.sessionId, execution))
         ) {
-            return
+            return false
         }
         deliveredReverse[id] = owner
         offer(owner, scoped.frame.copyJson())
+        return true
     }
 
     private fun acceptBinding(
@@ -1712,6 +1770,7 @@ internal class NativeGatewaySocket(
                 )
             }
         revokePhoneAccess()
+        (serverRequestRouter ?: ServerRequestBridge.routerFor(accountIdentity))?.onSocketClosed(profile, connectionGeneration)
         ready.completeExceptionally(error)
         listeners.forEach { it.terminate(error, discardBuffered) }
         calls.forEach { it.response.completeExceptionally(error.unknownAcceptance()) }
@@ -1746,6 +1805,7 @@ private fun isAllowedSessionControlCall(
         "file.attach",
         "media.attach_bytes",
         "image.attach_bytes",
+        "pdf.attach",
         "slash.exec",
         "prompt.btw",
         "prompt.background",
@@ -1869,7 +1929,11 @@ private val knownRpcReasons =
     )
 
 private fun String.isAttachmentUpload() =
-    this == "image.attach_bytes" || this == "media.attach_bytes" || this == "file.attach" || this == "groups.attachment.upload"
+    this == "image.attach_bytes" ||
+        this == "media.attach_bytes" ||
+        this == "pdf.attach" ||
+        this == "file.attach" ||
+        this == "groups.attachment.upload"
 
 private fun JSONObject.string(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotBlank)
 

@@ -78,7 +78,12 @@ class Api internal constructor(
 
     init {
         require((phone == null) == (auth != null) && (phone != null) == (origin == phoneOrigin))
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
+        require(
+            (origin == phoneOrigin || isAllowedDashboardOrigin(origin)) &&
+                origin.encodedPath == "/" &&
+                origin.query == null &&
+                origin.fragment == null,
+        )
         require(origin.username.isEmpty() && origin.password.isEmpty())
     }
 
@@ -104,6 +109,7 @@ class Api internal constructor(
         profile: String,
         grant: (() -> Long)? = null,
         authorizedRoomDeliveries: () -> Set<String> = { emptySet() },
+        allowItemWrites: Boolean = true,
     ): ScheduledTaskClient {
         val owner = identity
         val issued = grant?.let { runCatching { it() }.getOrNull() }
@@ -112,6 +118,7 @@ class Api internal constructor(
             origin = origin,
             client = client,
             profile = profile,
+            allowItemWrites = allowItemWrites,
             writeGuard =
                 NativeWriteGuard {
                     check(owner != null && identity == owner)

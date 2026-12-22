@@ -88,9 +88,11 @@ internal fun ScheduledTaskEditor(
     initialPrompt: String? = null,
     executionBot: String,
     editable: Boolean = enabled,
-    allowEdit: Boolean = false,
+    allowEdit: Boolean = true,
     deliveryTargets: List<CronDeliveryTargetOption> = emptyList(),
     safeBlueprints: List<SafeCronBlueprintPrefill> = emptyList(),
+    blueprints: List<CronBlueprintItem> = emptyList(),
+    onInstantiateBlueprint: ((blueprintKey: String, values: Map<String, Any?>) -> Unit)? = null,
     onSaveInput: ((CronTaskWriteInput) -> Unit)? = null,
     hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
     modelCatalog: ModelCatalogSnapshot? = null,
@@ -106,21 +108,22 @@ internal fun ScheduledTaskEditor(
     onSave: (JSONObject) -> Unit,
 ) {
     val deviceZone = ZoneId.systemDefault()
+    val originalId = original?.id
+    val originalTimezone = original?.timezone
     val initialZone =
-        remember(original?.id, original?.timezone, deviceZone) {
-            original
-                ?.timezone
+        remember(originalId, originalTimezone, deviceZone) {
+            originalTimezone
                 ?.trim()
                 ?.takeIf(::isValidIanaTimezone)
                 ?.let(ZoneId::of) ?: deviceZone
         }
     val parsedOriginal =
-        remember(original?.id, initialZone) {
+        remember(originalId, initialZone) {
             original?.let { parseCronScheduleInput(it.schedule, initialZone) }
         }
     val preserveOriginal = original != null && (original.schedule.preserveOriginal || parsedOriginal == null)
     val defaultSchedule =
-        remember(original?.id, parsedOriginal, initialZone) {
+        remember(originalId, parsedOriginal, initialZone) {
             parsedOriginal ?: CronScheduleInput(
                 kind = CronScheduleKind.ONCE,
                 hour = 9,
@@ -132,13 +135,13 @@ internal fun ScheduledTaskEditor(
             )
         }
     val defaultDate =
-        remember(original?.id, parsedOriginal, initialZone) {
+        remember(originalId, parsedOriginal, initialZone) {
             parsedOriginal?.onceEpochMillis?.let { Instant.ofEpochMilli(it).atZone(initialZone).toLocalDate() }
                 ?: LocalDate.now(initialZone).plusDays(1)
         }
 
     val restored = remember(draftSlot) { draftSlot?.draft }
-    var pausedInstall by rememberEditorValue(draftSlot, original?.id) {
+    var pausedInstall by rememberEditorValue(draftSlot, originalId) {
         mutableStateOf(restored?.pausedInstall?.takeIf { original == null })
     }
     val pausedTarget =
@@ -153,84 +156,113 @@ internal fun ScheduledTaskEditor(
         remember(draftSlot, selectedTargetBot) {
             draftSlot?.draft?.takeIf { it.target == (selectedTargetBot ?: original?.profile) }
         }
-    var name by rememberEditorValue(draftSlot, original?.id, initialPrompt) {
+    var name by rememberEditorValue(draftSlot, originalId, initialPrompt) {
         mutableStateOf(
             restored?.title ?: original?.name ?: initialPrompt?.let(::taskNameFromPrompt).orEmpty(),
         )
     }
-    var prompt by rememberEditorValue(draftSlot, original?.id, initialPrompt) {
+    var prompt by rememberEditorValue(draftSlot, originalId, initialPrompt) {
         mutableStateOf(restored?.prompt ?: original?.prompt ?: initialPrompt.orEmpty())
     }
-    var kindName by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
+    var kindName by rememberEditorValue(draftSlot, originalId, originalTimezone) {
         mutableStateOf(
             restored?.kind?.name ?: defaultSchedule.kind.name,
         )
     }
-    var dateText by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
+    var dateText by rememberEditorValue(draftSlot, originalId, originalTimezone) {
         mutableStateOf((restored?.date ?: defaultDate).toString())
     }
-    var timeText by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
+    var timeText by rememberEditorValue(draftSlot, originalId, originalTimezone) {
         mutableStateOf((restored?.time ?: LocalTime.of(defaultSchedule.hour, defaultSchedule.minute)).toString())
     }
-    var weekdaysCsv by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
+    var weekdaysCsv by rememberEditorValue(draftSlot, originalId, originalTimezone) {
         mutableStateOf((restored?.weekdays ?: defaultSchedule.weekdays).sorted().joinToString(","))
     }
-    var dayOfMonth by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
+    var dayOfMonth by rememberEditorValue(draftSlot, originalId, originalTimezone) {
         mutableIntStateOf(
             restored?.day ?: defaultSchedule.dayOfMonth,
         )
     }
-    var intervalValue by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
+    var intervalValue by rememberEditorValue(draftSlot, originalId, originalTimezone) {
         mutableIntStateOf(
             restored?.interval ?: defaultSchedule.intervalValue,
         )
     }
-    var intervalUnitName by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
+    var intervalUnitName by rememberEditorValue(draftSlot, originalId, originalTimezone) {
         mutableStateOf(
             restored?.unit?.name ?: defaultSchedule.intervalUnit.name,
         )
     }
     val effectiveEditable = editable && (original == null || allowEdit)
     val effectiveSaveEnabled = enabled && (original == null || allowEdit)
-    var selectedTimezone by rememberEditorValue(draftSlot, original?.id, original?.timezone) {
-        mutableStateOf(if (restored != null) restored.timezone ?: restoredZone else original?.timezone?.trim()?.takeIf(::isValidIanaTimezone))
+    var selectedTimezone by rememberEditorValue(draftSlot, originalId, originalTimezone) {
+        mutableStateOf(if (restored != null) restored.timezone ?: restoredZone else originalTimezone?.trim()?.takeIf(::isValidIanaTimezone))
     }
-    var selectedDeliver by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
+    var selectedDeliver by rememberEditorValue(draftSlot, originalId, selectedTargetBot) {
         mutableStateOf(normalizeCronDeliverSelection(if (forTarget != null) forTarget.deliver else original?.deliver))
     }
     val resolvedInitialAdvanced =
         remember(original, initialAdvancedOptions) {
             resolveCronEditorInitialAdvancedOptions(original, initialAdvancedOptions)
         }
-    var selectedModel by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
+    var selectedModel by rememberEditorValue(draftSlot, originalId, selectedTargetBot) {
         mutableStateOf(
             if (forTarget != null) forTarget.model else resolvedInitialAdvanced?.model,
         )
     }
-    var selectedProvider by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
+    var selectedProvider by rememberEditorValue(draftSlot, originalId, selectedTargetBot) {
         mutableStateOf(
             if (forTarget != null) forTarget.provider else resolvedInitialAdvanced?.provider,
         )
     }
-    var selectedReasoningEffort by rememberEditorValue(draftSlot, original?.id, selectedTargetBot) {
+    var selectedReasoningEffort by rememberEditorValue(draftSlot, originalId, selectedTargetBot) {
         mutableStateOf(if (forTarget != null) forTarget.reasoningEffort else resolvedInitialAdvanced?.reasoningEffort)
     }
-    var repeatLimitText by rememberEditorValue(draftSlot, original?.id) {
+    var repeatLimitText by rememberEditorValue(draftSlot, originalId) {
         mutableStateOf(restored?.repeat ?: resolvedInitialAdvanced?.repeat?.toString().orEmpty())
     }
-    var catchUpEnabled by rememberEditorValue(draftSlot, original?.id) {
+    var catchUpEnabled by rememberEditorValue(draftSlot, originalId) {
         mutableStateOf(restored?.catchUp ?: resolvedInitialAdvanced?.catchUp ?: false)
     }
-    var graceMinutes by rememberEditorValue(draftSlot, original?.id) {
+    var graceMinutes by rememberEditorValue(draftSlot, originalId) {
         mutableIntStateOf(restored?.grace ?: resolvedInitialAdvanced?.graceMinutes ?: 60)
     }
-    var advancedOpen by rememberSaveable(original?.id) { mutableStateOf(false) }
+    val extDefaults = remember(originalId) { resolveCronExtendedFormDefaults(original) }
+    var useRawSchedule by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(
+            if (restored != null) {
+                !restored.rawScheduleExpr.isNullOrBlank()
+            } else {
+                preserveOriginal
+            },
+        )
+    }
+    var rawScheduleExpr by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(restored?.rawScheduleExpr ?: extDefaults.rawSchedule)
+    }
+    var scheduleVisualEdited by rememberSaveable(originalId) { mutableStateOf(false) }
+    var scriptText by rememberSaveable(originalId) { mutableStateOf(extDefaults.script) }
+    var noAgent by rememberSaveable(originalId) { mutableStateOf(extDefaults.noAgent) }
+    var monitorScript by rememberSaveable(originalId) { mutableStateOf(extDefaults.monitorScript) }
+    var monitorUrl by rememberSaveable(originalId) { mutableStateOf(extDefaults.monitorUrl) }
+    var skillsCsv by rememberSaveable(originalId) { mutableStateOf(extDefaults.skillsCsv) }
+    var contextFromCsv by rememberSaveable(originalId) { mutableStateOf(extDefaults.contextFromCsv) }
+    var failureDeliverText by rememberSaveable(originalId) { mutableStateOf(extDefaults.failureDeliver) }
+    var jitterSecondsText by rememberSaveable(originalId) { mutableStateOf(extDefaults.jitterSeconds) }
+    var enabledToolsetsCsv by rememberSaveable(originalId) { mutableStateOf(extDefaults.enabledToolsetsCsv) }
+    var workdirText by rememberSaveable(originalId) { mutableStateOf(extDefaults.workdir) }
+    var baseUrlText by rememberSaveable(originalId) { mutableStateOf(extDefaults.baseUrl) }
+    var attachToSessionText by rememberSaveable(originalId) { mutableStateOf(extDefaults.attachToSession) }
+    var wrapResponse by rememberSaveable(originalId) { mutableStateOf(extDefaults.wrapResponse) }
+    var wrapResponseTouched by rememberSaveable(originalId) { mutableStateOf(extDefaults.wrapResponseTouched) }
+    var advancedOpen by rememberSaveable(originalId) { mutableStateOf(false) }
     var showTimezoneSheet by remember { mutableStateOf(false) }
     var showDeliverySheet by remember(selectedTargetBot, executionBot) { mutableStateOf(false) }
     var showModelSheet by remember(selectedTargetBot, executionBot) { mutableStateOf(false) }
     var showBlueprintSheet by remember(selectedTargetBot, executionBot) { mutableStateOf(false) }
     var pendingBlueprint by remember(selectedTargetBot, executionBot) { mutableStateOf<SafeCronBlueprintPrefill?>(null) }
-    var error by rememberSaveable(original?.id) { mutableStateOf("") }
+    var pendingInstantiateBlueprint by remember(selectedTargetBot, executionBot) { mutableStateOf<CronBlueprintItem?>(null) }
+    var error by rememberSaveable(originalId) { mutableStateOf("") }
 
     val kind = CronScheduleKind.valueOf(kindName)
     val parsedDate = runCatching { LocalDate.parse(dateText) }.getOrDefault(defaultDate)
@@ -270,6 +302,7 @@ internal fun ScheduledTaskEditor(
             provider = selectedProvider,
             reasoningEffort = selectedReasoningEffort.takeIf { showReasoningEffort },
             pausedInstall = pausedInstall,
+            rawScheduleExpr = rawScheduleExpr.trim().takeIf { useRawSchedule && it.isNotEmpty() },
         )
     var stale by remember(draftSlot) { mutableStateOf(false) }
     if (draftSlot != null) {
@@ -331,6 +364,9 @@ internal fun ScheduledTaskEditor(
         dayOfMonth = blueprint.scheduleInput.dayOfMonth.coerceIn(1, 31)
         intervalValue = blueprint.scheduleInput.intervalValue.coerceIn(cronIntervalRange(blueprint.scheduleInput.intervalUnit))
         intervalUnitName = blueprint.scheduleInput.intervalUnit.name
+        useRawSchedule = false
+        rawScheduleExpr = ""
+        scheduleVisualEdited = true
         selectedTimezone = blueprint.timezone?.takeIf(::isValidIanaTimezone)
         // Security invariant: blueprints never preselect an external delivery target.
         selectedDeliver = CRON_DELIVER_LOCAL
@@ -413,7 +449,7 @@ internal fun ScheduledTaskEditor(
             }
         }
 
-        if (original == null && safeBlueprints.isNotEmpty()) {
+        if (original == null && (safeBlueprints.isNotEmpty() || blueprints.isNotEmpty())) {
             ProfileSettingsRow(
                 title = "选用模板",
                 enabled = effectiveEditable,
@@ -469,18 +505,46 @@ internal fun ScheduledTaskEditor(
                     .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("重复方式", color = scheme.onSurface, style = typography.titleSmallEmphasized)
-            if (preserveOriginal) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("重复方式", color = scheme.onSurface, style = typography.titleSmallEmphasized)
                 HermesFilterChip(
-                    label = "保留原计划",
-                    selected = true,
-                    enabled = false,
-                    onClick = {},
+                    label = if (useRawSchedule) "可视化选择" else "Cron 表达式",
+                    selected = useRawSchedule,
+                    enabled = effectiveEditable,
+                    onClick = {
+                        useRawSchedule = !useRawSchedule
+                        if (useRawSchedule && rawScheduleExpr.isBlank()) {
+                            rawScheduleExpr =
+                                runCatching { serializeCronSchedule(currentScheduleInput, effectiveZone, now, parsedDate) }
+                                    .getOrDefault("0 9 * * *")
+                        }
+                        error = ""
+                    },
+                )
+            }
+            if (useRawSchedule) {
+                OutlinedTextField(
+                    value = rawScheduleExpr,
+                    onValueChange = {
+                        rawScheduleExpr = it
+                        error = ""
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = effectiveEditable,
+                    singleLine = true,
+                    label = { Text("原始 Cron 表达式") },
+                    placeholder = { Text("例如 */15 9-17 * * 1-5 或 every 45m") },
+                    textStyle = HermesCodeTextStyle,
+                    shape = RoundedCornerShape(16.dp),
                 )
                 Text(
-                    text = original.schedule.label(deviceZone, original.timezone),
+                    text = "支持 5 段 cron、@daily/@hourly、every 30m、in 10m 或 ISO-8601 时间戳。",
                     color = scheme.onSurfaceVariant,
-                    style = typography.bodyMedium,
+                    style = typography.bodySmall,
                 )
             } else {
                 FlowRow(
@@ -494,6 +558,7 @@ internal fun ScheduledTaskEditor(
                             enabled = effectiveEditable,
                             onClick = {
                                 kindName = option.name
+                                scheduleVisualEdited = true
                                 error = ""
                             },
                         )
@@ -508,6 +573,7 @@ internal fun ScheduledTaskEditor(
                                     theme,
                                     { _, y, m, d ->
                                         dateText = LocalDate.of(y, m + 1, d).toString()
+                                        scheduleVisualEdited = true
                                         error = ""
                                     },
                                     parsedDate.year,
@@ -526,6 +592,7 @@ internal fun ScheduledTaskEditor(
                             enabled = effectiveEditable,
                             onChange = { nextDays ->
                                 weekdaysCsv = nextDays.sorted().joinToString(",")
+                                scheduleVisualEdited = true
                                 error = ""
                             },
                         )
@@ -536,6 +603,7 @@ internal fun ScheduledTaskEditor(
                             enabled = effectiveEditable,
                             onSelect = { nextDay ->
                                 dayOfMonth = nextDay
+                                scheduleVisualEdited = true
                                 error = ""
                             },
                         )
@@ -547,10 +615,12 @@ internal fun ScheduledTaskEditor(
                             enabled = effectiveEditable,
                             onValueChange = { nextVal ->
                                 intervalValue = nextVal
+                                scheduleVisualEdited = true
                                 error = ""
                             },
                             onUnitChange = { nextUnit ->
                                 intervalUnitName = nextUnit.name
+                                scheduleVisualEdited = true
                                 error = ""
                             },
                         )
@@ -564,6 +634,7 @@ internal fun ScheduledTaskEditor(
                                 theme,
                                 { _, h, m ->
                                     timeText = LocalTime.of(h, m).toString()
+                                    scheduleVisualEdited = true
                                     error = ""
                                 },
                                 parsedTime.hour,
@@ -698,7 +769,7 @@ internal fun ScheduledTaskEditor(
                         onClick = { showModelSheet = true },
                     )
 
-                    // Reasoning effort is ONLY shown when editing an existing task in admin mode (never on POST create).
+                    // Reasoning effort is available for both creating and editing tasks.
                     if (showReasoningEffort) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -715,7 +786,7 @@ internal fun ScheduledTaskEditor(
                                     enabled = effectiveEditable,
                                     onClick = { selectedReasoningEffort = null },
                                 )
-                                listOf("low", "medium", "high", "xhigh", "max").forEach { effort ->
+                                listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra").forEach { effort ->
                                     HermesFilterChip(
                                         label = reasoningEffortLabel(effort),
                                         selected = selectedReasoningEffort == effort,
@@ -802,6 +873,168 @@ internal fun ScheduledTaskEditor(
                             }
                         }
                     }
+
+                    // Extended v1.0.8 26-field parity controls: jitter, failure deliver, skills, context, script/monitor
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = jitterSecondsText,
+                            onValueChange = {
+                                jitterSecondsText = it.filter(Char::isDigit).take(5)
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("错峰抖动（jitter_seconds，0–86400 秒）") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = failureDeliverText,
+                            onValueChange = {
+                                failureDeliverText = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("失败时投递目标（failure_deliver）") },
+                            placeholder = { Text("如 local、push、telegram:123") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = skillsCsv,
+                            onValueChange = {
+                                skillsCsv = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("绑定技能（skills，逗号分隔）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = contextFromCsv,
+                            onValueChange = {
+                                contextFromCsv = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("上下文来源（context_from，逗号分隔）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = scriptText,
+                            onValueChange = {
+                                scriptText = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            minLines = 2,
+                            maxLines = 6,
+                            label = { Text("前置/执行脚本（script）") },
+                            textStyle = HermesCodeTextStyle,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        ProfileSettingSwitch(
+                            title = "纯脚本模式（no_agent）",
+                            supporting = "直接运行脚本，不调用模型 Agent",
+                            checked = noAgent,
+                            enabled = effectiveEditable,
+                            onCheckedChange = { noAgent = it },
+                        )
+                        OutlinedTextField(
+                            value = monitorScript,
+                            onValueChange = {
+                                monitorScript = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("监控脚本（monitor_script）") },
+                            textStyle = HermesCodeTextStyle,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = monitorUrl,
+                            onValueChange = {
+                                monitorUrl = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("监控 URL（monitor_url）") },
+                            placeholder = { Text("https://example.com/health") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = enabledToolsetsCsv,
+                            onValueChange = {
+                                enabledToolsetsCsv = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("启用工具集（enabled_toolsets，逗号分隔）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = workdirText,
+                            onValueChange = {
+                                workdirText = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("工作目录（workdir）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = baseUrlText,
+                            onValueChange = {
+                                baseUrlText = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("模型自定义地址（base_url）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        OutlinedTextField(
+                            value = attachToSessionText,
+                            onValueChange = {
+                                attachToSessionText = it
+                                error = ""
+                            },
+                            enabled = effectiveEditable,
+                            singleLine = true,
+                            label = { Text("附加到会话（attach_to_session）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        ProfileSettingSwitch(
+                            title = "包裹回复头部与页脚（wrap_response）",
+                            supporting = "覆盖默认 cron.wrap_response 配置",
+                            checked = wrapResponse,
+                            enabled = effectiveEditable,
+                            onCheckedChange = {
+                                wrapResponse = it
+                                wrapResponseTouched = true
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -836,7 +1069,7 @@ internal fun ScheduledTaskEditor(
                     CronTaskWriteInput(
                         name = name,
                         prompt = prompt,
-                        schedule = if (preserveOriginal) null else currentScheduleInput,
+                        schedule = if (useRawSchedule || (preserveOriginal && !scheduleVisualEdited)) null else currentScheduleInput,
                         timezone = selectedTimezone,
                         deliver = normalizedSelectedDeliver,
                     )
@@ -867,6 +1100,35 @@ internal fun ScheduledTaskEditor(
                         roomDeliveryTarget =
                             normalizedSelectedDeliver?.takeIf { it.startsWith("room:", ignoreCase = true) },
                     )
+                val jitterVal =
+                    if (jitterSecondsText.isNotBlank()) {
+                        jitterSecondsText.toIntOrNull()?.takeIf { it in 0..86_400 } ?: run {
+                            error = "错峰抖动秒数须在 0 至 86400 之间"
+                            return@HermesButton
+                        }
+                    } else {
+                        null
+                    }
+                val extended =
+                    buildCronExtendedFieldsInput(
+                        original = original,
+                        useRawSchedule = useRawSchedule,
+                        rawScheduleExpr = rawScheduleExpr,
+                        scriptText = scriptText,
+                        noAgent = noAgent,
+                        monitorScript = monitorScript,
+                        monitorUrl = monitorUrl,
+                        skillsCsv = skillsCsv,
+                        contextFromCsv = contextFromCsv,
+                        failureDeliverText = failureDeliverText,
+                        jitterVal = jitterVal,
+                        baseUrlText = baseUrlText,
+                        enabledToolsetsCsv = enabledToolsetsCsv,
+                        workdirText = workdirText,
+                        attachToSessionText = attachToSessionText,
+                        wrapResponse = wrapResponse,
+                        wrapResponseTouched = wrapResponseTouched,
+                    )
                 val payload =
                     try {
                         buildCronTaskPayload(
@@ -882,6 +1144,8 @@ internal fun ScheduledTaskEditor(
                             originalAdvancedOptions = resolvedInitialAdvanced,
                             allowedRoomTargets = allowedRoomTargets,
                             allowReasoningEffortWrite = showReasoningEffort,
+                            extendedOptions = extended,
+                            replacePreservedSchedule = !useRawSchedule && scheduleVisualEdited,
                         )
                     } catch (e: IllegalArgumentException) {
                         error = e.message.orEmpty()
@@ -943,18 +1207,147 @@ internal fun ScheduledTaskEditor(
     }
 
     if (showBlueprintSheet) {
-        CronBlueprintPickerSheet(
-            blueprints = safeBlueprints,
-            zone = deviceZone,
-            onSelect = { chosen ->
-                showBlueprintSheet = false
-                if (shouldConfirmBlueprintOverwrite(name, prompt)) {
-                    pendingBlueprint = chosen
-                } else {
-                    applyBlueprint(chosen)
+        if (blueprints.isNotEmpty() && onInstantiateBlueprint != null) {
+            AlertDialog(
+                onDismissRequest = { showBlueprintSheet = false },
+                containerColor = scheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("选用蓝图模板", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        blueprints.forEach { bp ->
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .hermesSegmentedCard(index = 0, count = 1)
+                                        .clickable {
+                                            showBlueprintSheet = false
+                                            if (bp.fields.isNotEmpty() || bp.prefill == null) {
+                                                pendingInstantiateBlueprint = bp
+                                            } else if (shouldConfirmBlueprintOverwrite(name, prompt)) {
+                                                pendingBlueprint = bp.prefill
+                                            } else {
+                                                applyBlueprint(bp.prefill)
+                                            }
+                                        }.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(bp.title, fontWeight = FontWeight.Medium, color = scheme.onSurface)
+                                if (bp.description.isNotBlank()) {
+                                    Text(bp.description, fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                                }
+                                val subtitle =
+                                    listOfNotNull(
+                                        bp.scheduleHuman.ifBlank { bp.schedule }.takeIf(String::isNotBlank),
+                                        bp.plugin?.let { "插件：$it" },
+                                        if (bp.fields.isNotEmpty()) "${bp.fields.size} 个参数" else null,
+                                    ).joinToString(" · ")
+                                if (subtitle.isNotBlank()) {
+                                    Text(subtitle, fontSize = 11.sp, color = scheme.primary)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    HermesButton(
+                        text = "关闭",
+                        onClick = { showBlueprintSheet = false },
+                        style = HermesButtonStyle.Tonal,
+                    )
+                },
+            )
+        } else {
+            CronBlueprintPickerSheet(
+                blueprints = safeBlueprints,
+                zone = deviceZone,
+                onSelect = { chosen ->
+                    showBlueprintSheet = false
+                    if (shouldConfirmBlueprintOverwrite(name, prompt)) {
+                        pendingBlueprint = chosen
+                    } else {
+                        applyBlueprint(chosen)
+                    }
+                },
+                onDismiss = { showBlueprintSheet = false },
+            )
+        }
+    }
+
+    pendingInstantiateBlueprint?.let { bp ->
+        val slotValues =
+            remember(bp.key) {
+                androidx.compose.runtime.mutableStateMapOf<String, String>().apply {
+                    bp.fields.forEach { field -> put(field.name, field.defaultValue) }
+                }
+            }
+        var slotError by remember(bp.key) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pendingInstantiateBlueprint = null },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("实例化模板：${bp.title}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (bp.description.isNotBlank()) {
+                        Text(bp.description, color = scheme.onSurfaceVariant, fontSize = 12.sp)
+                    }
+                    bp.fields.forEach { field ->
+                        val currentValue = slotValues[field.name].orEmpty()
+                        OutlinedTextField(
+                            value = currentValue,
+                            onValueChange = {
+                                slotValues[field.name] = it
+                                slotError = ""
+                            },
+                            singleLine = true,
+                            isError = field.required && slotError.isNotBlank() && currentValue.trim().isEmpty(),
+                            label = { Text(if (field.required) "${field.label} *" else field.label) },
+                            placeholder = { if (field.placeholder.isNotBlank()) Text(field.placeholder) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
+                    if (slotError.isNotBlank()) {
+                        Text(slotError, color = scheme.error, style = typography.bodySmall)
+                    }
                 }
             },
-            onDismiss = { showBlueprintSheet = false },
+            confirmButton = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "取消",
+                        onClick = { pendingInstantiateBlueprint = null },
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HermesButton(
+                        text = "创建任务",
+                        onClick = {
+                            val validationError = validateBlueprintInstantiateValues(bp, slotValues)
+                            if (validationError != null) {
+                                slotError = validationError
+                                return@HermesButton
+                            }
+                            val values = bp.fields.associate { field -> field.name to slotValues[field.name].orEmpty().trim() }
+                            pendingInstantiateBlueprint = null
+                            onInstantiateBlueprint?.invoke(bp.key, values)
+                        },
+                        style = HermesButtonStyle.Primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            },
         )
     }
 
@@ -994,4 +1387,98 @@ internal fun ScheduledTaskEditor(
             },
         )
     }
+}
+
+internal fun validateBlueprintInstantiateValues(
+    blueprint: CronBlueprintItem,
+    values: Map<String, String>,
+): String? {
+    val missing =
+        blueprint.fields.filter { field ->
+            field.required && values[field.name].orEmpty().trim().isEmpty()
+        }
+    return if (missing.isNotEmpty()) {
+        "请填写必填项：${missing.joinToString("、") { it.label }}"
+    } else {
+        null
+    }
+}
+
+private data class CronExtendedFormDefaults(
+    val rawSchedule: String = "",
+    val script: String = "",
+    val noAgent: Boolean = false,
+    val monitorScript: String = "",
+    val monitorUrl: String = "",
+    val skillsCsv: String = "",
+    val contextFromCsv: String = "",
+    val failureDeliver: String = "",
+    val jitterSeconds: String = "",
+    val enabledToolsetsCsv: String = "",
+    val workdir: String = "",
+    val baseUrl: String = "",
+    val attachToSession: String = "",
+    val wrapResponse: Boolean = false,
+    val wrapResponseTouched: Boolean = false,
+)
+
+private fun resolveCronExtendedFormDefaults(original: ScheduledTask?): CronExtendedFormDefaults {
+    if (original == null) return CronExtendedFormDefaults()
+    return CronExtendedFormDefaults(
+        rawSchedule = original.schedule.value,
+        script = original.script.orEmpty(),
+        noAgent = original.noAgent,
+        monitorScript = original.monitorScript.orEmpty(),
+        monitorUrl = original.monitorUrl.orEmpty(),
+        skillsCsv = original.skills.joinToString(", "),
+        contextFromCsv = original.contextFrom.joinToString(", "),
+        failureDeliver = original.failureDeliver.orEmpty(),
+        jitterSeconds = original.jitterSeconds?.toString().orEmpty(),
+        enabledToolsetsCsv = original.enabledToolsets?.joinToString(", ").orEmpty(),
+        workdir = original.workdir.orEmpty(),
+        baseUrl = original.baseUrl.orEmpty(),
+        attachToSession = original.attachToSession.orEmpty(),
+        wrapResponse = original.wrapResponse == true,
+        wrapResponseTouched = original.wrapResponse != null,
+    )
+}
+
+private fun buildCronExtendedFieldsInput(
+    original: ScheduledTask?,
+    useRawSchedule: Boolean,
+    rawScheduleExpr: String,
+    scriptText: String,
+    noAgent: Boolean,
+    monitorScript: String,
+    monitorUrl: String,
+    skillsCsv: String,
+    contextFromCsv: String,
+    failureDeliverText: String,
+    jitterVal: Int?,
+    baseUrlText: String,
+    enabledToolsetsCsv: String,
+    workdirText: String,
+    attachToSessionText: String,
+    wrapResponse: Boolean,
+    wrapResponseTouched: Boolean,
+): CronExtendedFieldsInput {
+    val parsedSkills = skillsCsv.split(",").map(String::trim).filter(String::isNotEmpty)
+    val parsedContextFrom = contextFromCsv.split(",").map(String::trim).filter(String::isNotEmpty)
+    val parsedToolsets = enabledToolsetsCsv.split(",").map(String::trim).filter(String::isNotEmpty)
+    return CronExtendedFieldsInput(
+        rawScheduleExpr = rawScheduleExpr.trim().takeIf { useRawSchedule },
+        script = scriptText.takeIf { it.isNotBlank() || original != null && original.script != null },
+        noAgent = if (noAgent || original != null && original.noAgent) noAgent else null,
+        monitorScript = monitorScript.takeIf { it.isNotBlank() || original != null && original.monitorScript != null },
+        monitorUrl = monitorUrl.takeIf { it.isNotBlank() || original != null && original.monitorUrl != null },
+        skills = parsedSkills.takeIf { it.isNotEmpty() || original != null && original.skills.isNotEmpty() },
+        contextFrom = parsedContextFrom.takeIf { it.isNotEmpty() || original != null && original.contextFrom.isNotEmpty() },
+        failureDeliver = failureDeliverText.takeIf { it.isNotBlank() || original != null && original.failureDeliver != null },
+        jitterSeconds = jitterVal,
+        baseUrl = baseUrlText.takeIf { it.isNotBlank() || original != null && original.baseUrl != null },
+        enabledToolsets = parsedToolsets.takeIf { it.isNotEmpty() || original != null && original.enabledToolsets != null },
+        workdir = workdirText.takeIf { it.isNotBlank() || original != null && original.workdir != null },
+        attachToSession = attachToSessionText.takeIf { it.isNotBlank() || original != null && original.attachToSession != null },
+        wrapResponse = if (wrapResponseTouched) wrapResponse else null,
+    )
 }

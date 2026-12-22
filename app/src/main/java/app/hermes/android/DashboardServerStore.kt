@@ -6,33 +6,91 @@ import androidx.core.content.edit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+internal enum class DashboardTransportSecurity(
+    val badgeLabel: String,
+    val isEncrypted: Boolean,
+    val requiresExplicitConfirmation: Boolean,
+) {
+    HTTPS("HTTPS", isEncrypted = true, requiresExplicitConfirmation = false),
+    TAILSCALE_HTTP_UNENCRYPTED("Tailscale HTTP · 明文", isEncrypted = false, requiresExplicitConfirmation = true),
+    LAN_HTTP_UNENCRYPTED("局域网 HTTP · 明文", isEncrypted = false, requiresExplicitConfirmation = true),
+}
+
+internal fun isTailscaleDnsHost(host: String): Boolean {
+    val clean = host.lowercase().removeSuffix(".")
+    if (!clean.endsWith(".ts.net") || clean.length <= ".ts.net".length) return false
+    val labels = clean.split('.')
+    return labels.size >= 3 && labels.all { dnsLabel.matches(it) }
+}
+
+internal fun isPrivateLanOrTailscaleIpv4(host: String): Boolean {
+    val clean = host.removeSuffix(".")
+    val labels = clean.split('.')
+    if (labels.size != 4 || !labels.all(::isDecimalOctet)) return false
+    val a = labels[0].toInt()
+    val b = labels[1].toInt()
+    return when {
+        a == 10 -> true // 10.0.0.0/8 (RFC 1918)
+        a == 100 && b in 64..127 -> true // 100.64.0.0/10 (RFC 6598 / Tailscale CGNAT)
+        a == 172 && b in 16..31 -> true // 172.16.0.0/12 (RFC 1918)
+        a == 192 && b == 168 -> true // 192.168.0.0/16 (RFC 1918)
+        else -> false
+    }
+}
+
+internal fun isPrivateLanOrTailscaleHost(host: String): Boolean =
+    isTailscaleDnsHost(host) || isPrivateLanOrTailscaleIpv4(host)
+
+internal fun isAllowedDashboardOrigin(origin: HttpUrl): Boolean =
+    (origin.isHttps || (origin.scheme == "http" && isPrivateLanOrTailscaleHost(origin.host))) &&
+        origin.encodedUsername.isEmpty() &&
+        origin.encodedPassword.isEmpty() &&
+        origin.encodedPath == "/" &&
+        origin.query == null &&
+        origin.fragment == null &&
+        origin != phoneOrigin
+
 internal data class DashboardServer(
     val origin: HttpUrl,
 ) {
     init {
-        require(
-            origin.isHttps &&
-                origin.encodedUsername.isEmpty() &&
-                origin.encodedPassword.isEmpty() &&
-                origin.encodedPath == "/" &&
-                origin.query == null &&
-                origin.fragment == null,
-        )
+        require(isAllowedDashboardOrigin(origin))
     }
 
     // The trailing slash is part of the existing Keystore AAD and preference key.
     val originKey: String get() = origin.toString()
     val display: String get() = originKey.removeSuffix("/")
+    val isCleartextHttp: Boolean get() = !origin.isHttps
+    val transportSecurity: DashboardTransportSecurity
+        get() =
+            when {
+                origin.isHttps -> DashboardTransportSecurity.HTTPS
+                isTailscaleDnsHost(origin.host) || origin.host.startsWith("100.") ->
+                    DashboardTransportSecurity.TAILSCALE_HTTP_UNENCRYPTED
+                else -> DashboardTransportSecurity.LAN_HTTP_UNENCRYPTED
+            }
+    val transportBadgeText: String get() = transportSecurity.badgeLabel
+    val transportSecurityNotice: String?
+        get() =
+            when (transportSecurity) {
+                DashboardTransportSecurity.HTTPS -> null
+                DashboardTransportSecurity.TAILSCALE_HTTP_UNENCRYPTED ->
+                    "当前使用 Tailscale 内网明文 HTTP 连接（未启用 TLS），请确认仅在受信任的 Tailscale 设备间使用。"
+                DashboardTransportSecurity.LAN_HTTP_UNENCRYPTED ->
+                    "当前使用局域网私有 IP 明文 HTTP 连接（未启用 TLS），请确认处于受信任的内网环境。"
+            }
 }
 
 internal sealed interface DashboardServerInput {
     data class Valid(
         val server: DashboardServer,
+        val transportSecurity: DashboardTransportSecurity = server.transportSecurity,
     ) : DashboardServerInput
 
     data class Invalid(
         val message: String,
         val suggestion: DashboardServer? = null,
+        val requiresHttpConfirmation: Boolean = false,
     ) : DashboardServerInput
 }
 
@@ -44,26 +102,46 @@ private fun isDecimalOctet(label: String): Boolean {
     return number in 0..255 && number.toString() == label
 }
 
-/** Only interactive entry accepts an omitted HTTPS scheme. Stored and discovered origins stay strict. */
-internal fun enteredDashboardAddress(input: String): DashboardServerInput =
-    parseDashboardServer(if (input.isEmpty() || "://" in input) input else "https://$input")
+/**
+ * Only interactive entry accepts an omitted HTTPS scheme (always defaulting to `https://` for
+ * both public and private hosts). Cleartext `http://` requires explicit scheme entry AND explicit
+ * user confirmation for private LAN (`10.x`, `172.16-31.x`, `192.168.x`) or Tailscale
+ * (`100.64.0.0/10`, `*.ts.net`) hosts.
+ */
+internal fun enteredDashboardAddress(
+    input: String,
+    allowConfirmedPrivateHttp: Boolean = false,
+): DashboardServerInput =
+    parseDashboardServer(
+        input = if (input.isEmpty() || "://" in input) input else "https://$input",
+        allowConfirmedPrivateHttp = allowConfirmedPrivateHttp,
+    )
 
-internal fun parseDashboardServer(input: String): DashboardServerInput {
+internal fun parseDashboardServer(
+    input: String,
+    allowConfirmedPrivateHttp: Boolean = false,
+): DashboardServerInput {
     if (input.isEmpty()) return DashboardServerInput.Invalid("请输入服务器地址。")
     if (input.any { it.isWhitespace() || it.isISOControl() || it.category == CharCategory.FORMAT }) {
         return DashboardServerInput.Invalid("地址不能包含空格、换行或隐藏字符。")
     }
-    if (!input.startsWith("https://", ignoreCase = true)) return DashboardServerInput.Invalid("服务器地址必须以 https:// 开头。")
+    val isHttpsInput = input.startsWith("https://", ignoreCase = true)
+    val isHttpInput = input.startsWith("http://", ignoreCase = true)
+    if (!isHttpsInput && !isHttpInput) {
+        return DashboardServerInput.Invalid("服务器地址必须以 https:// 开头（局域网私有 IP 或 *.ts.net 支持确认后使用 http://）。")
+    }
     if ('\\' in input) return DashboardServerInput.Invalid("服务器地址不能包含反斜线。")
     if ('?' in input || '#' in input) return DashboardServerInput.Invalid("请去掉地址中的查询参数或片段。")
 
+    val scheme = if (isHttpsInput) "https" else "http"
+    val schemePrefixLen = if (isHttpsInput) "https://".length else "http://".length
     // Check the raw path first. HttpUrl would otherwise turn /a/.. and /%2e into /.
-    val afterScheme = input.substring("https://".length)
+    val afterScheme = input.substring(schemePrefixLen)
     val authority = afterScheme.substringBefore('/')
     if ('@' in authority) return DashboardServerInput.Invalid("请去掉地址中的用户名和密码。")
     val invalidHost = DashboardServerInput.Invalid("请输入有效的主机名或 IP 地址，端口须在 1 到 65535 之间。")
     if (!serverAuthority.matches(authority)) return invalidHost
-    val root = "https://$authority/".toHttpUrlOrNull() ?: return invalidHost
+    val root = "$scheme://$authority/".toHttpUrlOrNull() ?: return invalidHost
     if (root == phoneOrigin) return invalidHost
     if (':' !in root.host) {
         val host = root.host.removeSuffix(".")
@@ -72,12 +150,41 @@ internal fun parseDashboardServer(input: String): DashboardServerInput {
         // Other numeric forms can resolve differently across devices.
         if (host.all { it in '0'..'9' || it == '.' } && (labels.size != 4 || !labels.all(::isDecimalOctet))) return invalidHost
     }
+    if (isHttpInput) {
+        if (!isPrivateLanOrTailscaleHost(root.host)) {
+            val httpsSuggestion =
+                "https://$authority/".toHttpUrlOrNull()?.takeIf { it != phoneOrigin && isAllowedDashboardOrigin(it) }
+                    ?.let(::DashboardServer)
+            return DashboardServerInput.Invalid(
+                message = "公网或本机回环地址不支持明文 http://，请改用 https://（仅局域网私有 IP 或 *.ts.net 支持确认后使用 http://）。",
+                suggestion = httpsSuggestion.takeIf { root.host !in setOf("127.0.0.1", "localhost", "::1") && !root.host.startsWith("127.") },
+                requiresHttpConfirmation = false,
+            )
+        }
+        val server = DashboardServer(root)
+        val path = afterScheme.substring(authority.length)
+        if (path.isNotEmpty() && path != "/") {
+            return DashboardServerInput.Invalid(
+                message = "要改用服务器的 HTTP 根地址吗？",
+                suggestion = server,
+                requiresHttpConfirmation = !allowConfirmedPrivateHttp,
+            )
+        }
+        if (!allowConfirmedPrivateHttp) {
+            return DashboardServerInput.Invalid(
+                message = server.transportSecurityNotice ?: "明文 HTTP 连接须经确认后使用。",
+                suggestion = server,
+                requiresHttpConfirmation = true,
+            )
+        }
+        return DashboardServerInput.Valid(server, server.transportSecurity)
+    }
     val server = DashboardServer(root)
     val path = afterScheme.substring(authority.length)
     if (path.isNotEmpty() && path != "/") {
         return DashboardServerInput.Invalid("要改用服务器的 HTTPS 根地址吗？", server)
     }
-    return DashboardServerInput.Valid(server)
+    return DashboardServerInput.Valid(server, DashboardTransportSecurity.HTTPS)
 }
 
 internal class DashboardServerStore(
@@ -85,16 +192,41 @@ internal class DashboardServerStore(
 ) {
     constructor(context: Context) : this(context.getSharedPreferences("dashboard_servers", Context.MODE_PRIVATE))
 
+    private fun confirmedHttpOriginsLocked(): Set<String> =
+        prefs
+            .getString("confirmed_http", null)
+            .orEmpty()
+            .lineSequence()
+            .filter(String::isNotEmpty)
+            .toSet()
+
+    fun isHttpConfirmed(server: DashboardServer): Boolean =
+        !server.isCleartextHttp || synchronized(prefs) { server.originKey in confirmedHttpOriginsLocked() }
+
+    fun confirmPrivateHttp(server: DashboardServer) {
+        require(server.isCleartextHttp && isPrivateLanOrTailscaleHost(server.origin.host)) {
+            "仅支持为局域网私有 IP 或 Tailscale 主机确认明文 HTTP。"
+        }
+        synchronized(prefs) {
+            val updated = (confirmedHttpOriginsLocked() + server.originKey).sorted()
+            prefs.edit { putString("confirmed_http", updated.joinToString("\n")) }
+        }
+    }
+
     val servers: List<DashboardServer>
         get() =
-            prefs
-                .getString("servers", null)
-                .orEmpty()
-                .lineSequence()
-                .filter { it.isNotEmpty() }
-                .mapNotNull { (parseDashboardServer(it) as? DashboardServerInput.Valid)?.server }
-                .distinct()
-                .toList()
+            synchronized(prefs) {
+                val confirmedHttp = confirmedHttpOriginsLocked()
+                prefs
+                    .getString("servers", null)
+                    .orEmpty()
+                    .lineSequence()
+                    .filter { it.isNotEmpty() }
+                    .mapNotNull { raw ->
+                        (parseDashboardServer(raw, allowConfirmedPrivateHttp = raw in confirmedHttp) as? DashboardServerInput.Valid)?.server
+                    }.distinct()
+                    .toList()
+            }
 
     val active: DashboardServer?
         get() = prefs.getString("active", null)?.let { key -> servers.firstOrNull { it.originKey == key } }
@@ -126,21 +258,41 @@ internal class DashboardServerStore(
     }
 
     /** Remember the explicit choice and its origin together. A new install starts with no active server. */
-    fun select(server: DashboardServer) {
+    fun select(
+        server: DashboardServer,
+        confirmPrivateHttp: Boolean = false,
+    ) {
         synchronized(prefs) {
+            val confirmedHttp = confirmedHttpOriginsLocked()
+            if (server.isCleartextHttp && !confirmPrivateHttp && server.originKey !in confirmedHttp) {
+                throw IllegalStateException("私有网络明文 HTTP 服务器须先经用户显式确认。")
+            }
+            val nextConfirmed = if (server.isCleartextHttp) (confirmedHttp + server.originKey).sorted() else confirmedHttp.sorted()
             val saved = (servers + server).distinct()
             prefs.edit {
+                putString("confirmed_http", nextConfirmed.joinToString("\n"))
                 putString("servers", saved.joinToString("\n") { it.originKey })
                 putString("active", server.originKey)
             }
         }
     }
 
-    /** Save an additional HTTPS server without switching away from the currently active server. */
-    fun add(server: DashboardServer) {
+    /** Save an additional server without switching away from the currently active server. */
+    fun add(
+        server: DashboardServer,
+        confirmPrivateHttp: Boolean = false,
+    ) {
         synchronized(prefs) {
+            val confirmedHttp = confirmedHttpOriginsLocked()
+            if (server.isCleartextHttp && !confirmPrivateHttp && server.originKey !in confirmedHttp) {
+                throw IllegalStateException("私有网络明文 HTTP 服务器须先经用户显式确认。")
+            }
+            val nextConfirmed = if (server.isCleartextHttp) (confirmedHttp + server.originKey).sorted() else confirmedHttp.sorted()
             val saved = (servers + server).distinct()
-            prefs.edit { putString("servers", saved.joinToString("\n") { it.originKey }) }
+            prefs.edit {
+                putString("confirmed_http", nextConfirmed.joinToString("\n"))
+                putString("servers", saved.joinToString("\n") { it.originKey })
+            }
         }
     }
 
@@ -152,10 +304,12 @@ internal class DashboardServerStore(
     fun remove(server: DashboardServer) {
         synchronized(prefs) {
             val saved = servers - server
+            val nextConfirmed = (confirmedHttpOriginsLocked() - server.originKey).sorted()
             // A stopped process can lose an asynchronous address removal after the credential was already cleared.
             val fields =
                 mutableMapOf<String, String?>(
                     "servers" to saved.joinToString("\n") { it.originKey },
+                    "confirmed_http" to nextConfirmed.joinToString("\n").ifEmpty { null },
                     "last-provider.${server.originKey}" to null,
                     "label.${server.originKey}" to null,
                 )

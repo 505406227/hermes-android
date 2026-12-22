@@ -47,7 +47,7 @@ internal class NativeGatewayConnection internal constructor(
         params: JSONObject,
         beforeSend: () -> Unit = {},
     ): JSONObject {
-        if (method in setOf("file.attach", "image.attach_bytes", "media.attach_bytes", "slash.exec") ||
+        if (method in setOf("file.attach", "image.attach_bytes", "media.attach_bytes", "pdf.attach", "slash.exec") ||
             method in setOf("prompt.background", "prompt.btw") &&
             params.nativeText("text").contains("@file:") ||
             method == "prompt.submit" &&
@@ -190,7 +190,8 @@ internal class NativeGatewayConnection internal constructor(
         params: JSONObject,
         beforeSend: () -> Unit = {},
     ): JSONObject {
-        if (method != "image.attach_bytes" && (method != "file.attach" || !receivePrompts)) {
+        val allowedNonImage = method in setOf("file.attach", "media.attach_bytes", "pdf.attach") && receivePrompts
+        if (method != "image.attach_bytes" && !allowedNonImage) {
             throw NativeGatewayRpcException(4003, "permission_denied")
         }
         verifyUploadOwner(owner)

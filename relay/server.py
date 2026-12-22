@@ -13,12 +13,16 @@ import threading
 import time
 from http import HTTPStatus
 from pathlib import Path
+from urllib.parse import parse_qsl
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from ledger import Ledger, Rejected, require
 
 LIMIT = 16384
-OPS = {"enroll", "sync", "bind", "claim", "posted", "read", "local", "result", "retire", "firebase"}
+ACTIVITY_LIMIT = 32768
+OPS = {"enroll", "sync", "bind", "claim", "posted", "read", "local", "result", "retire", "firebase", "activity"}
+DEVICE_WAKE_PATH = re.compile(r"^/devices/([A-Za-z0-9_-]{1,128})/wake$")
+ACTIVITY_QUERY_KEYS = {"device", "install", "scope", "profile_key"}
 
 
 def fields(pairs):
@@ -37,21 +41,44 @@ class App:
     def __init__(self, ledger, firebase=None):
         self.ledger, self.firebase = ledger, firebase
 
-    def handle(self, environ):
-        require(environ["REQUEST_METHOD"] == "POST", 405, "post_required")
-        require(not environ.get("QUERY_STRING"))
-        path = environ["PATH_INFO"]
-        op = path.rsplit("/", 1)[-1]
-        require(path == "/notify" or (op in OPS and path == "/v1/" + op), 404, "missing")
+    def _read_json(self, environ, max_size, token, allow_empty=False):
+        length = environ.get("CONTENT_LENGTH", "")
+        if allow_empty and (length == "" or length == "0"):
+            require(token.startswith("Bearer "), 401, "unknown")
+            return {}
         content_type = environ.get("CONTENT_TYPE", "").partition(";")[0].strip().lower()
         require(content_type == "application/json", 415, "json_required")
-        length = environ.get("CONTENT_LENGTH", "")
-        require(length.isdigit() and len(length) < 8 and 0 < int(length) <= LIMIT, 413, "size")
-        token = environ.get("HTTP_AUTHORIZATION", "")
+        require(length.isdigit() and len(length) < 8 and 0 < int(length) <= max_size, 413, "size")
         require(token.startswith("Bearer "), 401, "unknown")
         raw = environ["wsgi.input"].read(int(length))
         require(len(raw) == int(length))
-        payload = json.loads(raw.decode("utf8"), object_pairs_hook=fields, parse_constant=reject_constant)
+        return json.loads(raw.decode("utf8"), object_pairs_hook=fields, parse_constant=reject_constant)
+
+    def handle(self, environ):
+        method = environ["REQUEST_METHOD"]
+        path = environ["PATH_INFO"]
+        query = environ.get("QUERY_STRING", "")
+        token = environ.get("HTTP_AUTHORIZATION", "")
+        if path == "/v1/activity" and method == "GET":
+            require(token.startswith("Bearer "), 401, "unknown")
+            params = {}
+            if query:
+                for key, value in parse_qsl(query, keep_blank_values=True, strict_parsing=True):
+                    require(key in ACTIVITY_QUERY_KEYS and key not in params)
+                    params[key] = value
+            return self.ledger.get_activity_by_device_token(token[7:], **params)
+        require(method == "POST", 405, "post_required")
+        require(not query)
+        if path == "/activity":
+            payload = self._read_json(environ, ACTIVITY_LIMIT, token)
+            return self.ledger.record_activity(token[7:], payload)
+        wake_match = DEVICE_WAKE_PATH.fullmatch(path)
+        if wake_match:
+            payload = self._read_json(environ, LIMIT, token, allow_empty=True)
+            return self.ledger.request_device_wake(token[7:], wake_match.group(1), payload)
+        op = path.rsplit("/", 1)[-1]
+        require(path == "/notify" or (op in OPS and path == "/v1/" + op), 404, "missing")
+        payload = self._read_json(environ, LIMIT, token)
         return self.ledger.apply(op, token[7:], payload, self.firebase)
 
     def __call__(self, environ, start_response):
@@ -97,6 +124,17 @@ def wake_body(fid):
     }
 
 
+def device_wake_body(fid, device_id):
+    # Silent FCM data wake for background mobile_* tool execution.
+    return {
+        "message": {
+            "fid": fid,
+            "data": {"hermes_wake": "1", "device_id": device_id},
+            "android": {"priority": "HIGH", "ttl": "90s", "collapse_key": "hermes_wake"},
+        }
+    }
+
+
 class Firebase:
     def __init__(self, config):
         import google.auth
@@ -106,8 +144,8 @@ class Firebase:
         self.http = AuthorizedSession(credentials)
         self.url = "https://fcm.googleapis.com/v1/projects/" + config["project"] + "/messages:send"
 
-    def send(self, fid):
-        response = self.http.post(self.url, json=wake_body(fid), allow_redirects=False, timeout=8)
+    def _post_wake(self, body):
+        response = self.http.post(self.url, json=body, allow_redirects=False, timeout=8)
         result = response.json()
         if response.status_code == 200 and type(result.get("name")) is str and result["name"]:
             return "sent"  # accepted by FCM, no claim about display on Android
@@ -121,8 +159,25 @@ class Firebase:
             return "invalid"
         return "retry"
 
+    def send(self, fid):
+        return self._post_wake(wake_body(fid))
+
+    def send_device_wake(self, fid, device_id):
+        return self._post_wake(device_wake_body(fid, device_id))
+
 
 def deliver(ledger, firebase):
+    device_row = ledger.next_device_wake()
+    if device_row is not None:
+        try:
+            if hasattr(firebase, "send_device_wake"):
+                outcome = firebase.send_device_wake(device_row["fid"], device_row["target_device_id"])
+            else:
+                outcome = firebase.send(device_row["fid"])
+        except Exception:
+            outcome = "retry"
+        ledger.device_wake_result(device_row, outcome)
+        return True
     row = ledger.next_wake()
     if row is None:
         return False

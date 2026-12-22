@@ -1,0 +1,467 @@
+package app.hermes.android
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UnwireParityAndSecurityTest {
+    // ------------------------------------------------------------------------
+    // 4A. ApprovalCard / nativeApproval / approval.respond (always + reason + sandbox fields)
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun approvalParsesPermanentFlagAndSandboxFieldsAndEnforcesAlwaysGating() {
+        val contract = NativeChatContract.SessionAuthority
+        val payload =
+            JSONObject()
+                .put("prompt_id", "apr-1")
+                .put("command", "curl https://api.example.com")
+                .put("description", "Allow outbound network access")
+                .put("choices", JSONArray(listOf("once", "session", "always", "deny")))
+                .put("allow_permanent", true)
+                .put("kind", "network")
+                .put("host", "api.example.com")
+                .put("access", "read_write")
+                .put("risk", "high: sends data outside sandbox")
+                .put("tool_name", "terminal")
+
+        val info = requireNotNull(nativeApproval(payload))
+        val part = info.toPart()
+        assertTrue(part.allowPermanent)
+        assertEquals("network", part.kind)
+        assertEquals("api.example.com", part.host)
+        assertEquals("read_write", part.access)
+        assertEquals("terminal", part.toolName)
+        assertTrue(part.risk.orEmpty().contains("high"))
+        assertTrue(part.canRespond("always", contract))
+        assertTrue(part.canRespond("deny", contract))
+        assertTrue(part.canRespond("once", contract))
+        assertTrue(part.canRespond("session", contract))
+
+        val badges = formatApprovalSandboxBadges(part)
+        assertTrue(badges.any { it.first == "工具 terminal" })
+        assertTrue(badges.any { it.first == "网络访问" })
+        assertTrue(badges.any { it.first == "权限 读写" && it.second == HermesBadgeTone.Warning })
+        assertTrue(badges.any { it.first.startsWith("风险 ") && it.second == HermesBadgeTone.Danger })
+
+        // Without allow_permanent == true, "always" remains strictly blocked
+        val noPermanent =
+            requireNotNull(
+                nativeApproval(JSONObject(payload.toString()).put("allow_permanent", false)),
+            ).toPart()
+        assertFalse(noPermanent.allowPermanent)
+        assertFalse(noPermanent.canRespond("always", contract))
+
+        // Upstream OpenRPC contract: access without path and network without host are rejected
+        assertNull(nativeApproval(JSONObject(payload.toString()).removeAndReturn("host")))
+        assertNull(
+            nativeApproval(
+                JSONObject()
+                    .put("prompt_id", "apr-access-bad")
+                    .put("choices", JSONArray(listOf("once", "deny")))
+                    .put("kind", "access"),
+            ),
+        )
+    }
+
+    @Test
+    fun approvalRespondAllowsOptionalDenialReasonInChatCallGate() {
+        val withReason =
+            JSONObject()
+                .put("session_id", "s-1")
+                .put("prompt_id", "apr-1")
+                .put("execution_generation", 2)
+                .put("choice", "deny")
+                .put("reason", "Do not contact production endpoint")
+        assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "approval.respond", withReason))
+
+        val plainWithReason =
+            JSONObject()
+                .put("session_id", "s-1")
+                .put("request_id", "apr-1")
+                .put("choice", "deny")
+                .put("reason", "Rejected by user")
+        assertTrue(chatCallAllowed(NativeChatContract.PlainDesktop, "approval.respond", plainWithReason))
+
+        val oversizedReason = JSONObject(withReason.toString()).put("reason", "x".repeat(501))
+        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "approval.respond", oversizedReason))
+    }
+
+    @Test
+    fun respondNativeApprovalWithReasonValidatesSessionAuthorityContract() =
+        runBlocking {
+            val captured = mutableListOf<JSONObject>()
+            var nextReply = JSONObject().put("prompt_id", "apr-1").put("status", "resolved")
+            val fixture =
+                AuthoritySocketFixture { method, params ->
+                    assertEquals("approval.respond", method)
+                    captured.add(params)
+                    nextReply
+                }
+            val conn = fixture.attach()
+            try {
+                val prompt =
+                    Part.Approval(
+                        requestId = "apr-1",
+                        command = "rm -rf /tmp/demo",
+                        description = "Dangerous action",
+                        choices = listOf("once", "deny"),
+                    )
+                val resolved =
+                    conn.respondNativeApproval(
+                        sessionId = "a",
+                        generation = 4L,
+                        prompt = prompt,
+                        choice = "deny",
+                        reason = "  Do not delete temp dir  ",
+                    )
+                assertEquals(NativePromptStatus.Resolved, resolved)
+                assertEquals("Do not delete temp dir", captured.last().getString("reason"))
+                assertEquals("deny", captured.last().getString("choice"))
+
+                nextReply = JSONObject().put("prompt_id", "apr-1").put("status", "already_resolved")
+                assertEquals(
+                    NativePromptStatus.AlreadyResolved,
+                    conn.respondNativeApproval(
+                        sessionId = "a",
+                        generation = 4L,
+                        prompt = prompt,
+                        choice = "deny",
+                        reason = "Already handled",
+                    ),
+                )
+
+                // Malformed reply lacking prompt_id / status MUST fail closed (never silently return Resolved)
+                nextReply = JSONObject().put("resolved", true)
+                val malformed =
+                    runCatching {
+                        conn.respondNativeApproval(
+                            sessionId = "a",
+                            generation = 4L,
+                            prompt = prompt,
+                            choice = "deny",
+                            reason = "Check schema",
+                        )
+                    }.exceptionOrNull()
+                assertTrue(malformed is ApiException && malformed.maybeAccepted)
+            } finally {
+                conn.close()
+            }
+        }
+
+    // ------------------------------------------------------------------------
+    // 4B. NativeAttachmentUpload: media.attach_bytes (audio/video) & pdf.attach (PDF)
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun attachmentStagingRoutesMediaToMediaAttachBytesAndPdfToPdfAttach() =
+        runBlocking {
+            val audio = ComposerAttachment("aud1", "voice.mp3", "audio/mpeg", 16)
+            val video = ComposerAttachment("vid1", "clip.mp4", "video/mp4", 20)
+            val pdf = ComposerAttachment("pdf1", "report.pdf", "application/pdf", 24)
+            assertEquals("media.attach_bytes", attachmentUploadMethod(audio))
+            assertEquals("media.attach_bytes", attachmentUploadMethod(video))
+            assertEquals("pdf.attach", attachmentUploadMethod(pdf))
+
+            val seenMethods = mutableListOf<Pair<String, JSONObject>>()
+            val checkpoint =
+                NativeCheckpoint(
+                    attachments = listOf(audio, video, pdf),
+                    uploads = NativeUploadState(owner = NativeUploadOwner("acct", "rose")),
+                )
+            val staged =
+                checkpoint.stageAttachments(
+                    sessionId = "sess-1",
+                    rpc = { method, params ->
+                        seenMethods.add(method to params)
+                        assertTrue("chatCallAllowed must accept $method", chatCallAllowed(NativeChatContract.SessionAuthority, method, params))
+                        when (method) {
+                            "media.attach_bytes" -> {
+                                val fn = params.getString("filename")
+                                val ext = fn.substringAfterLast('.')
+                                val mime = if (ext == "mp3") "audio/mpeg" else "video/mp4"
+                                JSONObject().put("attached", true).put("path", "/cache/clip_01234567.$ext").put("mime", mime)
+                            }
+                            "pdf.attach" ->
+                                JSONObject()
+                                    .put("attached", true)
+                                    .put("filename", "report.pdf")
+                                    .put("pages_attached", 2)
+                                    .put("count", 2)
+                                    .put("text", "Rendered 2 pages")
+                                    .put(
+                                        "pages",
+                                        JSONArray()
+                                            .put(JSONObject().put("page", 1).put("path", "/cache/report_p1.png"))
+                                            .put(JSONObject().put("page", 2).put("path", "/cache/report_p2.png")),
+                                    )
+                            else -> error("Unexpected RPC $method")
+                        }
+                    },
+                    read = { item -> ByteArray(item.size.toInt()) { 0x25 } },
+                    retry = null,
+                    save = { true },
+                )
+
+            assertEquals(listOf("media.attach_bytes", "media.attach_bytes", "pdf.attach"), seenMethods.map { it.first })
+            assertEquals(3, staged.uploads.receipts.size)
+
+            // Verify checkpoint JSON round-trip preserves rendered PDF page paths
+            val decoded = NativeUploadState.decode(JSONObject().put("uploads", staged.uploads.encode()))
+            assertEquals(listOf("/cache/report_p1.png", "/cache/report_p2.png"), decoded.receipts[2].mediaPaths)
+
+            // Verify prompt.submit emits media attachments + both rendered PDF pages
+            val submit = staged.submitParams("sess-1", "Please analyze", "sub-1", batch = false)
+            val attachments = submit.getJSONArray("attachments")
+            assertEquals(4, attachments.length())
+            assertEquals("audio/mpeg", attachments.getJSONObject(0).getString("mime"))
+            assertEquals("video/mp4", attachments.getJSONObject(1).getString("mime"))
+            assertEquals("/cache/report_p1.png", attachments.getJSONObject(2).getString("path"))
+            assertEquals("/cache/report_p2.png", attachments.getJSONObject(3).getString("path"))
+            assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit", submit))
+        }
+
+    @Test
+    fun pdfAttachFallsBackToFileAttachOnlyOnMethodNotFound() =
+        runBlocking {
+            val pdf = ComposerAttachment("pdf2", "legacy.pdf", "application/pdf", 12)
+            val methods = mutableListOf<String>()
+            val staged =
+                NativeCheckpoint(attachments = listOf(pdf)).stageAttachments(
+                    sessionId = "sess-2",
+                    rpc = { method, _ ->
+                        methods.add(method)
+                        if (method == "pdf.attach") {
+                            throw NativeGatewayRpcException(-32601, "method_not_found")
+                        }
+                        JSONObject().put("attached", true).put("ref_text", "@file:legacy.pdf")
+                    },
+                    read = { ByteArray(12) { 1 } },
+                    retry = null,
+                    save = { true },
+                )
+            assertEquals(listOf("pdf.attach", "file.attach"), methods)
+            assertEquals("@file:legacy.pdf", staged.uploads.receipts.single().reference)
+        }
+
+    @Test
+    fun attachmentStagingRejectsUnvalidatedMediaPathsAndNonRefPdfFallbackAndKeepsSteerRestricted() =
+        runBlocking {
+            val audio = ComposerAttachment("aud-bad", "voice.mp3", "audio/mpeg", 16)
+            val badClipFailure =
+                runCatching {
+                    NativeCheckpoint(attachments = listOf(audio)).stageAttachments(
+                        sessionId = "sess-bad",
+                        rpc = { _, _ ->
+                            JSONObject().put("attached", true).put("path", "/cache/voice.mp3").put("mime", "audio/mpeg")
+                        },
+                        read = { ByteArray(16) { 2 } },
+                        retry = null,
+                        save = { true },
+                    )
+                }.exceptionOrNull()
+            assertTrue("Non-clip media receipt must fail closed", badClipFailure is NativeSubmissionUnconfirmed)
+
+            val pdf = ComposerAttachment("pdf-bad", "notes.pdf", "application/pdf", 12)
+            val badPdfFallback =
+                runCatching {
+                    NativeCheckpoint(attachments = listOf(pdf)).stageAttachments(
+                        sessionId = "sess-bad",
+                        rpc = { _, _ ->
+                            JSONObject().put("attached", true).put("pages", JSONArray()).put("text", "Plain prose summary")
+                        },
+                        read = { ByteArray(12) { 3 } },
+                        retry = null,
+                        save = { true },
+                    )
+                }.exceptionOrNull()
+            assertTrue("Non-@file PDF fallback without pages must fail closed", badPdfFallback is NativeSubmissionUnconfirmed)
+
+            // Valid clip_ receipt works on prompt.submit but NEVER widens session.steer or /review
+            val clipRows = JSONArray().put(JSONObject().put("path", "/cache/clip_abcd1234.mp4").put("mime", "video/mp4"))
+            assertTrue(
+                chatCallAllowed(
+                    NativeChatContract.SessionAuthority,
+                    "prompt.submit",
+                    JSONObject().put("session_id", "s1").put("text", "hi").put("submission_id", "sub1").put("attachments", clipRows),
+                ),
+            )
+            assertFalse(
+                chatCallAllowed(
+                    NativeChatContract.SessionAuthority,
+                    "session.steer",
+                    JSONObject().put("session_id", "s1").put("execution_generation", 2).put("text", "hi").put("attachments", clipRows),
+                ),
+            )
+            assertFalse(
+                chatCallAllowed(
+                    NativeChatContract.SessionAuthority,
+                    "slash.exec",
+                    JSONObject().put("session_id", "s1").put("command", "/review hi").put("attachments", clipRows),
+                ),
+            )
+        }
+
+    // ------------------------------------------------------------------------
+    // 4C. Wave2WorkspaceController capability unwiring
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun workspaceFeatureAvailabilityEnablesKanbanRoutinesAnalyticsForeignImportAndTemplatesWhenSupported() {
+        val full =
+            resolveWorkspaceFeatureAvailability(
+                loggedIn = true,
+                kanbanAvailable = true,
+                kanbanSupport = CapabilitySupport.SUPPORTED,
+                routinesSnapshot = RoutinesInboxSnapshot(supported = true),
+                routinesSupport = CapabilitySupport.SUPPORTED,
+                isSessionAuthority = true,
+                analyticsAvailable = true,
+                foreignImportSupported = true,
+                subagentAvailable = true,
+            )
+        assertTrue(full.kanbanAvailable)
+        assertTrue(full.routinesInboxSupported)
+        assertTrue(full.analyticsAvailable)
+        assertTrue(full.foreignSessionImportAvailable)
+        assertTrue(full.taskTemplateDialogAvailable)
+        assertEquals(
+            setOf(
+                SplitSecondaryPane.KANBAN,
+                SplitSecondaryPane.SUBAGENT,
+                SplitSecondaryPane.CRON,
+                SplitSecondaryPane.ROUTINES_INBOX,
+                SplitSecondaryPane.LIBRARY,
+                SplitSecondaryPane.ANALYTICS,
+            ),
+            full.splitPanes,
+        )
+
+        // Unsupported server probes cleanly hide only unavailable panes without touching Cron/Library
+        val degraded =
+            resolveWorkspaceFeatureAvailability(
+                loggedIn = true,
+                kanbanAvailable = false,
+                kanbanSupport = CapabilitySupport.UNSUPPORTED,
+                routinesSnapshot = RoutinesInboxSnapshot(supported = false),
+                routinesSupport = CapabilitySupport.UNSUPPORTED,
+                isSessionAuthority = true,
+                analyticsAvailable = false,
+                foreignImportSupported = false,
+                subagentAvailable = false,
+            )
+        assertEquals(setOf(SplitSecondaryPane.CRON, SplitSecondaryPane.LIBRARY), degraded.splitPanes)
+        assertFalse(degraded.foreignSessionImportAvailable)
+        assertTrue(degraded.taskTemplateDialogAvailable)
+
+        // Logged-out state disables all panes cleanly
+        val signedOut =
+            resolveWorkspaceFeatureAvailability(
+                loggedIn = false,
+                kanbanAvailable = true,
+                kanbanSupport = CapabilitySupport.SUPPORTED,
+                routinesSnapshot = RoutinesInboxSnapshot(supported = true),
+                routinesSupport = CapabilitySupport.SUPPORTED,
+                isSessionAuthority = true,
+                analyticsAvailable = true,
+                foreignImportSupported = true,
+                subagentAvailable = true,
+            )
+        assertFalse(signedOut.kanbanAvailable)
+        assertFalse(signedOut.routinesInboxSupported)
+        assertFalse(signedOut.analyticsAvailable)
+        assertFalse(signedOut.taskTemplateDialogAvailable)
+    }
+
+    // ------------------------------------------------------------------------
+    // 4D. DashboardServerStore private LAN & Tailscale HTTP confirmation
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun dashboardServerAllowsExplicitUserConfirmedPrivateLanAndTailscaleHttpWhileKeepingHttpsDefault() {
+        // Bare hostnames (both public and private) MUST keep https:// default
+        val publicBare = enteredDashboardAddress("hermes.example.com") as DashboardServerInput.Valid
+        assertEquals("https://hermes.example.com", publicBare.server.display)
+        assertEquals(DashboardTransportSecurity.HTTPS, publicBare.transportSecurity)
+        assertFalse(publicBare.server.isCleartextHttp)
+
+        val lanBare = enteredDashboardAddress("192.168.1.50:8642") as DashboardServerInput.Valid
+        assertEquals("https://192.168.1.50:8642", lanBare.server.display)
+        assertFalse(lanBare.server.isCleartextHttp)
+
+        // Public hosts & loopback MUST reject http:// even when allowConfirmedPrivateHttp == true
+        val rejectedHttp =
+            listOf(
+                "http://hermes.example.com",
+                "http://8.8.8.8:8642",
+                "http://127.0.0.1:8642",
+                "http://localhost:8642",
+                "http://100.63.255.254:8642",
+                "http://100.128.0.1:8642",
+                "http://172.15.0.1:8642",
+                "http://172.32.0.1:8642",
+                "http://192.167.1.1:8642",
+                "http://ts.net:8642",
+            )
+        for (url in rejectedHttp) {
+            val res = parseDashboardServer(url, allowConfirmedPrivateHttp = true)
+            assertTrue("Expected $url to be rejected", res is DashboardServerInput.Invalid)
+            assertFalse("Expected $url not to offer HTTP confirmation", (res as DashboardServerInput.Invalid).requiresHttpConfirmation)
+        }
+
+        // All allowed private LAN & Tailscale ranges require explicit user confirmation first
+        val privateHttpCases =
+            listOf(
+                "http://10.0.0.5:8642" to DashboardTransportSecurity.LAN_HTTP_UNENCRYPTED,
+                "http://100.64.0.1:8642" to DashboardTransportSecurity.TAILSCALE_HTTP_UNENCRYPTED,
+                "http://100.127.255.254:8642" to DashboardTransportSecurity.TAILSCALE_HTTP_UNENCRYPTED,
+                "http://172.16.0.10:8642" to DashboardTransportSecurity.LAN_HTTP_UNENCRYPTED,
+                "http://172.31.255.1:8642" to DashboardTransportSecurity.LAN_HTTP_UNENCRYPTED,
+                "http://192.168.1.42:8642" to DashboardTransportSecurity.LAN_HTTP_UNENCRYPTED,
+                "http://hermes-box.tail9a1b.ts.net:8642" to DashboardTransportSecurity.TAILSCALE_HTTP_UNENCRYPTED,
+            )
+        for ((url, expectedSecurity) in privateHttpCases) {
+            // Unconfirmed -> Invalid with requiresHttpConfirmation=true and suggestion
+            val unconfirmed = parseDashboardServer(url, allowConfirmedPrivateHttp = false) as DashboardServerInput.Invalid
+            assertTrue("Expected confirmation gate for $url", unconfirmed.requiresHttpConfirmation)
+            assertNotNull("Expected suggested server for $url", unconfirmed.suggestion)
+
+            // User-confirmed -> Valid with clear transport security indicator
+            val confirmed = parseDashboardServer(url, allowConfirmedPrivateHttp = true) as DashboardServerInput.Valid
+            assertEquals(expectedSecurity, confirmed.transportSecurity)
+            assertTrue(confirmed.server.isCleartextHttp)
+            assertNotNull(confirmed.server.transportSecurityNotice)
+        }
+
+        // DashboardServerStore enforces explicit confirmation on persistence & revokes on remove
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val store = DashboardServerStore(prefs)
+        val lanServer = DashboardServer("http://192.168.1.42:8642/".toHttpUrl())
+        assertThrows(IllegalStateException::class.java) { store.select(lanServer, confirmPrivateHttp = false) }
+        assertTrue(store.servers.isEmpty())
+
+        store.select(lanServer, confirmPrivateHttp = true)
+        assertTrue(store.isHttpConfirmed(lanServer))
+        assertEquals(listOf(lanServer), store.servers)
+        assertEquals(lanServer, store.active)
+
+        // Removing revokes the persisted HTTP confirmation too
+        store.remove(lanServer)
+        assertFalse(store.isHttpConfirmed(lanServer))
+        assertTrue(store.servers.isEmpty())
+        assertNull(store.active)
+    }
+
+    private fun JSONObject.removeAndReturn(key: String): JSONObject {
+        remove(key)
+        return this
+    }
+}

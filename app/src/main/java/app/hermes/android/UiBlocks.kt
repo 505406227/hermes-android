@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,6 +35,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -964,7 +967,42 @@ internal fun formatResolvedApprovalDividerText(resolved: String): String =
         else -> if (resolved.startsWith("已")) resolved else "已处理"
     }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+internal fun formatApprovalSandboxBadges(part: Part.Approval): List<Pair<String, HermesBadgeTone>> =
+    buildList {
+        part.toolName?.takeIf(String::isNotBlank)?.let { add("工具 $it" to HermesBadgeTone.Secondary) }
+        part.kind?.takeIf(String::isNotBlank)?.let { kind ->
+            val label =
+                when (kind.lowercase()) {
+                    "access" -> "目录访问"
+                    "network" -> "网络访问"
+                    "command" -> "命令执行"
+                    else -> kind
+                }
+            add(label to HermesBadgeTone.Neutral)
+        }
+        part.access?.takeIf(String::isNotBlank)?.let { access ->
+            val label =
+                when (access.lowercase()) {
+                    "read" -> "只读"
+                    "read_write" -> "读写"
+                    else -> access
+                }
+            val tone = if (access.equals("read_write", ignoreCase = true)) HermesBadgeTone.Warning else HermesBadgeTone.Secondary
+            add("权限 $label" to tone)
+        }
+        part.risk?.takeIf(String::isNotBlank)?.let { risk ->
+            val lower = risk.lowercase()
+            val tone =
+                when {
+                    "high" in lower || "critical" in lower || "高" in risk -> HermesBadgeTone.Danger
+                    "medium" in lower || "warn" in lower || "中" in risk -> HermesBadgeTone.Warning
+                    else -> HermesBadgeTone.Neutral
+                }
+            add("风险 $risk" to tone)
+        }
+    }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ApprovalCard(
     p: Palette,
@@ -975,6 +1013,8 @@ fun ApprovalCard(
     feedback: String? = null,
     compact: Boolean = false,
     allowSession: Boolean = false,
+    allowPermanent: Boolean = part.allowPermanent,
+    onSubmitWithReason: ((choice: String, reason: String?) -> Unit)? = null,
     onSubmit: (choice: String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1019,8 +1059,29 @@ fun ApprovalCard(
     val editBlocked = part.editUnavailable || editDiffUnsafe
     val hasOnce = !editBlocked && part.choices.any { it.equals("once", true) }
     val hasDeny = part.choices.any { it.equals("deny", true) }
+    val hasAlways =
+        allowPermanent &&
+            part.allowPermanent &&
+            !editBlocked &&
+            part.edit == null &&
+            part.choices.any { it.equals("always", true) }
     val enabled = available && !busy && !blocked
     val cardShape = RoundedCornerShape(16.dp)
+    var showReasonInput by remember(part.requestId) { mutableStateOf(false) }
+    var denialReason by remember(part.requestId) { mutableStateOf("") }
+    val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
+
+    fun submitDecision(
+        choice: String,
+        reason: String? = null,
+    ) {
+        val cleanReason = if (choice == "deny") reason?.trim()?.takeIf(String::isNotEmpty)?.take(500) else null
+        if (onSubmitWithReason != null) {
+            onSubmitWithReason(choice, cleanReason)
+        } else {
+            onSubmit(choice)
+        }
+    }
 
     Column(
         modifier =
@@ -1032,6 +1093,34 @@ fun ApprovalCard(
                 .padding(if (compact) 12.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
     ) {
+        if (sandboxBadges.isNotEmpty() || !part.path.isNullOrBlank() || !part.host.isNullOrBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (sandboxBadges.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        sandboxBadges.forEach { (label, tone) ->
+                            HermesTonalBadge(text = label, tone = tone, tabular = false)
+                        }
+                    }
+                }
+                part.path?.takeIf(String::isNotBlank)?.let { path ->
+                    Text(
+                        text = "路径：$path",
+                        color = scheme.onSurface,
+                        style = HermesCodeTextStyle,
+                    )
+                }
+                part.host?.takeIf(String::isNotBlank)?.let { host ->
+                    Text(
+                        text = "目标主机：$host",
+                        color = scheme.onSurface,
+                        style = HermesCodeTextStyle,
+                    )
+                }
+            }
+        }
         // 第 1 层：正文（无标题！）或嵌入式文件修改 Diff 预览
         when {
             part.edit != null -> {
@@ -1097,6 +1186,27 @@ fun ApprovalCard(
             )
         }
 
+        if (hasDeny && enabled) {
+            if (showReasonInput) {
+                OutlinedTextField(
+                    value = denialReason,
+                    onValueChange = { denialReason = it.take(500) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
+                    singleLine = true,
+                    label = { Text("拒绝原因（可选，将随拒绝决定发给 Hermes）") },
+                    shape = RoundedCornerShape(12.dp),
+                )
+            } else {
+                TextButton(
+                    onClick = { showReasonInput = true },
+                    modifier = Modifier.align(Alignment.Start),
+                ) {
+                    Text("附带拒绝原因…", fontSize = 12.sp)
+                }
+            }
+        }
+
         // 第 3 层：等宽「拒绝」（次按钮）+「允许一次」（主按钮）
         if (hasDeny || hasOnce) {
             Row(
@@ -1111,7 +1221,7 @@ fun ApprovalCard(
                         enabled = enabled,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSubmit("deny")
+                            submitDecision("deny", denialReason)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -1123,33 +1233,80 @@ fun ApprovalCard(
                         enabled = enabled,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSubmit("once")
+                            submitDecision("once")
                         },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
         }
-        if (allowSession && enabled) {
-            var confirming by remember(part) { mutableStateOf(false) }
-            TextButton(onClick = { confirming = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text("本会话允许同类操作…")
+        if ((allowSession || hasAlways) && enabled) {
+            var confirmingSession by remember(part) { mutableStateOf(false) }
+            var confirmingAlways by remember(part) { mutableStateOf(false) }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (allowSession) {
+                    TextButton(onClick = { confirmingSession = true }) {
+                        Text("本会话允许同类操作…")
+                    }
+                }
+                if (hasAlways) {
+                    TextButton(onClick = { confirmingAlways = true }) {
+                        Text("始终允许…", color = semantic.danger)
+                    }
+                }
             }
-            if (confirming) {
+            if (confirmingSession) {
                 AlertDialog(
-                    onDismissRequest = { confirming = false },
+                    onDismissRequest = { confirmingSession = false },
                     title = { Text("本会话允许同类操作？") },
                     text = {
                         Text(
                             "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。",
                         )
                     },
-                    dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
+                    dismissButton = { TextButton(onClick = { confirmingSession = false }) { Text("取消") } },
                     confirmButton = {
                         TextButton(onClick = {
-                            confirming = false
-                            onSubmit("session")
+                            confirmingSession = false
+                            submitDecision("session")
                         }) { Text("本会话允许") }
+                    },
+                )
+            }
+            if (confirmingAlways) {
+                val targetDetail =
+                    listOfNotNull(
+                        part.toolName?.takeIf(String::isNotBlank)?.let { "工具：$it" },
+                        part.path?.takeIf(String::isNotBlank)?.let { "路径：$it" },
+                        part.host?.takeIf(String::isNotBlank)?.let { "主机：$it" },
+                        part.risk?.takeIf(String::isNotBlank)?.let { "风险：$it" },
+                        part.command.takeIf(String::isNotBlank)?.take(120)?.let { "操作：$it" },
+                    ).joinToString("\n")
+                AlertDialog(
+                    onDismissRequest = { confirmingAlways = false },
+                    title = { Text("高风险：永久允许此规则？") },
+                    text = {
+                        Text(
+                            buildString {
+                                append("确认后将保存永久规则，Hermes 在后续所有会话中执行同类操作都将不再逐次询问，直到你在审批设置中手动撤销。")
+                                if (targetDetail.isNotBlank()) {
+                                    append("\n\n")
+                                    append(targetDetail)
+                                }
+                            },
+                        )
+                    },
+                    dismissButton = { TextButton(onClick = { confirmingAlways = false }) { Text("取消") } },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            confirmingAlways = false
+                            submitDecision("always")
+                        }) { Text("确认始终允许", color = semantic.danger) }
                     },
                 )
             }
