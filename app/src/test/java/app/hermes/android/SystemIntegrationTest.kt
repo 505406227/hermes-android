@@ -1,0 +1,388 @@
+package app.hermes.android
+
+import android.service.quicksettings.Tile
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.UUID
+
+class SystemIntegrationTest {
+    @Test
+    fun dynamicShortcutsPlannerRespectsCapAccountIsolationAndDeduplication() {
+        val signedOut = buildDynamicShortcutSpecs(accountIdentityHash = null, topBots = listOf(LauncherShortcutBot("rose", "Rose")))
+        assertEquals(listOf(SHORTCUT_ID_NEW_CHAT, SHORTCUT_ID_VOICE_INPUT), signedOut.map { it.id })
+
+        val signedIn =
+            buildDynamicShortcutSpecs(
+                accountIdentityHash = "acct-hash-1",
+                topBots =
+                    listOf(
+                        LauncherShortcutBot("rose", "Rose"),
+                        LauncherShortcutBot("rose", "Rose Duplicate"),
+                        LauncherShortcutBot("all", "Invalid Reserved"),
+                        LauncherShortcutBot("coder", "代码助手"),
+                        LauncherShortcutBot("writer", "写作助手"),
+                    ),
+                maxShortcuts = 4,
+            )
+        assertEquals(4, signedIn.size)
+        assertEquals(
+            listOf(SHORTCUT_ID_NEW_CHAT, SHORTCUT_ID_VOICE_INPUT, "hermes_bot_rose", "hermes_bot_coder"),
+            signedIn.map { it.id },
+        )
+        assertEquals("acct-hash-1", signedIn[2].accountHash)
+    }
+
+    @Test
+    fun quickTilePresentationReflectsSignedOutIdleAndActiveRuns() {
+        val signedOut = resolveQuickTilePresentation(QuickTileActionMode.LIVE_VOICE, signedIn = false, activeRunCount = 3)
+        assertEquals(Tile.STATE_INACTIVE, signedOut.tileState)
+        assertEquals("Hermes", signedOut.label)
+
+        val idle = resolveQuickTilePresentation(QuickTileActionMode.LIVE_VOICE, signedIn = true, activeRunCount = 0)
+        assertEquals(Tile.STATE_ACTIVE, idle.tileState)
+        assertEquals("开始实时语音", idle.subtitle)
+
+        val busy = resolveQuickTilePresentation(QuickTileActionMode.NEW_CHAT, signedIn = true, activeRunCount = 2)
+        assertEquals(Tile.STATE_ACTIVE, busy.tileState)
+        assertEquals("2 个任务运行中", busy.subtitle)
+    }
+
+    @Test
+    fun processTextPromptSanitizesControlCharsAndBuildsPresets() {
+        val cleaned = sanitizeCapturedExternalText("  Hello\u0000\u0007\nWorld\t!  ")
+        assertEquals("Hello\nWorld\t!", cleaned)
+
+        val summaryPrompt = buildHandoffPrompt(ProcessTextPreset.SUMMARIZE, "正文内容")
+        assertTrue(summaryPrompt.startsWith("请提炼以下内容的核心要点"))
+        assertTrue(summaryPrompt.endsWith("正文内容"))
+
+        val customPrompt = buildHandoffPrompt(ProcessTextPreset.EXPLAIN, "代码片段", "转成 Kotlin")
+        assertEquals("转成 Kotlin\n\n代码片段", customPrompt)
+
+        // Fail-closed account hash verification on exported handoff intent
+        assertNull(
+            parseExternalHandoffParams(
+                action = HERMES_ACTION_EXTERNAL_HANDOFF,
+                sourceWire = "process_text",
+                profileRaw = "rose",
+                promptRaw = "hello",
+                accountHashRaw = null,
+                expectedAccountHash = "acct-hash-1",
+            ),
+        )
+        assertNull(
+            parseExternalHandoffParams(
+                action = HERMES_ACTION_EXTERNAL_HANDOFF,
+                sourceWire = "process_text",
+                profileRaw = "rose",
+                promptRaw = "hello",
+                accountHashRaw = "wrong-hash",
+                expectedAccountHash = "acct-hash-1",
+            ),
+        )
+        assertNull(
+            parseExternalHandoffParams(
+                action = HERMES_ACTION_EXTERNAL_HANDOFF,
+                sourceWire = "process_text",
+                profileRaw = "rose",
+                promptRaw = "hello",
+                accountHashRaw = "acct-hash-1",
+                expectedAccountHash = null,
+            ),
+        )
+        val valid =
+            parseExternalHandoffParams(
+                action = HERMES_ACTION_EXTERNAL_HANDOFF,
+                sourceWire = "process_text",
+                profileRaw = "rose",
+                promptRaw = "hello",
+                accountHashRaw = "acct-hash-1",
+                expectedAccountHash = "acct-hash-1",
+            )
+        assertNotNull(valid)
+        assertEquals("rose", valid!!.profile)
+    }
+
+    @Test
+    fun hermesDeepLinksParseAllFiveOfficialRoutesAndEnforceSecurity() {
+        // 1. hermes://launch
+        val launch = parseHermesDeepLink("hermes://launch?mode=voice&profile=rose&session=sess-1&prompt=hello")
+        assertTrue(launch is HermesDeepLink.Launch)
+        launch as HermesDeepLink.Launch
+        assertEquals(HermesLaunchTargetMode.VOICE, launch.mode)
+        assertEquals("rose", launch.profile)
+        assertEquals("sess-1", launch.sessionId)
+        assertEquals("hello", launch.prompt)
+        assertFalse(launch.requiresUserConfirmation)
+
+        // 2. hermes://plugin/install (MUST require user confirmation)
+        val plugin = parseHermesDeepLink("hermes://plugin/install?name=home-assistant&source=hub&repo=NousResearch/hermes-official-plugins")
+        assertTrue(plugin is HermesDeepLink.PluginInstall)
+        plugin as HermesDeepLink.PluginInstall
+        assertEquals("home-assistant", plugin.name)
+        assertEquals("hub", plugin.source)
+        assertEquals("NousResearch/hermes-official-plugins", plugin.repo)
+        assertTrue(plugin.requiresUserConfirmation)
+
+        // 3. hermes://skill/install (MUST require user confirmation)
+        val skill = parseHermesDeepLink("hermes://skill/install?name=git-review&profile=coder")
+        assertTrue(skill is HermesDeepLink.SkillInstall)
+        skill as HermesDeepLink.SkillInstall
+        assertEquals("git-review", skill.name)
+        assertEquals("coder", skill.profile)
+        assertTrue(skill.requiresUserConfirmation)
+
+        // 4. hermes://blueprint/<name> (MUST require user confirmation)
+        val bp = parseHermesDeepLink("hermes://blueprint/daily-briefing?profile=rose")
+        assertTrue(bp is HermesDeepLink.BlueprintInstantiate)
+        bp as HermesDeepLink.BlueprintInstantiate
+        assertEquals("daily-briefing", bp.blueprintName)
+        assertEquals("rose", bp.profile)
+        assertTrue(bp.requiresUserConfirmation)
+
+        // 5. hermes://connections/done (redacts state nonce in toString)
+        val conn = parseHermesDeepLink("hermes://connections/done?provider=github&connection_id=c-1&status=ok&state=secret_nonce_12345")
+        assertTrue(conn is HermesDeepLink.ConnectionsDone)
+        conn as HermesDeepLink.ConnectionsDone
+        assertEquals("github", conn.provider)
+        assertEquals("c-1", conn.connectionId)
+        assertEquals("ok", conn.status)
+        assertFalse(conn.toString().contains("secret_nonce_12345"))
+
+        // Non-hermes scheme returns null; traversal/userinfo/unknown returns Unsupported
+        assertNull(parseHermesDeepLink("https://example.com/launch"))
+        assertTrue(parseHermesDeepLink("hermes://plugin/install/../../etc") is HermesDeepLink.Unsupported)
+        assertTrue(parseHermesDeepLink("hermes://user:pass@launch") is HermesDeepLink.Unsupported)
+        assertTrue(parseHermesDeepLink("hermes://unknown-route") is HermesDeepLink.Unsupported)
+    }
+
+    @Test
+    fun notificationQuickReplyEnforcesAccountBotScopeProcessDeathPersistenceAndToctou() =
+        runTest {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val issuerStore = QuickReplyNonceStore(prefs = prefs)
+            val nonce = issuerStore.issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+            // Recreate store from SharedPreferences to simulate Android process death
+            val nonceStore = QuickReplyNonceStore(prefs = prefs)
+            val target =
+                QuickReplyTarget(
+                    accountKeyHash = "acct-A",
+                    origin = "https://srv.example.com/",
+                    profile = "rose",
+                    sessionId = "sess-1",
+                    nonce = nonce,
+                    notificationTag = "tag-1",
+                    notificationId = 100,
+                )
+            val sent = mutableListOf<Triple<String, String, String>>()
+            val sender = QuickReplySender { p, s, t -> sent.add(Triple(p, s, t)) }
+
+            // 1. Account mismatch rejected without consuming nonce
+            val wrongAcct =
+                processNotificationQuickReply(
+                    target = target,
+                    rawReplyText = "收到",
+                    nonceStore = nonceStore,
+                    activeScopeProvider = {
+                        QuickReplyActiveScope("acct-B", "https://srv.example.com/", true, setOf("rose"))
+                    },
+                    sender = sender,
+                )
+            assertTrue(wrongAcct is QuickReplyOutcome.Rejected)
+            assertTrue(sent.isEmpty())
+
+            // 2. Revoked/unauthorized bot rejected
+            val revokedBot =
+                processNotificationQuickReply(
+                    target = target,
+                    rawReplyText = "收到",
+                    nonceStore = nonceStore,
+                    activeScopeProvider = {
+                        QuickReplyActiveScope("acct-A", "https://srv.example.com/", true, setOf("other"))
+                    },
+                    sender = sender,
+                )
+            assertTrue(revokedBot is QuickReplyOutcome.Rejected)
+            assertTrue(sent.isEmpty())
+
+            // 3. Matching active account & authorized bot succeeds across process death
+            val ok =
+                processNotificationQuickReply(
+                    target = target,
+                    rawReplyText = "好的，马上处理",
+                    nonceStore = nonceStore,
+                    activeScopeProvider = {
+                        QuickReplyActiveScope("acct-A", "https://srv.example.com/", true, setOf("rose"))
+                    },
+                    sender = sender,
+                )
+            assertTrue(ok is QuickReplyOutcome.Sent)
+            assertEquals(listOf(Triple("rose", "sess-1", "好的，马上处理")), sent)
+
+            // 4. Replay of the same notification nonce is rejected even after reload!
+            val replay =
+                processNotificationQuickReply(
+                    target = target,
+                    rawReplyText = "重复发送",
+                    nonceStore = QuickReplyNonceStore(prefs = prefs),
+                    activeScopeProvider = {
+                        QuickReplyActiveScope("acct-A", "https://srv.example.com/", true, setOf("rose"))
+                    },
+                    sender = sender,
+                )
+            assertTrue(replay is QuickReplyOutcome.Rejected)
+            assertEquals(1, sent.size)
+
+            // 5. TOCTOU account switch right before send is rejected
+            val nonce2 = QuickReplyNonceStore(prefs = prefs).issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+            var probeCount = 0
+            val toctou =
+                processNotificationQuickReply(
+                    target = target.copy(nonce = nonce2),
+                    rawReplyText = "竞态测试",
+                    nonceStore = QuickReplyNonceStore(prefs = prefs),
+                    activeScopeProvider = {
+                        probeCount++
+                        if (probeCount == 1) {
+                            QuickReplyActiveScope("acct-A", "https://srv.example.com/", true, setOf("rose"))
+                        } else {
+                            QuickReplyActiveScope("acct-B", "https://srv.example.com/", true, setOf("rose"))
+                        }
+                    },
+                    sender = sender,
+                )
+            assertTrue(toctou is QuickReplyOutcome.Rejected)
+            assertEquals(1, sent.size)
+        }
+
+    @Test
+    fun externalKeyboardShortcutsResolveChordsAndProtectMultilineComposer() {
+        assertEquals(
+            ExternalShortcutAction.OpenCommandPalette,
+            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.K, primaryModifier = true)),
+        )
+        assertEquals(
+            ExternalShortcutAction.NewChat,
+            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.N, primaryModifier = true)),
+        )
+        assertEquals(
+            ExternalShortcutAction.OpenWorkspaceFiles,
+            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.F, primaryModifier = true, shift = true)),
+        )
+        assertEquals(
+            ExternalShortcutAction.OpenLiveVoice,
+            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.V, primaryModifier = true, shift = true)),
+        )
+        assertEquals(
+            ExternalShortcutAction.SwitchBotIndex(2),
+            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.DIGIT_3, primaryModifier = true)),
+        )
+        // Plain Enter does NOT send unless enterToSend && composerFocused
+        assertNull(ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.ENTER), composerFocused = true, enterToSend = false))
+        assertEquals(
+            ExternalShortcutAction.SendMessage,
+            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.ENTER), composerFocused = true, enterToSend = true),
+        )
+        assertEquals(
+            ExternalShortcutAction.SendMessage,
+            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.ENTER, primaryModifier = true), composerFocused = true, enterToSend = false),
+        )
+    }
+
+    @Test
+    fun bootReceiverReschedulesPendingAlarmsAndTimersAndArchivesExpiredOrRevoked() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val owner = "a".repeat(64)
+        val oldBoot = 3
+        val newBoot = 4
+        val nowWall = 2_000_000_000_000L
+        val newElapsed = 15_000L
+
+        val futureAlarmId = UUID.randomUUID().toString()
+        val futureTimerId = UUID.randomUUID().toString()
+        val expiredAlarmId = UUID.randomUUID().toString()
+
+        // Future alarm: due in +60s
+        val futureAlarm = MobileReminder(owner, futureAlarmId, "开会", alarm = true, due = nowWall + 60_000L, boot = oldBoot, profile = "rose")
+        // Future timer: old elapsedRealtime was 900_000, planned epoch is nowWall + 45s
+        val futureTimer =
+            MobileReminder(
+                owner = owner,
+                id = futureTimerId,
+                label = "泡茶",
+                alarm = false,
+                due = 900_000L,
+                boot = oldBoot,
+                profile = "rose",
+                planned = nowWall + 45_000L,
+            )
+        // Expired while powered off: due 10s ago
+        val expiredAlarm = MobileReminder(owner, expiredAlarmId, "已过提醒", alarm = true, due = nowWall - 10_000L, boot = oldBoot, profile = "rose")
+
+        prefs
+            .edit()
+            .putString(futureAlarmId, futureAlarm.encode())
+            .putString(futureTimerId, futureTimer.encode())
+            .putString(expiredAlarmId, expiredAlarm.encode())
+            .apply()
+
+        val scheduled = mutableListOf<Triple<String, Boolean, Long>>()
+        val summary =
+            rescheduleMobileRemindersAfterBoot(
+                prefs = prefs,
+                currentWallMs = nowWall,
+                currentElapsedMs = newElapsed,
+                currentBootCount = newBoot,
+                canScheduleExactAlarms = true,
+                scheduler = { id, isAlarm, triggerAt -> scheduled.add(Triple(id, isAlarm, triggerAt)) },
+            )
+
+        assertEquals(2, summary.rescheduledCount)
+        assertEquals(1, summary.expiredArchivedCount)
+        assertEquals(0, summary.revokedArchivedCount)
+
+        val alarmSched = scheduled.single { it.first == futureAlarmId }
+        assertTrue(alarmSched.second)
+        assertEquals(nowWall + 60_000L, alarmSched.third)
+
+        val timerSched = scheduled.single { it.first == futureTimerId }
+        assertFalse(timerSched.second)
+        assertEquals(newElapsed + 45_000L, timerSched.third)
+
+        // Persisted entries updated with new boot count & recalculated elapsedRealtime due
+        val updatedAlarm = MobileReminder.decode(futureAlarmId, prefs.getString(futureAlarmId, null)!!)
+        assertNotNull(updatedAlarm)
+        assertEquals(newBoot, updatedAlarm!!.boot)
+
+        val updatedTimer = MobileReminder.decode(futureTimerId, prefs.getString(futureTimerId, null)!!)
+        assertNotNull(updatedTimer)
+        assertEquals(newBoot, updatedTimer!!.boot)
+        assertEquals(newElapsed + 45_000L, updatedTimer.due)
+
+        // Expired alarm removed from active and archived in history with Rebooted outcome
+        assertNull(prefs.getString(expiredAlarmId, null))
+        val archived = MobileReminderRecord.decode(MobileReminderRecord.key(expiredAlarmId), prefs.getString(MobileReminderRecord.key(expiredAlarmId), null)!!)
+        assertEquals(MobileReminderOutcome.Rebooted, archived?.outcome)
+
+        // If exact alarm permission is revoked, nothing is scheduled and active items archive as Interrupted
+        val revokedScheduled = mutableListOf<String>()
+        val revokedSummary =
+            rescheduleMobileRemindersAfterBoot(
+                prefs = prefs,
+                currentWallMs = nowWall,
+                currentElapsedMs = newElapsed,
+                currentBootCount = newBoot + 1,
+                canScheduleExactAlarms = false,
+                scheduler = { id, _, _ -> revokedScheduled.add(id) },
+            )
+        assertEquals(0, revokedSummary.rescheduledCount)
+        assertEquals(2, revokedSummary.revokedArchivedCount)
+        assertTrue(revokedScheduled.isEmpty())
+        assertNull(prefs.getString(futureAlarmId, null))
+    }
+}
