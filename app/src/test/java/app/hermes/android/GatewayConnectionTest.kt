@@ -163,59 +163,83 @@ class GatewayConnectionTest {
         }
 
     @Test
-    fun savedGatewaysCrudLaunchModePrimaryAndTestProbeWorkEndToEnd() =
+    fun savedGatewaysCrudLaunchModePrimaryAndTestProbeMatchLiveV108WireContract() =
         runBlocking {
             val gw = GatewayConnectionClient(origin, client)
 
-            val sampleRegistryJson =
+            // Exact live Hermes v1.0.8 GET /api/gateway-connections shape (top-level public_registry,
+            // kind="remote", tokenSet, flat SSH fields, launchMode="primary"|"last-used").
+            val liveV108RegistryJson =
                 """
                 {
-                  "ok": true,
-                  "registry": {
-                    "primaryId": "gw-prod",
-                    "lastUsedId": "gw-ssh",
-                    "launchMode": "primary",
-                    "revision": 7,
-                    "connections": [
-                      {
-                        "id": "gw-prod",
-                        "label": "生产集群",
-                        "kind": "url",
-                        "url": "https://prod.example.com",
-                        "hasToken": true,
-                        "tokenPreview": "herm…9a",
-                        "token": "secret-must-be-dropped",
-                        "oauth": {"connected": true, "provider": "nous", "accountLabel": "dev@example.com"}
-                      },
-                      {
-                        "id": "gw-ssh",
-                        "label": "开发机 SSH",
-                        "kind": "ssh",
-                        "ssh": {"host": "10.0.0.8", "port": 2222, "user": "hermes", "remote_port": 8642, "private_key": "never-read"}
-                      }
-                    ]
-                  }
+                  "version": 2,
+                  "primary": "gw-prod",
+                  "launchMode": "primary",
+                  "lastUsed": "gw-ssh",
+                  "secureTokenStorage": true,
+                  "connections": [
+                    {
+                      "id": "local",
+                      "kind": "local",
+                      "label": "This device",
+                      "tokenSet": false,
+                      "tokenPreview": null,
+                      "headerNames": []
+                    },
+                    {
+                      "id": "gw-prod",
+                      "kind": "remote",
+                      "label": "生产集群",
+                      "url": "https://prod.example.com",
+                      "authMode": "token",
+                      "tokenSet": true,
+                      "tokenPreview": "...9a0b1c",
+                      "token": "secret-must-be-dropped",
+                      "headerNames": ["X-Custom"]
+                    },
+                    {
+                      "id": "gw-ssh",
+                      "kind": "ssh",
+                      "label": "开发机 SSH",
+                      "host": "10.0.0.8",
+                      "port": 2222,
+                      "user": "hermes",
+                      "keyPath": "~/.ssh/id_ed25519",
+                      "remoteHermesPath": "/usr/local/bin/hermes",
+                      "remoteProfile": "work",
+                      "tokenSet": false,
+                      "tokenPreview": null,
+                      "headerNames": []
+                    }
+                  ],
+                  "quarantined": []
                 }
                 """.trimIndent()
 
-            replies.add(200 to sampleRegistryJson)
+            replies.add(200 to liveV108RegistryJson)
             val listed = gw.listConnections()
-            assertEquals(2, listed.connections.size)
+            assertFalse(listed.surfaceUnsupported)
+            assertEquals(3, listed.connections.size)
             assertEquals(GatewayLaunchMode.PRIMARY, listed.launchMode)
             assertEquals("gw-prod", listed.primaryId)
             assertEquals("gw-ssh", listed.lastUsedId)
-            assertEquals(7L, listed.revision)
-            val prod = listed.connections[0]
+            val prod = listed.connections[1]
+            assertEquals(GatewayConnectionKind.URL, prod.kind)
+            assertEquals("remote", prod.kind.wireValue)
+            assertEquals("token", prod.authMode)
             assertTrue(prod.isPrimary)
             assertTrue(prod.hasToken)
-            assertEquals("herm…9a", prod.tokenPreview)
+            assertEquals("...9a0b1c", prod.tokenPreview)
             assertFalse(prod.toString().contains("secret-must-be-dropped"))
-            assertEquals(true, prod.oauth?.connected)
-            val sshConn = listed.connections[1]
+            val sshConn = listed.connections[2]
             assertEquals(GatewayConnectionKind.SSH, sshConn.kind)
             assertEquals("hermes@10.0.0.8:2222", sshConn.ssh?.displayTarget)
-            assertEquals(8642, sshConn.ssh?.remotePort)
+            assertEquals("~/.ssh/id_ed25519", sshConn.ssh?.identityFile)
+            assertEquals("/usr/local/bin/hermes", sshConn.ssh?.remoteHermesPath)
+            assertEquals("work", sshConn.ssh?.remoteProfile)
+            assertFalse(sshConn.hasToken)
 
+            // POST /api/gateway-connections for remote MUST send kind="remote" (never "url").
             replies.add(
                 200 to
                     """
@@ -224,16 +248,27 @@ class GatewayConnectionTest {
                       "connection": {
                         "id": "gw-new",
                         "label": "新节点",
-                        "kind": "url",
-                        "url": "https://new.example.com"
+                        "kind": "remote",
+                        "url": "https://new.example.com",
+                        "authMode": "token",
+                        "tokenSet": true,
+                        "tokenPreview": "set",
+                        "headerNames": []
                       },
                       "registry": {
+                        "version": 2,
+                        "primary": "local",
+                        "launchMode": "primary",
+                        "lastUsed": "local",
                         "connections": [
                           {
                             "id": "gw-new",
                             "label": "新节点",
-                            "kind": "url",
-                            "url": "https://new.example.com"
+                            "kind": "remote",
+                            "url": "https://new.example.com",
+                            "authMode": "token",
+                            "tokenSet": true,
+                            "tokenPreview": "set"
                           }
                         ]
                       }
@@ -250,43 +285,90 @@ class GatewayConnectionTest {
                     ),
                 )
             assertEquals("gw-new", saved.connection?.id)
+            assertTrue(saved.connection?.hasToken == true)
             assertEquals("POST", requests.last().method)
             assertEquals("/api/gateway-connections", requests.last().path)
             val saveBody = JSONObject(requireNotNull(requests.last().body))
+            assertEquals("remote", saveBody.getString("kind"))
             assertEquals("https://new.example.com", saveBody.getString("url"))
+            assertEquals("token", saveBody.getString("authMode"))
             assertEquals("tok-123", saveBody.getString("token"))
 
-            replies.add(200 to """{"ok":true,"registry":{"launchMode":"ask","connections":[]}}""")
-            val modeRes = gw.setLaunchMode(GatewayLaunchMode.ASK)
-            assertEquals(GatewayLaunchMode.ASK, modeRes.launchMode)
-            assertEquals("/api/gateway-connections/launch-mode", requests.last().path)
-
-            replies.add(200 to """{"ok":true,"registry":{"lastUsedId":"gw-prod","connections":[]}}""")
-            gw.recordLastUsed("gw-prod")
-            assertEquals("/api/gateway-connections/last-used", requests.last().path)
-
-            replies.add(200 to """{"ok":true,"registry":{"primaryId":"gw-ssh","connections":[]}}""")
-            gw.setPrimary("gw-ssh")
-            assertEquals("/api/gateway-connections/gw-ssh/primary", requests.last().path)
-
+            // POST /api/gateway-connections for SSH sends flat host/port/user/keyPath matching v1.0.8.
             replies.add(
                 200 to
                     """
                     {
                       "ok": true,
-                      "reachable": true,
-                      "latency_ms": 42,
-                      "version": "1.0.8",
-                      "gateway_running": true,
-                      "capabilities": ["session_authority", "groups"]
+                      "connection": {
+                        "id": "gw-ssh-new",
+                        "label": "Dev SSH",
+                        "kind": "ssh",
+                        "host": "dev.internal",
+                        "port": 2200,
+                        "user": "ops",
+                        "keyPath": "~/.ssh/ops_ed25519",
+                        "tokenSet": false
+                      },
+                      "registry": {
+                        "version": 2,
+                        "primary": "local",
+                        "launchMode": "primary",
+                        "lastUsed": "local",
+                        "connections": []
+                      }
                     }
                     """.trimIndent(),
             )
+            gw.saveConnection(
+                GatewayConnectionDraft(
+                    label = "Dev SSH",
+                    kind = GatewayConnectionKind.SSH,
+                    ssh =
+                        GatewaySshConfig(
+                            host = "dev.internal",
+                            port = 2200,
+                            username = "ops",
+                            identityFile = "~/.ssh/ops_ed25519",
+                        ),
+                ),
+            )
+            val sshSaveBody = JSONObject(requireNotNull(requests.last().body))
+            assertEquals("ssh", sshSaveBody.getString("kind"))
+            assertEquals("dev.internal", sshSaveBody.getString("host"))
+            assertEquals(2200, sshSaveBody.getInt("port"))
+            assertEquals("ops", sshSaveBody.getString("user"))
+            assertEquals("~/.ssh/ops_ed25519", sshSaveBody.getString("keyPath"))
+
+            // POST /api/gateway-connections/launch-mode MUST send "last-used" (hyphen) or "primary".
+            replies.add(200 to """{"ok":true,"registry":{"launchMode":"last-used","connections":[]}}""")
+            val modeRes = gw.setLaunchMode(GatewayLaunchMode.LAST_USED)
+            assertEquals(GatewayLaunchMode.LAST_USED, modeRes.launchMode)
+            assertEquals("/api/gateway-connections/launch-mode", requests.last().path)
+            assertEquals("last-used", JSONObject(requireNotNull(requests.last().body)).getString("mode"))
+            assertEquals(listOf("last-used", "primary"), GatewayLaunchMode.entries.map { it.wireValue })
+            assertEquals(GatewayLaunchMode.LAST_USED, GatewayLaunchMode.fromWire("last-used"))
+            assertEquals(GatewayLaunchMode.LAST_USED, GatewayLaunchMode.fromWire("last_used"))
+            assertEquals(GatewayLaunchMode.PRIMARY, GatewayLaunchMode.fromWire("primary"))
+
+            replies.add(200 to """{"ok":true,"registry":{"lastUsed":"gw-prod","connections":[]}}""")
+            gw.recordLastUsed("gw-prod")
+            assertEquals("/api/gateway-connections/last-used", requests.last().path)
+            assertEquals("gw-prod", JSONObject(requireNotNull(requests.last().body)).getString("id"))
+
+            replies.add(200 to """{"ok":true,"registry":{"primary":"gw-ssh","connections":[]}}""")
+            gw.setPrimary("gw-ssh")
+            assertEquals("/api/gateway-connections/gw-ssh/primary", requests.last().path)
+
+            // Live v1.0.8 POST /api/gateway-connections/{id}/test returns {ok, baseUrl, version}.
+            replies.add(
+                200 to """{"ok":true,"baseUrl":"https://prod.example.com","version":"1.0.8"}""",
+            )
             val probe = gw.testConnection("gw-prod")
             assertTrue(probe.ok && probe.reachable)
-            assertEquals(42L, probe.latencyMs)
+            assertFalse(probe.surfaceUnsupported)
             assertEquals("1.0.8", probe.version)
-            assertEquals(setOf("session_authority", "groups"), probe.capabilities)
+            assertEquals("https://prod.example.com", probe.baseUrl)
             assertEquals("/api/gateway-connections/gw-prod/test", requests.last().path)
 
             replies.add(200 to """{"ok":true,"registry":{"connections":[]}}""")
@@ -296,76 +378,212 @@ class GatewayConnectionTest {
         }
 
     @Test
-    fun gatewayOAuthAndSshSubRoutesEnforceHttpsAndStrictValidation() =
+    fun gatewayOAuthAndSshSubRoutesMatchLiveV108AndEnforceValidation() =
         runBlocking {
             val gw = GatewayConnectionClient(origin, client)
 
-            replies.add(200 to """{"oauth":{"connected":false,"provider":"nous"}}""")
-            assertFalse(gw.getOAuthStatus("gw-1").connected)
+            // Exact live v1.0.8 GET .../oauth (signed out: camelCase signedIn/userId/numeric expiresAt=0).
+            replies.add(
+                200 to
+                    """
+                    {
+                      "ok": true,
+                      "signedIn": false,
+                      "provider": "",
+                      "userId": "",
+                      "expiresAt": 0,
+                      "pending": false,
+                      "pendingAttemptIds": [],
+                      "completedAttemptIds": []
+                    }
+                    """.trimIndent(),
+            )
+            val signedOut = gw.getOAuthStatus("gw-1")
+            assertFalse(signedOut.connected)
+            assertFalse(signedOut.surfaceUnsupported)
+            assertNull(signedOut.provider)
+            assertNull(signedOut.userId)
+            assertNull(signedOut.expiresAt)
+            assertNull(signedOut.expiresAtEpochSeconds)
             assertEquals("/api/gateway-connections/gw-1/oauth", requests.last().path)
 
-            // Reject insecure http:// authorize_url from a compromised or misconfigured server.
-            replies.add(200 to """{"authorize_url":"http://insecure.example/auth"}""")
+            // Exact live v1.0.8 GET .../oauth (signed in: camelCase signedIn=true, userId, numeric expiresAt).
+            replies.add(
+                200 to
+                    """
+                    {
+                      "ok": true,
+                      "signedIn": true,
+                      "provider": "nous",
+                      "userId": "usr_42",
+                      "expiresAt": 1798000000,
+                      "pending": true
+                    }
+                    """.trimIndent(),
+            )
+            val signedIn = gw.getOAuthStatus("gw-1")
+            assertTrue(signedIn.connected)
+            assertEquals("nous", signedIn.provider)
+            assertEquals("usr_42", signedIn.userId)
+            assertEquals("usr_42", signedIn.accountLabel)
+            assertEquals("1798000000", signedIn.expiresAt)
+            assertEquals(1798000000L, signedIn.expiresAtEpochSeconds)
+            assertTrue(signedIn.pending)
+
+            // Snake_case fallback compatibility on GET .../oauth.
+            replies.add(
+                200 to
+                    """
+                    {
+                      "signed_in": true,
+                      "provider": "nous",
+                      "user_id": "usr_legacy",
+                      "account_label": "alice@example.com",
+                      "expires_at": "2026-12-22T14:00:00Z",
+                      "can_refresh": true
+                    }
+                    """.trimIndent(),
+            )
+            val legacyOAuth = gw.getOAuthStatus("gw-1")
+            assertTrue(legacyOAuth.connected)
+            assertEquals("usr_legacy", legacyOAuth.userId)
+            assertEquals("alice@example.com", legacyOAuth.accountLabel)
+            assertEquals("2026-12-22T14:00:00Z", legacyOAuth.expiresAt)
+            assertTrue(legacyOAuth.canRefresh)
+
+            // Reject insecure http:// authorizeUrl from a compromised or misconfigured server.
+            replies.add(200 to """{"ok":true,"authorizeUrl":"http://insecure.example/auth"}""")
             val insecureErr = runCatching { gw.startOAuth("gw-1") }.exceptionOrNull()
             assertEquals(502, (insecureErr as? ApiException)?.httpCode)
 
+            // Exact live v1.0.8 POST .../oauth/start passes {"provider": ...} and parses camelCase fields.
             replies.add(
                 200 to
-                    """{"authorize_url":"https://portal.nousresearch.com/oauth/authorize?client_id=x","state":"st-1","provider":"nous"}""",
+                    """
+                    {
+                      "ok": true,
+                      "attemptId": "att-7",
+                      "authorizeUrl": "https://portal.nousresearch.com/auth/native/authorize?state=st-1&provider=nous",
+                      "redirectUri": "http://127.0.0.1:8642/webapp/gateway-connections/oauth/callback",
+                      "expiresAt": 1798000600
+                    }
+                    """.trimIndent(),
             )
-            val started = gw.startOAuth("gw-1", redirectUri = "http://127.0.0.1:4312/cb")
+            val started = gw.startOAuth("gw-1", provider = "nous")
             assertEquals("portal.nousresearch.com", started.authorizeUrl.host)
             assertEquals("st-1", started.state)
+            assertEquals("nous", started.provider)
+            assertEquals("att-7", started.attemptId)
+            assertEquals("http://127.0.0.1:8642/webapp/gateway-connections/oauth/callback", started.redirectUri)
+            assertEquals(1798000600L, started.expiresAtEpochSeconds)
             assertEquals("/api/gateway-connections/gw-1/oauth/start", requests.last().path)
+            assertEquals("nous", JSONObject(requireNotNull(requests.last().body)).getString("provider"))
 
-            replies.add(200 to """{"ok":true,"oauth":{"connected":true,"provider":"nous","accountLabel":"alice"}}""")
-            val completed = gw.completeOAuth("gw-1", code = "auth-code-9", state = "st-1")
+            // Exact live v1.0.8 POST .../oauth/complete sends {"url": "<redirect-url>"} (NOT {"code", "state"}).
+            val callbackUrl = "http://127.0.0.1:8642/webapp/gateway-connections/oauth/callback?code=auth-code-9&state=st-1"
+            replies.add(
+                200 to """{"ok":true,"connectionId":"gw-1","provider":"nous","userId":"usr_42"}""",
+            )
+            val completed = gw.completeOAuth("gw-1", redirectUrl = callbackUrl)
             assertTrue(completed.connected)
-            assertEquals("alice", completed.accountLabel)
+            assertEquals("nous", completed.provider)
+            assertEquals("usr_42", completed.userId)
+            assertEquals("usr_42", completed.accountLabel)
             assertEquals("/api/gateway-connections/gw-1/oauth/complete", requests.last().path)
+            val completeBody = JSONObject(requireNotNull(requests.last().body))
+            assertEquals(callbackUrl, completeBody.getString("url"))
+            assertFalse(completeBody.has("code"))
+            assertFalse(completeBody.has("state"))
 
-            replies.add(200 to """{"ok":true,"oauth":{"connected":false}}""")
+            // Reject invalid non-URL callback string before touching the network.
+            assertTrue(runCatching { gw.completeOAuth("gw-1", redirectUrl = "not-a-url") }.isFailure)
+
+            replies.add(200 to """{"ok":true}""")
             assertFalse(gw.revokeOAuth("gw-1").connected)
             assertEquals("DELETE", requests.last().method)
             assertEquals("/api/gateway-connections/gw-1/oauth", requests.last().path)
+
+            // Exact live v1.0.8 GET / POST / DELETE .../ssh tunnel status / bring-up / disconnect semantics.
+            replies.add(200 to """{"ok":true,"connected":false}""")
+            val tunnelDown = gw.getSshTunnelStatus("gw-ssh")
+            assertFalse(tunnelDown.connected)
+            assertFalse(tunnelDown.surfaceUnsupported)
+            assertEquals("GET", requests.last().method)
+            assertEquals("/api/gateway-connections/gw-ssh/ssh", requests.last().path)
 
             replies.add(
                 200 to
                     """
                     {
                       "ok": true,
-                      "ssh": {
+                      "connected": true,
+                      "localPort": 54321,
+                      "remotePort": 8642,
+                      "pid": 9876,
+                      "reused": false,
+                      "hermesVersion": "1.0.8",
+                      "host": "dev.internal"
+                    }
+                    """.trimIndent(),
+            )
+            val tunnelUp = gw.connectSshTunnel("gw-ssh")
+            assertTrue(tunnelUp.connected)
+            assertEquals("dev.internal", tunnelUp.host)
+            assertEquals(54321, tunnelUp.localPort)
+            assertEquals(8642, tunnelUp.remotePort)
+            assertEquals(9876L, tunnelUp.pid)
+            assertEquals("1.0.8", tunnelUp.hermesVersion)
+            assertEquals("POST", requests.last().method)
+            assertEquals("/api/gateway-connections/gw-ssh/ssh", requests.last().path)
+
+            replies.add(200 to """{"ok":true,"disconnected":true}""")
+            assertTrue(gw.disconnectSshTunnel("gw-ssh"))
+            assertEquals("DELETE", requests.last().method)
+            assertEquals("/api/gateway-connections/gw-ssh/ssh", requests.last().path)
+
+            replies.add(200 to """{"ok":true,"disconnected":false}""")
+            assertFalse(gw.disconnectSshTunnel("gw-ssh"))
+
+            // Backward-compatible saveSshConfig saves via POST /api/gateway-connections with flat SSH fields.
+            replies.add(
+                200 to
+                    """
+                    {
+                      "ok": true,
+                      "connection": {
+                        "id": "gw-ssh",
+                        "kind": "ssh",
+                        "label": "Dev SSH",
                         "host": "dev.internal",
                         "port": 22,
                         "user": "ops",
-                        "remote_port": 8642,
-                        "proxy_jump": "bastion.internal"
+                        "keyPath": "~/.ssh/id_ed25519"
+                      },
+                      "registry": {
+                        "version": 2,
+                        "primary": "local",
+                        "launchMode": "primary",
+                        "lastUsed": "local",
+                        "connections": []
                       }
                     }
                     """.trimIndent(),
             )
             val sshSaved =
                 gw.saveSshConfig(
-                    "gw-ssh",
-                    GatewaySshConfig(
-                        host = "dev.internal",
-                        port = 22,
-                        username = "ops",
-                        remotePort = 8642,
-                        proxyJump = "bastion.internal",
-                    ),
+                    connectionId = "gw-ssh",
+                    config =
+                        GatewaySshConfig(
+                            host = "dev.internal",
+                            port = 22,
+                            username = "ops",
+                            identityFile = "~/.ssh/id_ed25519",
+                        ),
+                    label = "Dev SSH",
                 )
             assertEquals("ops@dev.internal", sshSaved.displayTarget)
-            assertEquals("bastion.internal", sshSaved.proxyJump)
-            assertEquals("/api/gateway-connections/gw-ssh/ssh", requests.last().path)
-
-            replies.add(200 to """{"ssh":{"host":"dev.internal","port":22,"user":"ops"}}""")
-            assertNotNull(gw.getSshConfig("gw-ssh"))
-
-            replies.add(200 to """{"ok":true}""")
-            assertTrue(gw.deleteSshConfig("gw-ssh"))
-            assertEquals("DELETE", requests.last().method)
-            assertEquals("/api/gateway-connections/gw-ssh/ssh", requests.last().path)
+            assertEquals("~/.ssh/id_ed25519", sshSaved.identityFile)
+            assertEquals("/api/gateway-connections", requests.last().path)
 
             // Reject invalid SSH port & host injection.
             assertTrue(runCatching { validateGatewaySshConfig(GatewaySshConfig("bad host;rm", 22)) }.isFailure)
@@ -374,7 +592,52 @@ class GatewayConnectionTest {
         }
 
     @Test
-    fun launchResolverHonorsPrimaryLastUsedAskAndFallbacks() {
+    fun gatewayConnections404IsTreatedAsSurfaceUnsupportedExceptMissingConnection() =
+        runBlocking {
+            val gw = GatewayConnectionClient(origin, client)
+
+            // Unmounted route on serve/dashboard/gateway surfaces -> graceful surfaceUnsupported=true on reads/probes.
+            replies.add(404 to """{"detail":"Not Found"}""")
+            val registry = gw.listConnections()
+            assertTrue(registry.surfaceUnsupported)
+            assertTrue(registry.connections.isEmpty())
+
+            replies.add(404 to """{"detail":"Not Found"}""")
+            val oauth = gw.getOAuthStatus("gw-1")
+            assertTrue(oauth.surfaceUnsupported)
+            assertFalse(oauth.connected)
+
+            replies.add(404 to """{"detail":"Not Found"}""")
+            val tunnel = gw.getSshTunnelStatus("gw-ssh")
+            assertTrue(tunnel.surfaceUnsupported)
+            assertFalse(tunnel.connected)
+
+            replies.add(404 to """{"detail":"Not Found"}""")
+            val probe = gw.testConnection("gw-1")
+            assertTrue(probe.surfaceUnsupported)
+            assertFalse(probe.ok)
+            assertFalse(probe.reachable)
+            assertNotNull(probe.error)
+
+            // Unmounted route on mutating calls fails with GatewaySurfaceUnsupportedException (404).
+            replies.add(404 to """{"detail":"Not Found"}""")
+            val modeErr = runCatching { gw.setLaunchMode(GatewayLaunchMode.LAST_USED) }.exceptionOrNull()
+            assertTrue(modeErr is GatewaySurfaceUnsupportedException)
+
+            replies.add(404 to """{"detail":"Not Found"}""")
+            val connectErr = runCatching { gw.connectSshTunnel("gw-ssh") }.exceptionOrNull()
+            assertTrue(connectErr is GatewaySurfaceUnsupportedException)
+
+            // Mounted webapp 404 for unknown connection id stays a regular ApiException(404), NOT surfaceUnsupported.
+            replies.add(404 to """{"detail":"No connection with id \"missing\"."}""")
+            val missingErr = runCatching { gw.getOAuthStatus("missing") }.exceptionOrNull()
+            assertTrue(missingErr is ApiException)
+            assertFalse(missingErr is GatewaySurfaceUnsupportedException)
+            assertEquals(404, (missingErr as? ApiException)?.httpCode)
+        }
+
+    @Test
+    fun launchResolverHonorsPrimaryLastUsedAndFallbacks() {
         val local = SavedGatewayConnection("local", "本机", GatewayConnectionKind.LOCAL)
         val prod = SavedGatewayConnection("prod", "生产", GatewayConnectionKind.URL, isPrimary = true)
         val staging = SavedGatewayConnection("staging", "预发", GatewayConnectionKind.URL)
@@ -390,9 +653,6 @@ class GatewayConnectionTest {
 
         val regLastUsed = regPrimary.copy(launchMode = GatewayLaunchMode.LAST_USED)
         assertEquals("staging", GatewayLaunchResolver.resolveStartupTarget(regLastUsed, "local")?.id)
-
-        val regAsk = regPrimary.copy(launchMode = GatewayLaunchMode.ASK)
-        assertNull(GatewayLaunchResolver.resolveStartupTarget(regAsk, "local"))
 
         // If lastUsed was deleted, LAST_USED falls back cleanly to primary, then local fallback.
         val regDeletedLast =
