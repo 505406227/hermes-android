@@ -23,7 +23,7 @@ internal enum class GatewayConnectionKind(
     val label: String,
 ) {
     LOCAL("local", "本机运行时"),
-    URL("url", "远端 Gateway"),
+    URL("remote", "远端 Gateway"),
     SSH("ssh", "SSH 隧道"),
     CLOUD("cloud", "Hermes Cloud"),
     ;
@@ -34,6 +34,7 @@ internal enum class GatewayConnectionKind(
                 "local", "embedded" -> LOCAL
                 "ssh" -> SSH
                 "cloud", "hosted" -> CLOUD
+                "remote", "url" -> URL
                 else -> URL
             }
     }
@@ -44,20 +45,26 @@ internal enum class GatewayLaunchMode(
     val label: String,
     val description: String,
 ) {
-    LAST_USED("last_used", "上次使用的服务器", "启动时自动恢复最近连接过的服务器"),
+    LAST_USED("last-used", "上次使用的服务器", "启动时自动恢复最近连接过的服务器"),
     PRIMARY("primary", "默认主服务器", "启动时优先连接设为主服务器的实例"),
-    ASK("ask", "每次启动询问", "打开应用时先选择本次要连接的服务器"),
     ;
 
     companion object {
         fun fromWire(value: String?): GatewayLaunchMode =
             when (value?.trim()?.lowercase()) {
+                "last-used", "last_used" -> LAST_USED
                 "primary", "default" -> PRIMARY
-                "ask", "prompt", "picker" -> ASK
-                else -> LAST_USED
+                else -> PRIMARY
             }
     }
 }
+
+internal const val GATEWAY_SURFACE_UNSUPPORTED_MESSAGE: String =
+    "当前服务器运行在非 Webapp 模式，未启用多 Gateway 管理接口"
+
+internal class GatewaySurfaceUnsupportedException(
+    message: String = GATEWAY_SURFACE_UNSUPPORTED_MESSAGE,
+) : ApiException(message = message, httpCode = 404, retryable = false)
 
 @Immutable
 internal data class GatewaySshConfig(
@@ -69,6 +76,8 @@ internal data class GatewaySshConfig(
     val proxyJump: String? = null,
     val extraArgs: List<String> = emptyList(),
     val configured: Boolean = true,
+    val remoteHermesPath: String? = null,
+    val remoteProfile: String? = null,
 ) {
     val displayTarget: String
         get() =
@@ -90,7 +99,9 @@ internal data class GatewaySshConfig(
             put("port", port)
             username?.trim()?.takeIf { it.isNotEmpty() }?.let { put("user", it) }
             remotePort?.let { put("remote_port", it) }
-            identityFile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("identity_file", it) }
+            identityFile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("keyPath", it) }
+            remoteHermesPath?.trim()?.takeIf { it.isNotEmpty() }?.let { put("remoteHermesPath", it) }
+            remoteProfile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("remoteProfile", it) }
             proxyJump?.trim()?.takeIf { it.isNotEmpty() }?.let { put("proxy_jump", it) }
             if (extraArgs.isNotEmpty()) {
                 put("extra_args", JSONArray(extraArgs.map(String::trim).filter(String::isNotEmpty)))
@@ -99,12 +110,29 @@ internal data class GatewaySshConfig(
 }
 
 @Immutable
+internal data class GatewaySshTunnelStatus(
+    val connectionId: String,
+    val connected: Boolean,
+    val host: String? = null,
+    val localPort: Int? = null,
+    val remotePort: Int? = null,
+    val pid: Long? = null,
+    val reused: Boolean = false,
+    val hermesVersion: String? = null,
+    val surfaceUnsupported: Boolean = false,
+)
+
+@Immutable
 internal data class GatewayOAuthState(
     val connected: Boolean,
     val provider: String? = null,
     val accountLabel: String? = null,
     val expiresAt: String? = null,
     val canRefresh: Boolean = false,
+    val userId: String? = null,
+    val expiresAtEpochSeconds: Long? = null,
+    val pending: Boolean = false,
+    val surfaceUnsupported: Boolean = false,
 )
 
 @Immutable
@@ -123,6 +151,7 @@ internal data class SavedGatewayConnection(
     val source: String? = null,
     val machineId: String? = null,
     val accountId: String? = null,
+    val authMode: String? = null,
 ) {
     override fun toString(): String =
         "SavedGatewayConnection(id=$id, kind=${kind.wireValue}, primary=$isPrimary, hasToken=$hasToken)"
@@ -133,8 +162,9 @@ internal data class GatewayConnectionsRegistry(
     val connections: List<SavedGatewayConnection> = emptyList(),
     val primaryId: String? = null,
     val lastUsedId: String? = null,
-    val launchMode: GatewayLaunchMode = GatewayLaunchMode.LAST_USED,
+    val launchMode: GatewayLaunchMode = GatewayLaunchMode.PRIMARY,
     val revision: Long? = null,
+    val surfaceUnsupported: Boolean = false,
 )
 
 internal data class GatewayConnectionDraft(
@@ -146,6 +176,7 @@ internal data class GatewayConnectionDraft(
     val headers: Map<String, String> = emptyMap(),
     val ssh: GatewaySshConfig? = null,
     val keepExistingToken: Boolean = true,
+    val authMode: String? = null,
 ) {
     override fun toString(): String =
         "GatewayConnectionDraft(id=$id, kind=${kind.wireValue}, hasToken=${!token.isNullOrBlank()})"
@@ -168,6 +199,8 @@ internal data class GatewayProbeResult(
     val gatewayState: String? = null,
     val capabilities: Set<String> = emptySet(),
     val error: String? = null,
+    val baseUrl: String? = null,
+    val surfaceUnsupported: Boolean = false,
 )
 
 @Immutable
@@ -176,6 +209,9 @@ internal data class GatewayOAuthStartResult(
     val authorizeUrl: HttpUrl,
     val state: String? = null,
     val provider: String? = null,
+    val attemptId: String? = null,
+    val redirectUri: String? = null,
+    val expiresAtEpochSeconds: Long? = null,
 ) {
     override fun toString(): String =
         "GatewayOAuthStartResult(connectionId=$connectionId, host=${authorizeUrl.host}, provider=$provider)"
@@ -240,7 +276,6 @@ internal object GatewayLaunchResolver {
         registry: GatewayConnectionsRegistry,
         localFallbackId: String? = null,
     ): SavedGatewayConnection? {
-        if (registry.launchMode == GatewayLaunchMode.ASK) return null
         val byId = registry.connections.associateBy { it.id }
         return when (registry.launchMode) {
             GatewayLaunchMode.PRIMARY ->
@@ -255,12 +290,12 @@ internal object GatewayLaunchResolver {
                     ?: registry.connections.firstOrNull { it.isPrimary }
                     ?: localFallbackId?.let(byId::get)
                     ?: registry.connections.firstOrNull()
-            GatewayLaunchMode.ASK -> null
         }
     }
 }
 
 private const val MAX_GATEWAY_HTTP_BYTES: Long = 1024L * 1024L
+private const val MAX_GATEWAY_ERROR_SNIPPET_BYTES: Long = 4096L
 private val gatewayConnectionIdPattern = Regex("^[A-Za-z0-9._-]{1,128}$")
 private val sshHostPattern = Regex("^[A-Za-z0-9._:\\[\\]-]{1,253}$")
 
@@ -268,7 +303,9 @@ private val gatewaySkippedResponseKeys: Set<String> =
     setOf(
         "token",
         "access_token",
+        "accessToken",
         "refresh_token",
+        "refreshToken",
         "api_key",
         "ssh_key",
         "private_key",
@@ -300,6 +337,14 @@ internal fun validateGatewaySshConfig(config: GatewaySshConfig): GatewaySshConfi
     config.identityFile?.let { path ->
         require(path.none(Char::isISOControl) && path.length <= 512) { "密钥路径格式无效" }
     }
+    config.remoteHermesPath?.let { path ->
+        require(path.none(Char::isISOControl) && path.length <= 512) { "远端 Hermes 路径格式无效" }
+    }
+    config.remoteProfile?.let { profile ->
+        require(profile.none { it.isISOControl() || it.isWhitespace() } && profile.length <= 128) {
+            "远端配置集名称格式无效"
+        }
+    }
     config.proxyJump?.let { jump ->
         require(jump.none(Char::isISOControl) && jump.length <= 256) { "跳板机配置格式无效" }
     }
@@ -307,6 +352,8 @@ internal fun validateGatewaySshConfig(config: GatewaySshConfig): GatewaySshConfi
         host = host,
         username = config.username?.trim()?.ifEmpty { null },
         identityFile = config.identityFile?.trim()?.ifEmpty { null },
+        remoteHermesPath = config.remoteHermesPath?.trim()?.ifEmpty { null },
+        remoteProfile = config.remoteProfile?.trim()?.ifEmpty { null },
         proxyJump = config.proxyJump?.trim()?.ifEmpty { null },
         extraArgs = config.extraArgs.map(String::trim).filter(String::isNotEmpty),
     )
@@ -345,17 +392,20 @@ internal class GatewayConnectionClient(
             .callTimeout(20, TimeUnit.SECONDS)
             .build()
 
-    suspend fun listConnections(beforeSend: () -> Unit = {}): GatewayConnectionsRegistry {
-        val parsed = executeStrictJson(baseEndpoint, "GET", null, beforeSend)
-        return parseGatewayRegistryEnvelope(parsed)
-    }
+    suspend fun listConnections(beforeSend: () -> Unit = {}): GatewayConnectionsRegistry =
+        try {
+            val parsed = executeStrictJson(baseEndpoint, "GET", null, beforeSend, collectionRoute = true)
+            parseGatewayRegistryEnvelope(parsed)
+        } catch (_: GatewaySurfaceUnsupportedException) {
+            GatewayConnectionsRegistry(surfaceUnsupported = true)
+        }
 
     suspend fun saveConnection(
         draft: GatewayConnectionDraft,
         beforeSend: () -> Unit = {},
     ): GatewaySaveResult {
         val payload = buildSavePayload(draft)
-        val parsed = executeStrictJson(baseEndpoint, "POST", payload.toString(), beforeSend)
+        val parsed = executeStrictJson(baseEndpoint, "POST", payload.toString(), beforeSend, collectionRoute = true)
         val obj = parsed as? JSONObject ?: invalidGatewayData()
         ensureEnvelopeOk(obj)
         val registry = parseGatewayRegistry(obj.optJSONObject("registry") ?: obj)
@@ -378,7 +428,7 @@ internal class GatewayConnectionClient(
     ): GatewayConnectionsRegistry {
         val url = requireNotNull(origin.resolve("/api/gateway-connections/launch-mode"))
         val body = JSONObject().put("mode", mode.wireValue).toString()
-        return parseGatewayRegistryEnvelope(executeStrictJson(url, "POST", body, beforeSend))
+        return parseGatewayRegistryEnvelope(executeStrictJson(url, "POST", body, beforeSend, collectionRoute = true))
     }
 
     suspend fun recordLastUsed(
@@ -387,7 +437,7 @@ internal class GatewayConnectionClient(
     ): GatewayConnectionsRegistry {
         val safeId = validateGatewayConnectionId(connectionId)
         val url = requireNotNull(origin.resolve("/api/gateway-connections/last-used"))
-        val body = JSONObject().put("connectionId", safeId).put("id", safeId).toString()
+        val body = JSONObject().put("id", safeId).toString()
         return parseGatewayRegistryEnvelope(executeStrictJson(url, "POST", body, beforeSend))
     }
 
@@ -407,9 +457,21 @@ internal class GatewayConnectionClient(
         val safeId = validateGatewayConnectionId(connectionId)
         val url = connectionPath(safeId, "test")
         val startedNs = System.nanoTime()
-        val parsed = executeStrictJson(url, "POST", "{}", beforeSend)
-        val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
-        return parseGatewayProbeResult(safeId, parsed, elapsedMs)
+        return try {
+            val parsed = executeStrictJson(url, "POST", "{}", beforeSend)
+            val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+            parseGatewayProbeResult(safeId, parsed, elapsedMs)
+        } catch (_: GatewaySurfaceUnsupportedException) {
+            val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+            GatewayProbeResult(
+                connectionId = safeId,
+                ok = false,
+                reachable = false,
+                latencyMs = elapsedMs,
+                error = GATEWAY_SURFACE_UNSUPPORTED_MESSAGE,
+                surfaceUnsupported = true,
+            )
+        }
     }
 
     suspend fun probeDirectOrigin(server: DashboardServer): ServerHealthSnapshot =
@@ -421,60 +483,75 @@ internal class GatewayConnectionClient(
     ): GatewayOAuthState {
         val safeId = validateGatewayConnectionId(connectionId)
         val url = connectionPath(safeId, "oauth")
-        val parsed = executeStrictJson(url, "GET", null, beforeSend)
-        val obj = parsed as? JSONObject ?: invalidGatewayData()
-        return parseOAuthState(obj.optJSONObject("oauth") ?: obj)
+        return try {
+            val parsed = executeStrictJson(url, "GET", null, beforeSend)
+            val obj = parsed as? JSONObject ?: invalidGatewayData()
+            ensureEnvelopeOk(obj)
+            parseOAuthState(obj.optJSONObject("oauth") ?: obj)
+        } catch (_: GatewaySurfaceUnsupportedException) {
+            GatewayOAuthState(connected = false, surfaceUnsupported = true)
+        }
     }
 
     suspend fun startOAuth(
         connectionId: String,
-        redirectUri: String? = null,
+        provider: String? = null,
         beforeSend: () -> Unit = {},
     ): GatewayOAuthStartResult {
         val safeId = validateGatewayConnectionId(connectionId)
+        val cleanProvider = provider?.trim()?.ifEmpty { null }
+        if (cleanProvider != null) {
+            require(cleanProvider.none(Char::isISOControl) && cleanProvider.length <= 64) {
+                "OAuth 提供方标识无效"
+            }
+        }
         val url = connectionPath(safeId, "oauth", "start")
         val body =
             JSONObject()
                 .apply {
-                    redirectUri?.trim()?.takeIf { it.isNotEmpty() }?.let { put("redirect_uri", it) }
+                    cleanProvider?.let { put("provider", it) }
                 }.toString()
         val parsed = executeStrictJson(url, "POST", body, beforeSend)
         val obj = parsed as? JSONObject ?: invalidGatewayData()
+        ensureEnvelopeOk(obj)
         val rawAuthUrl =
-            obj.firstNonBlank("authorize_url", "authorizeUrl", "url")
+            obj.firstNonBlank("authorizeUrl", "authorize_url", "url")
                 ?: throw ApiException("服务器未返回有效的 OAuth 授权地址", 502)
         val parsedUrl =
             rawAuthUrl.toHttpUrlOrNull()?.takeIf {
                 it.isHttps && it.username.isEmpty() && it.password.isEmpty()
             } ?: throw ApiException("OAuth 授权地址必须使用安全 HTTPS 协议", 502)
+        val (_, expiresAtEpochSeconds) = parseEpochSecondsAndDisplay(obj)
         return GatewayOAuthStartResult(
             connectionId = safeId,
             authorizeUrl = parsedUrl,
-            state = obj.firstNonBlank("state"),
-            provider = obj.firstNonBlank("provider"),
+            state = obj.firstNonBlank("state") ?: parsedUrl.queryParameter("state"),
+            provider = obj.firstNonBlank("provider") ?: parsedUrl.queryParameter("provider") ?: cleanProvider,
+            attemptId = obj.firstNonBlank("attemptId", "attempt_id"),
+            redirectUri = obj.firstNonBlank("redirectUri", "redirect_uri"),
+            expiresAtEpochSeconds = expiresAtEpochSeconds,
         )
     }
 
     suspend fun completeOAuth(
         connectionId: String,
-        code: String,
-        state: String?,
+        redirectUrl: String,
         beforeSend: () -> Unit = {},
     ): GatewayOAuthState {
         val safeId = validateGatewayConnectionId(connectionId)
-        val trimmedCode = code.trim()
-        require(trimmedCode.isNotEmpty() && trimmedCode.none(Char::isISOControl)) { "授权码无效" }
+        val trimmedUrl = redirectUrl.trim()
+        val parsedRedirect =
+            trimmedUrl.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }?.toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("OAuth 回调地址格式无效")
+        require(parsedRedirect.username.isEmpty() && parsedRedirect.password.isEmpty()) {
+            "OAuth 回调地址不能包含凭据信息"
+        }
         val url = connectionPath(safeId, "oauth", "complete")
-        val body =
-            JSONObject()
-                .apply {
-                    put("code", trimmedCode)
-                    state?.trim()?.takeIf { it.isNotEmpty() }?.let { put("state", it) }
-                }.toString()
+        val body = JSONObject().put("url", trimmedUrl).toString()
         val parsed = executeStrictJson(url, "POST", body, beforeSend)
         val obj = parsed as? JSONObject ?: invalidGatewayData()
         ensureEnvelopeOk(obj)
-        return parseOAuthState(obj.optJSONObject("oauth") ?: obj)
+        return parseOAuthState(obj.optJSONObject("oauth") ?: obj, defaultConnected = true)
     }
 
     suspend fun revokeOAuth(
@@ -486,36 +563,34 @@ internal class GatewayConnectionClient(
         val parsed = executeStrictJson(url, "DELETE", null, beforeSend)
         val obj = parsed as? JSONObject ?: invalidGatewayData()
         ensureEnvelopeOk(obj)
-        return parseOAuthState(obj.optJSONObject("oauth") ?: JSONObject().put("connected", false))
+        return parseOAuthState(obj.optJSONObject("oauth") ?: obj, defaultConnected = false)
     }
 
-    suspend fun getSshConfig(
+    suspend fun getSshTunnelStatus(
         connectionId: String,
         beforeSend: () -> Unit = {},
-    ): GatewaySshConfig? {
+    ): GatewaySshTunnelStatus {
         val safeId = validateGatewayConnectionId(connectionId)
         val url = connectionPath(safeId, "ssh")
-        val parsed = executeStrictJson(url, "GET", null, beforeSend)
-        val obj = parsed as? JSONObject ?: invalidGatewayData()
-        val sshObj = obj.optJSONObject("ssh") ?: obj
-        return parseSshConfig(sshObj)
+        return try {
+            val parsed = executeStrictJson(url, "GET", null, beforeSend)
+            parseSshTunnelStatus(safeId, parsed)
+        } catch (_: GatewaySurfaceUnsupportedException) {
+            GatewaySshTunnelStatus(connectionId = safeId, connected = false, surfaceUnsupported = true)
+        }
     }
 
-    suspend fun saveSshConfig(
+    suspend fun connectSshTunnel(
         connectionId: String,
-        config: GatewaySshConfig,
         beforeSend: () -> Unit = {},
-    ): GatewaySshConfig {
+    ): GatewaySshTunnelStatus {
         val safeId = validateGatewayConnectionId(connectionId)
-        val valid = validateGatewaySshConfig(config)
         val url = connectionPath(safeId, "ssh")
-        val parsed = executeStrictJson(url, "POST", valid.toRequestJson().toString(), beforeSend)
-        val obj = parsed as? JSONObject ?: invalidGatewayData()
-        ensureEnvelopeOk(obj)
-        return parseSshConfig(obj.optJSONObject("ssh") ?: obj) ?: valid
+        val parsed = executeStrictJson(url, "POST", "{}", beforeSend)
+        return parseSshTunnelStatus(safeId, parsed)
     }
 
-    suspend fun deleteSshConfig(
+    suspend fun disconnectSshTunnel(
         connectionId: String,
         beforeSend: () -> Unit = {},
     ): Boolean {
@@ -524,8 +599,55 @@ internal class GatewayConnectionClient(
         val parsed = executeStrictJson(url, "DELETE", null, beforeSend)
         val obj = parsed as? JSONObject ?: invalidGatewayData()
         ensureEnvelopeOk(obj)
-        return true
+        return if (obj.has("disconnected") && !obj.isNull("disconnected")) {
+            obj.opt("disconnected") == true
+        } else {
+            true
+        }
     }
+
+    suspend fun getSshConfig(
+        connectionId: String,
+        beforeSend: () -> Unit = {},
+    ): GatewaySshConfig? {
+        val safeId = validateGatewayConnectionId(connectionId)
+        val registry = listConnections(beforeSend)
+        if (registry.surfaceUnsupported) return null
+        return registry.connections.firstOrNull { it.id == safeId }?.ssh
+    }
+
+    suspend fun saveSshConfig(
+        connectionId: String,
+        config: GatewaySshConfig,
+        label: String? = null,
+        beforeSend: () -> Unit = {},
+    ): GatewaySshConfig {
+        val safeId = validateGatewayConnectionId(connectionId)
+        val valid = validateGatewaySshConfig(config)
+        val resolvedLabel =
+            label?.trim()?.takeIf { it.isNotEmpty() }
+                ?: run {
+                    val registry = listConnections(beforeSend)
+                    if (registry.surfaceUnsupported) throw GatewaySurfaceUnsupportedException()
+                    registry.connections.firstOrNull { it.id == safeId }?.label ?: safeId
+                }
+        val saved =
+            saveConnection(
+                GatewayConnectionDraft(
+                    id = safeId,
+                    label = resolvedLabel,
+                    kind = GatewayConnectionKind.SSH,
+                    ssh = valid,
+                ),
+                beforeSend = beforeSend,
+            )
+        return saved.connection?.ssh ?: valid
+    }
+
+    suspend fun deleteSshConfig(
+        connectionId: String,
+        beforeSend: () -> Unit = {},
+    ): Boolean = disconnectSshTunnel(connectionId, beforeSend)
 
     private fun connectionPath(
         safeId: String,
@@ -543,6 +665,9 @@ internal class GatewayConnectionClient(
         require(label.isNotEmpty() && label.length <= 80 && label.none(Char::isISOControl)) {
             "连接名称不能为空且不能超过 80 个字符"
         }
+        val token = draft.token?.trim()
+        val explicitAuthMode =
+            draft.authMode?.trim()?.lowercase()?.takeIf { it == "oauth" || it == "token" }
         return JSONObject().apply {
             draft.id?.trim()?.takeIf { it.isNotEmpty() }?.let { put("id", validateGatewayConnectionId(it)) }
             put("label", label)
@@ -554,10 +679,21 @@ internal class GatewayConnectionClient(
                         (enteredDashboardAddress(rawUrl) as? DashboardServerInput.Valid)?.server
                             ?: throw IllegalArgumentException("请输入有效的 HTTPS Gateway 地址")
                     put("url", validServer.display)
+                    when {
+                        explicitAuthMode != null -> put("authMode", explicitAuthMode)
+                        draft.kind == GatewayConnectionKind.URL && !token.isNullOrEmpty() -> put("authMode", "token")
+                        draft.kind == GatewayConnectionKind.URL && draft.id == null && token.isNullOrEmpty() ->
+                            put("authMode", "oauth")
+                    }
                 }
                 GatewayConnectionKind.SSH -> {
                     val ssh = validateGatewaySshConfig(requireNotNull(draft.ssh) { "SSH 连接必须填写主机配置" })
-                    put("ssh", ssh.toRequestJson())
+                    put("host", ssh.host)
+                    put("port", ssh.port)
+                    ssh.username?.let { put("user", it) }
+                    ssh.identityFile?.let { put("keyPath", it) }
+                    ssh.remoteHermesPath?.let { put("remoteHermesPath", it) }
+                    ssh.remoteProfile?.let { put("remoteProfile", it) }
                     draft.url?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
                         val validServer =
                             (enteredDashboardAddress(raw) as? DashboardServerInput.Valid)?.server
@@ -567,7 +703,6 @@ internal class GatewayConnectionClient(
                 }
                 GatewayConnectionKind.LOCAL -> Unit
             }
-            val token = draft.token?.trim()
             if (!token.isNullOrEmpty()) {
                 put("token", token)
             } else if (!draft.keepExistingToken) {
@@ -591,6 +726,7 @@ internal class GatewayConnectionClient(
         method: String,
         jsonBody: String?,
         beforeSend: () -> Unit,
+        collectionRoute: Boolean = false,
     ): Any {
         val hasBody = method == "POST" || method == "PUT" || method == "PATCH"
         val body =
@@ -633,6 +769,19 @@ internal class GatewayConnectionClient(
                             runCatching {
                                 response.use {
                                     if (!it.isSuccessful) {
+                                        if (it.code == 501) {
+                                            throw GatewaySurfaceUnsupportedException()
+                                        }
+                                        if (it.code == 404) {
+                                            if (collectionRoute) {
+                                                throw GatewaySurfaceUnsupportedException()
+                                            }
+                                            val detail = readErrorDetailSnippet(it)
+                                            if (isMissingConnectionDetail(detail)) {
+                                                throw ApiException("未找到指定的 Gateway 连接", httpCode = 404)
+                                            }
+                                            throw GatewaySurfaceUnsupportedException()
+                                        }
                                         throw ApiException(
                                             httpMessage(it.code),
                                             httpCode = it.code,
@@ -675,6 +824,27 @@ internal class GatewayConnectionClient(
             )
         }
     }
+}
+
+private fun readErrorDetailSnippet(response: Response): String? =
+    runCatching {
+        val source = response.body.source()
+        source.request(MAX_GATEWAY_ERROR_SNIPPET_BYTES)
+        val buffer = source.buffer.clone()
+        val count = minOf(buffer.size, MAX_GATEWAY_ERROR_SNIPPET_BYTES)
+        if (count <= 0L) return null
+        val bytes = buffer.readByteArray(count)
+        val raw =
+            Charsets.UTF_8
+                .newDecoder()
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        JSONObject(raw).firstNonBlank("detail")
+    }.getOrNull()
+
+private fun isMissingConnectionDetail(detail: String?): Boolean {
+    val lower = detail?.trim()?.lowercase() ?: return false
+    return "no connection" in lower || "no such connection" in lower
 }
 
 private fun invalidGatewayData(): Nothing = throw ApiException("无法识别 Gateway 配置数据", 502)
@@ -728,17 +898,24 @@ internal fun parseSavedGatewayConnection(
         sanitizeFreeTextHostPaths(row.firstNonBlank("label", "name").orEmpty())
             .take(80)
             .ifBlank { validatedUrl ?: id }
-    val isCloud = row.opt("cloud") == true || isHermesCloudUrl(validatedUrl)
+    val isCloud =
+        row.opt("cloud") == true ||
+            !row.firstNonBlank("cloudMachineId", "cloud_machine_id").isNullOrBlank() ||
+            isHermesCloudUrl(validatedUrl)
     val kind =
         if (isCloud && row.firstNonBlank("kind") == null) {
             GatewayConnectionKind.CLOUD
         } else {
             GatewayConnectionKind.fromWire(row.firstNonBlank("kind", "type"))
         }
-    val ssh = row.optJSONObject("ssh")?.let(::parseSshConfig)
+    val ssh =
+        (row.optJSONObject("ssh") ?: row.takeIf { kind == GatewayConnectionKind.SSH })
+            ?.let(::parseSshConfig)
     val oauth = row.optJSONObject("oauth")?.let(::parseOAuthState)
     val hasToken =
-        row.opt("hasToken") == true ||
+        row.opt("tokenSet") == true ||
+            row.opt("token_set") == true ||
+            row.opt("hasToken") == true ||
             row.opt("has_token") == true ||
             !row.firstNonBlank("tokenPreview", "token_preview").isNullOrBlank()
     val preview = row.firstNonBlank("tokenPreview", "token_preview")?.take(32)
@@ -755,8 +932,9 @@ internal fun parseSavedGatewayConnection(
         oauth = oauth,
         lastUsedAt = row.firstNonBlank("lastUsedAt", "last_used_at"),
         source = row.firstNonBlank("source"),
-        machineId = row.firstNonBlank("machineId", "machine_id"),
-        accountId = row.firstNonBlank("accountId", "account_id"),
+        machineId = row.firstNonBlank("cloudMachineId", "machineId", "machine_id"),
+        accountId = row.firstNonBlank("cloudAccountId", "accountId", "account_id"),
+        authMode = row.firstNonBlank("authMode", "auth_mode"),
     )
 }
 
@@ -779,21 +957,96 @@ private fun parseSshConfig(obj: JSONObject): GatewaySshConfig? {
         port = port,
         username = obj.firstNonBlank("user", "username"),
         remotePort = remotePort,
-        identityFile = obj.firstNonBlank("identity_file", "identityFile"),
+        identityFile = obj.firstNonBlank("keyPath", "key_path", "identity_file", "identityFile"),
         proxyJump = obj.firstNonBlank("proxy_jump", "proxyJump"),
         extraArgs = extraArgs,
         configured = obj.opt("configured") != false,
+        remoteHermesPath = obj.firstNonBlank("remoteHermesPath", "remote_hermes_path"),
+        remoteProfile = obj.firstNonBlank("remoteProfile", "remote_profile"),
     )
 }
 
-private fun parseOAuthState(obj: JSONObject): GatewayOAuthState =
-    GatewayOAuthState(
-        connected = obj.opt("connected") == true || obj.opt("authenticated") == true || obj.opt("signed_in") == true,
-        provider = obj.firstNonBlank("provider"),
-        accountLabel = obj.firstNonBlank("accountLabel", "account_label", "email", "subject")?.take(120),
-        expiresAt = obj.firstNonBlank("expiresAt", "expires_at"),
-        canRefresh = obj.opt("canRefresh") == true || obj.opt("can_refresh") == true,
+internal fun parseSshTunnelStatus(
+    connectionId: String,
+    parsed: Any,
+): GatewaySshTunnelStatus {
+    val obj = parsed as? JSONObject ?: invalidGatewayData()
+    ensureEnvelopeOk(obj)
+    val sshObj = obj.optJSONObject("ssh") ?: obj
+    val connected = sshObj.opt("connected") == true || obj.opt("connected") == true
+    val localPort = ((sshObj.opt("localPort") ?: sshObj.opt("local_port")) as? Number)?.toInt()?.takeIf { it in 1..65535 }
+    val remotePort = ((sshObj.opt("remotePort") ?: sshObj.opt("remote_port")) as? Number)?.toInt()?.takeIf { it in 1..65535 }
+    val pid = (sshObj.opt("pid") as? Number)?.toLong()?.takeIf { it > 0L }
+    val reused = sshObj.opt("reused") == true
+    val version = sshObj.firstNonBlank("hermesVersion", "hermes_version", "version")?.take(64)
+    val host = sshObj.firstNonBlank("host", "hostname")
+    return GatewaySshTunnelStatus(
+        connectionId = connectionId,
+        connected = connected,
+        host = host,
+        localPort = localPort,
+        remotePort = remotePort,
+        pid = pid,
+        reused = reused,
+        hermesVersion = version,
     )
+}
+
+private fun parseEpochSecondsAndDisplay(obj: JSONObject): Pair<String?, Long?> {
+    val raw =
+        sequenceOf("expiresAt", "expires_at")
+            .mapNotNull { key -> if (obj.has(key) && !obj.isNull(key)) obj.opt(key) else null }
+            .firstOrNull()
+            ?: return null to null
+    return when (raw) {
+        is Number -> {
+            val epoch = raw.toLong()
+            if (epoch > 0L) epoch.toString() to epoch else null to null
+        }
+        is String -> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.any(Char::isISOControl)) {
+                null to null
+            } else {
+                val parsedNum = trimmed.toLongOrNull()
+                if (parsedNum != null) {
+                    if (parsedNum > 0L) parsedNum.toString() to parsedNum else null to null
+                } else {
+                    trimmed to null
+                }
+            }
+        }
+        else -> null to null
+    }
+}
+
+private fun parseOAuthState(
+    obj: JSONObject,
+    defaultConnected: Boolean = false,
+): GatewayOAuthState {
+    val explicitConnected =
+        when {
+            obj.has("signedIn") && !obj.isNull("signedIn") -> obj.opt("signedIn") == true
+            obj.has("signed_in") && !obj.isNull("signed_in") -> obj.opt("signed_in") == true
+            obj.has("connected") && !obj.isNull("connected") -> obj.opt("connected") == true
+            obj.has("authenticated") && !obj.isNull("authenticated") -> obj.opt("authenticated") == true
+            else -> null
+        }
+    val userId = obj.firstNonBlank("userId", "user_id")?.take(120)
+    val accountLabel =
+        obj.firstNonBlank("accountLabel", "account_label", "userId", "user_id", "email", "subject")?.take(120)
+    val (expiresAtDisplay, expiresAtEpochSeconds) = parseEpochSecondsAndDisplay(obj)
+    return GatewayOAuthState(
+        connected = explicitConnected ?: defaultConnected,
+        provider = obj.firstNonBlank("provider"),
+        accountLabel = accountLabel,
+        expiresAt = expiresAtDisplay,
+        canRefresh = obj.opt("canRefresh") == true || obj.opt("can_refresh") == true,
+        userId = userId,
+        expiresAtEpochSeconds = expiresAtEpochSeconds,
+        pending = obj.opt("pending") == true,
+    )
+}
 
 internal fun parseGatewayProbeResult(
     connectionId: String,
@@ -841,6 +1094,7 @@ internal fun parseGatewayProbeResult(
         gatewayState = gatewayState?.take(40),
         capabilities = caps,
         error = err,
+        baseUrl = obj.firstNonBlank("baseUrl", "base_url"),
     )
 }
 
