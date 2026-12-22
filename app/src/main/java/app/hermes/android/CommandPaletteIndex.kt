@@ -1,0 +1,1908 @@
+package app.hermes.android
+
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.Normalizer
+import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.min
+
+/**
+ * Persistence abstraction for Command Palette recent & frequently used rankings.
+ * Always scoped per account/server key so switching accounts never mixes history.
+ */
+internal interface CommandPaletteUsageStore {
+    fun load(scopeKey: String): Map<String, CommandPaletteUsageRecord>
+
+    fun save(
+        scopeKey: String,
+        records: Map<String, CommandPaletteUsageRecord>,
+    )
+
+    fun clear(scopeKey: String)
+}
+
+internal class InMemoryCommandPaletteUsageStore : CommandPaletteUsageStore {
+    private val byScope = mutableMapOf<String, Map<String, CommandPaletteUsageRecord>>()
+
+    override fun load(scopeKey: String): Map<String, CommandPaletteUsageRecord> =
+        byScope[scopeKey].orEmpty()
+
+    override fun save(
+        scopeKey: String,
+        records: Map<String, CommandPaletteUsageRecord>,
+    ) {
+        byScope[scopeKey] = records.toMap()
+    }
+
+    override fun clear(scopeKey: String) {
+        byScope.remove(scopeKey)
+    }
+}
+
+internal class SharedPreferencesCommandPaletteUsageStore(
+    private val prefs: SharedPreferences,
+    private val keyPrefix: String = "command_palette_usage_v1:",
+) : CommandPaletteUsageStore {
+    override fun load(scopeKey: String): Map<String, CommandPaletteUsageRecord> {
+        val raw = prefs.getString(keyPrefix + scopeKey, null) ?: return emptyMap()
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyMap()
+        return buildMap {
+            for (index in 0 until array.length()) {
+                val obj = array.optJSONObject(index) ?: continue
+                val id = obj.optString("id").trim()
+                val count = obj.optInt("count", 0)
+                val lastUsedAt = obj.optLong("lastUsedAtMs", 0L)
+                if (id.isNotEmpty() && count > 0 && lastUsedAt >= 0L) {
+                    put(id, CommandPaletteUsageRecord(id, count, lastUsedAt))
+                }
+            }
+        }
+    }
+
+    override fun save(
+        scopeKey: String,
+        records: Map<String, CommandPaletteUsageRecord>,
+    ) {
+        val array = JSONArray()
+        records.values
+            .sortedByDescending { it.lastUsedAtMs }
+            .take(MAX_PERSISTED_USAGE_ITEMS)
+            .forEach { record ->
+                array.put(
+                    JSONObject()
+                        .put("id", record.itemId)
+                        .put("count", record.count)
+                        .put("lastUsedAtMs", record.lastUsedAtMs),
+                )
+            }
+        prefs.edit().putString(keyPrefix + scopeKey, array.toString()).apply()
+    }
+
+    override fun clear(scopeKey: String) {
+        prefs.edit().remove(keyPrefix + scopeKey).apply()
+    }
+
+    companion object {
+        private const val MAX_PERSISTED_USAGE_ITEMS = 120
+    }
+}
+
+internal class CommandPaletteUsageTracker(
+    private val store: CommandPaletteUsageStore,
+    private val nowProvider: () -> Long = System::currentTimeMillis,
+) {
+    fun recordUse(
+        scopeKey: String,
+        itemId: String,
+        atMs: Long = nowProvider(),
+    ): CommandPaletteUsageRecord {
+        val current = store.load(scopeKey).toMutableMap()
+        val prev = current[itemId]
+        val updated =
+            CommandPaletteUsageRecord(
+                itemId = itemId,
+                count = (prev?.count ?: 0) + 1,
+                lastUsedAtMs = maxOf(prev?.lastUsedAtMs ?: 0L, atMs),
+            )
+        current[itemId] = updated
+        store.save(scopeKey, current)
+        return updated
+    }
+
+    fun snapshot(scopeKey: String): Map<String, CommandPaletteUsageRecord> = store.load(scopeKey)
+
+    fun clear(scopeKey: String) = store.clear(scopeKey)
+}
+
+/**
+ * Builds the unified Section G searchable catalog from a live [CommandPaletteDataSourceSnapshot],
+ * covering all 17 categories plus bilingual built-in settings, model/quota/usage routes,
+ * export/backup actions, slash commands, and active run actions.
+ */
+internal object CommandPaletteIndexBuilder {
+    fun buildItems(snapshot: CommandPaletteDataSourceSnapshot): List<CommandPaletteItem> {
+        val items = mutableListOf<CommandPaletteItem>()
+        val scope = snapshot.scope
+        val offlineReason = if (snapshot.connected) null else "当前未连接到服务器"
+
+        fun remoteAvailability(): CommandPaletteAvailability =
+            offlineReason?.let { CommandPaletteAvailability.Unavailable(it) }
+                ?: CommandPaletteAvailability.Available
+
+        // 1. Active Run Actions (only included when active or relevant pending items exist)
+        val run = snapshot.activeRun
+        if (run.isRunning) {
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.STOP_CURRENT_TURN,
+                    subtitle = run.statusSummary.ifBlank { "立即停止正在进行的回复" },
+                    aliases = listOf("stop", "abort", "cancel", "停止", "中止", "打断", "当前回合"),
+                    run = run,
+                    scope = scope,
+                    icon = AppIconName.Stop,
+                )
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.STOP_ENTIRE_TASK,
+                    subtitle = "停止主任务及全部运行中的子代理",
+                    aliases = listOf("stop all", "kill task", "停止全部", "停止任务", "子代理"),
+                    run = run,
+                    scope = scope,
+                    icon = AppIconName.Stop,
+                )
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.STEER_ACTIVE_RUN,
+                    subtitle = "无需中断，向当前任务发送补充指引",
+                    aliases = listOf("steer", "interject", "插话", "引导", "补充"),
+                    run = run,
+                    scope = scope,
+                    icon = AppIconName.Send,
+                )
+        }
+        if (run.queuedCount > 0) {
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.OPEN_QUEUE,
+                    subtitle = "当前排队 ${run.queuedCount} 条消息",
+                    aliases = listOf("queue", "队列", "待发", "排队"),
+                    run = run,
+                    scope = scope,
+                    badge = "${run.queuedCount}",
+                    icon = AppIconName.More,
+                )
+        }
+        if (run.activeSubagentCount > 0) {
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.INSPECT_SUBAGENTS,
+                    subtitle = "${run.activeSubagentCount} 个子代理正在执行",
+                    aliases = listOf("subagent", "子代理", "并行任务", "agent"),
+                    run = run,
+                    scope = scope,
+                    badge = "${run.activeSubagentCount}",
+                    icon = AppIconName.Robot,
+                )
+        }
+        if (run.pendingApprovalCount > 0) {
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.REVIEW_PENDING_APPROVAL,
+                    subtitle = "${run.pendingApprovalCount} 项待审批操作",
+                    aliases = listOf("approval", "approve", "审批", "授权", "确认"),
+                    run = run,
+                    scope = scope,
+                    badge = "${run.pendingApprovalCount}",
+                    icon = AppIconName.Shield,
+                )
+        }
+        if (run.pendingClarificationCount > 0) {
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.REVIEW_PENDING_CLARIFICATION,
+                    subtitle = "${run.pendingClarificationCount} 项待澄清问题",
+                    aliases = listOf("clarification", "question", "澄清", "追问"),
+                    run = run,
+                    scope = scope,
+                    badge = "${run.pendingClarificationCount}",
+                    icon = AppIconName.Help,
+                )
+        }
+        if (run.hasActiveError) {
+            items +=
+                activeRunItem(
+                    action = CommandPaletteActiveRunAction.INSPECT_ERROR_RECOVERY,
+                    subtitle = "查看失败原因、倒计时自动重试与恢复操作",
+                    aliases = listOf("error", "retry", "recovery", "错误", "失败", "重试", "恢复"),
+                    run = run,
+                    scope = scope,
+                    icon = AppIconName.Refresh,
+                )
+        }
+
+        // 2. Built-in Model, Provider, Usage & Quota Settings + Parity Targets
+        items +=
+            settingItem(
+                id = "setting:current_model",
+                route = CommandPaletteSettingRoute.CURRENT_MODEL,
+                category = CommandPaletteCategory.MODEL,
+                subtitle = snapshot.currentModelLabel?.let { "当前：$it · 立即切换本会话模型" }
+                    ?: "查看并切换当前会话模型与推理强度",
+                aliases = listOf(
+                    "current model",
+                    "switch model",
+                    "model",
+                    "模型",
+                    "当前模型",
+                    "切换模型",
+                    "推理",
+                    "reasoning",
+                    "moxing",
+                    "dqmx",
+                ),
+                icon = AppIconName.Sparkle,
+                scope = scope,
+                priority = 95,
+            )
+        items +=
+            settingItem(
+                id = "setting:default_model",
+                route = CommandPaletteSettingRoute.DEFAULT_MODEL,
+                category = CommandPaletteCategory.MODEL,
+                subtitle = snapshot.defaultModelLabel?.let { "全局默认：$it" }
+                    ?: "配置新会话全局默认模型与回退策略",
+                aliases = listOf(
+                    "default model",
+                    "global model",
+                    "model",
+                    "模型",
+                    "默认模型",
+                    "全局模型",
+                    "回退模型",
+                    "fallback",
+                    "mrmx",
+                ),
+                icon = AppIconName.Sparkle,
+                scope = scope,
+                priority = 92,
+            )
+        items +=
+            settingItem(
+                id = "setting:providers",
+                route = CommandPaletteSettingRoute.PROVIDERS,
+                category = CommandPaletteCategory.PROVIDER,
+                subtitle = if (snapshot.providers.isNotEmpty()) {
+                    "已配置 ${snapshot.providers.count { it.authenticated }} / ${snapshot.providers.size} 个模型提供商"
+                } else {
+                    "管理 OpenAI、Anthropic、Gemini、Nous 及自定义模型提供商"
+                },
+                aliases = listOf(
+                    "providers",
+                    "model providers",
+                    "provider",
+                    "model",
+                    "模型",
+                    "提供商",
+                    "供应商",
+                    "模型提供商",
+                    "api key",
+                    "endpoint",
+                    "tgs",
+                ),
+                icon = AppIconName.Cloud,
+                scope = scope,
+                priority = 91,
+            )
+        items +=
+            settingItem(
+                id = "setting:subagent_models",
+                route = CommandPaletteSettingRoute.SUBAGENT_MODELS,
+                category = CommandPaletteCategory.MODEL,
+                subtitle = snapshot.subagentModelLabel?.let { "当前：$it · 配置子代理模型、推理与并发" }
+                    ?: "配置子代理继承或独立使用的模型、提供商与并发",
+                aliases = listOf(
+                    "subagent models",
+                    "subagent model",
+                    "subagent",
+                    "model",
+                    "模型",
+                    "子代理",
+                    "子代理模型",
+                    "代理模型",
+                    "zdlmx",
+                ),
+                icon = AppIconName.Robot,
+                scope = scope,
+                priority = 90,
+            )
+        items +=
+            settingItem(
+                id = "setting:auxiliary_models",
+                route = CommandPaletteSettingRoute.AUXILIARY_MODELS,
+                category = CommandPaletteCategory.MODEL,
+                subtitle = snapshot.auxiliaryModelLabel?.let { "当前：$it · 标题/压缩/建议/视觉任务模型" }
+                    ?: "配置标题生成、上下文压缩、输入建议与图像理解辅助模型",
+                aliases = listOf(
+                    "auxiliary models",
+                    "aux models",
+                    "helper model",
+                    "model",
+                    "模型",
+                    "辅助模型",
+                    "标题模型",
+                    "压缩模型",
+                    "视觉模型",
+                    "fzmx",
+                ),
+                icon = AppIconName.Sparkle,
+                scope = scope,
+                priority = 89,
+            )
+        items +=
+            settingItem(
+                id = "setting:usage_and_stats",
+                route = CommandPaletteSettingRoute.USAGE_AND_STATS,
+                category = CommandPaletteCategory.SETTING,
+                subtitle = snapshot.usageSummary ?: "查看模型 Token 用量、调用次数、缓存命中与费用统计",
+                aliases = listOf(
+                    "usage",
+                    "model usage",
+                    "stats",
+                    "cost",
+                    "tokens",
+                    "model",
+                    "模型",
+                    "用量",
+                    "统计",
+                    "费用",
+                    "模型用量",
+                    "yongliang",
+                ),
+                icon = AppIconName.Analytics,
+                scope = scope,
+                priority = 88,
+            )
+        items +=
+            settingItem(
+                id = "setting:balance_and_quota",
+                route = CommandPaletteSettingRoute.BALANCE_AND_QUOTA,
+                category = CommandPaletteCategory.SETTING,
+                subtitle = snapshot.quotaSummary ?: "查看账户余额、订阅额度、充值限额与重置时间",
+                aliases = listOf(
+                    "balance",
+                    "quota",
+                    "credits",
+                    "plan",
+                    "billing",
+                    "model quota",
+                    "model",
+                    "模型",
+                    "余额",
+                    "额度",
+                    "套餐",
+                    "配额",
+                    "余额与额度",
+                    "yue",
+                    "edu",
+                ),
+                icon = AppIconName.Analytics,
+                scope = scope,
+                priority = 88,
+            )
+
+        // 3. Built-in Export & Backup Actions (Parity: "导出" / "export")
+        items +=
+            systemActionItem(
+                id = "action:export_session",
+                action = CommandPaletteSystemAction.EXPORT_SESSION,
+                subtitle = "导出当前或所选会话记录为 Markdown / 文档",
+                aliases = listOf(
+                    "export session",
+                    "export chat",
+                    "export conversation",
+                    "export",
+                    "导出",
+                    "导出会话",
+                    "导出对话",
+                    "导出聊天",
+                    "daochu",
+                ),
+                icon = AppIconName.Share,
+                scope = scope,
+                sessionId = snapshot.activeSessionId,
+                priority = 92,
+            )
+        items +=
+            systemActionItem(
+                id = "action:export_agent",
+                action = CommandPaletteSystemAction.EXPORT_AGENT,
+                subtitle = "按官方分发格式导出 Agent（人格、技能、配置，剔除密钥）",
+                aliases = listOf(
+                    "export agent",
+                    "export bot",
+                    "agent distribution",
+                    "export",
+                    "导出",
+                    "导出 Agent",
+                    "导出机器人",
+                    "导出配置",
+                    "daochu",
+                ),
+                icon = AppIconName.Robot,
+                scope = scope,
+                profileId = snapshot.activeProfileId,
+                priority = 91,
+            )
+        items +=
+            systemActionItem(
+                id = "action:export_memory",
+                action = CommandPaletteSystemAction.EXPORT_MEMORY,
+                subtitle = "导出 MEMORY.md、USER.md 或星图布局（可选脱敏）",
+                aliases = listOf(
+                    "export memory",
+                    "export starmap",
+                    "export knowledge",
+                    "export",
+                    "导出",
+                    "导出记忆",
+                    "导出知识",
+                    "导出星图",
+                    "daochu",
+                ),
+                icon = AppIconName.Download,
+                scope = scope,
+                profileId = snapshot.activeProfileId,
+                priority = 90,
+            )
+        items +=
+            systemActionItem(
+                id = "action:export_theme",
+                action = CommandPaletteSystemAction.EXPORT_THEME,
+                subtitle = "导出当前外观配色、字号与壁纸为 ThemePack",
+                aliases = listOf(
+                    "export theme",
+                    "theme pack",
+                    "export appearance",
+                    "export",
+                    "导出",
+                    "导出主题",
+                    "导出外观",
+                    "主题包",
+                    "daochu",
+                ),
+                icon = AppIconName.Download,
+                scope = scope,
+                priority = 89,
+            )
+        items +=
+            systemActionItem(
+                id = "action:create_backup",
+                action = CommandPaletteSystemAction.CREATE_BACKUP,
+                subtitle = "创建 Hermes 完整配置与数据备份（支持导出与迁移）",
+                aliases = listOf(
+                    "backup",
+                    "create backup",
+                    "export backup",
+                    "export",
+                    "导出",
+                    "备份",
+                    "创建备份",
+                    "数据备份",
+                    "导出备份",
+                    "beifen",
+                    "daochu",
+                ),
+                icon = AppIconName.Archive,
+                scope = scope,
+                priority = 88,
+            )
+        items +=
+            systemActionItem(
+                id = "action:restore_backup",
+                action = CommandPaletteSystemAction.RESTORE_BACKUP,
+                subtitle = "从已有备份文件核对并恢复 Hermes 配置",
+                aliases = listOf("restore backup", "backup", "恢复备份", "备份", "导入备份"),
+                icon = AppIconName.Refresh,
+                scope = scope,
+                priority = 74,
+            )
+
+        // 4. Additional Settings Subpages (Direct Deep Navigation)
+        items +=
+            settingItem(
+                id = "setting:account_and_plan",
+                route = CommandPaletteSettingRoute.ACCOUNT_AND_PLAN,
+                subtitle = "Nous 账号、套餐等级、订阅管理与自动充值",
+                aliases = listOf("account", "plan", "subscription", "nous", "账号", "套餐", "订阅", "账户"),
+                icon = AppIconName.Settings,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:servers_and_connections",
+                route = CommandPaletteSettingRoute.SERVERS_AND_CONNECTIONS,
+                subtitle = "管理远程站点、本机网关、云主机与默认启动连接",
+                aliases = listOf("server", "connection", "gateway", "ssh", "cloud", "服务器", "连接", "站点", "网关"),
+                icon = AppIconName.Server,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:agent_management",
+                route = CommandPaletteSettingRoute.AGENT_MANAGEMENT,
+                subtitle = "创建、编辑、隐藏、排序及导入导出 Agent",
+                aliases = listOf("agent", "bot", "persona", "代理", "角色", "机器人", "人格"),
+                icon = AppIconName.Robot,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:memory_and_knowledge",
+                route = CommandPaletteSettingRoute.MEMORY_AND_KNOWLEDGE,
+                subtitle = "MEMORY.md、USER.md、外部记忆层与星图 Star Map",
+                aliases = listOf("memory", "user.md", "memory.md", "star map", "starmap", "记忆", "画像", "星图"),
+                icon = AppIconName.Sparkle,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:capabilities_skills",
+                route = CommandPaletteSettingRoute.CAPABILITIES_SKILLS,
+                subtitle = "浏览、安装、启停 Skills 与 Skill Curator",
+                aliases = listOf("skills", "skill curator", "技能", "能力中心"),
+                icon = AppIconName.Star,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:capabilities_mcp",
+                route = CommandPaletteSettingRoute.CAPABILITIES_MCP,
+                subtitle = "配置与管理 MCP 服务器连接和工具发现",
+                aliases = listOf("mcp", "mcp servers", "能力中心", "工具服务"),
+                icon = AppIconName.Tool,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:capabilities_tools",
+                route = CommandPaletteSettingRoute.CAPABILITIES_TOOLS,
+                subtitle = "查看已注册工具、Toolsets 与执行授权",
+                aliases = listOf("tools", "toolsets", "工具", "能力"),
+                icon = AppIconName.Tool,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:capabilities_plugins",
+                route = CommandPaletteSettingRoute.CAPABILITIES_PLUGINS,
+                subtitle = "管理插件、连接器与扩展依赖",
+                aliases = listOf("plugins", "connectors", "插件", "连接器", "扩展"),
+                icon = AppIconName.Shield,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:messaging_channels",
+                route = CommandPaletteSettingRoute.MESSAGING_CHANNELS,
+                subtitle = "Telegram、Discord、Slack、飞书、Webhook 等渠道配置",
+                aliases = listOf("channels", "telegram", "discord", "slack", "feishu", "webhook", "渠道", "消息渠道"),
+                icon = AppIconName.Share,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:appearance_and_theme",
+                route = CommandPaletteSettingRoute.APPEARANCE_AND_THEME,
+                subtitle = "主题、深浅色、动态取色、字号、壁纸与主题导入导出",
+                aliases = listOf("appearance", "theme", "dark mode", "font", "wallpaper", "外观", "主题", "深色", "字号"),
+                icon = AppIconName.Settings,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:voice_and_speech",
+                route = CommandPaletteSettingRoute.VOICE_AND_SPEECH,
+                subtitle = "语音输入、实时识别、朗读音色与语速",
+                aliases = listOf("voice", "tts", "stt", "speech", "语音", "朗读", "听写"),
+                icon = AppIconName.Mic,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:phone_and_connector",
+                route = CommandPaletteSettingRoute.PHONE_AND_CONNECTOR,
+                subtitle = "手机连接器自主授权、日历/联系人/位置/健康/文件范围",
+                aliases = listOf("phone", "connector", "permissions", "calendar", "手机能力", "连接器", "授权", "权限"),
+                icon = AppIconName.Shield,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:notifications_and_relay",
+                route = CommandPaletteSettingRoute.NOTIFICATIONS_AND_RELAY,
+                subtitle = "离线推送、中继登记与跨设备已读同步",
+                aliases = listOf("notifications", "relay", "push", "fcm", "通知", "提醒", "中继", "推送"),
+                icon = AppIconName.Inbox,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:session_auto_archive",
+                route = CommandPaletteSettingRoute.SESSION_MAINTENANCE_AND_AUTO_ARCHIVE,
+                subtitle = "自动归档天数、置顶豁免与空会话清理",
+                aliases = listOf("archive", "auto archive", "cleanup", "归档", "自动归档", "会话整理", "清理"),
+                icon = AppIconName.Archive,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:developer_git",
+                route = CommandPaletteSettingRoute.DEVELOPER_GIT_WORKTREE,
+                subtitle = "仓库状态、Last Turn Diff、分支与 Worktree 管理",
+                aliases = listOf("git", "diff", "worktree", "commit", "代码审查", "工作树", "分支"),
+                icon = AppIconName.Branch,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:developer_terminal",
+                route = CommandPaletteSettingRoute.DEVELOPER_TERMINAL,
+                subtitle = "打开多标签内置终端与远端工作目录",
+                aliases = listOf("terminal", "pty", "console", "终端", "命令行"),
+                icon = AppIconName.Terminal,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:developer_webhooks",
+                route = CommandPaletteSettingRoute.DEVELOPER_WEBHOOKS,
+                subtitle = "查看与管理事件 Webhook 投递",
+                aliases = listOf("webhooks", "webhook", "回调", "钩子"),
+                icon = AppIconName.Bolt,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:system_status",
+                route = CommandPaletteSettingRoute.SYSTEM_STATUS,
+                subtitle = "服务器连接、推理就绪、Hermes 版本与活跃会话",
+                aliases = listOf("status", "system status", "health", "系统状态", "服务状态", "健康"),
+                icon = AppIconName.Server,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:system_logs",
+                route = CommandPaletteSettingRoute.SYSTEM_LOGS,
+                subtitle = "筛选 Agent、Gateway、错误与本地日志并支持导出",
+                aliases = listOf("logs", "error logs", "export logs", "日志", "错误日志", "运行日志"),
+                icon = AppIconName.Source,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:system_doctor",
+                route = CommandPaletteSettingRoute.SYSTEM_DOCTOR,
+                subtitle = "检查安装、配置、提供商状态与服务异常",
+                aliases = listOf("doctor", "diagnostics", "troubleshoot", "诊断", "健康检查", "排查"),
+                icon = AppIconName.Help,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:system_security_audit",
+                route = CommandPaletteSettingRoute.SYSTEM_SECURITY_AUDIT,
+                subtitle = "执行官方 Security Audit 权限与配置安全检查",
+                aliases = listOf("security", "audit", "security audit", "安全检查", "安全审计"),
+                icon = AppIconName.Shield,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:system_backup_and_export",
+                route = CommandPaletteSettingRoute.SYSTEM_BACKUP_AND_EXPORT,
+                subtitle = "管理备份、恢复与数据导出设置",
+                aliases = listOf("backup", "export", "restore", "备份", "恢复", "导出", "数据导出"),
+                icon = AppIconName.Archive,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:system_debug_share",
+                route = CommandPaletteSettingRoute.SYSTEM_DEBUG_SHARE,
+                subtitle = "脱敏生成并共享诊断包（需知情同意）",
+                aliases = listOf("debug share", "diagnostics", "调试分享", "反馈", "脱敏日志"),
+                icon = AppIconName.Share,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:about_and_updates",
+                route = CommandPaletteSettingRoute.ABOUT_AND_UPDATES,
+                subtitle = "版本号、许可声明与更新检查",
+                aliases = listOf("about", "update", "version", "关于", "更新", "版本"),
+                icon = AppIconName.Help,
+                scope = scope,
+            )
+
+        // 5. Core System Actions
+        items +=
+            systemActionItem(
+                id = "action:new_chat",
+                action = CommandPaletteSystemAction.NEW_CHAT,
+                subtitle = "开启一段新会话",
+                aliases = listOf("new", "new chat", "new session", "新建", "新建对话", "新会话", "xjdh"),
+                icon = AppIconName.NewChat,
+                scope = scope,
+                priority = 94,
+            )
+        items +=
+            systemActionItem(
+                id = "action:run_doctor",
+                action = CommandPaletteSystemAction.RUN_DOCTOR,
+                subtitle = "立即诊断连接、模型提供商与运行时配置",
+                aliases = listOf("doctor", "run doctor", "diagnose", "诊断", "体检", "修复"),
+                icon = AppIconName.Help,
+                scope = scope,
+                availability = remoteAvailability(),
+            )
+        items +=
+            systemActionItem(
+                id = "action:run_security_audit",
+                action = CommandPaletteSystemAction.RUN_SECURITY_AUDIT,
+                subtitle = "检查账号、密钥、权限和公开端点安全",
+                aliases = listOf("security audit", "audit", "安全审计", "安全检查"),
+                icon = AppIconName.Shield,
+                scope = scope,
+                availability = remoteAvailability(),
+            )
+        items +=
+            systemActionItem(
+                id = "action:open_logs",
+                action = CommandPaletteSystemAction.OPEN_LOGS,
+                subtitle = "查看实时与错误日志",
+                aliases = listOf("logs", "open logs", "日志", "查看日志"),
+                icon = AppIconName.Source,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:reconnect_server",
+                action = CommandPaletteSystemAction.RECONNECT_SERVER,
+                subtitle = "刷新 Gateway / WebSocket 连接并重新检查能力",
+                aliases = listOf("reconnect", "refresh", "重连", "刷新连接", "连接"),
+                icon = AppIconName.Refresh,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:restart_hermes",
+                action = CommandPaletteSystemAction.RESTART_HERMES,
+                subtitle = "重启当前 Hermes 服务实例",
+                aliases = listOf("restart", "restart hermes", "重启", "重启服务"),
+                icon = AppIconName.Refresh,
+                scope = scope,
+                availability = remoteAvailability(),
+            )
+        items +=
+            systemActionItem(
+                id = "action:switch_server",
+                action = CommandPaletteSystemAction.SWITCH_SERVER,
+                subtitle = "切换远程服务器、本机网关或托管实例",
+                aliases = listOf("switch server", "servers", "切换服务器", "服务器", "站点"),
+                icon = AppIconName.Server,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:open_inbox",
+                action = CommandPaletteSystemAction.OPEN_INBOX,
+                subtitle = "集中查看待审批、澄清、任务结果与异常提醒",
+                aliases = listOf("inbox", "approvals", "收件箱", "待办", "审批"),
+                icon = AppIconName.Inbox,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:open_command_center",
+                action = CommandPaletteSystemAction.OPEN_COMMAND_CENTER,
+                subtitle = "跨服务器与 Agent 监控活跃任务和子代理",
+                aliases = listOf("command center", "mission control", "指挥中心", "任务中心"),
+                icon = AppIconName.Kanban,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:open_artifacts",
+                action = CommandPaletteSystemAction.OPEN_ARTIFACTS_LIBRARY,
+                subtitle = "浏览报告、文档、代码与生成产物",
+                aliases = listOf("artifacts", "library", "成果库", "产物", "报告"),
+                icon = AppIconName.Doc,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:open_scheduled_tasks",
+                action = CommandPaletteSystemAction.OPEN_SCHEDULED_TASKS,
+                subtitle = "查看、创建与管理 Cron / Routines 定时任务",
+                aliases = listOf("cron", "routines", "schedule", "定时任务", "自动化", "计划任务"),
+                icon = AppIconName.Cron,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:import_agent",
+                action = CommandPaletteSystemAction.IMPORT_AGENT,
+                subtitle = "预览依赖与冲突并导入 Agent 分发包",
+                aliases = listOf("import agent", "import bot", "导入 Agent", "导入机器人"),
+                icon = AppIconName.Robot,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:import_theme",
+                action = CommandPaletteSystemAction.IMPORT_THEME,
+                subtitle = "从 ThemePack 导入配色与排版配置",
+                aliases = listOf("import theme", "导入主题", "主题包"),
+                icon = AppIconName.Add,
+                scope = scope,
+            )
+        items +=
+            systemActionItem(
+                id = "action:check_updates",
+                action = CommandPaletteSystemAction.CHECK_UPDATES,
+                subtitle = "检查 Hermes Android 新版本与发布说明",
+                aliases = listOf("check updates", "update", "version", "更新", "检查更新", "版本"),
+                icon = AppIconName.Refresh,
+                scope = scope,
+            )
+
+        // 6. Quick Commands (Slash commands + upstream navigation commands)
+        items += buildQuickCommandItems(snapshot)
+
+        // 7. Dynamic Entities across all remaining categories
+        snapshot.sessions.forEach { session ->
+            val badge =
+                when {
+                    session.pinned -> "置顶"
+                    session.archived -> "已归档"
+                    else -> session.profileLabel
+                }
+            items +=
+                CommandPaletteItem(
+                    id = "session:${session.sessionId}",
+                    category = CommandPaletteCategory.SESSION,
+                    title = session.title.ifBlank { "未命名会话" },
+                    subtitle = session.preview.ifBlank { session.profileLabel.orEmpty() },
+                    aliases = listOfNotNull(session.sessionId, session.profileLabel, "session", "会话"),
+                    badge = badge,
+                    icon = if (session.archived) AppIconName.Archive else AppIconName.Comment,
+                    target =
+                        CommandPaletteTarget.OpenSession(
+                            sessionId = session.sessionId,
+                            profileId = session.profileId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = session.profileId, sessionId = session.sessionId),
+                    updatedAtMs = session.updatedAtMs,
+                    pinned = session.pinned,
+                )
+        }
+
+        snapshot.messages.forEach { msg ->
+            items +=
+                CommandPaletteItem(
+                    id = "message:${msg.sessionId}:${msg.messageId}",
+                    category = CommandPaletteCategory.MESSAGE,
+                    title = msg.snippet.trim().ifBlank { msg.sessionTitle },
+                    subtitle = "${msg.sessionTitle} · ${if (msg.role == "user") "我的提问" else "助手回复"}",
+                    aliases = listOf(msg.sessionTitle, msg.messageId, "message", "消息", "聊天记录"),
+                    icon = AppIconName.Search,
+                    target =
+                        CommandPaletteTarget.JumpToMessage(
+                            sessionId = msg.sessionId,
+                            messageId = msg.messageId,
+                            profileId = msg.profileId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = msg.profileId, sessionId = msg.sessionId),
+                    updatedAtMs = msg.sentAtMs,
+                )
+        }
+
+        snapshot.agents.forEach { agent ->
+            items +=
+                CommandPaletteItem(
+                    id = "agent:${agent.profileId}",
+                    category = CommandPaletteCategory.AGENT,
+                    title = agent.displayName.ifBlank { agent.profileId },
+                    subtitle = listOfNotNull(
+                        agent.description.takeIf(String::isNotBlank),
+                        agent.currentModel?.takeIf(String::isNotBlank)?.let { "模型：$it" },
+                    ).joinToString(" · "),
+                    aliases = listOfNotNull(
+                        agent.profileId,
+                        agent.currentModel,
+                        "agent",
+                        "bot",
+                        "代理",
+                        "机器人",
+                    ),
+                    badge = if (agent.isCurrent) "当前" else null,
+                    icon = AppIconName.Robot,
+                    target =
+                        CommandPaletteTarget.SelectAgent(
+                            profileId = agent.profileId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.DIRECT_SAFE,
+                    scope = scope.copy(profileId = agent.profileId),
+                )
+        }
+
+        snapshot.workgroups.forEach { group ->
+            items +=
+                CommandPaletteItem(
+                    id = "workgroup:${group.workgroupId}",
+                    category = CommandPaletteCategory.WORKGROUP,
+                    title = group.name,
+                    subtitle = group.membersSummary.ifBlank { "多 Agent 协作工作组" },
+                    aliases = listOf(group.workgroupId, "workgroup", "group", "工作组", "群聊"),
+                    icon = AppIconName.Group,
+                    target =
+                        CommandPaletteTarget.OpenWorkgroup(
+                            workgroupId = group.workgroupId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope,
+                    updatedAtMs = group.updatedAtMs,
+                )
+        }
+
+        snapshot.projects.forEach { project ->
+            items +=
+                CommandPaletteItem(
+                    id = "project:${project.projectId}",
+                    category = CommandPaletteCategory.PROJECT,
+                    title = project.name,
+                    subtitle = listOfNotNull(
+                        project.pathOrSummary.takeIf(String::isNotBlank),
+                        project.sharedBotCount.takeIf { it > 0 }?.let { "共享给 $it 个 Agent" },
+                    ).joinToString(" · "),
+                    aliases = listOf(project.projectId, project.pathOrSummary, "project", "项目", "工作区"),
+                    icon = AppIconName.Kanban,
+                    target =
+                        CommandPaletteTarget.OpenProject(
+                            projectId = project.projectId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope,
+                )
+        }
+
+        snapshot.artifacts.forEach { artifact ->
+            items +=
+                CommandPaletteItem(
+                    id = "artifact:${artifact.artifactId}",
+                    category = CommandPaletteCategory.ARTIFACT,
+                    title = artifact.title,
+                    subtitle = artifact.kindLabel.ifBlank { "生成的文档或成果" },
+                    aliases = listOf(artifact.artifactId, artifact.kindLabel, "artifact", "成果", "产物", "报告"),
+                    icon = AppIconName.Doc,
+                    target =
+                        CommandPaletteTarget.OpenArtifact(
+                            artifactId = artifact.artifactId,
+                            profileId = artifact.profileId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = artifact.profileId),
+                    updatedAtMs = artifact.updatedAtMs,
+                )
+        }
+
+        snapshot.files.forEach { file ->
+            items +=
+                CommandPaletteItem(
+                    id = "file:${file.path}",
+                    category = CommandPaletteCategory.FILE,
+                    title = file.displayName.ifBlank { file.path.substringAfterLast('/') },
+                    subtitle = file.locationSummary.ifBlank { file.path },
+                    aliases = listOf(file.path, "file", "文件"),
+                    icon = AppIconName.Library,
+                    target =
+                        CommandPaletteTarget.OpenFile(
+                            path = file.path,
+                            projectId = file.projectId,
+                            sessionId = file.sessionId,
+                            profileId = file.profileId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = file.profileId, sessionId = file.sessionId),
+                )
+        }
+
+        snapshot.skills.forEach { skill ->
+            items +=
+                CommandPaletteItem(
+                    id = "skill:${skill.skillId}",
+                    category = CommandPaletteCategory.SKILL,
+                    title = skill.name,
+                    subtitle = skill.description.ifBlank { if (skill.enabled) "已启用 Skill" else "已停用 Skill" },
+                    aliases = listOf(skill.skillId, "skill", "skills", "技能"),
+                    badge = if (skill.enabled) "已启用" else "已停用",
+                    icon = AppIconName.Star,
+                    target = CommandPaletteTarget.OpenSkill(skill.skillId, skill.profileId),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = skill.profileId),
+                )
+        }
+
+        snapshot.tools.forEach { tool ->
+            items +=
+                CommandPaletteItem(
+                    id = "tool:${tool.toolsetOrServer.orEmpty()}:${tool.toolName}",
+                    category = CommandPaletteCategory.TOOL,
+                    title = tool.displayName.ifBlank { tool.toolName },
+                    subtitle = listOfNotNull(
+                        tool.toolsetOrServer?.takeIf(String::isNotBlank),
+                        tool.description.takeIf(String::isNotBlank),
+                    ).joinToString(" · "),
+                    aliases = listOfNotNull(tool.toolName, tool.toolsetOrServer, "tool", "mcp", "工具"),
+                    icon = AppIconName.Tool,
+                    target = CommandPaletteTarget.OpenTool(tool.toolName, tool.toolsetOrServer, tool.profileId),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = tool.profileId),
+                )
+        }
+
+        snapshot.plugins.forEach { plugin ->
+            items +=
+                CommandPaletteItem(
+                    id = "plugin:${plugin.pluginId}",
+                    category = CommandPaletteCategory.PLUGIN,
+                    title = plugin.name,
+                    subtitle = plugin.description.ifBlank { if (plugin.enabled) "已启用插件" else "未启用插件" },
+                    aliases = listOf(plugin.pluginId, "plugin", "connector", "插件", "连接器"),
+                    badge = if (plugin.enabled) "已启用" else "未启用",
+                    icon = AppIconName.Shield,
+                    target = CommandPaletteTarget.OpenPlugin(plugin.pluginId, plugin.profileId),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = plugin.profileId),
+                )
+        }
+
+        snapshot.models.forEach { model ->
+            val availability =
+                when {
+                    !snapshot.connected -> CommandPaletteAvailability.Unavailable("当前未连接到服务器")
+                    !model.authenticated -> CommandPaletteAvailability.Unavailable("请先为 ${model.providerName} 配置凭据")
+                    else -> CommandPaletteAvailability.Available
+                }
+            val badge =
+                when {
+                    model.isCurrent -> "当前"
+                    model.isDefault -> "默认"
+                    model.isFavorite -> "收藏"
+                    else -> null
+                }
+            items +=
+                CommandPaletteItem(
+                    id = "model:${model.providerSlug}:${model.modelId}",
+                    category = CommandPaletteCategory.MODEL,
+                    title = model.displayName.ifBlank { shortModelDisplayName(model.modelId) },
+                    englishTitle = model.modelId,
+                    subtitle = listOfNotNull(
+                        model.providerName.takeIf(String::isNotBlank),
+                        model.contextSummary.takeIf(String::isNotBlank),
+                    ).joinToString(" · "),
+                    aliases = listOf(
+                        model.modelId,
+                        model.providerSlug,
+                        model.providerName,
+                        "model",
+                        "模型",
+                        "切换模型",
+                    ),
+                    badge = badge,
+                    icon = AppIconName.Sparkle,
+                    target =
+                        CommandPaletteTarget.SelectModel(
+                            modelId = model.modelId,
+                            providerSlug = model.providerSlug,
+                            scope = CommandPaletteModelScope.CURRENT_SESSION,
+                        ),
+                    safety = CommandPaletteExecutionSafety.DIRECT_SAFE,
+                    availability = availability,
+                    scope = scope,
+                    pinned = model.isCurrent || model.isFavorite,
+                )
+        }
+
+        snapshot.providers.forEach { provider ->
+            items +=
+                CommandPaletteItem(
+                    id = "provider:${provider.slug}",
+                    category = CommandPaletteCategory.PROVIDER,
+                    title = provider.name,
+                    englishTitle = provider.slug,
+                    subtitle = listOfNotNull(
+                        if (provider.authenticated) "已认证" else "未配置凭据",
+                        provider.modelCount.takeIf { it > 0 }?.let { "$it 个模型" },
+                        provider.quotaSummary.takeIf(String::isNotBlank),
+                    ).joinToString(" · "),
+                    aliases = listOf(
+                        provider.slug,
+                        provider.name,
+                        "provider",
+                        "model",
+                        "提供商",
+                        "供应商",
+                        "模型",
+                        "额度",
+                        "quota",
+                    ),
+                    badge = if (provider.authenticated) "已连接" else "未配置",
+                    icon = AppIconName.Cloud,
+                    target =
+                        CommandPaletteTarget.OpenProvider(
+                            providerSlug = provider.slug,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope,
+                )
+        }
+
+        snapshot.scheduledTasks.forEach { task ->
+            items +=
+                CommandPaletteItem(
+                    id = "cron:${task.taskId}",
+                    category = CommandPaletteCategory.SCHEDULED_TASK,
+                    title = task.name,
+                    subtitle = task.scheduleSummary.ifBlank { if (task.paused) "已暂停的定时任务" else "已启用的定时任务" },
+                    aliases = listOf(task.taskId, "cron", "schedule", "routine", "定时", "定时任务", "自动化"),
+                    badge = if (task.paused) "已暂停" else "运行中",
+                    icon = AppIconName.Cron,
+                    target =
+                        CommandPaletteTarget.OpenScheduledTask(
+                            taskId = task.taskId,
+                            ownerProfileId = task.ownerProfileId,
+                            serverOrigin = scope.serverOrigin.ifBlank { null },
+                        ),
+                    safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+                    scope = scope.copy(profileId = task.ownerProfileId),
+                )
+        }
+
+        return items.distinctBy { it.id }
+    }
+
+    private fun buildQuickCommandItems(snapshot: CommandPaletteDataSourceSnapshot): List<CommandPaletteItem> {
+        val scope = snapshot.scope
+        val caps = snapshot.slashCapabilities
+        val list = mutableListOf<CommandPaletteItem>()
+
+        fun addCmd(
+            command: String,
+            titleZh: String,
+            subtitle: String,
+            aliases: List<String>,
+            slashId: SlashCommandId? = null,
+            safety: CommandPaletteExecutionSafety = CommandPaletteExecutionSafety.DIRECT_SAFE,
+            insertOnly: Boolean = false,
+            unavailableReason: String? = null,
+        ) {
+            list +=
+                CommandPaletteItem(
+                    id = "cmd:$command",
+                    category = CommandPaletteCategory.QUICK_COMMAND,
+                    title = "$command · $titleZh",
+                    englishTitle = command,
+                    subtitle = subtitle,
+                    aliases = aliases + listOf(command, command.removePrefix("/"), "command", "slash", "命令", "快捷命令"),
+                    icon = AppIconName.Terminal,
+                    target = CommandPaletteTarget.RunQuickCommand(command, slashId, insertOnly),
+                    safety = safety,
+                    availability =
+                        unavailableReason?.let { CommandPaletteAvailability.Unavailable(it) }
+                            ?: CommandPaletteAvailability.Available,
+                    scope = scope,
+                )
+        }
+
+        val offline = if (!snapshot.connected) "当前未连接到服务器" else null
+        addCmd(
+            command = "/model",
+            titleZh = "切换模型",
+            subtitle = "选择当前会话模型或推理强度",
+            aliases = listOf("model", "模型", "切换模型"),
+            slashId = SlashCommandId.Model,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/btw",
+            titleZh = "旁路提问",
+            subtitle = "临时提问，不写入当前主会话上下文",
+            aliases = listOf("btw", "side", "旁路", "顺便"),
+            slashId = SlashCommandId.Btw,
+            insertOnly = true,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/bg",
+            titleZh = "后台执行",
+            subtitle = "将长耗时任务转入后台继续运行",
+            aliases = listOf("background", "后台", "异步"),
+            slashId = SlashCommandId.Bg,
+            insertOnly = true,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/goal",
+            titleZh = "设定长期目标",
+            subtitle = "追踪多步骤目标与阶段进度",
+            aliases = listOf("goal", "目标", "长程"),
+            slashId = SlashCommandId.Goal,
+            insertOnly = true,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/loop",
+            titleZh = "循环推进",
+            subtitle = "持续迭代执行直到满足验收条件",
+            aliases = listOf("loop", "循环", "反复"),
+            slashId = SlashCommandId.Loop,
+            insertOnly = true,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/moa",
+            titleZh = "多模型综合",
+            subtitle = "汇总多个模型的观点与方案",
+            aliases = listOf("moa", "model", "多模型", "模型", "聚合"),
+            slashId = SlashCommandId.Moa,
+            insertOnly = true,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/compact",
+            titleZh = "压缩上下文",
+            subtitle = "释放上下文空间，缓解超长对话",
+            aliases = listOf("compact", "compress", "压缩", "上下文"),
+            slashId = SlashCommandId.Compact,
+            unavailableReason = offline ?: if (!caps.hasSession) "需要先开始一段会话" else null,
+        )
+        addCmd(
+            command = "/context",
+            titleZh = "上下文与 Token 用量",
+            subtitle = "查看当前会话上下文占用、缓存与统计",
+            aliases = listOf("context", "token", "usage", "model", "上下文", "用量", "模型"),
+            slashId = SlashCommandId.Context,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/fast",
+            titleZh = "切换极速模式",
+            subtitle = "开启或关闭当前模型的快速推理档位",
+            aliases = listOf("fast", "speed", "极速", "快速", "模型"),
+            slashId = SlashCommandId.Fast,
+            unavailableReason = offline,
+        )
+        addCmd(
+            command = "/retry",
+            titleZh = "重试上一轮",
+            subtitle = "核对后重新执行上一次失败的提问",
+            aliases = listOf("retry", "重试", "重新生成"),
+            unavailableReason = offline ?: if (!caps.hasSession) "当前没有可重试的会话" else null,
+        )
+        addCmd(
+            command = "/discard",
+            titleZh = "放弃未完成草稿或回合",
+            subtitle = "取消待发队列或清理草稿",
+            aliases = listOf("discard", "clear", "放弃", "丢弃"),
+            safety = CommandPaletteExecutionSafety.CONFIRM_REQUIRED,
+        )
+        addCmd(
+            command = "/memory-graph",
+            titleZh = "打开记忆星图",
+            subtitle = "查看当前 Agent 的知识节点与学习轨迹",
+            aliases = listOf("memory-graph", "starmap", "journey", "learning", "记忆星图", "星图", "记忆"),
+        )
+        addCmd(
+            command = "/new",
+            titleZh = "新建会话",
+            subtitle = "保留当前会话并开启新对话",
+            aliases = listOf("new", "new chat", "新建", "新会话"),
+            slashId = SlashCommandId.New,
+        )
+        addCmd(
+            command = "/stop",
+            titleZh = "停止回复",
+            subtitle = "立即中止当前正在运行的回复",
+            aliases = listOf("stop", "abort", "停止", "中止"),
+            slashId = SlashCommandId.Stop,
+            safety = CommandPaletteExecutionSafety.CONFIRM_REQUIRED,
+            unavailableReason = if (!snapshot.activeRun.isRunning && !caps.isRunning) "当前没有正在运行的任务" else null,
+        )
+
+        return list
+    }
+
+    private fun settingItem(
+        id: String,
+        route: CommandPaletteSettingRoute,
+        subtitle: String,
+        aliases: List<String>,
+        icon: AppIconName,
+        scope: CommandPaletteScope,
+        category: CommandPaletteCategory = CommandPaletteCategory.SETTING,
+        priority: Int = category.defaultPriority,
+    ): CommandPaletteItem =
+        CommandPaletteItem(
+            id = id,
+            category = category,
+            title = route.titleZh,
+            englishTitle = route.titleEn,
+            subtitle = subtitle,
+            aliases = aliases + listOf(route.titleZh, route.titleEn, "settings", "设置"),
+            icon = icon,
+            target =
+                CommandPaletteTarget.OpenSetting(
+                    route = route,
+                    profileId = scope.profileId,
+                    serverOrigin = scope.serverOrigin.ifBlank { null },
+                ),
+            safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
+            scope = scope,
+            basePriority = priority,
+        )
+
+    private fun systemActionItem(
+        id: String,
+        action: CommandPaletteSystemAction,
+        subtitle: String,
+        aliases: List<String>,
+        icon: AppIconName,
+        scope: CommandPaletteScope,
+        profileId: String? = scope.profileId,
+        sessionId: String? = scope.sessionId,
+        availability: CommandPaletteAvailability = CommandPaletteAvailability.Available,
+        priority: Int = CommandPaletteCategory.SYSTEM_ACTION.defaultPriority,
+    ): CommandPaletteItem =
+        CommandPaletteItem(
+            id = id,
+            category = CommandPaletteCategory.SYSTEM_ACTION,
+            title = action.titleZh,
+            englishTitle = action.titleEn,
+            subtitle = subtitle,
+            aliases = aliases + listOf(action.titleZh, action.titleEn),
+            icon = icon,
+            target =
+                CommandPaletteTarget.RunSystemAction(
+                    action = action,
+                    profileId = profileId,
+                    sessionId = sessionId,
+                    serverOrigin = scope.serverOrigin.ifBlank { null },
+                ),
+            safety = action.safety,
+            confirmationMessage = action.confirmationMessage,
+            availability = availability,
+            scope = scope,
+            basePriority = priority,
+        )
+
+    private fun activeRunItem(
+        action: CommandPaletteActiveRunAction,
+        subtitle: String,
+        aliases: List<String>,
+        run: CommandPaletteActiveRunSnapshot,
+        scope: CommandPaletteScope,
+        icon: AppIconName,
+        badge: String? = null,
+    ): CommandPaletteItem =
+        CommandPaletteItem(
+            id = "active_run:${action.name.lowercase(Locale.ROOT)}",
+            category = CommandPaletteCategory.ACTIVE_RUN,
+            title = action.titleZh,
+            englishTitle = action.titleEn,
+            subtitle = subtitle,
+            aliases = aliases + listOf(action.titleZh, action.titleEn, "active", "run", "当前"),
+            badge = badge,
+            icon = icon,
+            target = CommandPaletteTarget.RunActiveRunAction(action, run.runId, run.sessionId),
+            safety = action.safety,
+            confirmationMessage = action.confirmationMessage,
+            scope = scope,
+            basePriority = 110,
+        )
+}
+
+/**
+ * Bilingual Chinese + English + alias + fuzzy matching & recency/frequency ranking engine.
+ */
+internal class CommandPaletteSearchEngine(
+    private val usageTracker: CommandPaletteUsageTracker? = null,
+    private val nowProvider: () -> Long = System::currentTimeMillis,
+) {
+    fun search(
+        items: List<CommandPaletteItem>,
+        query: String,
+        scopeKey: String = "",
+        categoryFilter: CommandPaletteCategory? = null,
+        includeUnavailable: Boolean = true,
+        limit: Int = DEFAULT_LIMIT,
+        nowMs: Long = nowProvider(),
+    ): List<CommandPaletteSearchHit> {
+        val usageMap = usageTracker?.snapshot(scopeKey).orEmpty()
+        val scoped =
+            items.filter { item ->
+                (categoryFilter == null || item.category == categoryFilter) &&
+                    (includeUnavailable || item.isAvailable)
+            }
+
+        val normalizedQuery = normalizeText(query)
+        if (normalizedQuery.isEmpty()) {
+            return rankEmptyQuery(scoped, usageMap, nowMs, limit)
+        }
+
+        val queryTokens = tokenize(normalizedQuery)
+        if (queryTokens.isEmpty()) {
+            return rankEmptyQuery(scoped, usageMap, nowMs, limit)
+        }
+
+        val hits = ArrayList<CommandPaletteSearchHit>(scoped.size)
+        for (item in scoped) {
+            val match = evaluateItem(item, normalizedQuery, queryTokens) ?: continue
+            val usage = usageMap[item.id]
+            val usageBoost = computeUsageBoost(usage, nowMs)
+            val availabilityAdjust = if (item.isAvailable) 0.0 else -18.0
+            val priorityBoost = item.basePriority * 0.15 + if (item.pinned) 6.0 else 0.0
+            val finalScore = match.score + usageBoost + priorityBoost + availabilityAdjust
+            hits +=
+                CommandPaletteSearchHit(
+                    item = item,
+                    score = finalScore,
+                    titleHighlights = match.titleHighlights,
+                    matchedBy = match.matchedBy,
+                    usageCount = usage?.count ?: 0,
+                    lastUsedAtMs = usage?.lastUsedAtMs ?: 0L,
+                )
+        }
+
+        return hits
+            .sortedWith(
+                compareByDescending<CommandPaletteSearchHit> { it.score }
+                    .thenByDescending { it.item.isAvailable }
+                    .thenByDescending { it.usageCount }
+                    .thenByDescending { it.lastUsedAtMs }
+                    .thenByDescending { it.item.basePriority }
+                    .thenBy { it.item.title },
+            ).take(limit)
+    }
+
+    private fun rankEmptyQuery(
+        items: List<CommandPaletteItem>,
+        usageMap: Map<String, CommandPaletteUsageRecord>,
+        nowMs: Long,
+        limit: Int,
+    ): List<CommandPaletteSearchHit> =
+        items
+            .map { item ->
+                val usage = usageMap[item.id]
+                val usageBoost = computeUsageBoost(usage, nowMs) * 2.4
+                val activeBoost = if (item.category == CommandPaletteCategory.ACTIVE_RUN) 90.0 else 0.0
+                val recencyBoost =
+                    if (item.updatedAtMs > 0L) {
+                        val ageHours = ((nowMs - item.updatedAtMs).coerceAtLeast(0L)) / 3_600_000.0
+                        12.0 * exp(-ageHours / 72.0)
+                    } else {
+                        0.0
+                    }
+                val availabilityAdjust = if (item.isAvailable) 0.0 else -40.0
+                val score =
+                    activeBoost + usageBoost + recencyBoost + item.basePriority * 0.6 +
+                        (if (item.pinned) 14.0 else 0.0) + availabilityAdjust
+                CommandPaletteSearchHit(
+                    item = item,
+                    score = score,
+                    matchedBy =
+                        when {
+                            item.category == CommandPaletteCategory.ACTIVE_RUN -> "active"
+                            usage != null -> "recent"
+                            else -> "suggested"
+                        },
+                    usageCount = usage?.count ?: 0,
+                    lastUsedAtMs = usage?.lastUsedAtMs ?: 0L,
+                )
+            }.sortedWith(
+                compareByDescending<CommandPaletteSearchHit> { it.score }
+                    .thenByDescending { it.lastUsedAtMs }
+                    .thenByDescending { it.usageCount }
+                    .thenBy { it.item.title },
+            ).take(limit)
+
+    private data class ItemEvaluation(
+        val score: Double,
+        val titleHighlights: List<CommandPaletteMatchSpan>,
+        val matchedBy: String,
+    )
+
+    private fun evaluateItem(
+        item: CommandPaletteItem,
+        normalizedQuery: String,
+        queryTokens: List<String>,
+    ): ItemEvaluation? {
+        val titleNorm = normalizeText(item.title)
+        val englishNorm = normalizeText(item.englishTitle)
+        val subtitleNorm = normalizeText(item.subtitle)
+        val categoryNorm = normalizeText("${item.category.labelZh} ${item.category.labelEn}")
+        val aliasNorms =
+            buildList {
+                if (englishNorm.isNotEmpty()) add(englishNorm)
+                item.aliases.forEach { alias ->
+                    val norm = normalizeText(alias)
+                    if (norm.isNotEmpty()) add(norm)
+                }
+                item.keywords.forEach { kw ->
+                    val norm = normalizeText(kw)
+                    if (norm.isNotEmpty()) add(norm)
+                }
+            }.distinct()
+
+        // Fast exact full-query bonus
+        var fullQueryBonus = 0.0
+        var primaryMatchKind = ""
+        val highlights = mutableListOf<CommandPaletteMatchSpan>()
+
+        when {
+            titleNorm == normalizedQuery -> {
+                fullQueryBonus = 135.0
+                primaryMatchKind = "exact_title"
+                highlights += CommandPaletteMatchSpan(0, item.title.length)
+            }
+            englishNorm == normalizedQuery -> {
+                fullQueryBonus = 128.0
+                primaryMatchKind = "exact_english"
+            }
+            aliasNorms.any { it == normalizedQuery } -> {
+                fullQueryBonus = 118.0
+                primaryMatchKind = "exact_alias"
+            }
+            titleNorm.startsWith(normalizedQuery) -> {
+                fullQueryBonus = 104.0
+                primaryMatchKind = "prefix_title"
+                findRawHighlight(item.title, normalizedQuery)?.let { highlights += it }
+            }
+            englishNorm.startsWith(normalizedQuery) -> {
+                fullQueryBonus = 96.0
+                primaryMatchKind = "prefix_english"
+            }
+        }
+
+        // Every token in the query must match at least one field (directly, via bilingual
+        // synonym expansion, subsequence, or bounded typo distance).
+        var tokenScoreTotal = 0.0
+        val allWordTokens =
+            (tokenize(titleNorm) + tokenize(englishNorm) + aliasNorms.flatMap(::tokenize) + tokenize(subtitleNorm))
+                .distinct()
+
+        for (token in queryTokens) {
+            val expanded = expandBilingualTerms(token)
+            var bestTokenScore = 0.0
+            var tokenKind = ""
+
+            for ((termIndex, term) in expanded.withIndex()) {
+                val isOriginal = termIndex == 0
+                val penalty = if (isOriginal) 1.0 else 0.86
+
+                val candidate =
+                    scoreSingleTerm(
+                        rawTitle = item.title,
+                        titleNorm = titleNorm,
+                        englishNorm = englishNorm,
+                        aliasNorms = aliasNorms,
+                        subtitleNorm = subtitleNorm,
+                        categoryNorm = categoryNorm,
+                        allWordTokens = allWordTokens,
+                        term = term,
+                        allowFuzzy = isOriginal,
+                        collectHighlights = isOriginal,
+                        highlightsOut = highlights,
+                    )
+                if (candidate != null) {
+                    val weighted = candidate.first * penalty
+                    if (weighted > bestTokenScore) {
+                        bestTokenScore = weighted
+                        tokenKind = if (isOriginal) candidate.second else "bilingual_alias"
+                    }
+                }
+            }
+
+            if (bestTokenScore <= 0.0) return null
+            tokenScoreTotal += bestTokenScore
+            if (primaryMatchKind.isEmpty()) primaryMatchKind = tokenKind
+        }
+
+        val averagedTokenScore = tokenScoreTotal / queryTokens.size
+        val multiTokenBonus = if (queryTokens.size > 1) min(18.0, (queryTokens.size - 1) * 6.0) else 0.0
+        val totalScore = fullQueryBonus + averagedTokenScore + multiTokenBonus
+        return ItemEvaluation(
+            score = totalScore,
+            titleHighlights = mergeSpans(highlights),
+            matchedBy = primaryMatchKind.ifEmpty { "match" },
+        )
+    }
+
+    private fun scoreSingleTerm(
+        rawTitle: String,
+        titleNorm: String,
+        englishNorm: String,
+        aliasNorms: List<String>,
+        subtitleNorm: String,
+        categoryNorm: String,
+        allWordTokens: List<String>,
+        term: String,
+        allowFuzzy: Boolean,
+        collectHighlights: Boolean,
+        highlightsOut: MutableList<CommandPaletteMatchSpan>,
+    ): Pair<Double, String>? {
+        val bare = term.removePrefix("/")
+        if (bare.isEmpty()) return null
+
+        // 1. Direct title match
+        if (titleNorm == term || titleNorm == bare) {
+            if (collectHighlights) highlightsOut += CommandPaletteMatchSpan(0, rawTitle.length)
+            return 100.0 to "exact_title"
+        }
+        if (titleNorm.startsWith(term) || titleNorm.startsWith(bare)) {
+            if (collectHighlights) findRawHighlight(rawTitle, bare)?.let { highlightsOut += it }
+            return 88.0 to "prefix_title"
+        }
+        val titleWordHit = tokenize(titleNorm).any { it.startsWith(bare) }
+        if (titleWordHit) {
+            if (collectHighlights) findRawHighlight(rawTitle, bare)?.let { highlightsOut += it }
+            return 82.0 to "word_prefix_title"
+        }
+        if (titleNorm.contains(bare)) {
+            if (collectHighlights) findRawHighlight(rawTitle, bare)?.let { highlightsOut += it }
+            return 74.0 to "substring_title"
+        }
+
+        // 2. English title & explicit aliases
+        if (englishNorm == term || englishNorm == bare) return 94.0 to "exact_english"
+        if (englishNorm.startsWith(term) || englishNorm.startsWith(bare)) return 84.0 to "prefix_english"
+        if (englishNorm.contains(bare)) return 72.0 to "substring_english"
+
+        for (alias in aliasNorms) {
+            if (alias == term || alias == bare) return 86.0 to "exact_alias"
+            if (alias.startsWith(term) || alias.startsWith(bare)) return 76.0 to "prefix_alias"
+            if (alias.contains(bare)) return 66.0 to "substring_alias"
+        }
+
+        // 3. Subtitle & category
+        if (subtitleNorm.contains(bare)) return 58.0 to "subtitle"
+        if (categoryNorm.contains(bare)) return 52.0 to "category"
+
+        if (!allowFuzzy) return null
+
+        // 4. Fuzzy subsequence (for initials/abbreviations like "exag", "sbmd", "moxg")
+        if (bare.length >= 2 && bare.all { it.isLetterOrDigit() }) {
+            val targets = listOf(titleNorm, englishNorm) + aliasNorms
+            var bestSubseq = 0.0
+            for (candidate in targets) {
+                val subseq = subsequenceScore(bare, candidate)
+                if (subseq > bestSubseq) bestSubseq = subseq
+            }
+            if (bestSubseq > 0.0) return bestSubseq to "fuzzy_subsequence"
+        }
+
+        // 5. Bounded Damerau-Levenshtein typo tolerance (e.g., "modle" -> "model", "exprot" -> "export")
+        if (bare.length >= 4 && bare.all { it.code < 128 && it.isLetterOrDigit() }) {
+            val maxDist = if (bare.length >= 7) 2 else 1
+            var bestDist = Int.MAX_VALUE
+            for (word in allWordTokens) {
+                if (word.length < 3 || word.any { it.code >= 128 }) continue
+                if (kotlin.math.abs(word.length - bare.length) > maxDist) continue
+                val d = damerauLevenshtein(bare, word, maxDist)
+                if (d < bestDist) bestDist = d
+            }
+            if (bestDist <= maxDist) {
+                val typoScore = if (bestDist == 1) 50.0 else 38.0
+                return typoScore to "fuzzy_typo"
+            }
+        }
+
+        return null
+    }
+
+    private fun computeUsageBoost(
+        usage: CommandPaletteUsageRecord?,
+        nowMs: Long,
+    ): Double {
+        if (usage == null || usage.count <= 0) return 0.0
+        val ageHours = ((nowMs - usage.lastUsedAtMs).coerceAtLeast(0L)) / 3_600_000.0
+        val recencyDecay = exp(-ageHours / HALF_LIFE_HOURS)
+        val frequencyTerm = ln(1.0 + usage.count.toDouble()) * 14.0
+        val recencyTerm = recencyDecay * 18.0
+        return (frequencyTerm * (0.45 + 0.55 * recencyDecay)) + recencyTerm
+    }
+
+    private fun expandBilingualTerms(token: String): List<String> {
+        val bare = token.removePrefix("/")
+        val extras = BILINGUAL_SYNONYMS[bare].orEmpty()
+        return if (extras.isEmpty()) listOf(token) else listOf(token) + extras
+    }
+
+    private fun subsequenceScore(
+        needle: String,
+        haystack: String,
+    ): Double {
+        if (needle.isEmpty() || haystack.length < needle.length) return 0.0
+        var nIdx = 0
+        var consecutive = 0
+        var boundaryHits = 0
+        var firstHit = -1
+        var lastHit = -1
+        for (hIdx in haystack.indices) {
+            if (haystack[hIdx] == needle[nIdx]) {
+                if (firstHit < 0) firstHit = hIdx
+                if (lastHit >= 0 && hIdx == lastHit + 1) consecutive++
+                if (hIdx == 0 || !haystack[hIdx - 1].isLetterOrDigit()) boundaryHits++
+                lastHit = hIdx
+                nIdx++
+                if (nIdx == needle.length) break
+            }
+        }
+        if (nIdx < needle.length) return 0.0
+        val span = (lastHit - firstHit + 1).coerceAtLeast(needle.length)
+        val density = needle.length.toDouble() / span.toDouble()
+        // Reject overly sparse accidental matches across long sentences
+        if (density < 0.25 && boundaryHits < needle.length) return 0.0
+        return 34.0 + density * 16.0 + boundaryHits * 3.0 + consecutive * 1.5
+    }
+
+    private fun damerauLevenshtein(
+        a: String,
+        b: String,
+        limit: Int,
+    ): Int {
+        val m = a.length
+        val n = b.length
+        if (kotlin.math.abs(m - n) > limit) return limit + 1
+        val dp = Array(m + 1) { IntArray(n + 1) }
+        for (i in 0..m) dp[i][0] = i
+        for (j in 0..n) dp[0][j] = j
+        for (i in 1..m) {
+            var rowMin = Int.MAX_VALUE
+            for (j in 1..n) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                var best =
+                    min(
+                        min(dp[i - 1][j] + 1, dp[i][j - 1] + 1),
+                        dp[i - 1][j - 1] + cost,
+                    )
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                    best = min(best, dp[i - 2][j - 2] + 1)
+                }
+                dp[i][j] = best
+                if (best < rowMin) rowMin = best
+            }
+            if (rowMin > limit) return limit + 1
+        }
+        return dp[m][n]
+    }
+
+    private fun findRawHighlight(
+        raw: String,
+        needleNorm: String,
+    ): CommandPaletteMatchSpan? {
+        if (needleNorm.isEmpty()) return null
+        val lowerRaw = raw.lowercase(Locale.ROOT)
+        val start = lowerRaw.indexOf(needleNorm)
+        if (start < 0) return null
+        val end = (start + needleNorm.length).coerceAtMost(raw.length)
+        return CommandPaletteMatchSpan(start, end)
+    }
+
+    private fun mergeSpans(spans: List<CommandPaletteMatchSpan>): List<CommandPaletteMatchSpan> {
+        if (spans.size <= 1) return spans
+        val sorted = spans.sortedBy { it.start }
+        val merged = mutableListOf(sorted.first())
+        for (i in 1 until sorted.size) {
+            val next = sorted[i]
+            val prev = merged.last()
+            if (next.start <= prev.endExclusive) {
+                merged[merged.lastIndex] =
+                    CommandPaletteMatchSpan(prev.start, maxOf(prev.endExclusive, next.endExclusive))
+            } else {
+                merged += next
+            }
+        }
+        return merged
+    }
+
+    companion object {
+        private const val DEFAULT_LIMIT = 80
+        private const val HALF_LIFE_HOURS = 168.0 // 7 days
+
+        private val TOKEN_SPLIT = Regex("[\\s\\p{Z}_\\-·:：,，/|]+")
+
+        internal fun normalizeText(text: String): String =
+            Normalizer.normalize(text, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
+
+        internal fun tokenize(normalized: String): List<String> =
+            normalized.split(TOKEN_SPLIT).filter { it.isNotEmpty() }.distinct()
+
+        private val BILINGUAL_SYNONYMS: Map<String, List<String>> =
+            mapOf(
+                "模型" to listOf("model", "models", "llm"),
+                "model" to listOf("模型", "models", "llm"),
+                "models" to listOf("model", "模型", "llm"),
+                "moxing" to listOf("模型", "model"),
+                "导出" to listOf("export", "backup", "备份"),
+                "export" to listOf("导出", "backup", "备份"),
+                "daochu" to listOf("导出", "export", "backup"),
+                "备份" to listOf("backup", "export", "导出", "restore"),
+                "backup" to listOf("备份", "export", "导出", "restore"),
+                "提供商" to listOf("provider", "providers", "供应商", "model"),
+                "供应商" to listOf("provider", "providers", "提供商", "model"),
+                "provider" to listOf("提供商", "供应商", "providers"),
+                "子代理" to listOf("subagent", "subagents", "agent"),
+                "subagent" to listOf("子代理", "agent"),
+                "辅助" to listOf("auxiliary", "aux", "helper"),
+                "辅助模型" to listOf("auxiliary models", "auxiliary", "model"),
+                "auxiliary" to listOf("辅助", "辅助模型"),
+                "用量" to listOf("usage", "stats", "tokens", "cost", "统计", "费用"),
+                "usage" to listOf("用量", "统计", "费用", "stats", "tokens"),
+                "余额" to listOf("balance", "quota", "credits", "plan", "额度", "套餐"),
+                "额度" to listOf("quota", "balance", "credits", "plan", "余额", "套餐"),
+                "balance" to listOf("余额", "额度", "quota", "credits"),
+                "quota" to listOf("额度", "余额", "balance", "plan"),
+                "设置" to listOf("settings", "config", "preferences"),
+                "settings" to listOf("设置", "config"),
+                "主题" to listOf("theme", "appearance", "外观", "themepack"),
+                "theme" to listOf("主题", "外观", "appearance"),
+                "记忆" to listOf("memory", "starmap", "星图", "user.md", "memory.md"),
+                "memory" to listOf("记忆", "星图", "starmap"),
+                "会话" to listOf("session", "chat", "conversation", "对话"),
+                "session" to listOf("会话", "对话", "chat"),
+                "消息" to listOf("message", "messages", "chat", "聊天记录"),
+                "message" to listOf("消息", "聊天记录"),
+                "工作组" to listOf("workgroup", "group", "team", "群"),
+                "workgroup" to listOf("工作组", "group"),
+                "项目" to listOf("project", "workspace", "工作区"),
+                "project" to listOf("项目", "工作区"),
+                "成果" to listOf("artifact", "artifacts", "report", "产物", "报告"),
+                "artifact" to listOf("成果", "产物", "报告"),
+                "文件" to listOf("file", "files", "document"),
+                "file" to listOf("文件"),
+                "技能" to listOf("skill", "skills"),
+                "skill" to listOf("技能", "skills"),
+                "工具" to listOf("tool", "tools", "mcp"),
+                "tool" to listOf("工具", "tools", "mcp"),
+                "插件" to listOf("plugin", "plugins", "connector", "连接器"),
+                "plugin" to listOf("插件", "连接器", "connector"),
+                "定时" to listOf("cron", "schedule", "routine", "定时任务"),
+                "cron" to listOf("定时", "定时任务", "schedule", "routine"),
+                "日志" to listOf("logs", "log", "diagnostics"),
+                "logs" to listOf("日志"),
+                "诊断" to listOf("doctor", "diagnostics", "troubleshoot", "健康检查"),
+                "doctor" to listOf("诊断", "健康检查"),
+                "停止" to listOf("stop", "abort", "cancel", "中止"),
+                "stop" to listOf("停止", "中止"),
+                "重试" to listOf("retry", "recover", "恢复"),
+                "retry" to listOf("重试", "恢复"),
+                "终端" to listOf("terminal", "pty", "console"),
+                "terminal" to listOf("终端"),
+            )
+    }
+}
