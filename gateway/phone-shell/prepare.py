@@ -9,10 +9,10 @@ import tarfile
 from urllib.request import urlopen
 
 SOURCES = {
-    "just-bash": ("3.6.4", "tNow4cXa+Qi8CG4XgwRN2icCW6jt4cHE+GUGxIlS1+j82y7zZFSo6PA17JLCvhPIODadOOX4q/f/BNOKd5qpYw==", "dist/bundle/browser.js"),
+    "just-bash": ("3.6.5", "oR/6FaWAIj5ZjMK38NTwtxfJXeoYr/ItatVa6Wg8HZlZg9lYcGK/a9B8YzEmswIH82omEPvh7vz4vPvzUGNHPg==", "dist/bundle/browser.js"),
     "diff": ("8.0.4", "DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw==", "dist/diff.min.js"),
     "sprintf-js": ("1.1.3", "Oo+0REFV59/rz3gfJNKQiBlwfHaSESl1pcGyABQsnnIfWOFt6JNj5gCog2U6MLZ//IGYD+nA8nI+mTShREReaA==", "src/sprintf.js"),
-    "turndown": ("7.2.4", "I8yFsfRzmzK0WV1pNNOA4A7y4RDfFxPRxb3t+e3ui14qSGOxGtiSP6GjeX+Y6CHb7HYaFj7ECUD7VE5kQMZWGQ==", "dist/turndown.js"),
+    "turndown": ("7.2.5", "EKZvCCFHh8sWttpAMs10U6niZFJ2cpz8LkCPlylxoG4JcHF50J7EHnnBW3AY1qXtUMu7kDjCp7dnggB1sIbqEQ==", "dist/turndown.js"),
 }
 
 
@@ -45,12 +45,12 @@ def build(cache, output, offline):
     public = modules["just-bash"][0]
     # Adapt only the browser entrypoint's five pinned external imports. Never import host node APIs.
     dependencies = {
-        'import{sprintf as vi}from"sprintf-js"': 'const vi=__sprintf.sprintf',
-        'import{gunzipSync as ek}from"node:zlib"': 'const ek=__noCompression',
-        'import*as U0 from"diff"': 'const U0=__diff',
-        'import FL from"turndown"': 'const FL=__turndown',
-        'import{constants as wd,gunzipSync as tP,gzipSync as nP}from"node:zlib"':
-            'const wd={},tP=__noCompression,nP=__noCompression',
+        'import{sprintf as Po}from"sprintf-js"': 'const Po=__sprintf.sprintf',
+        'import{gunzipSync as SN}from"node:zlib"': 'const SN=__noCompression',
+        'import*as ew from"diff"': 'const ew=__diff',
+        'import f$ from"turndown"': 'const f$=__turndown',
+        'import{constants as ed,gunzipSync as P$,gzipSync as $$}from"node:zlib"':
+            'const ed={},P$=__noCompression,$$=__noCompression',
     }
     for source, target in dependencies.items():
         if public.count(source) != 1:
@@ -61,12 +61,12 @@ def build(cache, output, offline):
     # The environment snapshot also uses Bash's alias -p. These are version-locked
     # adaptations of the virtual shell, never substitutions in commands from a user.
     for source, target in (
-        ('if(Z(t))return K(zO);if(t.length===0)', 'if(Z(t))return K(zO);if(t.length===0||(t.length===1&&t[0]==="-p"))'),
-        ('if(Z(t))return K(JN);let n=', 'if(Z(t))return K(JN);let byteMode=false;let n='),
+        ('if(Y(t))return X(hR);if(t.length===0)', 'if(Y(t))return X(hR);if(t.length===0||(t.length===1&&t[0]==="-p"))'),
+        ('if(Y(t))return X(EO);let n=', 'if(Y(t))return X(EO);let byteMode=false;let n='),
         ('else if(m==="-c")s=t[++h];else if(m.startsWith("-c"))s=m.slice(2);',
          'else if(m==="-b"){byteMode=true;s=t[++h]}else if(m.startsWith("-b")){byteMode=true;s=m.slice(2)}'
          'else if(m==="-c")s=t[++h];else if(m.startsWith("-c"))s=m.slice(2);'),
-        ('let c=(s?me(a.content):a.content).split(', 'let c=(s&&!byteMode?me(a.content):a.content).split('),
+        ('let c=(s?be(a.content):a.content).split(', 'let c=(s&&!byteMode?be(a.content):a.content).split('),
         ('return s?{stdout:f.build(),stderr:"",exitCode:0}:{stdout:f.build(),stderr:"",exitCode:0,stdoutKind:"bytes"',
          'return s&&!byteMode?{stdout:f.build(),stderr:"",exitCode:0}:{stdout:f.build(),stderr:"",exitCode:0,stdoutKind:"bytes"'),
     ):
@@ -74,16 +74,16 @@ def build(cache, output, offline):
             raise ValueError(source)
         public = public.replace(source, target)
     # The native search_files tool asks for non-interactive ripgrep formatting.
-    rg = 'name:"rg",async execute(t,e){let n=Eg(t);return n.success?'
+    rg = 'name:"rg",async execute(t,e){let n=AC(t);return n.success?'
     if public.count(rg) != 1:
         raise ValueError("Unexpected rg entry point")
-    public = public.replace(rg, 'name:"rg",async execute(t,e){return phoneSearch(t,async t=>{let n=Eg(t);return n.success?')
-    end = 'explicitLineNumbers:n.explicitLineNumbers}):n.error}},hk={name:"rg"'
+    public = public.replace(rg, 'name:"rg",async execute(t,e){return phoneSearch(t,async t=>{let n=AC(t);return n.success?')
+    end = 'explicitLineNumbers:n.explicitLineNumbers}):n.error}},MN={name:"rg"'
     if public.count(end) != 1:
         raise ValueError("Unexpected rg exit")
-    public = public.replace(end, 'explicitLineNumbers:n.explicitLineNumbers}):n.error})}},hk={name:"rg"')
-    public, changed = re.subn(r'export\{zh as Bash,Br as InMemoryFs,[^}]+\};',
-                             'return {Bash:zh, InMemoryFs:Br, defineCommand:PP};', public)
+    public = public.replace(end, 'explicitLineNumbers:n.explicitLineNumbers}):n.error})}},MN={name:"rg"')
+    public, changed = re.subn(r'export\{Fm as Bash,Sr as InMemoryFs,[^}]+\};',
+                             'return {Bash:Fm, InMemoryFs:Sr, defineCommand:E_};', public)
     if changed != 1:
         raise ValueError("Unexpected browser exports")
     # Keep UMD scope private. No eval, generated user programs or Android objects enter this worker.
@@ -100,7 +100,7 @@ def build(cache, output, offline):
     notices = (
         "Hermes Android adapts the just-bash browser bundle for an offline worker.\n"
         "Changes: bundled imports, command compatibility and a restricted virtual filesystem.\n"
-        "Source: https://github.com/vercel-labs/just-bash/tree/90521ae048d957909000eae53d30220b3c876c01\n\n"
+        "Source: https://github.com/vercel-labs/just-bash/tree/d24d395cb311cf79f074dbe87a8bacffc9b804f9\n\n"
         + "\n".join(pair[1] for pair in modules.values())
     )
     (output / "NOTICE.txt").write_text(notices, "utf8", newline="\n")

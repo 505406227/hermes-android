@@ -24,7 +24,7 @@ function base64(data) {
   return btoa(raw);
 }
 function entry(path) {
-  // Pinned 3.6.4 stores the lazy entry separately. Never materialize an entire tree for ls/stat/diff.
+  // Pinned 3.6.5 stores the lazy entry separately. Never materialize an entire tree for ls/stat/diff.
   if (!(fs.data instanceof Map)) throw new Error("adapter");
   return fs.data.get(path);
 }

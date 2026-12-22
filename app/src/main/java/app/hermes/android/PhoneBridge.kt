@@ -56,7 +56,7 @@ internal data class PhoneProtocol(
             put("home", PHONE_HOME)
             put("cwd", PHONE_HOME)
             put("temp_dir", "/tmp")
-            put("shell", if (access.folder != null) "just-bash 3.6.4 (virtual Bash, selected folder only, no host execution or network)"
+            put("shell", if (access.folder != null) "just-bash 3.6.5 (virtual Bash, selected folder only, no host execution or network)"
                 else "Android screen driver only")
             put("shell_available", access.folder != null)
             put("computer_use", access.computer != null)

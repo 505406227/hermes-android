@@ -1,5 +1,5 @@
-just-bash 3.6.4 • browser dependencies
-https://github.com/vercel-labs/just-bash/tree/90521ae048d957909000eae53d30220b3c876c01
+just-bash 3.6.5 • browser dependencies
+https://github.com/vercel-labs/just-bash/tree/d24d395cb311cf79f074dbe87a8bacffc9b804f9
 
 @borewit/text-codec 0.2.2
 
