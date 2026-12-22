@@ -1,0 +1,616 @@
+package app.hermes.android
+
+import android.content.SharedPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CommandPaletteTest {
+    private fun sampleSnapshot(
+        connected: Boolean = true,
+        isRunning: Boolean = true,
+        scope: CommandPaletteScope =
+            CommandPaletteScope(
+                serverOrigin = "https://hermes.example.test",
+                accountId = "acct-alpha",
+                profileId = "default",
+                sessionId = "sess-1",
+            ),
+    ): CommandPaletteDataSourceSnapshot =
+        CommandPaletteDataSourceSnapshot(
+            scope = scope,
+            connected = connected,
+            currentModelLabel = "openai/gpt-5.4",
+            defaultModelLabel = "anthropic/claude-opus-4-6",
+            subagentModelLabel = "openai/gpt-5.4-mini",
+            auxiliaryModelLabel = "google/gemini-2.5-flash",
+            quotaSummary = "剩余 82% · 今日重置",
+            usageSummary = "本月 1.2M tokens · $8.40",
+            activeSessionId = "sess-1",
+            activeProfileId = "default",
+            sessions =
+                listOf(
+                    CommandPaletteSessionEntry(
+                        sessionId = "sess-1",
+                        title = "Android 14 架构迁移讨论",
+                        preview = "检查最低版本和遗留分支",
+                        profileId = "default",
+                        profileLabel = "Hermes",
+                        updatedAtMs = 1_700_000_000_000L,
+                        pinned = true,
+                    ),
+                    CommandPaletteSessionEntry(
+                        sessionId = "sess-2",
+                        title = "Weekly Calendar Planning",
+                        preview = "Schedule deep study blocks",
+                        profileId = "planner",
+                        profileLabel = "Planner",
+                        updatedAtMs = 1_699_990_000_000L,
+                    ),
+                ),
+            messages =
+                listOf(
+                    CommandPaletteMessageEntry(
+                        messageId = "msg-42",
+                        sessionId = "sess-1",
+                        sessionTitle = "Android 14 架构迁移讨论",
+                        snippet = "已经验证 API 34 权限回调与草稿保留",
+                        role = "assistant",
+                        profileId = "default",
+                        sentAtMs = 1_700_000_000_000L,
+                    ),
+                ),
+            agents =
+                listOf(
+                    CommandPaletteAgentEntry(
+                        profileId = "default",
+                        displayName = "Hermes 主助手",
+                        description = "日常与工程协作",
+                        currentModel = "openai/gpt-5.4",
+                        isCurrent = true,
+                    ),
+                    CommandPaletteAgentEntry(
+                        profileId = "researcher",
+                        displayName = "Research Analyst",
+                        description = "深度文献与代码研究",
+                        currentModel = "anthropic/claude-opus-4-6",
+                    ),
+                ),
+            workgroups =
+                listOf(
+                    CommandPaletteWorkgroupEntry(
+                        workgroupId = "wg-release",
+                        name = "Release Review 工作组",
+                        membersSummary = "Hermes, Reviewer, QA",
+                        updatedAtMs = 1_700_000_000_000L,
+                    ),
+                ),
+            projects =
+                listOf(
+                    CommandPaletteProjectEntry(
+                        projectId = "proj-android",
+                        name = "hermes-android",
+                        pathOrSummary = "/workspace/hermes-android",
+                        sharedBotCount = 2,
+                    ),
+                ),
+            artifacts =
+                listOf(
+                    CommandPaletteArtifactEntry(
+                        artifactId = "art-report-1",
+                        title = "v1.0.8 验收报告.md",
+                        kindLabel = "Markdown 报告",
+                        profileId = "default",
+                        updatedAtMs = 1_700_000_000_000L,
+                    ),
+                ),
+            files =
+                listOf(
+                    CommandPaletteFileEntry(
+                        path = "docs/desktop-feature-parity.md",
+                        displayName = "desktop-feature-parity.md",
+                        locationSummary = "hermes-android/docs",
+                        projectId = "proj-android",
+                    ),
+                ),
+            skills =
+                listOf(
+                    CommandPaletteSkillEntry(
+                        skillId = "skill-code-review",
+                        name = "Code Review Skill",
+                        description = "系统审查变更、测试和回归",
+                        enabled = true,
+                        profileId = "default",
+                    ),
+                ),
+            tools =
+                listOf(
+                    CommandPaletteToolEntry(
+                        toolName = "calendar.list_events",
+                        displayName = "日历事件查询",
+                        description = "读取指定时间范围日程",
+                        toolsetOrServer = "mobile-connector",
+                        profileId = "default",
+                    ),
+                ),
+            plugins =
+                listOf(
+                    CommandPalettePluginEntry(
+                        pluginId = "plugin-telegram",
+                        name = "Telegram Bridge",
+                        description = "双向消息与扫码快速接入",
+                        enabled = true,
+                        profileId = "default",
+                    ),
+                ),
+            models =
+                listOf(
+                    CommandPaletteModelEntry(
+                        modelId = "openai/gpt-5.4",
+                        displayName = "GPT-5.4",
+                        providerSlug = "openai",
+                        providerName = "OpenAI",
+                        contextSummary = "256K ctx",
+                        isFavorite = true,
+                        isCurrent = true,
+                        authenticated = true,
+                    ),
+                    CommandPaletteModelEntry(
+                        modelId = "anthropic/claude-opus-4-6",
+                        displayName = "Claude Opus 4.6",
+                        providerSlug = "anthropic",
+                        providerName = "Anthropic",
+                        contextSummary = "200K ctx",
+                        isDefault = true,
+                        authenticated = false,
+                    ),
+                ),
+            providers =
+                listOf(
+                    CommandPaletteProviderEntry(
+                        slug = "openai",
+                        name = "OpenAI",
+                        authenticated = true,
+                        quotaSummary = "剩余 82%",
+                        modelCount = 12,
+                    ),
+                    CommandPaletteProviderEntry(
+                        slug = "anthropic",
+                        name = "Anthropic",
+                        authenticated = false,
+                        modelCount = 6,
+                    ),
+                ),
+            scheduledTasks =
+                listOf(
+                    CommandPaletteScheduledTaskEntry(
+                        taskId = "cron-weekly-report",
+                        name = "每周一上午九点提交周报",
+                        scheduleSummary = "每周一 09:00（跳过节假日）",
+                        ownerProfileId = "default",
+                        paused = false,
+                    ),
+                ),
+            activeRun =
+                CommandPaletteActiveRunSnapshot(
+                    isRunning = isRunning,
+                    runId = "run-99",
+                    sessionId = "sess-1",
+                    queuedCount = 2,
+                    activeSubagentCount = 3,
+                    pendingApprovalCount = 1,
+                    pendingClarificationCount = 1,
+                    hasActiveError = true,
+                    statusSummary = "正在分析 3 个模块",
+                ),
+            slashCapabilities =
+                SlashCommandCapabilities(
+                    sessionAuthority = true,
+                    isRunning = isRunning,
+                    hasSession = true,
+                ),
+        )
+
+    @Test
+    fun unifiedIndexCoversAllSeventeenCategories() {
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val presentCategories = items.map { it.category }.toSet()
+        for (category in CommandPaletteCategory.entries) {
+            assertTrue(
+                "Expected unified index to contain category $category",
+                category in presentCategories,
+            )
+        }
+    }
+
+    @Test
+    fun modelSearchParityCoversAllSevenRequiredDestinationsInChineseAndEnglish() {
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val engine = CommandPaletteSearchEngine()
+        val requiredSettingRoutes =
+            setOf(
+                CommandPaletteSettingRoute.CURRENT_MODEL,
+                CommandPaletteSettingRoute.DEFAULT_MODEL,
+                CommandPaletteSettingRoute.PROVIDERS,
+                CommandPaletteSettingRoute.SUBAGENT_MODELS,
+                CommandPaletteSettingRoute.AUXILIARY_MODELS,
+                CommandPaletteSettingRoute.USAGE_AND_STATS,
+                CommandPaletteSettingRoute.BALANCE_AND_QUOTA,
+            )
+
+        for (query in listOf("模型", "model", "models", "moxing")) {
+            val hits = engine.search(items, query = query, limit = 100)
+            val matchedRoutes =
+                hits
+                    .mapNotNull { (it.item.target as? CommandPaletteTarget.OpenSetting)?.route }
+                    .toSet()
+            for (route in requiredSettingRoutes) {
+                assertTrue(
+                    "Query '$query' must return setting route $route (got $matchedRoutes)",
+                    route in matchedRoutes,
+                )
+            }
+            assertTrue(
+                "Query '$query' should also include dynamic model entries",
+                hits.any { it.item.target is CommandPaletteTarget.SelectModel },
+            )
+            assertTrue(
+                "Query '$query' should also include /model quick command",
+                hits.any { (it.item.target as? CommandPaletteTarget.RunQuickCommand)?.command == "/model" },
+            )
+        }
+    }
+
+    @Test
+    fun exportSearchParityCoversAllFiveRequiredActionsWithoutUnrelatedNoise() {
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val engine = CommandPaletteSearchEngine()
+        val requiredActions =
+            setOf(
+                CommandPaletteSystemAction.EXPORT_SESSION,
+                CommandPaletteSystemAction.EXPORT_AGENT,
+                CommandPaletteSystemAction.EXPORT_MEMORY,
+                CommandPaletteSystemAction.EXPORT_THEME,
+                CommandPaletteSystemAction.CREATE_BACKUP,
+            )
+
+        for (query in listOf("导出", "export", "daochu")) {
+            val hits = engine.search(items, query = query, limit = 100)
+            val matchedActions =
+                hits
+                    .mapNotNull { (it.item.target as? CommandPaletteTarget.RunSystemAction)?.action }
+                    .toSet()
+            for (action in requiredActions) {
+                assertTrue(
+                    "Query '$query' must return action $action (got $matchedActions)",
+                    action in matchedActions,
+                )
+            }
+            // Must not accidentally pull in ordinary non-export chat sessions
+            assertFalse(
+                "Query '$query' should not match unrelated sessions",
+                hits.any { it.item.id == "session:sess-2" },
+            )
+        }
+    }
+
+    @Test
+    fun bilingualAliasFuzzySubsequenceAndTypoMatchingWorkCleanly() {
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val engine = CommandPaletteSearchEngine()
+
+        // Cross-lingual query
+        val logsHits = engine.search(items, "日志")
+        assertTrue(logsHits.any { it.item.id == "setting:system_logs" || it.item.id == "action:open_logs" })
+
+        val doctorHits = engine.search(items, "doctor")
+        assertTrue(doctorHits.any { it.item.id == "action:run_doctor" })
+
+        // Multi-token bilingual AND query
+        val multiToken = engine.search(items, "导出 主题")
+        assertEquals("action:export_theme", multiToken.firstOrNull()?.item?.id)
+
+        val mixedLang = engine.search(items, "subagent 模型")
+        assertEquals("setting:subagent_models", mixedLang.firstOrNull()?.item?.id)
+
+        // Fuzzy subsequence initials
+        val subseq = engine.search(items, "exag")
+        assertTrue(subseq.any { it.item.id == "action:export_agent" })
+
+        // Bounded Damerau-Levenshtein typo tolerance
+        val typoModel = engine.search(items, "modle")
+        assertTrue(typoModel.any { it.item.id == "setting:current_model" })
+
+        val typoExport = engine.search(items, "exprot")
+        assertTrue(typoExport.any { it.item.id == "action:export_session" })
+
+        // Non-matching query stays empty
+        assertTrue(engine.search(items, "zzzz-nonexistent-xyz").isEmpty())
+    }
+
+    @Test
+    fun recentAndFrequentUsageBoostsRankingAndIsolatesAcrossAccounts() {
+        val prefs = SectionGhFakeSharedPreferences()
+        val store = SharedPreferencesCommandPaletteUsageStore(prefs)
+        var clock = 1_700_000_000_000L
+        val tracker = CommandPaletteUsageTracker(store, nowProvider = { clock })
+        val engine = CommandPaletteSearchEngine(tracker, nowProvider = { clock })
+
+        val scopeA = CommandPaletteScope(serverOrigin = "https://a.test", accountId = "user-a")
+        val scopeB = CommandPaletteScope(serverOrigin = "https://b.test", accountId = "user-b")
+        val itemsA =
+            CommandPaletteIndexBuilder.buildItems(
+                sampleSnapshot(isRunning = false, scope = scopeA).copy(
+                    activeRun = CommandPaletteActiveRunSnapshot(),
+                ),
+            )
+        val itemsB =
+            CommandPaletteIndexBuilder.buildItems(
+                sampleSnapshot(isRunning = false, scope = scopeB).copy(
+                    activeRun = CommandPaletteActiveRunSnapshot(),
+                ),
+            )
+
+        repeat(4) {
+            clock += 60_000L
+            tracker.recordUse(scopeA.storageKey, "action:export_memory", clock)
+        }
+
+        // Reload fresh store from same SharedPreferences to verify persistence
+        val reloadedTracker =
+            CommandPaletteUsageTracker(
+                SharedPreferencesCommandPaletteUsageStore(prefs),
+                nowProvider = { clock },
+            )
+        val reloadedEngine = CommandPaletteSearchEngine(reloadedTracker, nowProvider = { clock })
+
+        val emptyA = reloadedEngine.search(itemsA, query = "", scopeKey = scopeA.storageKey, nowMs = clock)
+        assertEquals("action:export_memory", emptyA.first().item.id)
+        assertEquals(4, emptyA.first().usageCount)
+
+        // Account B must NOT see Account A's recent usage
+        val emptyB = reloadedEngine.search(itemsB, query = "", scopeKey = scopeB.storageKey, nowMs = clock)
+        assertTrue(emptyB.none { it.usageCount > 0 })
+
+        // Usage also boosts tie-breaking within search results for Account A
+        val exportHitsA = reloadedEngine.search(itemsA, query = "导出", scopeKey = scopeA.storageKey, nowMs = clock)
+        assertEquals("action:export_memory", exportHitsA.first().item.id)
+    }
+
+    @Test
+    fun controllerEnforcesDirectSafeVsConfirmationRequiredAndBlocksUnavailableItems() {
+        val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
+        val dispatched = mutableListOf<CommandPaletteTarget>()
+        val controller =
+            CommandPaletteController(
+                usageTracker = tracker,
+                onDispatchTarget = { target, _ -> dispatched += target },
+            )
+        controller.updateSnapshot(sampleSnapshot(connected = false, isRunning = true))
+        controller.open()
+        assertTrue(controller.visible)
+
+        val allItems = controller.currentHits(limit = 200).map { it.item }
+
+        // 1. DIRECT_SAFE item executes immediately and closes sheet
+        val exportTheme = allItems.first { it.id == "action:export_theme" }
+        val safeResult = controller.submit(exportTheme)
+        assertTrue(safeResult is CommandPaletteDispatchResult.Executed)
+        assertFalse(controller.visible)
+        assertEquals(1, dispatched.size)
+
+        // 2. CONFIRM_REQUIRED item requires explicit confirmation before executing
+        controller.open()
+        val backup = allItems.first { it.id == "action:create_backup" }
+        val pending = controller.submit(backup)
+        assertTrue(pending is CommandPaletteDispatchResult.NeedsConfirmation)
+        assertEquals(backup, controller.pendingConfirmation)
+        assertEquals(1, dispatched.size) // Not executed yet!
+
+        controller.dismissPendingConfirmation()
+        assertNull(controller.pendingConfirmation)
+        assertEquals(1, dispatched.size)
+
+        controller.submit(backup)
+        val confirmed = controller.confirmPending()
+        assertTrue(confirmed is CommandPaletteDispatchResult.Executed)
+        assertEquals(2, dispatched.size)
+        assertFalse(controller.visible)
+
+        // 3. Unavailable item (offline doctor) is blocked and never dispatched
+        controller.open()
+        val offlineDoctor = allItems.first { it.id == "action:run_doctor" }
+        assertFalse(offlineDoctor.isAvailable)
+        val blocked = controller.submit(offlineDoctor)
+        assertTrue(blocked is CommandPaletteDispatchResult.BlockedUnavailable)
+        assertNotNull(controller.blockedNotice)
+        assertEquals(2, dispatched.size)
+        assertTrue(controller.visible)
+
+        // 4. Unauthenticated model is also marked unavailable and blocked
+        val unauthModel = allItems.first { it.id == "model:anthropic:anthropic/claude-opus-4-6" }
+        assertFalse(unauthModel.isAvailable)
+        val blockedModel = controller.submit(unauthModel)
+        assertTrue(blockedModel is CommandPaletteDispatchResult.BlockedUnavailable)
+        assertEquals(2, dispatched.size)
+    }
+
+    @Test
+    fun groupingPutsActiveRunFirstOnEmptyQueryAndGroupsByCategoryOnSearch() {
+        val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
+        val engine = CommandPaletteSearchEngine(tracker)
+        val snap = sampleSnapshot(isRunning = true)
+        val items = CommandPaletteIndexBuilder.buildItems(snap)
+        tracker.recordUse(snap.scope.storageKey, "action:new_chat", 1_700_000_000_000L)
+
+        val emptyHits = engine.search(items, "", scopeKey = snap.scope.storageKey, nowMs = 1_700_000_001_000L)
+        val emptyGroups = groupCommandPaletteHits(emptyHits, queryBlank = true)
+        assertEquals("当前运行动作", emptyGroups.first().title)
+        assertTrue(emptyGroups.any { it.title == "最近与常用" })
+
+        val searchHits = engine.search(items, "模型", scopeKey = snap.scope.storageKey)
+        val searchGroups = groupCommandPaletteHits(searchHits, queryBlank = false)
+        assertTrue(searchGroups.isNotEmpty())
+        assertTrue(searchGroups.all { it.category != null })
+    }
+
+    @Test
+    fun stalePendingConfirmationUnclippedCategoryCountsCheckUpdatesAndNormalizedOriginWork() {
+        val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
+        val dispatched = mutableListOf<CommandPaletteTarget>()
+        val controller =
+            CommandPaletteController(
+                usageTracker = tracker,
+                onDispatchTarget = { target, _ -> dispatched += target },
+            )
+
+        // Trailing slash normalization in CommandPaletteScope
+        val scopeWithSlash = CommandPaletteScope("https://hermes.example.test/", "acct-1")
+        val scopeWithoutSlash = CommandPaletteScope("https://hermes.example.test", "acct-1")
+        assertEquals(scopeWithoutSlash.storageKey, scopeWithSlash.storageKey)
+        assertTrue(scopeWithSlash.matchesAccount(scopeWithoutSlash))
+
+        // CHECK_UPDATES action is indexed and searchable
+        val initialSnap = sampleSnapshot(connected = true, isRunning = true, scope = scopeWithSlash)
+        controller.updateSnapshot(initialSnap)
+        val updateHits =
+            controller.currentHits(limit = 200).filter {
+                (it.item.target as? CommandPaletteTarget.RunSystemAction)?.action ==
+                    CommandPaletteSystemAction.CHECK_UPDATES
+            }
+        assertEquals(1, updateHits.size)
+
+        // Open confirmation for RESTART_HERMES, then disconnect before user confirms
+        val restartItem = controller.currentHits(limit = 200).first { it.item.id == "action:restart_hermes" }.item
+        assertTrue(controller.submit(restartItem) is CommandPaletteDispatchResult.NeedsConfirmation)
+        assertNotNull(controller.pendingConfirmation)
+
+        controller.updateSnapshot(initialSnap.copy(connected = false))
+        assertNull(controller.pendingConfirmation)
+        assertNull(controller.confirmPending())
+        assertTrue(dispatched.isEmpty())
+
+        // Account switch while confirmation is open clears pending confirmation
+        controller.updateSnapshot(initialSnap)
+        assertTrue(controller.submit(restartItem) is CommandPaletteDispatchResult.NeedsConfirmation)
+        controller.updateSnapshot(
+            initialSnap.copy(scope = CommandPaletteScope("https://hermes.example.test", "acct-2")),
+        )
+        assertNull(controller.pendingConfirmation)
+        assertTrue(dispatched.isEmpty())
+
+        // availableCategoryCounts does not truncate at 200 items
+        val manySessions =
+            (1..230).map { i ->
+                CommandPaletteSessionEntry(sessionId = "bulk-$i", title = "Bulk Session $i")
+            }
+        controller.updateSnapshot(initialSnap.copy(sessions = manySessions))
+        val counts = controller.availableCategoryCounts()
+        assertEquals(230, counts[CommandPaletteCategory.SESSION])
+    }
+}
+
+internal class SectionGhFakeSharedPreferences : SharedPreferences {
+    private val map = linkedMapOf<String, Any?>()
+
+    override fun getAll(): MutableMap<String, *> = map.toMutableMap()
+
+    override fun getString(
+        key: String?,
+        defValue: String?,
+    ): String? = map[key] as? String ?: defValue
+
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(
+        key: String?,
+        defValues: MutableSet<String>?,
+    ): MutableSet<String>? = (map[key] as? Set<String>)?.toMutableSet() ?: defValues
+
+    override fun getInt(
+        key: String?,
+        defValue: Int,
+    ): Int = map[key] as? Int ?: defValue
+
+    override fun getLong(
+        key: String?,
+        defValue: Long,
+    ): Long = map[key] as? Long ?: defValue
+
+    override fun getFloat(
+        key: String?,
+        defValue: Float,
+    ): Float = map[key] as? Float ?: defValue
+
+    override fun getBoolean(
+        key: String?,
+        defValue: Boolean,
+    ): Boolean = map[key] as? Boolean ?: defValue
+
+    override fun contains(key: String?): Boolean = map.containsKey(key)
+
+    var commitCount: Int = 0
+        private set
+
+    override fun edit(): SharedPreferences.Editor =
+        object : SharedPreferences.Editor {
+            private val pending = linkedMapOf<String, Any?>()
+            private var clearRequested = false
+
+            override fun putString(
+                key: String?,
+                value: String?,
+            ): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+
+            override fun putStringSet(
+                key: String?,
+                values: MutableSet<String>?,
+            ): SharedPreferences.Editor = apply { if (key != null) pending[key] = values?.toSet() }
+
+            override fun putInt(
+                key: String?,
+                value: Int,
+            ): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+
+            override fun putLong(
+                key: String?,
+                value: Long,
+            ): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+
+            override fun putFloat(
+                key: String?,
+                value: Float,
+            ): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+
+            override fun putBoolean(
+                key: String?,
+                value: Boolean,
+            ): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+
+            override fun remove(key: String?): SharedPreferences.Editor = apply { if (key != null) pending[key] = null }
+
+            override fun clear(): SharedPreferences.Editor = apply { clearRequested = true }
+
+            override fun commit(): Boolean {
+                commitCount++
+                if (clearRequested) map.clear()
+                pending.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+                return true
+            }
+
+            override fun apply() {
+                if (clearRequested) map.clear()
+                pending.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+            }
+        }
+
+    override fun registerOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) = Unit
+
+    override fun unregisterOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) = Unit
+}
