@@ -49,11 +49,20 @@ private fun notificationSettingsIntent(context: Context, channel: String): Inten
 private fun appDetails(context: Context) =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
 
-internal fun openNotificationSettings(context: Context, channel: String) {
-    runCatching {
-        context.startActivity(notificationSettingsIntent(context, channel).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.recoverCatching {
-        context.startActivity(appDetails(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+internal fun openNotificationSettings(
+    context: Context,
+    channel: String,
+) {
+    try {
+        context.startActivity(
+            notificationSettingsIntent(context, channel).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    } catch (_: Exception) {
+        try {
+            context.startActivity(appDetails(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            // No activity available to open system settings.
+        }
     }
 }
 

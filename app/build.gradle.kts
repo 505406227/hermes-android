@@ -180,7 +180,7 @@ android {
     defaultConfig {
         applicationId = "app.hermes.android"
         minSdk = 34
-        targetSdk = 34
+        targetSdk = 36
         versionCode = 47
         versionName = "1.0.8"
         ndk { abiFilters += abi }

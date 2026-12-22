@@ -57,7 +57,7 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 | [AndroidX Browser 1.10.0](https://developer.android.com/jetpack/androidx/releases/browser#1.10.0) | 使用系统浏览器的 Custom Tabs 登录和授权 | Android Open Source Project 及贡献者，Apache 2.0 |
 | [AndroidX WorkManager 2.12.0](https://developer.android.com/jetpack/androidx/releases/work#2.12.0) | 后台中继同步、定时更新与唤醒任务调度 | Android Open Source Project 及贡献者，Apache 2.0 |
 | [AndroidX Health Connect 1.1.0](https://developer.android.com/jetpack/androidx/releases/health) | 在授权范围内读取与写入健康数据 | Android Open Source Project 及贡献者，Apache 2.0（传递依赖 `connect-client-external-protobuf` 采用 BSD-3-Clause，随包保留于 `META-INF`） |
-| [Kotlin 2.4.21](https://github.com/JetBrains/kotlin/tree/v2.4.21) 和[协程 1.11.0](https://github.com/Kotlin/kotlinx.coroutines/tree/1.11.0) | Kotlin 运行环境、异步任务 | JetBrains 及贡献者，Apache 2.0 |
+| [Kotlin 2.5.0](https://github.com/JetBrains/kotlin/tree/v2.5.0) 和[协程 1.11.0](https://github.com/Kotlin/kotlinx.coroutines/tree/1.11.0) | Kotlin 运行环境、异步任务 | JetBrains 及贡献者，Apache 2.0 |
 
 OkHttp 的 [Android 域名后缀数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/androidMain/assets/PublicSuffixDatabase.list)随包原样提供。对应的[可读数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat)及[来源声明](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE)可在同一版本查阅。见[随包 MPL 2.0 全文](./app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt)。
 

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -467,9 +468,17 @@ internal class ConnectorBackgroundRuntime(
         cancelAllInFlight()
         pollLoopJob?.cancel()
         pollLoopJob = null
-        runCatching { storeSubscription?.close() }
+        try {
+            storeSubscription?.close()
+        } catch (_: Exception) {
+            // Best-effort cleanup.
+        }
         storeSubscription = null
-        runCatching { lockSubscription?.close() }
+        try {
+            lockSubscription?.close()
+        } catch (_: Exception) {
+            // Best-effort cleanup.
+        }
         lockSubscription = null
         wakeChannel.close()
         onShouldStopSelf()
@@ -972,9 +981,17 @@ class MobileConnectorBackgroundService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(
+        startId: Int,
+        fgsType: Int,
+    ) {
+        // Android 15+ (targetSdk 35/36) enforces a 6-hour dataSync FGS timeout; stop immediately to avoid RemoteServiceException.
+        shutdownSelf(startedAsForeground = false)
+    }
+
     private fun shutdownSelf(startedAsForeground: Boolean) {
         if (startedAsForeground) {
-            runCatching {
+            try {
                 promoteForeground(
                     ConnectorBackgroundEligibility(
                         canRunInBackground = false,
@@ -984,6 +1001,8 @@ class MobileConnectorBackgroundService : Service() {
                         wireRegistration = ConnectorWireRegistration.empty(),
                     ),
                 )
+            } catch (_: Exception) {
+                // Best-effort cleanup.
             }
         }
         runtime?.close()
@@ -1072,14 +1091,22 @@ class MobileConnectorBackgroundService : Service() {
                 Intent(ACTION_CONNECTOR_BG_START)
                     .setComponent(ComponentName(context, MobileConnectorBackgroundService::class.java))
                     .putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
-            context.applicationContext.startForegroundService(intent)
-            return true
+            return try {
+                context.applicationContext.startForegroundService(intent)
+                true
+            } catch (_: ForegroundServiceStartNotAllowedException) {
+                false
+            }
         }
 
         fun stop(context: Context) {
             MobileConnectorBackgroundRegistry.stopActiveRuntime()
             val intent = Intent(context.applicationContext, MobileConnectorBackgroundService::class.java)
-            runCatching { context.applicationContext.stopService(intent) }
+            try {
+                context.applicationContext.stopService(intent)
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
         }
     }
 }
