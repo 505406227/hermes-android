@@ -12,18 +12,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,8 +68,15 @@ internal data class ChatReadingPosition(
         resolve: (ReadingMark, ReadingLine) -> ReadingLine? = { _, _ -> null },
     ): Int? {
         for (old in candidates) {
-            val row = current.filter { old.row.matches(it.row) }
-            val now = row.firstOrNull { old.part == it.part } ?: matchingBody(old.part, row) ?: continue
+            val exact = current.firstOrNull { old.part == it.part && old.row.matches(it.row) }
+            val now =
+                exact
+                    ?: if (old.part?.startsWith("body:") == true) {
+                        matchingBody(old.part, current.filter { old.row.matches(it.row) })
+                    } else {
+                        null
+                    }
+                    ?: continue
             old.line?.let { line ->
                 val next = resolve(now, line)
                 if (next != null && next.block == line.block && next.height > 0 && line.height > 0) {
@@ -133,6 +144,8 @@ internal class ChatReadingLayout {
     private val geometry = mutableMapOf<Any, LayoutCoordinates>()
     private val marks = mutableMapOf<Any, ReadingMark>()
     private val sections = IdentityHashMap<ReadingMark, ReadingTextSection>()
+    private val parentOf = mutableMapOf<Any, Any>()
+    private val childrenByParent = mutableMapOf<Any, MutableSet<Any>>()
     var revision by mutableIntStateOf(0)
         private set
 
@@ -141,7 +154,13 @@ internal class ChatReadingLayout {
     fun contentPlaced(coords: LayoutCoordinates) {
         val first = content !== coords
         content = coords
-        if (first) for ((token, child) in geometry) update(token, child)
+        if (first) {
+            var changed = false
+            for ((token, child) in geometry) {
+                if (updateMark(token, child, propagateToChildren = false)) changed = true
+            }
+            if (changed) revision++
+        }
     }
 
     fun placed(
@@ -149,35 +168,114 @@ internal class ChatReadingLayout {
         row: ReadingRow,
         part: String?,
         coords: LayoutCoordinates,
+        parentToken: Any? = null,
     ) {
         val child = children[token]
-        if (child == null || child.first !== row || child.second != part) children[token] = row to part
+        if (child == null || child.first != row || child.second != part) children[token] = row to part
         if (geometry[token] !== coords) geometry[token] = coords
+        if (parentToken != null && parentOf[token] !== parentToken) {
+            parentOf[token]?.let { oldParent ->
+                childrenByParent[oldParent]?.remove(token)
+            }
+            parentOf[token] = parentToken
+            childrenByParent.getOrPut(parentToken) { LinkedHashSet() }.add(token)
+        }
         if (token is ReadingTextSection) token.root = coords
-        update(token, coords)
+        if (updateMark(token, coords, propagateToChildren = part == null)) {
+            revision++
+        }
     }
 
-    private fun update(
+    /**
+     * Synchronizes updated [ReadingRow] / [part] metadata (e.g., an optimistic message receiving
+     * its persisted `serverId` or `sentAt`) even when layout geometry did not change and
+     * `Modifier.onPlaced` did not re-fire.
+     */
+    fun updateMeta(
+        token: Any,
+        row: ReadingRow,
+        part: String?,
+        parentToken: Any? = null,
+    ) {
+        if (parentToken != null && parentOf[token] !== parentToken) {
+            parentOf[token]?.let { oldParent ->
+                childrenByParent[oldParent]?.remove(token)
+            }
+            parentOf[token] = parentToken
+            childrenByParent.getOrPut(parentToken) { LinkedHashSet() }.add(token)
+        }
+        val child = children[token]
+        if (child != null && child.first == row && child.second == part) return
+        children[token] = row to part
+        val existing = marks[token] ?: return
+        if (existing.row == row && existing.part == part) return
+        val updated = existing.copy(row = row, part = part)
+        val section = sections.remove(existing)
+        marks[token] = updated
+        if (section != null) sections[updated] = section
+        revision++
+    }
+
+    private fun updateMark(
         token: Any,
         coords: LayoutCoordinates,
-    ) {
-        val origin = content?.takeIf { it.isAttached } ?: return
-        if (!coords.isAttached) return
-        val (row, part) = children[token] ?: return
+        propagateToChildren: Boolean,
+    ): Boolean {
+        val origin = content?.takeIf { it.isAttached } ?: return false
+        if (!coords.isAttached) return false
+        val (row, part) = children[token] ?: return false
         val top = origin.localPositionOf(coords, Offset.Zero).y.roundToInt()
         val previous = marks[token]
         val height = coords.size.height
-        if (previous != null && previous.top == top && previous.height == height && previous.row == row && previous.part == part) return
+        if (previous != null && previous.top == top && previous.height == height && previous.row == row && previous.part == part) {
+            return false
+        }
         val mark = ReadingMark(row, part, top, height)
         if (previous != null) sections.remove(previous)
         marks[token] = mark
         if (token is ReadingTextSection) sections[mark] = token
-        revision++
+        if (propagateToChildren && previous != null && previous.top != top) {
+            val delta = top - previous.top
+            childrenByParent[token]?.forEach { childToken ->
+                val childMark = marks[childToken] ?: return@forEach
+                val shifted = childMark.copy(top = childMark.top + delta)
+                val section = sections.remove(childMark)
+                marks[childToken] = shifted
+                if (section != null) sections[shifted] = section
+            }
+        }
+        return true
+    }
+
+    private fun refreshAttachedMarks() {
+        val origin = content?.takeIf { it.isAttached } ?: return
+        for ((token, coords) in geometry) {
+            if (!coords.isAttached) continue
+            val (row, part) = children[token] ?: continue
+            val top = origin.localPositionOf(coords, Offset.Zero).y.roundToInt()
+            val height = coords.size.height
+            val previous = marks[token]
+            if (previous != null && previous.top == top && previous.height == height && previous.row == row && previous.part == part) {
+                continue
+            }
+            val mark = ReadingMark(row, part, top, height)
+            if (previous != null) sections.remove(previous)
+            marks[token] = mark
+            if (token is ReadingTextSection) sections[mark] = token
+        }
     }
 
     fun remove(token: Any) {
         geometry.remove(token)
         children.remove(token)
+        parentOf.remove(token)?.let { parent ->
+            val siblings = childrenByParent[parent]
+            siblings?.remove(token)
+            if (siblings != null && siblings.isEmpty()) childrenByParent.remove(parent)
+        }
+        childrenByParent.remove(token)?.forEach { childToken ->
+            parentOf.remove(childToken)
+        }
         marks.remove(token)?.let {
             sections.remove(it)
             revision++
@@ -188,36 +286,50 @@ internal class ChatReadingLayout {
         scroll: Int,
         height: Int,
     ): ChatReadingPosition? {
+        refreshAttachedMarks()
         val position = captureReadingPosition(marks.values, scroll, height) ?: return null
         val first = position.candidates.first()
         val line = sections[first]?.capture(scroll - first.top) ?: return position
         return position.copy(candidates = listOf(first.copy(line = line)) + position.candidates.drop(1))
     }
 
-    fun restore(position: ChatReadingPosition): Int? = position.restore(marks.values) { mark, line -> sections[mark]?.resolve(line) }
+    fun restore(position: ChatReadingPosition): Int? {
+        refreshAttachedMarks()
+        return position.restore(marks.values) { mark, line -> sections[mark]?.resolve(line) }
+    }
 
     fun source(
         id: Long,
         role: String? = null,
-    ): Int? = marks.values.firstOrNull { it.row.server == id && it.part == null && (role == null || role == it.row.role) }?.top
+    ): Int? {
+        refreshAttachedMarks()
+        return marks.values.firstOrNull { it.row.server == id && it.part == null && (role == null || role == it.row.role) }?.top
+    }
 
-    fun source(row: ReadingRow): Int? = marks.values.firstOrNull { it.part == null && it.row.matches(row) }?.top
+    fun source(row: ReadingRow): Int? {
+        refreshAttachedMarks()
+        return marks.values.firstOrNull { it.part == null && it.row.matches(row) }?.top
+    }
 
-    fun previewTop(turn: Long): Int? =
-        marks.values.asSequence()
+    fun previewTop(turn: Long): Int? {
+        refreshAttachedMarks()
+        return marks.values.asSequence()
             .filter { it.row.role == "assistant" && it.row.time == turn && it.part?.startsWith("page:") == true }
             .minOfOrNull { it.top }
+    }
 
-    fun rowBottom(serverId: Long): Int? =
-        marks.values.firstOrNull { it.row.server == serverId && it.part == null }?.let {
-            it.top +
-                it.height
+    fun rowBottom(serverId: Long): Int? {
+        refreshAttachedMarks()
+        return marks.values.firstOrNull { it.row.server == serverId && it.part == null }?.let {
+            it.top + it.height
         }
+    }
 }
 
 private data class ReadingContext(
     val layout: ChatReadingLayout,
     val row: ReadingRow,
+    val parentToken: Any? = null,
 )
 
 private val LocalReadingContext = staticCompositionLocalOf<ReadingContext?> { null }
@@ -237,6 +349,7 @@ internal fun ReadingTranscript(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // An independent content node gives every measurement an unscrolled coordinate system.
+    // Using onPlaced avoids per-scroll-pixel callbacks across every message in a long transcript.
     Box(
         Modifier
             .fillMaxSize()
@@ -253,7 +366,7 @@ internal fun ReadingTranscript(
         ) {
             ReadingDensity {
                 Column(
-                    Modifier.fillMaxWidth().onGloballyPositioned(reading::contentPlaced).padding(top = 16.dp, bottom = bottom),
+                    Modifier.fillMaxWidth().onPlaced(reading::contentPlaced).padding(top = 16.dp, bottom = bottom),
                     content = content,
                 )
             }
@@ -268,10 +381,27 @@ internal fun ReadingMessage(
     preview: PreviewMessage? = null,
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(
-        LocalReadingContext provides ReadingContext(layout, row),
-        LocalPreviewMessage provides preview,
-    ) { ReadingSection(null, content) }
+    val trackText = row.role == "user"
+    val token = remember(layout, trackText) { if (trackText) layout.textSection() else Any() }
+    DisposableEffect(layout, token) { onDispose { layout.remove(token) } }
+    SideEffect { layout.updateMeta(token, row, null) }
+    val ctx = remember(layout, row, token) { ReadingContext(layout, row, token) }
+    Box(Modifier.fillMaxWidth().onPlaced { layout.placed(token, row, null, it) }) {
+        if (token is ReadingTextSection) {
+            CompositionLocalProvider(
+                LocalReadingContext provides ctx,
+                LocalPreviewMessage provides preview,
+                LocalReadingText provides token,
+                content = content,
+            )
+        } else {
+            CompositionLocalProvider(
+                LocalReadingContext provides ctx,
+                LocalPreviewMessage provides preview,
+                content = content,
+            )
+        }
+    }
 }
 
 @Composable
@@ -287,13 +417,267 @@ internal fun ReadingSection(
     val trackText = part?.startsWith("body:") == true || (part == null && anchor.row.role == "user")
     val token = remember(anchor.layout, trackText) { if (trackText) anchor.layout.textSection() else Any() }
     DisposableEffect(anchor.layout, token) { onDispose { anchor.layout.remove(token) } }
-    Box(Modifier.fillMaxWidth().onGloballyPositioned { anchor.layout.placed(token, anchor.row, part, it) }) {
+    SideEffect { anchor.layout.updateMeta(token, anchor.row, part, anchor.parentToken) }
+    Box(Modifier.fillMaxWidth().onPlaced { anchor.layout.placed(token, anchor.row, part, it, anchor.parentToken) }) {
         if (token is ReadingTextSection) {
             CompositionLocalProvider(LocalReadingText provides token, content = content)
         } else {
             content()
         }
     }
+}
+
+internal const val INITIAL_TRANSCRIPT_WINDOW = 16
+internal const val TRANSCRIPT_EXPAND_BATCH = 16
+
+internal data class TranscriptWindow(
+    val startIndex: Int,
+    val endExclusive: Int,
+    val totalCount: Int,
+) {
+    val isComplete: Boolean get() = startIndex <= 0 && endExclusive >= totalCount
+    val range: IntRange get() = startIndex until endExclusive
+}
+
+internal fun initialTranscriptWindow(
+    totalCount: Int,
+    anchorIndex: Int? = null,
+    initialSize: Int = INITIAL_TRANSCRIPT_WINDOW,
+): TranscriptWindow {
+    require(initialSize > 0)
+    if (totalCount <= 0) return TranscriptWindow(0, 0, 0)
+    if (totalCount <= initialSize) return TranscriptWindow(0, totalCount, totalCount)
+    if (anchorIndex == null || anchorIndex !in 0 until totalCount) {
+        return TranscriptWindow(totalCount - initialSize, totalCount, totalCount)
+    }
+    val before = initialSize / 3
+    val start = (anchorIndex - before).coerceIn(0, totalCount - initialSize)
+    return TranscriptWindow(start, start + initialSize, totalCount)
+}
+
+internal fun expandTranscriptWindow(
+    current: TranscriptWindow,
+    totalCount: Int,
+    batchSize: Int = TRANSCRIPT_EXPAND_BATCH,
+): TranscriptWindow {
+    require(batchSize > 0)
+    if (totalCount <= 0) return TranscriptWindow(0, 0, 0)
+    val clampedStart = current.startIndex.coerceIn(0, totalCount)
+    val clampedEnd = current.endExclusive.coerceIn(clampedStart, totalCount)
+    if (clampedStart <= 0 && clampedEnd >= totalCount) {
+        return TranscriptWindow(0, totalCount, totalCount)
+    }
+    // Expand downward to tail first if anchored near the top, then expand upward in bounded batches.
+    if (clampedEnd < totalCount) {
+        val nextEnd = (clampedEnd + batchSize).coerceAtMost(totalCount)
+        val remaining = batchSize - (nextEnd - clampedEnd)
+        val nextStart = if (remaining > 0) (clampedStart - remaining).coerceAtLeast(0) else clampedStart
+        return TranscriptWindow(nextStart, nextEnd, totalCount)
+    }
+    val nextStart = (clampedStart - batchSize).coerceAtLeast(0)
+    return TranscriptWindow(nextStart, totalCount, totalCount)
+}
+
+internal fun ensureIndexInTranscriptWindow(
+    current: TranscriptWindow,
+    index: Int,
+    totalCount: Int,
+): TranscriptWindow {
+    if (totalCount <= 0) return TranscriptWindow(0, 0, 0)
+    if (index !in 0 until totalCount) return current.copy(totalCount = totalCount)
+    val start = minOf(current.startIndex.coerceIn(0, totalCount), index)
+    val end = maxOf(current.endExclusive.coerceIn(start, totalCount), index + 1)
+    return TranscriptWindow(start, end, totalCount)
+}
+
+/**
+ * Reconciles an active [TranscriptWindow] across list appends, prepends (`loadMore`), edits, or
+ * session resets without losing the visible range or jumping the user's reading anchor.
+ */
+internal fun reconcileTranscriptWindow(
+    previous: TranscriptWindow,
+    previousKeys: List<Any>,
+    newKeys: List<Any>,
+    anchorIndex: Int? = null,
+    initialSize: Int = INITIAL_TRANSCRIPT_WINDOW,
+): TranscriptWindow {
+    val total = newKeys.size
+    if (total <= 0) return TranscriptWindow(0, 0, 0)
+    if (total <= initialSize) return TranscriptWindow(0, total, total)
+    if (previousKeys.isEmpty() || previous.totalCount <= 0) {
+        return initialTranscriptWindow(total, anchorIndex, initialSize)
+    }
+    val prevStart = previous.startIndex.coerceIn(0, previousKeys.size)
+    val prevEnd = previous.endExclusive.coerceIn(prevStart, previousKeys.size)
+    if (prevStart == 0 && prevEnd >= previousKeys.size) {
+        // Already fully expanded: keep all rows visible including newly prepended or appended pages.
+        return TranscriptWindow(0, total, total)
+    }
+    val firstKey = previousKeys.getOrNull(prevStart)
+    val mappedStart = if (firstKey != null) newKeys.indexOf(firstKey) else -1
+    if (mappedStart < 0) {
+        return initialTranscriptWindow(total, anchorIndex, initialSize)
+    }
+    val wasAtTail = prevEnd >= previousKeys.size
+    val width = (prevEnd - prevStart).coerceAtLeast(initialSize)
+    val nextEnd = if (wasAtTail) total else (mappedStart + width).coerceIn(mappedStart + 1, total)
+    val nextStart = mappedStart.coerceIn(0, (nextEnd - 1).coerceAtLeast(0))
+    val base = TranscriptWindow(nextStart, nextEnd, total)
+    return if (anchorIndex != null && anchorIndex in 0 until total) {
+        ensureIndexInTranscriptWindow(base, anchorIndex, total)
+    } else {
+        base
+    }
+}
+
+internal fun findTranscriptAnchorIndex(
+    rows: List<ReadingRow>,
+    readingPosition: ChatReadingPosition?,
+    revealRowId: Long?,
+    reopenedReplyRowId: Long?,
+): Int? {
+    if (rows.isEmpty()) return null
+    if (revealRowId != null) {
+        val hit = rows.indexOfFirst { it.server == revealRowId }
+        if (hit >= 0) return hit
+    }
+    if (readingPosition != null) {
+        for (candidate in readingPosition.candidates) {
+            val hit = rows.indexOfFirst { candidate.row.matches(it) }
+            if (hit >= 0) return hit
+        }
+    }
+    if (reopenedReplyRowId != null) {
+        val hit = rows.indexOfFirst { it.server == reopenedReplyRowId }
+        if (hit >= 0) return hit
+    }
+    return null
+}
+
+/**
+ * Generates prepend/append-stable unique Compose `key(...)` tokens for every row in a transcript
+ * timeline so prepending earlier history pages or expanding an initial window reuses existing
+ * row compositions and reading anchors without re-parsing or recreating them.
+ */
+internal fun transcriptRowKeys(rows: List<ReadingRow>): List<Any> {
+    if (rows.isEmpty()) return emptyList()
+    val counts = HashMap<String, Int>(rows.size * 2)
+    return ArrayList<Any>(rows.size).apply {
+        for (row in rows) {
+            val base =
+                when {
+                    row.server != null -> "s:${row.server}:${row.role}"
+                    !row.admission.isNullOrBlank() -> "a:${row.admission}:${row.role}"
+                    row.time > 0L -> "t:${row.time}:${row.role}"
+                    row.local != null -> "l:${System.identityHashCode(row.local)}:${row.role}"
+                    else -> "r:${row.role}"
+                }
+            val ordinal = counts.getOrDefault(base, 0)
+            counts[base] = ordinal + 1
+            add(if (ordinal == 0) base else "$base#$ordinal")
+        }
+    }
+}
+
+internal class TranscriptWindowController {
+    private var committedWindow: TranscriptWindow = TranscriptWindow(0, 0, 0)
+    private var committedKeys: List<Any> = emptyList()
+    internal var expandTick by mutableIntStateOf(0)
+        private set
+
+    val currentWindow: TranscriptWindow get() = committedWindow
+
+    /**
+     * Pure computation safe to call during composition (never mutates Compose snapshot state).
+     */
+    fun computeWindow(
+        keys: List<Any>,
+        anchorIndex: Int?,
+    ): TranscriptWindow {
+        // Subscribe callers in composition to effect-driven batch expansions.
+        if (expandTick < 0) return committedWindow
+        return if (keys == committedKeys) {
+            if (anchorIndex != null && anchorIndex in 0 until keys.size && anchorIndex !in committedWindow.range) {
+                ensureIndexInTranscriptWindow(committedWindow, anchorIndex, keys.size)
+            } else {
+                committedWindow
+            }
+        } else {
+            reconcileTranscriptWindow(committedWindow, committedKeys, keys, anchorIndex)
+        }
+    }
+
+    /** Called strictly from [SideEffect] after composition succeeds. */
+    fun commit(
+        window: TranscriptWindow,
+        keys: List<Any>,
+    ) {
+        committedWindow = window
+        committedKeys = keys
+    }
+
+    fun isComplete(totalCount: Int): Boolean =
+        totalCount <= 0 || (committedWindow.startIndex <= 0 && committedWindow.endExclusive >= totalCount)
+
+    /**
+     * Expands by one batch (called strictly from [LaunchedEffect], never during composition).
+     * Returns `true` when the window expanded, or `false` if already complete or blocked from
+     * unanchored upward prepending.
+     */
+    fun expandOnce(
+        totalCount: Int,
+        batchSize: Int = TRANSCRIPT_EXPAND_BATCH,
+        allowUpwardPrepend: () -> Boolean = { true },
+    ): Boolean {
+        if (isComplete(totalCount)) return false
+        val next = expandTranscriptWindow(committedWindow, totalCount, batchSize)
+        if (next == committedWindow) return false
+        if (next.startIndex < committedWindow.startIndex && !allowUpwardPrepend()) {
+            return false
+        }
+        committedWindow = next
+        expandTick++
+        return true
+    }
+}
+
+internal data class TranscriptRenderSlice(
+    val window: TranscriptWindow,
+    val rowKeys: List<Any>,
+)
+
+@Composable
+internal fun rememberTranscriptRenderSlice(
+    sessionKey: String,
+    timeline: List<SubagentTimelineMessage>,
+    readingPosition: ChatReadingPosition?,
+    revealRowId: Long?,
+    reopenedReplyRowId: Long?,
+    scrollState: ScrollState,
+    following: Boolean = true,
+    ensureAnchorBeforePrepend: () -> Boolean = { true },
+): TranscriptRenderSlice {
+    val rows = remember(timeline) { timeline.map { it.readingRow() } }
+    val rowKeys = remember(rows) { transcriptRowKeys(rows) }
+    val anchorIndex =
+        remember(rows, readingPosition, revealRowId, reopenedReplyRowId) {
+            findTranscriptAnchorIndex(rows, readingPosition, revealRowId, reopenedReplyRowId)
+        }
+    val controller = remember(sessionKey) { TranscriptWindowController() }
+    val active = controller.computeWindow(rowKeys, anchorIndex)
+    SideEffect { controller.commit(active, rowKeys) }
+    val canPrependSafely by rememberUpdatedState(
+        newValue = { following || ensureAnchorBeforePrepend() },
+    )
+    val hasAnchorOrFollow = following || readingPosition != null
+    LaunchedEffect(sessionKey, scrollState.isScrollInProgress, rowKeys.size, hasAnchorOrFollow) {
+        while (!controller.isComplete(rowKeys.size) && !scrollState.isScrollInProgress) {
+            withFrameNanos { }
+            if (scrollState.isScrollInProgress) break
+            if (!controller.expandOnce(rowKeys.size, allowUpwardPrepend = canPrependSafely)) break
+        }
+    }
+    return TranscriptRenderSlice(active, rowKeys)
 }
 
 internal const val DEFAULT_READING_POSITION_CAP = 80

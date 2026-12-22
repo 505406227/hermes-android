@@ -76,6 +76,9 @@ internal sealed interface ExcerptBlock {
 /** The exact reply parser used on screen. Never resolve a link or remote Markdown image. */
 internal fun excerptBlocks(body: String): List<ExcerptBlock> {
     if (body.isBlank()) return emptyList()
+    tryParsePlainProseBlocks(body)?.let { plainBlocks ->
+        return plainBlocks.map { ExcerptBlock.Prose(it) }
+    }
     val document = assistantMarkdownParser.parse(body)
     return buildList {
         for (block in assistantRichBlocks(body, document)) add(ExcerptBlock.Prose(block))

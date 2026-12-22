@@ -37,37 +37,28 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import java.time.ZoneId
 
-private class MessagePart(
-    val start: Int,
-    val text: String,
-    val blocks: List<AssistantRichBlock>,
-    val fences: List<AssistantCodeFence>,
-    val document: MessageDocument?,
-)
+private const val STATIC_PARSE_CACHE_CAPACITY = 128
+private const val STATIC_PARSE_CACHE_MAX_CHARS = 32_768
 
-private fun messageParts(
-    source: String,
-    stream: StreamingMarkdown?,
-): List<MessagePart> {
-    stream?.append(source)?.let { return listOf(MessagePart(0, source, it, emptyList(), null)) }
-    val parsed = assistantMarkdownParser.parse(source)
-    val docs = messageDocuments(source, parsed)
-    val parts = mutableListOf<MessagePart>()
-    var start = 0
-    fun addMarkdown(end: Int) {
-        val text = source.substring(start, end)
-        if (text.isBlank()) return
-        val tree = if (docs.isEmpty()) parsed else assistantMarkdownParser.parse(text)
-        val blocks = assistantRichBlocks(text, tree)
-        if (docs.isEmpty()) stream?.record(source, tree, blocks)
-        parts += MessagePart(start, text, blocks, assistantCodeFences(text, tree), null)
+private val completedPartsCache =
+    object : LinkedHashMap<String, List<MessagePart>>(STATIC_PARSE_CACHE_CAPACITY + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MessagePart>>?): Boolean =
+            size > STATIC_PARSE_CACHE_CAPACITY
     }
-    for (doc in docs) {
-        addMarkdown(doc.start)
-        parts += MessagePart(doc.start, "", emptyList(), emptyList(), doc)
-        start = doc.end
+
+internal fun cachedStaticMessageParts(source: String): List<MessagePart> {
+    if (source.isBlank()) return emptyList()
+    if (source.length <= STATIC_PARSE_CACHE_MAX_CHARS) {
+        synchronized(completedPartsCache) {
+            completedPartsCache[source]?.let { return it }
+        }
     }
-    addMarkdown(source.length)
+    val parts = parseMessageParts(source)
+    if (source.length <= STATIC_PARSE_CACHE_MAX_CHARS) {
+        synchronized(completedPartsCache) {
+            completedPartsCache[source] = parts
+        }
+    }
     return parts
 }
 
@@ -92,21 +83,59 @@ internal fun AssistantMessageBody(
             return
         }
     }
-    val stream = if (generating) remember { StreamingMarkdown() } else null
-    val parts = remember(source, stream) { messageParts(source, stream) }
-    // Enforce single-message cap of 6 unique external preview refs across all prose blocks.
+    val stream = if (generating) remember { StreamingReplyCache() } else null
+    val parts = remember(source, stream) { stream?.parse(source) ?: cachedStaticMessageParts(source) }
+    // Enforce single-message cap of 6 unique external preview refs across all prose blocks without
+    // allocating sets or sequences on the common path where no external issue refs exist.
     val allowedExternalRefKeys =
         remember(parts) {
-            val keys = LinkedHashSet<String>()
-            for (block in parts.asSequence().flatMap { it.blocks }) {
-                for (ref in block.externalRefs) {
-                    if (keys.size >= EXTERNAL_PREVIEW_MAX_PER_MESSAGE) break
-                    keys += ref.cacheKey
+            var hasRefs = false
+            outer@ for (part in parts) {
+                for (block in part.blocks) {
+                    if (block.externalRefs.isNotEmpty()) {
+                        hasRefs = true
+                        break@outer
+                    }
                 }
-                if (keys.size >= EXTERNAL_PREVIEW_MAX_PER_MESSAGE) break
             }
-            keys.toSet()
+            if (!hasRefs) {
+                emptySet()
+            } else {
+                val keys = LinkedHashSet<String>()
+                collect@ for (part in parts) {
+                    for (block in part.blocks) {
+                        for (ref in block.externalRefs) {
+                            if (keys.size >= EXTERNAL_PREVIEW_MAX_PER_MESSAGE) break@collect
+                            keys += ref.cacheKey
+                        }
+                    }
+                }
+                keys.toSet()
+            }
         }
+    val previewBundle =
+        if (allowedExternalRefKeys.isEmpty()) {
+            null
+        } else {
+            remember(externalPreviews, onRequestExternalPreview, allowedExternalRefKeys) {
+                ExternalPreviewBundle(externalPreviews, onRequestExternalPreview, allowedExternalRefKeys)
+            }
+        }
+    val single = parts.singleOrNull()
+    if (single != null && single.document == null) {
+        if (visibleCharacters > single.start) {
+            AssistantMarkdownBody(
+                p = p,
+                part = single,
+                visibleCharacters = visibleCharacters - single.start,
+                animateReveal = animateReveal,
+                allowTableExport = allowTableExport,
+                previewBundle = previewBundle,
+                calendarActions = calendarActions,
+            )
+        }
+        return
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (part in parts) {
             if (visibleCharacters <= part.start) break
@@ -114,15 +143,13 @@ internal fun AssistantMessageBody(
                 val doc = part.document
                 if (doc == null) {
                     AssistantMarkdownBody(
-                        p,
-                        part,
-                        visibleCharacters - part.start,
-                        animateReveal,
-                        allowTableExport,
-                        externalPreviews,
-                        onRequestExternalPreview,
-                        allowedExternalRefKeys,
-                        calendarActions,
+                        p = p,
+                        part = part,
+                        visibleCharacters = visibleCharacters - part.start,
+                        animateReveal = animateReveal,
+                        allowTableExport = allowTableExport,
+                        previewBundle = previewBundle,
+                        calendarActions = calendarActions,
                     )
                 } else {
                     if (generating || doc.end > visibleCharacters) {
@@ -146,9 +173,7 @@ private fun AssistantMarkdownBody(
     visibleCharacters: Int,
     animateReveal: Boolean,
     allowTableExport: Boolean,
-    externalPreviews: Map<String, ExternalIssuePreviewData>,
-    onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)?,
-    allowedExternalRefKeys: Set<String>,
+    previewBundle: ExternalPreviewBundle?,
     calendarActions: Boolean,
 ) {
     val source = part.text
@@ -167,8 +192,24 @@ private fun AssistantMarkdownBody(
             if (fence != null && (block == null || fence.start < block.start)) {
                 if (fence.bodyStart > visibleEnd) break
                 key(fence.start) {
+                    val complete = fence.closed && fence.endExclusive <= visibleEnd
+                    val cutoff = minOf(visibleEnd, fence.endExclusive)
+                    val raw =
+                        if (complete && fence.completeCode != null) {
+                            fence.completeCode
+                        } else {
+                            remember(fence, cutoff) { fence.visibleCode(cutoff) }
+                        }
                     RevealedBlock(animateReveal && fence.start >= initialEnd) {
-                        FenceOrCard(p, fence, source, visibleEnd, calendarActions, part.start)
+                        FenceOrCard(
+                            p = p,
+                            language = fence.language,
+                            isMermaid = fence.isMermaid,
+                            complete = complete,
+                            raw = raw,
+                            calendarActions = calendarActions,
+                            readingStart = part.start + fence.start,
+                        )
                     }
                 }
                 fenceIndex++
@@ -181,13 +222,8 @@ private fun AssistantMarkdownBody(
                     val sourceOffset = part.start
                     val cutoff = minOf(visibleEnd, parsed.end)
                     val partialSource = source.takeIf { cutoff < parsed.end }
-                    val linksReady =
-                        visibleEnd == source.length &&
-                            parsed.runs.any { it.style.url != null || "://" in it.text }
-                    val hasRefs = parsed.externalRefs.isNotEmpty()
-                    val previews = if (hasRefs) externalPreviews else emptyMap()
-                    val request = onRequestExternalPreview.takeIf { hasRefs }
-                    val allowed = allowedExternalRefKeys.takeIf { hasRefs }
+                    val linksReady = visibleEnd == source.length && parsed.hasLinks
+                    val blockPreviews = previewBundle.takeIf { parsed.externalRefs.isNotEmpty() }
                     RevealedBlock(animateReveal && block.start >= initialEnd) {
                         AssistantProseBlock(
                             p = p,
@@ -197,9 +233,7 @@ private fun AssistantMarkdownBody(
                             visible = cutoff,
                             linksReady = linksReady,
                             allowTableExport = allowTableExport,
-                            externalPreviews = previews,
-                            onRequestExternalPreview = request,
-                            allowedExternalRefKeys = allowed,
+                            previewBundle = blockPreviews,
                         )
                     }
                 }
@@ -226,29 +260,27 @@ private fun RevealedBlock(
 @Composable
 private fun FenceOrCard(
     p: Palette,
-    fence: AssistantCodeFence,
-    source: String,
-    visibleEnd: Int,
+    language: String,
+    isMermaid: Boolean,
+    complete: Boolean,
+    raw: String,
     calendarActions: Boolean,
-    sourceOffset: Int,
+    readingStart: Int,
 ) {
-    val complete = fence.closed && fence.endExclusive <= visibleEnd
-    val raw = remember(source, fence, minOf(visibleEnd, fence.endExclusive)) {
-        fence.visibleCode(source, visibleEnd)
-    }
     if (complete) {
         val localZone = ZoneId.systemDefault()
-        val calendar = remember(fence.language, raw, localZone) { calendarFence(fence.language, raw, localZone) }
+        val calendar = remember(language, raw, localZone) { calendarFence(language, raw, localZone) }
         if (calendar != null) {
             ReplyCalendarCard(p, calendar, raw, localZone, calendarActions)
             return
         }
     }
-    val card = remember(complete, fence.language, raw) {
-        if (complete) parseAssistantCard(fence.language, raw) else null
-    }
+    val card =
+        remember(complete, language, raw) {
+            if (complete) parseAssistantCard(language, raw) else null
+        }
     val mermaid =
-        if (complete && card == null && fence.isMermaid) {
+        if (complete && card == null && isMermaid) {
             val parsed = remember(raw) { parseMermaidDiagram(raw) }
             (parsed as? MermaidParseResult.Parsed)?.let { raw to it.diagram }
         } else {
@@ -257,11 +289,11 @@ private fun FenceOrCard(
     when {
         // Render validated files once below the turn, including those recovered
         // from successful tool results when a fence is broken or missing.
-        fence.language == "hermes-file" && LocalPhoneApi.current != null -> Unit
+        language == "hermes-file" && LocalPhoneApi.current != null -> Unit
         card != null -> AssistantCardView(p, card)
         mermaid != null -> MermaidDiagramCard(p = p, diagram = mermaid.second, rawCode = mermaid.first)
         else -> {
-            AssistantFencedCode(p, fence.language, raw, streaming = !complete, readingStart = sourceOffset + fence.start)
+            AssistantFencedCode(p, language, raw, streaming = !complete, readingStart = readingStart)
         }
     }
 }
