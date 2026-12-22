@@ -858,7 +858,21 @@ private fun GatewayConnectionEditorDialog(
     var sshRemotePort by remember(initial) { mutableStateOf(initial.ssh?.remotePort?.toString().orEmpty()) }
     var sshIdentityFile by remember(initial) { mutableStateOf(initial.ssh?.identityFile.orEmpty()) }
     var sshProxyJump by remember(initial) { mutableStateOf(initial.ssh?.proxyJump.orEmpty()) }
+    var confirmedPrivateHttpUrl by remember(initial) { mutableStateOf<String?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val liveUrlParsed =
+        remember(url, confirmedPrivateHttpUrl, kind) {
+            if (kind == GatewayConnectionKind.URL || kind == GatewayConnectionKind.CLOUD) {
+                enteredDashboardAddress(
+                    input = url.trim(),
+                    allowConfirmedPrivateHttp =
+                        !confirmedPrivateHttpUrl.isNullOrBlank() &&
+                            confirmedPrivateHttpUrl.equals(url.trim(), ignoreCase = true),
+                )
+            } else {
+                null
+            }
+        }
 
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
@@ -905,11 +919,34 @@ private fun GatewayConnectionEditorDialog(
                             onClearSubmitError()
                         },
                         enabled = !submitting,
-                        label = { Text("HTTPS Gateway 地址") },
+                        label = { Text("Gateway 地址（公网 HTTPS / 私有网络 HTTP）") },
                         placeholder = { Text("https://hermes.example.com") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (liveUrlParsed is DashboardServerInput.Valid && liveUrlParsed.server.isCleartextHttp) {
+                        SettingsNoticeCard(
+                            text = liveUrlParsed.server.transportSecurityNotice ?: "私有网络明文 HTTP 连接（未加密）",
+                            tone = HermesBadgeTone.Warning,
+                        )
+                    } else if (liveUrlParsed is DashboardServerInput.Invalid &&
+                        liveUrlParsed.requiresHttpConfirmation &&
+                        liveUrlParsed.suggestion != null
+                    ) {
+                        SettingsNoticeCard(
+                            text = liveUrlParsed.suggestion.transportSecurityNotice ?: liveUrlParsed.message,
+                            tone = HermesBadgeTone.Warning,
+                        )
+                        TextButton(
+                            enabled = !submitting,
+                            onClick = {
+                                confirmedPrivateHttpUrl = liveUrlParsed.suggestion.display
+                                url = liveUrlParsed.suggestion.display
+                                validationError = null
+                                onClearSubmitError()
+                            },
+                        ) { Text("确认使用私有网络 HTTP：${liveUrlParsed.suggestion.display}") }
+                    }
                 }
                 if (kind == GatewayConnectionKind.SSH) {
                     OutlinedTextField(
@@ -1013,7 +1050,15 @@ private fun GatewayConnectionEditorDialog(
                         runCatching {
                             val normalizedUrl =
                                 if (kind == GatewayConnectionKind.URL || kind == GatewayConnectionKind.CLOUD) {
-                                    when (val parsed = enteredDashboardAddress(url.trim())) {
+                                    when (
+                                        val parsed =
+                                            enteredDashboardAddress(
+                                                input = url.trim(),
+                                                allowConfirmedPrivateHttp =
+                                                    !confirmedPrivateHttpUrl.isNullOrBlank() &&
+                                                        confirmedPrivateHttpUrl.equals(url.trim(), ignoreCase = true),
+                                            )
+                                    ) {
                                         is DashboardServerInput.Valid -> parsed.server.display
                                         is DashboardServerInput.Invalid -> throw IllegalArgumentException(parsed.message)
                                     }

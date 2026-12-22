@@ -43,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -125,9 +126,21 @@ internal fun NousLoginScreen(
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val focus = LocalFocusManager.current
     var address by rememberSaveable { mutableStateOf(activeServer?.display.orEmpty()) }
-    val parsed = remember(address) { enteredDashboardAddress(address) }
+    var confirmedPrivateHttpAddress by rememberSaveable {
+        mutableStateOf(activeServer?.takeIf { it.isCleartextHttp }?.display)
+    }
+    val parsed =
+        remember(address, confirmedPrivateHttpAddress) {
+            enteredDashboardAddress(
+                input = address,
+                allowConfirmedPrivateHttp =
+                    !confirmedPrivateHttpAddress.isNullOrBlank() &&
+                        confirmedPrivateHttpAddress.equals(address.trim(), ignoreCase = true),
+            )
+        }
     val target = (parsed as? DashboardServerInput.Valid)?.server
     val invalid = (parsed as? DashboardServerInput.Invalid)?.takeIf { address.isNotEmpty() }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -320,11 +333,32 @@ internal fun NousLoginScreen(
                 if (target != null && !address.startsWith("https://", ignoreCase = true)) {
                     Text(target.display, style = MaterialTheme.typography.bodyMedium)
                 }
+                if (target != null && target.isCleartextHttp) {
+                    SettingsNoticeCard(
+                        text = target.transportSecurityNotice ?: "私有网络明文 HTTP 连接（未加密）",
+                        tone = HermesBadgeTone.Warning,
+                    )
+                }
                 if (invalid != null) {
                     Text(invalid.message, color = scheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 invalid?.suggestion?.let { suggestion ->
-                    TextButton(onClick = { address = suggestion.display }) { Text("采用 ${suggestion.display}") }
+                    if (invalid.requiresHttpConfirmation) {
+                        SettingsNoticeCard(
+                            text = suggestion.transportSecurityNotice ?: "私有网络明文 HTTP 连接需要显式确认",
+                            tone = HermesBadgeTone.Warning,
+                        )
+                        TextButton(
+                            onClick = {
+                                DashboardServerStore(context).add(suggestion, confirmPrivateHttp = true)
+                                confirmedPrivateHttpAddress = suggestion.display
+                                address = suggestion.display
+                                error = null
+                            },
+                        ) { Text("确认使用私有网络 HTTP：${suggestion.display}") }
+                    } else {
+                        TextButton(onClick = { address = suggestion.display }) { Text("采用 ${suggestion.display}") }
+                    }
                 }
             } else {
                 Text(loginSite.display, style = MaterialTheme.typography.titleMedium)

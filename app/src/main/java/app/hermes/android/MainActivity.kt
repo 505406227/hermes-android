@@ -1810,6 +1810,9 @@ class MainActivity : ComponentActivity() {
     internal val dashboard by lazy { DashboardSessions.get(this) }
     internal val loginTabs = LoginTabs(this)
     internal val themePreferences by lazy { HermesThemePreferences.create(this) }
+    internal val themeV2Store by lazy { ThemeV2Store.create(this) }
+    internal val localeManager by lazy { AppLocaleManager(this) }
+    internal var pendingParityAction by mutableStateOf<ParityInboundAction?>(null)
     private val unassigned by lazy {
         SharedContentInbox(this, getSharedPreferences(LocalDataMigration.SHARE_INBOX, MODE_PRIVATE), lifecycleScope)
     }
@@ -1855,34 +1858,50 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch(Dispatchers.IO) { runCatching { PendingDownloads(applicationContext).recover() } }
         // 窗口底色与系统栏跟主题偏好一致：键盘弹出 / 冷启动 / 转场都不会闪出错误底色
-        applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), systemDark()))
+        applyWindowAppearance(resolveWindowAppearance(this, visibleAppearance(), systemDark(), themeV2Store.active.value))
         receiveSharedContent(intent, savedInstanceState?.getString("mo.shareDelivery"), savedInstanceState?.getString("mo.shareRecipient"))
         if (dashboard.account == null) {
             ResultReminders.take(intent, null)
             RelayNotifications.consume(intent)
         }
         receiveAssistPage(intent)
+        receiveParityIntent(intent)
         setContent {
             val current = currentWorkspace()
-            HermesTheme(preferences = themePreferences, minimal = current?.preferences?.activeMode == UsageMode.Minimal) {
-                val scheme = MaterialTheme.colorScheme
-                val dark = LocalHermesAppearance.current.resolveDarkTheme(isSystemInDarkTheme())
-                val windowAppearance = remember(scheme, dark) { resolveWindowAppearance(scheme, dark) }
-                SideEffect { applyWindowAppearance(windowAppearance) }
-                if (current == null) {
-                    SideEffect { WorkspaceWidgets.clear(this@MainActivity) }
-                    val entry = rememberSaveableStateHolder()
-                    val draft = remember { PhoneEntryDraft() }
-                    entry.SaveableStateProvider(if (dashboard.phoneSheet) "phone" else "remote") {
-                        if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard, draft) else Login()
+            val effectiveLocale by localeManager.effectiveLocale.collectAsState()
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = effectiveLocale) {
+                HermesThemeWithV2(
+                    preferences = themePreferences,
+                    minimal = current?.preferences?.activeMode == UsageMode.Minimal,
+                    themeV2Store = themeV2Store,
+                ) {
+                    val appearanceConfig = LocalHermesAppearance.current
+                    val systemDark = isSystemInDarkTheme()
+                    val activeThemeV2 = LocalActiveThemePackV2.current
+                    val windowAppearance =
+                        remember(appearanceConfig, systemDark, activeThemeV2) {
+                            resolveWindowAppearance(this@MainActivity, appearanceConfig, systemDark, activeThemeV2)
+                        }
+                    SideEffect { applyWindowAppearance(windowAppearance) }
+                    if (current == null) {
+                        LaunchedEffect(Unit) {
+                            WorkspaceWidgets.clear(this@MainActivity)
+                            SystemIntegrationShortcuts.clearAccountShortcuts(this@MainActivity)
+                            HermesQuickTilePrefs.updateRuntimeStatus(this@MainActivity, signedIn = false, activeRunCount = 0)
+                        }
+                        val entry = rememberSaveableStateHolder()
+                        val draft = remember { PhoneEntryDraft() }
+                        entry.SaveableStateProvider(if (dashboard.phoneSheet) "phone" else "remote") {
+                            if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard, draft) else Login()
+                        }
+                    } else {
+                        key(current) { AccountContent(current) }
+                        PhonePermissions.Present(
+                            current.account.storage.identity,
+                            if (current.account.api.phone != null) "本机" else current.account.api.origin.host,
+                        )
+                        if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard)
                     }
-                } else {
-                    key(current) { AccountContent(current) }
-                    PhonePermissions.Present(
-                        current.account.storage.identity,
-                        if (current.account.api.phone != null) "本机" else current.account.api.origin.host,
-                    )
-                    if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard)
                 }
             }
         }
@@ -1970,6 +1989,14 @@ class MainActivity : ComponentActivity() {
             RelayNotifications.consume(intent)
         }
         receiveAssistPage(intent)
+        receiveParityIntent(intent)
+    }
+
+    private fun receiveParityIntent(intent: Intent?) {
+        val expectedHash = parityAccountHash(dashboard.account?.storage?.identity ?: dashboard.account?.storage?.key)
+        extractParityInboundAction(intent, expectedHash)?.let { action ->
+            pendingParityAction = action
+        }
     }
 
     private fun receiveAssistPage(intent: Intent?) {
@@ -2216,6 +2243,7 @@ internal fun Root(
                 },
             )
         }
+    val parity = rememberParityRootState(ctx, api, accountKey)
     val accountLibrary =
         remember(wave2, groups) {
             val generation = state.authGeneration
@@ -7730,7 +7758,31 @@ internal fun Root(
                         })
                     },
                 ) { openSidebar ->
-                    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                    val parityShortcutAuthBots =
+                        verifiedRoutes.map { prof ->
+                            val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
+                            prof to label
+                        }
+                    BoxWithConstraints(
+                        Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding()
+                            .imePadding()
+                            .hermesExternalKeyboardShortcuts(
+                                onAction = { action ->
+                                    handleParityExternalShortcut(
+                                        action = action,
+                                        parity = parity,
+                                        authorizedBots = parityShortcutAuthBots,
+                                        onNewChat = ::newChat,
+                                        onOpenSettings = { workspace = HermesWorkspace.Settings(nextProfile ?: primaryBot) },
+                                        onToggleSidebar = openSidebar,
+                                        onSelectBot = { target -> openBotDraft(target, uiAuth) },
+                                        onOpenTimelineSearch = { parity.openChatOverlay(ParityChatOverlay.Timeline) },
+                                    )
+                                },
+                            ),
+                    ) {
                         val chatHeight = maxHeight
                         val splitCompactHeight = isShortLandscapeWindow(chatHeight.value)
                         val splitWindowAllowed = !minimal && canShowSplitMode(maxWidth.value)
@@ -7738,6 +7790,14 @@ internal fun Root(
                             activeChatProfile != null &&
                                 canChat(activeChatProfile) &&
                                 isPrivateAuthorityContract(chatContracts[activeChatProfile])
+                        LaunchedEffect(uiAuth, activeChatProfile, isSessionAuthorityActive) {
+                            wave2.probeWorkspaceCapabilities(
+                                profile = activeChatProfile,
+                                authGen = uiAuth,
+                                isSessionAuthority = isSessionAuthorityActive,
+                                onUnauthorized = ::handle401,
+                            )
+                        }
                         val availableSplitPanes =
                             wave2.availableSplitPanes(
                                 subagentAvailable = currentRoom == null && showSessionHistory && !session.previewUnavailable &&
@@ -7746,6 +7806,9 @@ internal fun Root(
                                             msg.parts.any { it is Part.Subagent || it is Part.DelegationNotice } ||
                                                 msg.role == "user" && msg.plainText.hasDelegationBatchHeader()
                                         }),
+                                profile = activeChatProfile,
+                                authGen = uiAuth,
+                                isSessionAuthority = isSessionAuthorityActive,
                             )
                         LaunchedEffect(availableSplitPanes) {
                             val currentPane = wave2.splitState.activePane
@@ -8169,7 +8232,47 @@ internal fun Root(
                             )
                         val panelContent: @Composable (SplitSecondaryPane, () -> Unit) -> Unit = { pane, closePane ->
                             when (pane) {
-                                SplitSecondaryPane.KANBAN, SplitSecondaryPane.ANALYTICS, SplitSecondaryPane.ROUTINES_INBOX -> Unit
+                                SplitSecondaryPane.KANBAN ->
+                                    ParityKanbanSplitPane(
+                                        wave2 = wave2,
+                                        uiAuth = uiAuth,
+                                        authorizedBots = authorizedBotPairs,
+                                        isSplitSecondary = true,
+                                        onBack = closePane,
+                                        onQuoteToChat = { quote ->
+                                            if (canEditTarget(session)) session.appendToDraft(quote)
+                                        },
+                                        onUnauthorized = ::handle401,
+                                    )
+                                SplitSecondaryPane.ANALYTICS ->
+                                    ParityAnalyticsSplitPane(
+                                        wave2 = wave2,
+                                        profile = activeChatProfile ?: primaryBot,
+                                        uiAuth = uiAuth,
+                                        online = profiles.directoryVerified,
+                                        isSplitPane = true,
+                                        onBack = closePane,
+                                        onUnauthorized = ::handle401,
+                                    )
+                                SplitSecondaryPane.ROUTINES_INBOX ->
+                                    ParityRoutinesInboxSplitPane(
+                                        sprint = sprint,
+                                        authorizedBots = authorizedBotPairs,
+                                        avatars = profiles.avatars,
+                                        uiAuth = uiAuth,
+                                        online = profiles.directoryVerified,
+                                        isSplitSecondary = true,
+                                        onBack = closePane,
+                                        onContinueInChat = { prof, sid, reply ->
+                                            openWorkspaceSession(
+                                                id = sid,
+                                                profile = prof,
+                                                draft = reply,
+                                                allowRoutineContinuation = true,
+                                            )
+                                        },
+                                        onUnauthorized = ::handle401,
+                                    )
                                 SplitSecondaryPane.SUBAGENT -> {
                                     if (currentRoom == null && showSessionHistory && !session.previewUnavailable &&
                                         activeChatProfile != null && !isSessionDenied(session)
@@ -8328,7 +8431,7 @@ internal fun Root(
                                         pane = pane,
                                         kanbanSnapshot = wave2.kanbanSnapshot,
                                         subagentRoster = splitSubagentRoster,
-                                        routinesUnreadCount = 0,
+                                        routinesUnreadCount = countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
                                         libraryCount = accountLibrary.visible.size,
                                         analyticsPeriodDays = wave2.usage.selectedDays(wave2.analyticsOwner(activeChatProfile, uiAuth)),
                                     )
@@ -8357,10 +8460,12 @@ internal fun Root(
                                             botIdentity = {
                                                 if (!minimal && currentRoom == null && showSessionHistory && !session.previewUnavailable) {
                                                     activeChatProfile?.takeIf(::canDisplayProfile)?.let { bot ->
-                                                        BotAvatar(
-                                                            bot,
-                                                            22.dp,
-                                                            Modifier.testTag("chat-bot-avatar"),
+                                                        AgentAvatarLongPressTarget(
+                                                            profileId = bot,
+                                                            size = 22.dp,
+                                                            onClick = { parity.openChatOverlay(ParityChatOverlay.AgentQuickPanel(bot)) },
+                                                            onLongPress = { parity.openChatOverlay(ParityChatOverlay.AgentQuickPanel(bot)) },
+                                                            modifier = Modifier.testTag("chat-bot-avatar"),
                                                             bitmap = profiles.avatars[bot],
                                                             working = privateStatus == RUNNING_LABEL,
                                                         )
@@ -8621,708 +8726,742 @@ internal fun Root(
                                             } else {
                                                 emptySet()
                                             }
-                                        ChatScreen(
-                                            p = p,
-                                            libraryActions = libraryActions,
-                                            sidePanel = sidePanel,
+                                        val parityCommandCenterSnap =
+                                            buildParityCommandCenterSnapshot(
+                                                serverOrigin = api.origin.toString().trimEnd('/'),
+                                                serverLabel = if (api.phone != null) "本机" else api.origin.host,
+                                                activeProfile = activeChatProfile ?: primaryBot ?: "default",
+                                                allowedProfiles = verifiedRoutes.toSet(),
+                                                session = session,
+                                                directorySessions = state.directory.sessions(),
+                                            )
+                                        ParityChatInlineBanners(
+                                            parity = parity,
+                                            api = api,
+                                            dashboardAccount = dashboardAccount,
+                                            activeProfile = activeChatProfile ?: primaryBot,
                                             session = session,
-                                            resultInbox = resultInbox.takeIf { mayRead && currentRoom == null },
-                                            readState =
-                                                markers.takeIf {
-                                                    mayRead &&
-                                                        state.logged &&
-                                                        state.authGeneration == uiAuth &&
-                                                        navigation.page == HomePage.Chat &&
-                                                        state.current === session
-                                                },
-                                            toolAccount =
-                                                dashboardAccount.takeIf {
-                                                    state.logged && uiAuth == state.authGeneration && showSessionHistory &&
-                                                        currentRoom == null && session.hostedRoomKey == null && !isSessionDenied(session)
-                                                },
-                                            phoneAssistAccount =
-                                                dashboardAccount.takeIf {
-                                                    mayRead && currentRoom == null && canChat(session.botProfile) && state.current === session
-                                                },
-                                            references =
-                                                referenceControls.takeIf {
-                                                    currentRoom == null && showSessionHistory && toolsEditable
-                                                },
-                                            onInsertInquiry = { request ->
-                                                if (state.current === session &&
-                                                    session === state.composer &&
-                                                    canPrepareInquiry(request, uiAuth) &&
-                                                    session.prepareInquiry(request, accountKey, prefs, confirmed = true) ==
-                                                    InquiryDestination.Inserted
-                                                ) {
-                                                    persist()
-                                                } else {
-                                                    session.feedback.report(SessionIssue.Sending, "无法插入问询，原有草稿已保留")
-                                                }
-                                            },
+                                            commandCenterSnapshot = parityCommandCenterSnap,
                                             minimal = minimal,
-                                            unreadResults =
-                                                if (sessionKeys.isEmpty()) {
-                                                    emptyList()
-                                                } else {
-                                                    resultEntries.filter { it.unread && sessionKeys.any(it.source::belongsToSession) }
-                                                },
-                                            hint = state.hint,
-                                            allowHistory = showSessionHistory,
-                                            allowChat =
-                                                currentRoom?.let { room ->
-                                                    profiles.directoryVerified &&
-                                                        canDisplayProfile(room.profile) &&
-                                                        groups.canReadRoom(room) &&
-                                                        groups.supports(room.profile, "groups.send") &&
-                                                        (
-                                                            if (room.created) {
-                                                                groups
-                                                                    .history(
-                                                                        room,
-                                                                    ).driver
-                                                            } else {
-                                                                groups.supports(room.profile, "groups.create")
-                                                            }
-                                                        )
-                                                } ?: canChat(session.botProfile),
-                                            allowAttachments =
-                                                currentRoom == null || groups.supports(currentRoom.profile, "groups.attachment.upload"),
-                                            modifier = weighted,
-                                            assistantProfile = session.botProfile ?: botDirectory?.defaultProfile,
-                                            loadScope = state.appScope,
-                                            loadPage = {
-                                                sid,
-                                                offset,
-                                                ->
-                                                historyLoader.loadHistoryPage(profileSessionKey(session.botProfile, sid), offset)
+                                            onJumpToCommandCenterItem = { item ->
+                                                val sid = item.source.sessionId
+                                                if (!sid.isNullOrBlank()) openWorkspaceSession(id = sid, profile = item.source.profile)
                                             },
-                                            onSend = sendFromComposer,
-                                            onRewriteAsNew =
-                                                when {
-                                                    !mayRead || !toolsEditable || session.queue.hasSources -> null
-                                                    currentRoom != null && groups.pending(currentRoom) == null && groups.followUp(currentRoom) == null ->
-                                                        { text, finishEdit ->
-                                                            state.logged && uiAuth == state.authGeneration &&
-                                                                state.current === session && groups.canReadRoom(currentRoom) &&
-                                                                roomSlot(session)?.let(groups::roomForDraft)?.key == currentRoom.key &&
-                                                                groups.pending(currentRoom) == null &&
-                                                                groups.followUp(currentRoom) == null &&
-                                                                sendGroup(
-                                                                    session,
-                                                                    text,
-                                                                    emptyList(),
-                                                                    consumeDraft = false,
-                                                                    finishEdit = finishEdit,
-                                                                )
-                                                        }
-                                                    currentRoom == null && chatContracts[activeChatProfile] == NativeChatContract.PlainDesktop ->
-                                                        { text, finishEdit ->
-                                                            val ok =
+                                            onInsertDraft = { text ->
+                                                if (canEditTarget(session)) session.appendToDraft(text)
+                                            },
+                                        )
+                                        CompositionLocalProvider(
+                                            LocalCapabilityManagementClient provides parity.capabilityClient,
+                                            LocalMemoryEditorClient provides parity.memoryClient,
+                                            LocalWebPreviewHost provides parity.webPreviewHost,
+                                            LocalNativeApprovalWithReason provides { turn, part, choice, reason ->
+                                                answerNativeApproval(scope, session, turn, part, choice, reason)
+                                            },
+                                        ) {
+                                            ChatScreen(
+                                                p = p,
+                                                libraryActions = libraryActions,
+                                                sidePanel = sidePanel,
+                                                session = session,
+                                                resultInbox = resultInbox.takeIf { mayRead && currentRoom == null },
+                                                readState =
+                                                    markers.takeIf {
+                                                        mayRead &&
+                                                            state.logged &&
+                                                            state.authGeneration == uiAuth &&
+                                                            navigation.page == HomePage.Chat &&
+                                                            state.current === session
+                                                    },
+                                                toolAccount =
+                                                    dashboardAccount.takeIf {
+                                                        state.logged && uiAuth == state.authGeneration && showSessionHistory &&
+                                                            currentRoom == null && session.hostedRoomKey == null && !isSessionDenied(session)
+                                                    },
+                                                phoneAssistAccount =
+                                                    dashboardAccount.takeIf {
+                                                        mayRead && currentRoom == null && canChat(session.botProfile) && state.current === session
+                                                    },
+                                                references =
+                                                    referenceControls.takeIf {
+                                                        currentRoom == null && showSessionHistory && toolsEditable
+                                                    },
+                                                onInsertInquiry = { request ->
+                                                    if (state.current === session &&
+                                                        session === state.composer &&
+                                                        canPrepareInquiry(request, uiAuth) &&
+                                                        session.prepareInquiry(request, accountKey, prefs, confirmed = true) ==
+                                                        InquiryDestination.Inserted
+                                                    ) {
+                                                        persist()
+                                                    } else {
+                                                        session.feedback.report(SessionIssue.Sending, "无法插入问询，原有草稿已保留")
+                                                    }
+                                                },
+                                                minimal = minimal,
+                                                unreadResults =
+                                                    if (sessionKeys.isEmpty()) {
+                                                        emptyList()
+                                                    } else {
+                                                        resultEntries.filter { it.unread && sessionKeys.any(it.source::belongsToSession) }
+                                                    },
+                                                hint = state.hint,
+                                                allowHistory = showSessionHistory,
+                                                allowChat =
+                                                    currentRoom?.let { room ->
+                                                        profiles.directoryVerified &&
+                                                            canDisplayProfile(room.profile) &&
+                                                            groups.canReadRoom(room) &&
+                                                            groups.supports(room.profile, "groups.send") &&
+                                                            (
+                                                                if (room.created) {
+                                                                    groups
+                                                                        .history(
+                                                                            room,
+                                                                        ).driver
+                                                                } else {
+                                                                    groups.supports(room.profile, "groups.create")
+                                                                }
+                                                            )
+                                                    } ?: canChat(session.botProfile),
+                                                allowAttachments =
+                                                    currentRoom == null || groups.supports(currentRoom.profile, "groups.attachment.upload"),
+                                                modifier = weighted,
+                                                assistantProfile = session.botProfile ?: botDirectory?.defaultProfile,
+                                                loadScope = state.appScope,
+                                                loadPage = {
+                                                    sid,
+                                                    offset,
+                                                    ->
+                                                    historyLoader.loadHistoryPage(profileSessionKey(session.botProfile, sid), offset)
+                                                },
+                                                onSend = sendFromComposer,
+                                                onRewriteAsNew =
+                                                    when {
+                                                        !mayRead || !toolsEditable || session.queue.hasSources -> null
+                                                        currentRoom != null && groups.pending(currentRoom) == null && groups.followUp(currentRoom) == null ->
+                                                            { text, finishEdit ->
                                                                 state.logged && uiAuth == state.authGeneration &&
-                                                                    state.current === session && canChat(session.botProfile) &&
-                                                                    session.canSubmitInDirectory() && session.live == null &&
-                                                                    session.nativePending == null && session.queue.entries.isEmpty()
-                                                            if (ok) {
-                                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                                    var handedOff = false
-                                                                    try {
-                                                                        handedOff =
-                                                                            startNative(
-                                                                                session,
-                                                                                text,
-                                                                                Api.newIdempotencyKey(),
-                                                                                attachments = emptyList(),
-                                                                                consumeDraft = false,
-                                                                                rewrittenReply = session.rewriteReply,
-                                                                            )
-                                                                    } finally {
-                                                                        finishEdit(handedOff)
+                                                                    state.current === session && groups.canReadRoom(currentRoom) &&
+                                                                    roomSlot(session)?.let(groups::roomForDraft)?.key == currentRoom.key &&
+                                                                    groups.pending(currentRoom) == null &&
+                                                                    groups.followUp(currentRoom) == null &&
+                                                                    sendGroup(
+                                                                        session,
+                                                                        text,
+                                                                        emptyList(),
+                                                                        consumeDraft = false,
+                                                                        finishEdit = finishEdit,
+                                                                    )
+                                                            }
+                                                        currentRoom == null && chatContracts[activeChatProfile] == NativeChatContract.PlainDesktop ->
+                                                            { text, finishEdit ->
+                                                                val ok =
+                                                                    state.logged && uiAuth == state.authGeneration &&
+                                                                        state.current === session && canChat(session.botProfile) &&
+                                                                        session.canSubmitInDirectory() && session.live == null &&
+                                                                        session.nativePending == null && session.queue.entries.isEmpty()
+                                                                if (ok) {
+                                                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                                        var handedOff = false
+                                                                        try {
+                                                                            handedOff =
+                                                                                startNative(
+                                                                                    session,
+                                                                                    text,
+                                                                                    Api.newIdempotencyKey(),
+                                                                                    attachments = emptyList(),
+                                                                                    consumeDraft = false,
+                                                                                    rewrittenReply = session.rewriteReply,
+                                                                                )
+                                                                        } finally {
+                                                                            finishEdit(handedOff)
+                                                                        }
                                                                     }
                                                                 }
+                                                                ok
                                                             }
-                                                            ok
-                                                        }
-                                                    else -> null
-                                                },
-                                            onStop = { stop(session, it) },
-                                            queue = session.queue,
-                                            runningInput = botPreferences.runningInput(),
-                                            queueActions =
-                                                remember(state, session, historyLoader) {
-                                                    composerQueueActions(
-                                                        state = state,
-                                                        session = session,
-                                                        allowSend = { canChat(session.botProfile) },
-                                                        onResumeComposer = { head -> resumeComposerQueue(session, head) },
-                                                    )
-                                                },
-                                            attachmentIntake = attachmentIntake,
-                                            onSendDroppedPhoto = ::sendDroppedPhoto,
-                                            locationSharingRoom = currentRoom,
-                                            groupHistory = currentRoom?.takeIf { transcriptAvailable }?.let(groups::history),
-                                            transcriptRequest = transcriptRequest,
-                                            sharing = sharing,
-                                            onCloseTranscriptTool = { transcriptRequest = null },
-                                            onQuote = { quote ->
-                                                state.current === session && canEditTarget(session) && session.appendToDraft(quote)
-                                            },
-                                            features = if (isPrivateAuthority) wave2.hermesFeatures(api) else HermesFeatures(),
-                                            nativeActions =
-                                                if (isPrivateAuthority &&
-                                                    !minimal &&
-                                                    !session.sessionId.isNullOrBlank()
-                                                ) {
-                                                    rememberComposerActions(
-                                                        sprint,
-                                                        wave2,
-                                                        session,
-                                                        state,
-                                                        activeChatProfile,
-                                                        uiAuth,
-                                                        prefs,
-                                                        dashboardAccount?.storage?.identity ?: accountKey,
-                                                        attachmentStore,
-                                                        ::handle401,
-                                                        features = { wave2.hermesFeatures(api) },
-                                                        canReview = {
-                                                            SLASH_MEDIA_CAPABILITY in activeChatRuntimeSummary?.capabilities.orEmpty()
-                                                        },
-                                                        follow = {
-                                                            if (state.current === session && !isSessionDenied(session)) {
-                                                                historyLoader.requestSessionHistory(session, force = true)
-                                                                observeDirectorySession(session)
-                                                            }
-                                                        },
-                                                        current = {
-                                                            state.current === session &&
-                                                                canChat(activeChatProfile) &&
-                                                                !isSessionDenied(session) &&
-                                                                canEditTarget(session) &&
-                                                                navigation.page == HomePage.Chat &&
-                                                                workspace == null &&
-                                                                !attachmentIntake.isImporting(session) &&
-                                                                session.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
-                                                        },
-                                                    )
-                                                } else {
-                                                    null
-                                                },
-                                            onReplyJump = { location ->
-                                                if (state.current === session &&
-                                                    showSessionHistory &&
-                                                    !isSessionDenied(session) &&
-                                                    location.belongsTo(session)
-                                                ) {
-                                                    requestedLocation = location
-                                                }
-                                            },
-                                            onBranch = ::startFork,
-                                            onWorkgroupProposal =
-                                                if (currentRoom == null &&
-                                                    (session.botProfile == null || session.botProfile == primaryBot)
-                                                ) {
-                                                    { message, plan ->
-                                                        val source = workgroupStore.sourceFor(session, message)
-                                                        val originals = workgroupStore.originals(source)
-                                                        val readable = originals.filter(attachmentStore::hasFile)
-                                                        val messages = session.displayHistory
-                                                        val at = messages.indexOf(message)
-                                                        val user = if (at > 0) messages.take(at).lastOrNull { it.role == "user" } else null
-                                                        val origin =
-                                                            WorkgroupOrigin(
-                                                                source,
-                                                                primaryBot,
-                                                                excerpt =
-                                                                    message
-                                                                        .workgroupMessageAction()
-                                                                        ?.displayed
-                                                                        ?.plainText
-                                                                        .orEmpty(),
-                                                                fileNames =
-                                                                    (user?.attachmentNames.orEmpty() + originals.map { it.name }).distinct() -
-                                                                        readable.map { it.name }.toSet(),
-                                                                localFiles = readable,
-                                                            )
-                                                        showMeeting(origin, plan)
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            forkingRow = forkAction.busyRow,
-                                            displayChoice = displaySettings.choice,
-                                            cachedMatch =
-                                                if (session.previewUnavailable) {
-                                                    null
-                                                } else {
-                                                    cachedLocation
-                                                        ?.takeIf { loc ->
-                                                            val expectedQualified =
-                                                                session.historySessionId?.let { profileSessionKey(session.botProfile, it) }
-                                                            loc.sessionKey == session.key &&
-                                                                loc.storedId == session.historySessionId &&
-                                                                (
-                                                                    loc.qualifiedSessionKey.isBlank() ||
-                                                                        loc.qualifiedSessionKey == expectedQualified
-                                                                ) &&
-                                                                (
-                                                                    loc.qualifiedSessionKey.isBlank() ||
-                                                                        loc.invalidationEpoch ==
-                                                                        currentSearchInvalidationEpoch(loc.qualifiedSessionKey)
-                                                                )
-                                                        }?.message
-                                                },
-                                            sourceToReveal = requestedLocation?.takeIf { it.sessionKey == session.key },
-                                            promptToReveal = requestedPrompt?.takeIf { it.sessionKey == session.key },
-                                            onPromptRevealed = { requestedPrompt = null },
-                                            onRevealGroupEvent = { eventId ->
-                                                currentRoom?.let { requestedGroupEvent = GroupEventLocation(it.key, eventId) }
-                                            },
-                                            onSourceRevealed = { if (requestedLocation === it) requestedLocation = null },
-                                            allowSessionApproval = !minimal && isPrivateAuthority && session.hostedRoomKey == null,
-                                            onApproval = { turn, part, choice -> answerNativeApproval(scope, session, turn, part, choice) },
-                                            onClarify = { turn, part, skip -> answerNativeClarification(scope, session, turn, part, skip) },
-                                            onRetry = { retryLast(session) },
-                                            onRetryHistory = { retryHistory(session) },
-                                            onTogglePart = { row, index -> toggleTimelinePart(session, row, index) },
-                                            onSettled = { commitTurn(session, it) },
-                                            groupTimeline =
-                                                currentRoom
-                                                    ?.takeIf { canDisplayProfile(it.profile) && groups.canReadRoom(it) }
-                                                    ?.let { room ->
-                                                        { area ->
-                                                            val canReadRoom = canDisplayProfile(room.profile) && groups.canReadRoom(room)
-                                                            HostedGroupTimeline(
-                                                                p,
-                                                                groups,
-                                                                room,
-                                                                area,
-                                                                workgroupStore = workgroupStore.takeIf { canReadRoom },
-                                                                readState = markers.takeIf { mayRead && canReadRoom },
-                                                                onShare = sharing?.open,
-                                                                onKeep =
-                                                                    if (mayRead && canReadRoom && !minimal) {
-                                                                        { event, file ->
-                                                                            if (state.current === session &&
-                                                                                !accountLibrary.keepGroup(room, event, file)
-                                                                            ) {
-                                                                                state.hint = "暂时无法保留，请回到原消息重试"
-                                                                            }
-                                                                        }
-                                                                    } else {
-                                                                        null
-                                                                    },
-                                                                requestedAction = requestedGroupAction?.takeIf { it.room.key == room.key },
-                                                                onActionRevealed = { requestedGroupAction = null },
-                                                                requestedEvent = requestedGroupEvent?.takeIf { it.roomKey == room.key },
-                                                                onEventRevealed = { requestedGroupEvent = null },
-                                                                onOpenEvent = { source, eventId ->
-                                                                    if (canDisplayProfile(source.profile) &&
-                                                                        groups.rooms.any { it.key == source.key }
-                                                                    ) {
-                                                                        openGroup(source)
-                                                                        requestedGroupEvent = GroupEventLocation(source.key, eventId)
-                                                                    } else {
-                                                                        state.hint = "来源群已不可访问"
-                                                                    }
-                                                                },
-                                                                avatars = profiles.avatars,
-                                                                onMemberApproval = { member ->
-                                                                    if (member.isLocal && canDisplayProfile(member.profile)) {
-                                                                        approvalMemberId = member.id
-                                                                    }
-                                                                },
-                                                                onMention = { session.input = groupMentionText(session.input, it) },
-                                                                onPrepareAssignment = { text ->
-                                                                    canEditTarget(session) &&
-                                                                        session.appendToDraft(text)
-                                                                },
-                                                                input = session.input,
-                                                                sending = session.groupSending,
-                                                                sentRevision = session.groupSentRevision,
-                                                                canFollowUp = canReadRoom && canEditTarget(session),
-                                                                onWorkgroupProposal = { event, plan ->
-                                                                    val source =
-                                                                        if (workgroupStore.stage(room)?.next == plan.stage &&
-                                                                            workgroupStore.project(room) == plan.project
-                                                                        ) {
-                                                                            "next:${room.key}:${plan.stage.wire}"
-                                                                        } else {
-                                                                            "group:${room.key}:${event.id}"
-                                                                        }
-                                                                    showMeeting(
-                                                                        WorkgroupOrigin(
-                                                                            source,
-                                                                            room.profile,
-                                                                            room,
-                                                                            event,
-                                                                            excerpt = event.workgroupReply()?.readableText.orEmpty(),
-                                                                        ),
-                                                                        plan,
-                                                                    )
-                                                                },
-                                                                onResumeSend = { intent ->
-                                                                    sendGroup(session, intent.text, intent.files, intent.consumeDraft)
-                                                                },
-                                                                boundedState = if (canReadRoom) groups.history(room).boundedState else null,
-                                                                onContinueDiscussion =
-                                                                    if (canReadRoom && groups.manageCapabilities(room).canContinue) {
-                                                                        { eventId ->
-                                                                            try {
-                                                                                groups.continueDiscussion(
-                                                                                    room,
-                                                                                    expectedDiscussionEventId = eventId,
-                                                                                )
-                                                                                if (!state.logged || state.authGeneration != uiAuth) {
-                                                                                    Result.failure(ApiException("登录状态已变化", 401))
-                                                                                } else {
-                                                                                    Result.success(Unit)
-                                                                                }
-                                                                            } catch (cancelled: CancellationException) {
-                                                                                throw cancelled
-                                                                            } catch (error: Exception) {
-                                                                                if (error is ApiException &&
-                                                                                    error.httpCode == 401
-                                                                                ) {
-                                                                                    handle401(uiAuth)
-                                                                                }
-                                                                                Result.failure(error)
-                                                                            }
-                                                                        }
-                                                                    } else {
-                                                                        null
-                                                                    },
-                                                            )
-                                                        }
+                                                        else -> null
                                                     },
-                                            toolFullOutputs =
-                                                rememberToolFullOutputMap(
-                                                    session.displayHistory,
-                                                    session.live,
-                                                    sprint.toolExpanded[session.key].orEmpty(),
-                                                ),
-                                            onLoadToolFullOutput =
-                                                activeChatProfile?.takeIf { currentRoom == null }?.let { profile ->
-                                                    { part -> sprint.loadToolFullOutput(session, profile, part, uiAuth, ::handle401) }
-                                                },
-                                            subagentRoster =
-                                                if (isPrivateAuthority) {
-                                                    activeChatProfile
-                                                        .let(sprint.subagentRosters::get)
-                                                        .orEmpty()
-                                                        .filterNot { sprint.isPhysicalSessionDenied(activeChatProfile, it.sessionId) }
-                                                } else {
-                                                    emptyList()
-                                                },
-                                            teammateWaits =
-                                                if (isPrivateAuthority) {
-                                                    activeChatProfile.let(sprint.teammateWaits::get).orEmpty()
-                                                } else {
-                                                    emptyList()
-                                                },
-                                            onOpenTeammateTarget = { wait ->
-                                                if (wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)) {
-                                                    botPreferences.select(wait.targetProfile)
-                                                    nextProfile = wait.targetProfile
-                                                    state.nextBot = nextRoute()
-                                                    newChat()
-                                                }
-                                            },
-                                            messageAttachments = { msg -> sprint.messageAttachmentsFor(session, msg) },
-                                            canEditResend =
-                                                authoritativeHistoryCurrent &&
-                                                    session.live?.finished != false,
-                                            onEditResend =
-                                                if (authoritativeHistoryCurrent) {
-                                                    { targetMsg, newText, finishEdit ->
-                                                        sprint.editResend(
+                                                onStop = { stop(session, it) },
+                                                queue = session.queue,
+                                                runningInput = botPreferences.runningInput(),
+                                                queueActions =
+                                                    remember(state, session, historyLoader) {
+                                                        composerQueueActions(
+                                                            state = state,
                                                             session = session,
-                                                            profile = activeChatProfile,
-                                                            targetMsg = targetMsg,
-                                                            newText = newText,
-                                                            finishEdit = finishEdit,
-                                                            authGen = uiAuth,
-                                                            onRewindConfirmed = { targetId, newHeadId ->
-                                                                applyLocalRewind(session, targetId, newHeadId)
-                                                            },
-                                                            onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            supportsReply = {
-                                                                uiAuth == state.authGeneration &&
-                                                                    state.logged &&
-                                                                    chatContracts[activeChatProfile] ==
-                                                                    NativeChatContract.SessionAuthority &&
-                                                                    wave2.hermesFeatures(api).structuredReply
-                                                            },
-                                                            onSubmitRewound = { subId, draft, submitFiles, reply ->
-                                                                submitRewoundTurn(session, subId, draft, submitFiles, reply)
-                                                            },
-                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
-                                                            onUnauthorized = ::handle401,
-                                                            expectedHistoryFingerprint = currentHistoryFingerprint,
-                                                            resolveAttachments = { verified ->
-                                                                sprint.resolveRewindAttachments(session.key, verified, attachmentStore)
-                                                            },
+                                                            allowSend = { canChat(session.botProfile) },
+                                                            onResumeComposer = { head -> resumeComposerQueue(session, head) },
                                                         )
-                                                    }
-                                                } else {
-                                                    null
+                                                    },
+                                                attachmentIntake = attachmentIntake,
+                                                onSendDroppedPhoto = ::sendDroppedPhoto,
+                                                locationSharingRoom = currentRoom,
+                                                groupHistory = currentRoom?.takeIf { transcriptAvailable }?.let(groups::history),
+                                                transcriptRequest = transcriptRequest,
+                                                sharing = sharing,
+                                                onCloseTranscriptTool = { transcriptRequest = null },
+                                                onQuote = { quote ->
+                                                    state.current === session && canEditTarget(session) && session.appendToDraft(quote)
                                                 },
-                                            onUndoLastTurn =
-                                                if (authoritativeHistoryCurrent) {
-                                                    {
-                                                        sprint.undoLastTurn(
-                                                            session = session,
-                                                            profile = activeChatProfile,
-                                                            authGen = uiAuth,
-                                                            onRewindConfirmed = { targetId, newHeadId ->
-                                                                applyLocalRewind(session, targetId, newHeadId)
-                                                            },
-                                                            onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
-                                                            onUnauthorized = ::handle401,
-                                                            expectedHistoryFingerprint = currentHistoryFingerprint,
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            canRegenerateLast =
-                                                authoritativeHistoryCurrent &&
-                                                    session.live?.finished != false &&
-                                                    findLastRewindableUserMessage(session.messages) != null,
-                                            regenerateBusy = sprint.regeneratingSessionKey == session.key,
-                                            onRegenerateLast =
-                                                if (authoritativeHistoryCurrent) {
-                                                    { assistantMsg ->
-                                                        sprint.regenerateLast(
-                                                            session = session,
-                                                            profile = activeChatProfile,
-                                                            assistantMsg = assistantMsg,
-                                                            authGen = uiAuth,
-                                                            onRewindConfirmed = { targetId, newHeadId ->
-                                                                applyLocalRewind(session, targetId, newHeadId)
-                                                            },
-                                                            onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            supportsReply = {
-                                                                uiAuth == state.authGeneration &&
-                                                                    state.logged &&
-                                                                    chatContracts[activeChatProfile] ==
-                                                                    NativeChatContract.SessionAuthority &&
-                                                                    wave2.hermesFeatures(api).structuredReply
-                                                            },
-                                                            onSubmitRewound = { subId, draft, submitFiles, reply ->
-                                                                submitRewoundTurn(session, subId, draft, submitFiles, reply)
-                                                            },
-                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
-                                                            onUnauthorized = ::handle401,
-                                                            resolveAttachments = { targetMsg ->
-                                                                sprint.resolveRewindAttachments(session.key, targetMsg, attachmentStore)
-                                                            },
-                                                            expectedHistoryFingerprint = currentHistoryFingerprint,
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            contextSummary = activeContextSummary,
-                                            onOpenContextUsage = openContextUsage,
-                                            sessionChoices = sessionChoices,
-                                            onOpenModelParameters = openModelParameters,
-                                            onToggleFastMode = toggleFastMode,
-                                            externalChannelLabel = externalChannelDisplayLabel(session.sourceChannel),
-                                            btwExchanges =
-                                                if (isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
-                                            onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
-                                            slashCapabilities =
-                                                if (currentRoom == null && showSessionHistory) {
-                                                    buildSlashCommandCapabilities(
-                                                        isPrivateSession = true,
-                                                        isReadOnly = session.directoryViewOnly,
-                                                        isSessionAuthority = isPrivateAuthority,
-                                                        hasSessionId = session.sessionId != null,
-                                                        isStreaming = session.live?.finished == false,
-                                                        params = sessionChoices?.state ?: activeParamState,
-                                                        routeIssue = privateIssue,
-                                                        contextAvailable = openContextUsage != null,
-                                                        contextIssue = activeParamState?.contextIssue,
-                                                        hasRewindableUserMessage =
-                                                            authoritativeHistoryCurrent &&
-                                                                findLastRewindableUserMessage(session.messages) != null,
-                                                        canBackground = true,
-                                                        canMoa = true,
-                                                        supportedWorkflowCommands = WAVE2_SAFE_WORKFLOW_DISPATCH_NAMES,
-                                                        handoffPlatforms = activeHandoffPlatforms,
-                                                    )
-                                                } else {
-                                                    null
-                                                },
-                                            onSlashCommand = { spec ->
-                                                when (spec.id) {
-                                                    SlashCommandId.New -> newChat()
-                                                    SlashCommandId.Stop -> session.live?.let { stop(session, it) }
-                                                    SlashCommandId.Model ->
-                                                        sessionChoices
-                                                            ?.takeIf { it.canShow(SessionMenu.Models) }
-                                                            ?.open
-                                                            ?.invoke(SessionMenu.Models)
-                                                    SlashCommandId.Fast -> toggleFastMode?.invoke()
-                                                    SlashCommandId.Context -> openContextUsage?.invoke()
-                                                    SlashCommandId.Compact -> compactActiveSession?.invoke()
-                                                    else -> Unit
-                                                }
-                                            },
-                                            pendingRewindRecovery =
-                                                if (isPrivateAuthority) sprint.pendingRecoveryFor(session) else null,
-                                            onRestorePendingRewind =
-                                                if (isPrivateAuthority && session.sessionId != null) {
-                                                    {
-                                                        sprint.restorePendingRecovery(
-                                                            session = session,
-                                                            profile = activeChatProfile,
-                                                            authGen = uiAuth,
-                                                            onRewindConfirmed = { targetId, newHeadId ->
-                                                                applyLocalRewind(session, targetId, newHeadId)
-                                                            },
-                                                            onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            supportsReply = {
-                                                                uiAuth == state.authGeneration &&
-                                                                    state.logged &&
-                                                                    chatContracts[activeChatProfile] ==
-                                                                    NativeChatContract.SessionAuthority &&
-                                                                    wave2.hermesFeatures(api).structuredReply
-                                                            },
-                                                            onSubmitRewound = { subId, draft, submitFiles, reply ->
-                                                                submitRewoundTurn(session, subId, draft, submitFiles, reply)
-                                                            },
-                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
-                                                            onUnauthorized = ::handle401,
-                                                            resolveAttachmentsByIds = { savedIds ->
-                                                                sprint.resolveRewindAttachmentsByIds(session, savedIds, attachmentStore)
-                                                            },
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            onCheckPendingRewindProgress =
-                                                if (isPrivateAuthority && session.sessionId != null) {
-                                                    {
-                                                        sprint.checkPendingRecoveryProgress(
-                                                            session = session,
-                                                            profile = activeChatProfile,
-                                                            authGen = uiAuth,
-                                                            onRewindConfirmed = { targetId, newHeadId ->
-                                                                applyLocalRewind(session, targetId, newHeadId)
-                                                            },
-                                                            onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
-                                                            onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
-                                                            onUnauthorized = ::handle401,
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            onBringBackPendingRewindDraft =
-                                                if (isPrivateAuthority) {
-                                                    { approved ->
-                                                        sprint.bringBackPendingRecoveryDraft(
+                                                features = if (isPrivateAuthority) wave2.hermesFeatures(api) else HermesFeatures(),
+                                                nativeActions =
+                                                    if (isPrivateAuthority &&
+                                                        !minimal &&
+                                                        !session.sessionId.isNullOrBlank()
+                                                    ) {
+                                                        rememberComposerActions(
+                                                            sprint,
+                                                            wave2,
                                                             session,
-                                                            attachmentStore,
-                                                            approved,
-                                                        ) { session.queueNotice = it }
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            onDismissPendingRewind = { sprint.dismissPendingRecovery(session) },
-                                            serverQueueHeld = isPrivateAuthority && sprint.serverQueueHeld[session.key] == true,
-                                            serverQueueResuming = sprint.serverQueueResuming[session.key] == true,
-                                            serverQueueError = sprint.serverQueueError[session.key],
-                                            onResumeServerQueue =
-                                                if (isPrivateAuthority &&
-                                                    sprint.serverQueueHeld[session.key] == true
-                                                ) {
-                                                    {
-                                                        sprint.resumeServerQueue(
-                                                            session = session,
-                                                            profile = activeChatProfile,
-                                                            authGen = uiAuth,
-                                                            onHint = { session.queueNotice = it },
-                                                            onUnauthorized = ::handle401,
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            moaProgress = wave2.moaProgressBySession[session.key] ?: MoaTurnProgress(),
-                                            moaReferencesByRowId = wave2.moaReferencesBySession[session.key].orEmpty(),
-                                            moaAggregatorByRowId = wave2.moaAggregatorBySession[session.key].orEmpty(),
-                                            reactionsByRowId = wave2.reactionsBySession[session.key].orEmpty(),
-                                            pendingReactionByRowId = wave2.pendingReactionBySession[session.key].orEmpty(),
-                                            allowReactions = isPrivateAuthority && session.sessionId != null && !session.directoryViewOnly,
-                                            onToggleReaction =
-                                                if (isPrivateAuthority && session.sessionId != null) {
-                                                    { rowId, emoji ->
-                                                        wave2.toggleMessageReaction(
-                                                            session,
+                                                            state,
                                                             activeChatProfile,
-                                                            rowId,
-                                                            emoji,
                                                             uiAuth,
+                                                            prefs,
+                                                            dashboardAccount?.storage?.identity ?: accountKey,
+                                                            attachmentStore,
                                                             ::handle401,
+                                                            features = { wave2.hermesFeatures(api) },
+                                                            canReview = {
+                                                                SLASH_MEDIA_CAPABILITY in activeChatRuntimeSummary?.capabilities.orEmpty()
+                                                            },
+                                                            follow = {
+                                                                if (state.current === session && !isSessionDenied(session)) {
+                                                                    historyLoader.requestSessionHistory(session, force = true)
+                                                                    observeDirectorySession(session)
+                                                                }
+                                                            },
+                                                            current = {
+                                                                state.current === session &&
+                                                                    canChat(activeChatProfile) &&
+                                                                    !isSessionDenied(session) &&
+                                                                    canEditTarget(session) &&
+                                                                    navigation.page == HomePage.Chat &&
+                                                                    workspace == null &&
+                                                                    !attachmentIntake.isImporting(session) &&
+                                                                    session.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
+                                                            },
                                                         )
+                                                    } else {
+                                                        null
+                                                    },
+                                                onReplyJump = { location ->
+                                                    if (state.current === session &&
+                                                        showSessionHistory &&
+                                                        !isSessionDenied(session) &&
+                                                        location.belongsTo(session)
+                                                    ) {
+                                                        requestedLocation = location
                                                     }
-                                                } else {
-                                                    null
                                                 },
-                                            backgroundTasks =
-                                                if (isPrivateAuthority) wave2.backgroundTasksBySession[session.key].orEmpty() else emptyList(),
-                                            onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
-                                            onConfirmWorkflowTurn =
-                                                if (isPrivateAuthority && session.sessionId != null) {
-                                                    { review ->
-                                                        state.current === session &&
-                                                            state.authGeneration == uiAuth &&
-                                                            session.botProfile == activeChatProfile &&
-                                                            !isSessionDenied(session) &&
-                                                            startNative(
-                                                                session,
-                                                                review.prompt,
-                                                                review.id,
-                                                                attachments = emptyList(),
-                                                                consumeDraft = false,
-                                                                displayText = review.display,
+                                                onBranch = ::startFork,
+                                                onWorkgroupProposal =
+                                                    if (currentRoom == null &&
+                                                        (session.botProfile == null || session.botProfile == primaryBot)
+                                                    ) {
+                                                        { message, plan ->
+                                                            val source = workgroupStore.sourceFor(session, message)
+                                                            val originals = workgroupStore.originals(source)
+                                                            val readable = originals.filter(attachmentStore::hasFile)
+                                                            val messages = session.displayHistory
+                                                            val at = messages.indexOf(message)
+                                                            val user = if (at > 0) messages.take(at).lastOrNull { it.role == "user" } else null
+                                                            val origin =
+                                                                WorkgroupOrigin(
+                                                                    source,
+                                                                    primaryBot,
+                                                                    excerpt =
+                                                                        message
+                                                                            .workgroupMessageAction()
+                                                                            ?.displayed
+                                                                            ?.plainText
+                                                                            .orEmpty(),
+                                                                    fileNames =
+                                                                        (user?.attachmentNames.orEmpty() + originals.map { it.name }).distinct() -
+                                                                            readable.map { it.name }.toSet(),
+                                                                    localFiles = readable,
+                                                                )
+                                                            showMeeting(origin, plan)
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                forkingRow = forkAction.busyRow,
+                                                displayChoice = displaySettings.choice,
+                                                cachedMatch =
+                                                    if (session.previewUnavailable) {
+                                                        null
+                                                    } else {
+                                                        cachedLocation
+                                                            ?.takeIf { loc ->
+                                                                val expectedQualified =
+                                                                    session.historySessionId?.let { profileSessionKey(session.botProfile, it) }
+                                                                loc.sessionKey == session.key &&
+                                                                    loc.storedId == session.historySessionId &&
+                                                                    (
+                                                                        loc.qualifiedSessionKey.isBlank() ||
+                                                                            loc.qualifiedSessionKey == expectedQualified
+                                                                    ) &&
+                                                                    (
+                                                                        loc.qualifiedSessionKey.isBlank() ||
+                                                                            loc.invalidationEpoch ==
+                                                                            currentSearchInvalidationEpoch(loc.qualifiedSessionKey)
+                                                                    )
+                                                            }?.message
+                                                    },
+                                                sourceToReveal = requestedLocation?.takeIf { it.sessionKey == session.key },
+                                                promptToReveal = requestedPrompt?.takeIf { it.sessionKey == session.key },
+                                                onPromptRevealed = { requestedPrompt = null },
+                                                onRevealGroupEvent = { eventId ->
+                                                    currentRoom?.let { requestedGroupEvent = GroupEventLocation(it.key, eventId) }
+                                                },
+                                                onSourceRevealed = { if (requestedLocation === it) requestedLocation = null },
+                                                allowSessionApproval = !minimal && isPrivateAuthority && session.hostedRoomKey == null,
+                                                onApproval = { turn, part, choice -> answerNativeApproval(scope, session, turn, part, choice) },
+                                                onClarify = { turn, part, skip -> answerNativeClarification(scope, session, turn, part, skip) },
+                                                onRetry = { retryLast(session) },
+                                                onRetryHistory = { retryHistory(session) },
+                                                onTogglePart = { row, index -> toggleTimelinePart(session, row, index) },
+                                                onSettled = { commitTurn(session, it) },
+                                                groupTimeline =
+                                                    currentRoom
+                                                        ?.takeIf { canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+                                                        ?.let { room ->
+                                                            { area ->
+                                                                val canReadRoom = canDisplayProfile(room.profile) && groups.canReadRoom(room)
+                                                                HostedGroupTimeline(
+                                                                    p,
+                                                                    groups,
+                                                                    room,
+                                                                    area,
+                                                                    workgroupStore = workgroupStore.takeIf { canReadRoom },
+                                                                    readState = markers.takeIf { mayRead && canReadRoom },
+                                                                    onShare = sharing?.open,
+                                                                    onKeep =
+                                                                        if (mayRead && canReadRoom && !minimal) {
+                                                                            { event, file ->
+                                                                                if (state.current === session &&
+                                                                                    !accountLibrary.keepGroup(room, event, file)
+                                                                                ) {
+                                                                                    state.hint = "暂时无法保留，请回到原消息重试"
+                                                                                }
+                                                                            }
+                                                                        } else {
+                                                                            null
+                                                                        },
+                                                                    requestedAction = requestedGroupAction?.takeIf { it.room.key == room.key },
+                                                                    onActionRevealed = { requestedGroupAction = null },
+                                                                    requestedEvent = requestedGroupEvent?.takeIf { it.roomKey == room.key },
+                                                                    onEventRevealed = { requestedGroupEvent = null },
+                                                                    onOpenEvent = { source, eventId ->
+                                                                        if (canDisplayProfile(source.profile) &&
+                                                                            groups.rooms.any { it.key == source.key }
+                                                                        ) {
+                                                                            openGroup(source)
+                                                                            requestedGroupEvent = GroupEventLocation(source.key, eventId)
+                                                                        } else {
+                                                                            state.hint = "来源群已不可访问"
+                                                                        }
+                                                                    },
+                                                                    avatars = profiles.avatars,
+                                                                    onMemberApproval = { member ->
+                                                                        if (member.isLocal && canDisplayProfile(member.profile)) {
+                                                                            approvalMemberId = member.id
+                                                                        }
+                                                                    },
+                                                                    onMention = { session.input = groupMentionText(session.input, it) },
+                                                                    onPrepareAssignment = { text ->
+                                                                        canEditTarget(session) &&
+                                                                            session.appendToDraft(text)
+                                                                    },
+                                                                    input = session.input,
+                                                                    sending = session.groupSending,
+                                                                    sentRevision = session.groupSentRevision,
+                                                                    canFollowUp = canReadRoom && canEditTarget(session),
+                                                                    onWorkgroupProposal = { event, plan ->
+                                                                        val source =
+                                                                            if (workgroupStore.stage(room)?.next == plan.stage &&
+                                                                                workgroupStore.project(room) == plan.project
+                                                                            ) {
+                                                                                "next:${room.key}:${plan.stage.wire}"
+                                                                            } else {
+                                                                                "group:${room.key}:${event.id}"
+                                                                            }
+                                                                        showMeeting(
+                                                                            WorkgroupOrigin(
+                                                                                source,
+                                                                                room.profile,
+                                                                                room,
+                                                                                event,
+                                                                                excerpt = event.workgroupReply()?.readableText.orEmpty(),
+                                                                            ),
+                                                                            plan,
+                                                                        )
+                                                                    },
+                                                                    onResumeSend = { intent ->
+                                                                        sendGroup(session, intent.text, intent.files, intent.consumeDraft)
+                                                                    },
+                                                                    boundedState = if (canReadRoom) groups.history(room).boundedState else null,
+                                                                    onContinueDiscussion =
+                                                                        if (canReadRoom && groups.manageCapabilities(room).canContinue) {
+                                                                            { eventId ->
+                                                                                try {
+                                                                                    groups.continueDiscussion(
+                                                                                        room,
+                                                                                        expectedDiscussionEventId = eventId,
+                                                                                    )
+                                                                                    if (!state.logged || state.authGeneration != uiAuth) {
+                                                                                        Result.failure(ApiException("登录状态已变化", 401))
+                                                                                    } else {
+                                                                                        Result.success(Unit)
+                                                                                    }
+                                                                                } catch (cancelled: CancellationException) {
+                                                                                    throw cancelled
+                                                                                } catch (error: Exception) {
+                                                                                    if (error is ApiException &&
+                                                                                        error.httpCode == 401
+                                                                                    ) {
+                                                                                        handle401(uiAuth)
+                                                                                    }
+                                                                                    Result.failure(error)
+                                                                                }
+                                                                            }
+                                                                        } else {
+                                                                            null
+                                                                        },
+                                                                )
+                                                            }
+                                                        },
+                                                toolFullOutputs =
+                                                    rememberToolFullOutputMap(
+                                                        session.displayHistory,
+                                                        session.live,
+                                                        sprint.toolExpanded[session.key].orEmpty(),
+                                                    ),
+                                                onLoadToolFullOutput =
+                                                    activeChatProfile?.takeIf { currentRoom == null }?.let { profile ->
+                                                        { part -> sprint.loadToolFullOutput(session, profile, part, uiAuth, ::handle401) }
+                                                    },
+                                                subagentRoster =
+                                                    if (isPrivateAuthority) {
+                                                        activeChatProfile
+                                                            .let(sprint.subagentRosters::get)
+                                                            .orEmpty()
+                                                            .filterNot { sprint.isPhysicalSessionDenied(activeChatProfile, it.sessionId) }
+                                                    } else {
+                                                        emptyList()
+                                                    },
+                                                teammateWaits =
+                                                    if (isPrivateAuthority) {
+                                                        activeChatProfile.let(sprint.teammateWaits::get).orEmpty()
+                                                    } else {
+                                                        emptyList()
+                                                    },
+                                                onOpenTeammateTarget = { wait ->
+                                                    if (wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)) {
+                                                        botPreferences.select(wait.targetProfile)
+                                                        nextProfile = wait.targetProfile
+                                                        state.nextBot = nextRoute()
+                                                        newChat()
+                                                    }
+                                                },
+                                                messageAttachments = { msg -> sprint.messageAttachmentsFor(session, msg) },
+                                                canEditResend =
+                                                    authoritativeHistoryCurrent &&
+                                                        session.live?.finished != false,
+                                                onEditResend =
+                                                    if (authoritativeHistoryCurrent) {
+                                                        { targetMsg, newText, finishEdit ->
+                                                            sprint.editResend(
+                                                                session = session,
+                                                                profile = activeChatProfile,
+                                                                targetMsg = targetMsg,
+                                                                newText = newText,
+                                                                finishEdit = finishEdit,
+                                                                authGen = uiAuth,
+                                                                onRewindConfirmed = { targetId, newHeadId ->
+                                                                    applyLocalRewind(session, targetId, newHeadId)
+                                                                },
+                                                                onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
+                                                                supportsReply = {
+                                                                    uiAuth == state.authGeneration &&
+                                                                        state.logged &&
+                                                                        chatContracts[activeChatProfile] ==
+                                                                        NativeChatContract.SessionAuthority &&
+                                                                        wave2.hermesFeatures(api).structuredReply
+                                                                },
+                                                                onSubmitRewound = { subId, draft, submitFiles, reply ->
+                                                                    submitRewoundTurn(session, subId, draft, submitFiles, reply)
+                                                                },
+                                                                onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
+                                                                onUnauthorized = ::handle401,
+                                                                expectedHistoryFingerprint = currentHistoryFingerprint,
+                                                                resolveAttachments = { verified ->
+                                                                    sprint.resolveRewindAttachments(session.key, verified, attachmentStore)
+                                                                },
                                                             )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onUndoLastTurn =
+                                                    if (authoritativeHistoryCurrent) {
+                                                        {
+                                                            sprint.undoLastTurn(
+                                                                session = session,
+                                                                profile = activeChatProfile,
+                                                                authGen = uiAuth,
+                                                                onRewindConfirmed = { targetId, newHeadId ->
+                                                                    applyLocalRewind(session, targetId, newHeadId)
+                                                                },
+                                                                onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
+                                                                onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
+                                                                onUnauthorized = ::handle401,
+                                                                expectedHistoryFingerprint = currentHistoryFingerprint,
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                canRegenerateLast =
+                                                    authoritativeHistoryCurrent &&
+                                                        session.live?.finished != false &&
+                                                        findLastRewindableUserMessage(session.messages) != null,
+                                                regenerateBusy = sprint.regeneratingSessionKey == session.key,
+                                                onRegenerateLast =
+                                                    if (authoritativeHistoryCurrent) {
+                                                        { assistantMsg ->
+                                                            sprint.regenerateLast(
+                                                                session = session,
+                                                                profile = activeChatProfile,
+                                                                assistantMsg = assistantMsg,
+                                                                authGen = uiAuth,
+                                                                onRewindConfirmed = { targetId, newHeadId ->
+                                                                    applyLocalRewind(session, targetId, newHeadId)
+                                                                },
+                                                                onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
+                                                                supportsReply = {
+                                                                    uiAuth == state.authGeneration &&
+                                                                        state.logged &&
+                                                                        chatContracts[activeChatProfile] ==
+                                                                        NativeChatContract.SessionAuthority &&
+                                                                        wave2.hermesFeatures(api).structuredReply
+                                                                },
+                                                                onSubmitRewound = { subId, draft, submitFiles, reply ->
+                                                                    submitRewoundTurn(session, subId, draft, submitFiles, reply)
+                                                                },
+                                                                onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
+                                                                onUnauthorized = ::handle401,
+                                                                resolveAttachments = { targetMsg ->
+                                                                    sprint.resolveRewindAttachments(session.key, targetMsg, attachmentStore)
+                                                                },
+                                                                expectedHistoryFingerprint = currentHistoryFingerprint,
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                contextSummary = activeContextSummary,
+                                                onOpenContextUsage = openContextUsage,
+                                                sessionChoices = sessionChoices,
+                                                onOpenModelParameters = openModelParameters,
+                                                onToggleFastMode = toggleFastMode,
+                                                externalChannelLabel = externalChannelDisplayLabel(session.sourceChannel),
+                                                btwExchanges =
+                                                    if (isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
+                                                onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
+                                                slashCapabilities =
+                                                    if (currentRoom == null && showSessionHistory) {
+                                                        buildSlashCommandCapabilities(
+                                                            isPrivateSession = true,
+                                                            isReadOnly = session.directoryViewOnly,
+                                                            isSessionAuthority = isPrivateAuthority,
+                                                            hasSessionId = session.sessionId != null,
+                                                            isStreaming = session.live?.finished == false,
+                                                            params = sessionChoices?.state ?: activeParamState,
+                                                            routeIssue = privateIssue,
+                                                            contextAvailable = openContextUsage != null,
+                                                            contextIssue = activeParamState?.contextIssue,
+                                                            hasRewindableUserMessage =
+                                                                authoritativeHistoryCurrent &&
+                                                                    findLastRewindableUserMessage(session.messages) != null,
+                                                            canBackground = true,
+                                                            canMoa = true,
+                                                            supportedWorkflowCommands = WAVE2_SAFE_WORKFLOW_DISPATCH_NAMES,
+                                                            handoffPlatforms = activeHandoffPlatforms,
+                                                        )
+                                                    } else {
+                                                        null
+                                                    },
+                                                onSlashCommand = { spec ->
+                                                    when (spec.id) {
+                                                        SlashCommandId.New -> newChat()
+                                                        SlashCommandId.Stop -> session.live?.let { stop(session, it) }
+                                                        SlashCommandId.Model ->
+                                                            sessionChoices
+                                                                ?.takeIf { it.canShow(SessionMenu.Models) }
+                                                                ?.open
+                                                                ?.invoke(SessionMenu.Models)
+                                                        SlashCommandId.Fast -> toggleFastMode?.invoke()
+                                                        SlashCommandId.Context -> openContextUsage?.invoke()
+                                                        SlashCommandId.Compact -> compactActiveSession?.invoke()
+                                                        else -> Unit
                                                     }
-                                                } else {
-                                                    null
                                                 },
-                                            handoffPlatforms = activeHandoffPlatforms,
-                                            handoffBusy = wave2.handoffBusyBySession[session.key] == true,
-                                            handoffError = wave2.handoffErrorBySession[session.key],
-                                            onConfirmHandoff =
-                                                if (handoffProfile != null) {
-                                                    { platform ->
-                                                        wave2.confirmHandoff(session, handoffProfile, platform, uiAuth, ::handle401)
-                                                    }
-                                                } else {
-                                                    null
+                                                pendingRewindRecovery =
+                                                    if (isPrivateAuthority) sprint.pendingRecoveryFor(session) else null,
+                                                onRestorePendingRewind =
+                                                    if (isPrivateAuthority && session.sessionId != null) {
+                                                        {
+                                                            sprint.restorePendingRecovery(
+                                                                session = session,
+                                                                profile = activeChatProfile,
+                                                                authGen = uiAuth,
+                                                                onRewindConfirmed = { targetId, newHeadId ->
+                                                                    applyLocalRewind(session, targetId, newHeadId)
+                                                                },
+                                                                onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
+                                                                supportsReply = {
+                                                                    uiAuth == state.authGeneration &&
+                                                                        state.logged &&
+                                                                        chatContracts[activeChatProfile] ==
+                                                                        NativeChatContract.SessionAuthority &&
+                                                                        wave2.hermesFeatures(api).structuredReply
+                                                                },
+                                                                onSubmitRewound = { subId, draft, submitFiles, reply ->
+                                                                    submitRewoundTurn(session, subId, draft, submitFiles, reply)
+                                                                },
+                                                                onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
+                                                                onUnauthorized = ::handle401,
+                                                                resolveAttachmentsByIds = { savedIds ->
+                                                                    sprint.resolveRewindAttachmentsByIds(session, savedIds, attachmentStore)
+                                                                },
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onCheckPendingRewindProgress =
+                                                    if (isPrivateAuthority && session.sessionId != null) {
+                                                        {
+                                                            sprint.checkPendingRecoveryProgress(
+                                                                session = session,
+                                                                profile = activeChatProfile,
+                                                                authGen = uiAuth,
+                                                                onRewindConfirmed = { targetId, newHeadId ->
+                                                                    applyLocalRewind(session, targetId, newHeadId)
+                                                                },
+                                                                onReloadHistory = { historyLoader.requestSessionHistory(session, force = true) },
+                                                                onHint = { session.feedback.report(SessionIssue.Rewrite, it) },
+                                                                onUnauthorized = ::handle401,
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onBringBackPendingRewindDraft =
+                                                    if (isPrivateAuthority) {
+                                                        { approved ->
+                                                            sprint.bringBackPendingRecoveryDraft(
+                                                                session,
+                                                                attachmentStore,
+                                                                approved,
+                                                            ) { session.queueNotice = it }
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onDismissPendingRewind = { sprint.dismissPendingRecovery(session) },
+                                                serverQueueHeld = isPrivateAuthority && sprint.serverQueueHeld[session.key] == true,
+                                                serverQueueResuming = sprint.serverQueueResuming[session.key] == true,
+                                                serverQueueError = sprint.serverQueueError[session.key],
+                                                onResumeServerQueue =
+                                                    if (isPrivateAuthority &&
+                                                        sprint.serverQueueHeld[session.key] == true
+                                                    ) {
+                                                        {
+                                                            sprint.resumeServerQueue(
+                                                                session = session,
+                                                                profile = activeChatProfile,
+                                                                authGen = uiAuth,
+                                                                onHint = { session.queueNotice = it },
+                                                                onUnauthorized = ::handle401,
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                moaProgress = wave2.moaProgressBySession[session.key] ?: MoaTurnProgress(),
+                                                moaReferencesByRowId = wave2.moaReferencesBySession[session.key].orEmpty(),
+                                                moaAggregatorByRowId = wave2.moaAggregatorBySession[session.key].orEmpty(),
+                                                reactionsByRowId = wave2.reactionsBySession[session.key].orEmpty(),
+                                                pendingReactionByRowId = wave2.pendingReactionBySession[session.key].orEmpty(),
+                                                allowReactions = isPrivateAuthority && session.sessionId != null && !session.directoryViewOnly,
+                                                onToggleReaction =
+                                                    if (isPrivateAuthority && session.sessionId != null) {
+                                                        { rowId, emoji ->
+                                                            wave2.toggleMessageReaction(
+                                                                session,
+                                                                activeChatProfile,
+                                                                rowId,
+                                                                emoji,
+                                                                uiAuth,
+                                                                ::handle401,
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                backgroundTasks =
+                                                    if (isPrivateAuthority) wave2.backgroundTasksBySession[session.key].orEmpty() else emptyList(),
+                                                onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
+                                                onConfirmWorkflowTurn =
+                                                    if (isPrivateAuthority && session.sessionId != null) {
+                                                        { review ->
+                                                            state.current === session &&
+                                                                state.authGeneration == uiAuth &&
+                                                                session.botProfile == activeChatProfile &&
+                                                                !isSessionDenied(session) &&
+                                                                startNative(
+                                                                    session,
+                                                                    review.prompt,
+                                                                    review.id,
+                                                                    attachments = emptyList(),
+                                                                    consumeDraft = false,
+                                                                    displayText = review.display,
+                                                                )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                handoffPlatforms = activeHandoffPlatforms,
+                                                handoffBusy = wave2.handoffBusyBySession[session.key] == true,
+                                                handoffError = wave2.handoffErrorBySession[session.key],
+                                                onConfirmHandoff =
+                                                    if (handoffProfile != null) {
+                                                        { platform ->
+                                                            wave2.confirmHandoff(session, handoffProfile, platform, uiAuth, ::handle401)
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                availableHeight = chatHeight,
+                                                onComposerFocusChanged = wave2::onComposerFocusChanged,
+                                                voiceAction = startVoiceForCurrentSession,
+                                                voiceState = wave2.voiceState,
+                                                onCancelVoiceRecording = wave2::cancelVoiceRecording,
+                                                onFinishVoiceRecording = wave2::finishVoiceRecording,
+                                                onRetryVoiceTranscribe = wave2::retryVoiceTranscribe,
+                                                onDiscardVoiceFailed = wave2::discardVoiceFailed,
+                                                mentionCandidates = mentionCandidates,
+                                                externalPreviews = wave2.externalPreviews,
+                                                onRequestExternalPreview = { ref ->
+                                                    wave2.requestExternalPreview(ref, activeChatProfile ?: primaryBot, uiAuth, ::handle401)
                                                 },
-                                            availableHeight = chatHeight,
-                                            onComposerFocusChanged = wave2::onComposerFocusChanged,
-                                            voiceAction = startVoiceForCurrentSession,
-                                            voiceState = wave2.voiceState,
-                                            onCancelVoiceRecording = wave2::cancelVoiceRecording,
-                                            onFinishVoiceRecording = wave2::finishVoiceRecording,
-                                            onRetryVoiceTranscribe = wave2::retryVoiceTranscribe,
-                                            onDiscardVoiceFailed = wave2::discardVoiceFailed,
-                                            mentionCandidates = mentionCandidates,
-                                            externalPreviews = wave2.externalPreviews,
-                                            onRequestExternalPreview = { ref ->
-                                                wave2.requestExternalPreview(ref, activeChatProfile ?: primaryBot, uiAuth, ::handle401)
-                                            },
-                                            onOpenBranches = if (forkContext != null) ::showForkComparison else null,
-                                        )
+                                                onOpenBranches = if (forkContext != null) ::showForkComparison else null,
+                                            )
+                                        }
                                     }
                                     if (activeChatProfile != null &&
                                         sessionChoices?.confirmation != null &&
@@ -9712,235 +9851,247 @@ internal fun Root(
         if (state.logged) {
             val pageAuth = state.authGeneration
             val rootTab = !minimal && navigation.page == HomePage.Messages
-            WorkspaceLayer(
-                workspace,
-                onClose = { if (scheduleNavigation.canLeaveWorkspace()) workspace = null },
-                frame = { screen, body ->
-                    if (rootTab && (screen is HermesWorkspace.Schedule || screen is HermesWorkspace.Library)) {
-                        val library = screen is HermesWorkspace.Library
-                        HomeFrame(
-                            HomeTab.Workbench,
-                            ::navigateTab,
-                            reads = reads,
-                            navigationPosition = homeMotion,
-                            position = { workbenchMotion.value },
-                            header = {
-                                HomePageTabs(
-                                    first = "产物",
-                                    second = "定时任务",
-                                    secondSelected = !library,
-                                    position = { workbenchMotion.value },
-                                    onSwitch = { schedule ->
-                                        val owner = when (screen) {
-                                            is HermesWorkspace.Schedule -> screen.sourceProfile
-                                            is HermesWorkspace.Library -> screen.profile ?: workbenchOwner()
-                                        }
-                                        if (scheduleNavigation.canLeaveWorkspace()) workspace = if (schedule) HermesWorkspace.Schedule(sourceProfile = owner) else HermesWorkspace.Library(owner)
-                                    },
-                                )
-                            },
-                        ) {
-                            val owner =
-                                when (screen) {
-                                    is HermesWorkspace.Schedule -> screen.sourceProfile
-                                    is HermesWorkspace.Library -> screen.profile
-                                }
-                            val key = if (library) "library" else "schedule:$owner"
-                            homeState.SaveableStateProvider("desk:$accountKey:$key") { body() }
-                        }
-                    } else {
-                        body()
-                    }
-                },
-            ) { page ->
-                val sourceProfile =
-                    when (page) {
-                        is HermesWorkspace.Schedule -> page.sourceProfile
-                        is HermesWorkspace.Plans -> page.profile
-                        is HermesWorkspace.Library -> page.profile
-                        is HermesWorkspace.Settings -> null
-                    }
-                if (!canDisplayProfile(sourceProfile)) {
-                    LaunchedEffect(page) { workspace = null }
-                    return@WorkspaceLayer
-                }
-                when (page) {
-                    is HermesWorkspace.Settings -> {
-                        var settingsSelectedProfile by rememberSaveable(page.profile) { mutableStateOf(page.profile) }
-                        val settingsProfile = settingsSelectedProfile ?: primaryBot
-                        LaunchedEffect(
-                            settingsProfile,
-                            profiles.directoryVerified,
-                            networkRevision,
-                            settingsProfile?.let(chatConnections::get),
-                        ) {
-                            if (settingsProfile != null) refreshCapabilities(settingsProfile, includeDetails = false)
-                        }
-                        val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
-                        val activeOriginKey = api.origin.toString()
-                        val settingsServerEntries =
-                            activity.dashboard.phoneSettingsEntry() +
-                                activity.dashboard.servers.map { srv ->
-                                    val isCurrent = srv.originKey == activeOriginKey
-                                    SettingsServerEntry(
-                                        originKey = srv.originKey,
-                                        name = activity.dashboard.label(srv) ?: srv.display.removePrefix("https://"),
-                                        address = srv.display,
-                                        health = wave2.serverHealthByOrigin[srv.originKey],
-                                        isCurrent = isCurrent,
-                                        signedIn = isCurrent || savedLogins?.contains(srv.originKey) == true,
-                                        checkingLogin = !isCurrent && savedLogins == null,
-                                        authProviders = wave2.authProvidersByOrigin[srv.originKey].orEmpty(),
-                                        discoveryPending = srv.originKey !in wave2.authProvidersByOrigin,
-                                        discoveryError = wave2.authDiscoveryErrors[srv.originKey],
-                                        lastProvider = activity.dashboard.lastProvider(srv),
-                                    )
-                                }
-                        ProfileSettingsScreen(
-                            store = profiles,
-                            botCreator = botCreator,
-                            creationModels = ::creationModels,
-                            onMessageBot = { target, managed ->
-                                val section = if (managed) ConsolidatedSettingsSection.MANAGED_PROFILE else ConsolidatedSettingsSection.PROFILE
-                                openBotDraft(target, pageAuth, HermesWorkspace.Settings(target, section, page.openBot))
-                            },
-                            chatContract = settingsProfile?.let(chatContracts::get),
-                            profile = page.profile,
-                            preferences = botPreferences,
-                            onBack = { workspace = null },
-                            openBot = page.openBot,
-                            usageMode = usageMode,
-                            onUsageMode = { changeMode(it) },
-                            bottom =
-                                if (!minimal && navigation.page == HomePage.Messages) {
-                                    { HomeNavigationBar(HomeTab.Settings, ::navigateTab, reads, homeMotion) }
-                                } else {
-                                    null
-                                },
-                            analyticsOwner = settingsProfile?.takeUnless { minimal }?.let { wave2.analyticsOwner(it, pageAuth) },
-                            usage = wave2.usage,
-                            onUnauthorized = ::handle401,
-                            homeScroll = settingsHomeScroll,
-                            onOpenArchive =
-                                if (minimal) {
-                                    null
-                                } else {
-                                    {
-                                        navigation.fromSettings(settingsProfile, selecting = false)
-                                        workspace = null
+            CompositionLocalProvider(
+                LocalCapabilityManagementClient provides parity.capabilityClient,
+                LocalMemoryEditorClient provides parity.memoryClient,
+                LocalWebPreviewHost provides parity.webPreviewHost,
+            ) {
+                WorkspaceLayer(
+                    workspace,
+                    onClose = { if (scheduleNavigation.canLeaveWorkspace()) workspace = null },
+                    frame = { screen, body ->
+                        if (rootTab && (screen is HermesWorkspace.Schedule || screen is HermesWorkspace.Library)) {
+                            val library = screen is HermesWorkspace.Library
+                            HomeFrame(
+                                HomeTab.Workbench,
+                                ::navigateTab,
+                                reads = reads,
+                                navigationPosition = homeMotion,
+                                position = { workbenchMotion.value },
+                                header = {
+                                    Column {
+                                        HomePageTabs(
+                                            first = "产物",
+                                            second = "定时任务",
+                                            secondSelected = !library,
+                                            position = { workbenchMotion.value },
+                                            onSwitch = { schedule ->
+                                                val owner = when (screen) {
+                                                    is HermesWorkspace.Schedule -> screen.sourceProfile
+                                                    is HermesWorkspace.Library -> screen.profile ?: workbenchOwner()
+                                                }
+                                                if (scheduleNavigation.canLeaveWorkspace()) workspace = if (schedule) HermesWorkspace.Schedule(sourceProfile = owner) else HermesWorkspace.Library(owner)
+                                            },
+                                        )
+                                        ParityWorkbenchQuickBar(
+                                            routinesUnreadCount = countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
+                                            onOpenRoute = parity::openRoute,
+                                            onOpenCommandPalette = { parity.commandPaletteController.open() },
+                                        )
                                     }
                                 },
-                            onSignOut = { endSession(pageAuth, null) },
-                            serverAddress = if (api.phone != null) "本机" else api.origin.toString().removeSuffix("/"),
-                            connectionStatus = connectionStatus,
-                            onSwitchServer = { leaveWorkspace(onSwitchServer) },
-                            onClaimLegacy = onClaimLegacy?.let { claim -> { leaveWorkspace(claim) } },
-                            themePreferences = activity.themePreferences,
-                            storage =
-                                remember(accountKey, botPreferences, displaySettings, localSearch, workspaces, pageAuth) {
-                                    StorageAccess(
-                                        accountKey,
-                                        PersonalSettingsStore(
-                                            botPreferences,
-                                            displaySettings,
-                                            activity.themePreferences,
-                                            voices = ctx.voicePreferences(accountKey),
-                                            ),
-                                        localSearch,
-                                        workspaces,
-                                        TemporaryFiles(ctx.cacheDir, ctx.filesDir),
-                                        api.sentPhotos(),
-                                    ) { state.logged && state.authGeneration == pageAuth }
+                            ) {
+                                val owner =
+                                    when (screen) {
+                                        is HermesWorkspace.Schedule -> screen.sourceProfile
+                                        is HermesWorkspace.Library -> screen.profile
+                                    }
+                                val key = if (library) "library" else "schedule:$owner"
+                                homeState.SaveableStateProvider("desk:$accountKey:$key") { body() }
+                            }
+                        } else {
+                            body()
+                        }
+                    },
+                ) { page ->
+                    val sourceProfile =
+                        when (page) {
+                            is HermesWorkspace.Schedule -> page.sourceProfile
+                            is HermesWorkspace.Plans -> page.profile
+                            is HermesWorkspace.Library -> page.profile
+                            is HermesWorkspace.Settings -> null
+                        }
+                    if (!canDisplayProfile(sourceProfile)) {
+                        LaunchedEffect(page) { workspace = null }
+                        return@WorkspaceLayer
+                    }
+                    when (page) {
+                        is HermesWorkspace.Settings -> {
+                            var settingsSelectedProfile by rememberSaveable(page.profile) { mutableStateOf(page.profile) }
+                            val settingsProfile = settingsSelectedProfile ?: primaryBot
+                            LaunchedEffect(
+                                settingsProfile,
+                                profiles.directoryVerified,
+                                networkRevision,
+                                settingsProfile?.let(chatConnections::get),
+                            ) {
+                                if (settingsProfile != null) refreshCapabilities(settingsProfile, includeDetails = false)
+                            }
+                            val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
+                            val activeOriginKey = api.origin.toString()
+                            val settingsServerEntries =
+                                activity.dashboard.phoneSettingsEntry() +
+                                    activity.dashboard.servers.map { srv ->
+                                        val isCurrent = srv.originKey == activeOriginKey
+                                        SettingsServerEntry(
+                                            originKey = srv.originKey,
+                                            name = activity.dashboard.label(srv) ?: srv.display.removePrefix("https://"),
+                                            address = srv.display,
+                                            health = wave2.serverHealthByOrigin[srv.originKey],
+                                            isCurrent = isCurrent,
+                                            signedIn = isCurrent || savedLogins?.contains(srv.originKey) == true,
+                                            checkingLogin = !isCurrent && savedLogins == null,
+                                            authProviders = wave2.authProvidersByOrigin[srv.originKey].orEmpty(),
+                                            discoveryPending = srv.originKey !in wave2.authProvidersByOrigin,
+                                            discoveryError = wave2.authDiscoveryErrors[srv.originKey],
+                                            lastProvider = activity.dashboard.lastProvider(srv),
+                                        )
+                                    }
+                            ProfileSettingsScreen(
+                                store = profiles,
+                                botCreator = botCreator,
+                                creationModels = ::creationModels,
+                                onMessageBot = { target, managed ->
+                                    val section = if (managed) ConsolidatedSettingsSection.MANAGED_PROFILE else ConsolidatedSettingsSection.PROFILE
+                                    openBotDraft(target, pageAuth, HermesWorkspace.Settings(target, section, page.openBot))
                                 },
-                            accountInfo = accountInfo ?: api.userId?.let { AuthAccountInfo(authenticated = true, subject = it) },
-                            snapshotProfile = settingsProfile,
-                            capabilitySnapshot = capabilitySnap,
-                            onRefreshCapabilities = { selected, manual ->
-                                refreshCapabilities(
-                                    targetProfile = selected,
-                                    includeDetails = true,
-                                    manual = manual,
-                                )
-                            },
-                            onSkillsChanged = { refreshCapabilities(it, includeDetails = true, skillsChanged = true) },
-                            onSelectedProfileChange = { settingsSelectedProfile = it },
-                            modelCatalog = settingsProfile?.let(sprint.modelCatalogs::get),
-                            modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
-                            modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),
-                            modelCatalogWatch =
-                                settingsProfile?.let {
-                                    sprint.modelCatalogWatch(it, pageAuth, wave2.hermesFeatures(api), ::handle401)
+                                chatContract = settingsProfile?.let(chatContracts::get),
+                                profile = page.profile,
+                                preferences = botPreferences,
+                                onBack = { workspace = null },
+                                openBot = page.openBot,
+                                usageMode = usageMode,
+                                onUsageMode = { changeMode(it) },
+                                bottom =
+                                    if (!minimal && navigation.page == HomePage.Messages) {
+                                        {
+                                            Column {
+                                                ParitySettingsHubTriggerBar(
+                                                    onOpenHub = parity::openHub,
+                                                    onOpenRoute = parity::openRoute,
+                                                    onOpenCommandPalette = { parity.commandPaletteController.open() },
+                                                )
+                                                HomeNavigationBar(HomeTab.Settings, ::navigateTab, reads, homeMotion)
+                                            }
+                                        }
+                                    } else if (!minimal) {
+                                        {
+                                            ParitySettingsHubTriggerBar(
+                                                onOpenHub = parity::openHub,
+                                                onOpenRoute = parity::openRoute,
+                                                onOpenCommandPalette = { parity.commandPaletteController.open() },
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                analyticsOwner = settingsProfile?.takeUnless { minimal }?.let { wave2.analyticsOwner(it, pageAuth) },
+                                usage = wave2.usage,
+                                onUnauthorized = ::handle401,
+                                homeScroll = settingsHomeScroll,
+                                onOpenArchive =
+                                    if (minimal) {
+                                        null
+                                    } else {
+                                        {
+                                            navigation.fromSettings(settingsProfile, selecting = false)
+                                            workspace = null
+                                        }
+                                    },
+                                onSignOut = { endSession(pageAuth, null) },
+                                serverAddress = if (api.phone != null) "本机" else api.origin.toString().removeSuffix("/"),
+                                connectionStatus = connectionStatus,
+                                onSwitchServer = { leaveWorkspace(onSwitchServer) },
+                                onClaimLegacy = onClaimLegacy?.let { claim -> { leaveWorkspace(claim) } },
+                                themePreferences = activity.themePreferences,
+                                storage =
+                                    remember(accountKey, botPreferences, displaySettings, localSearch, workspaces, pageAuth) {
+                                        StorageAccess(
+                                            accountKey,
+                                            PersonalSettingsStore(
+                                                botPreferences,
+                                                displaySettings,
+                                                activity.themePreferences,
+                                                voices = ctx.voicePreferences(accountKey),
+                                                ),
+                                            localSearch,
+                                            workspaces,
+                                            TemporaryFiles(ctx.cacheDir, ctx.filesDir),
+                                            api.sentPhotos(),
+                                        ) { state.logged && state.authGeneration == pageAuth }
+                                    },
+                                accountInfo = accountInfo ?: api.userId?.let { AuthAccountInfo(authenticated = true, subject = it) },
+                                snapshotProfile = settingsProfile,
+                                capabilitySnapshot = capabilitySnap,
+                                onRefreshCapabilities = { selected, manual ->
+                                    refreshCapabilities(
+                                        targetProfile = selected,
+                                        includeDetails = true,
+                                        manual = manual,
+                                    )
                                 },
-                            onReloadModelCatalog = { target ->
-                                sprint.loadModelCatalog(target, pageAuth, force = true, onUnauthorized = ::handle401)
-                            },
-                            initialExpandedSection = page.initialSection,
-                            savedServers = settingsServerEntries,
-                            serverNotice = serverNotice,
-                            serverToLogin = page.serverToLogin,
-                            onSelectSavedServer = ::selectSavedServer,
-                            onRenameServer = { key, name ->
-                                val server = activity.dashboard.servers.firstOrNull { it.originKey == key }
-                                server != null && activity.dashboard.rename(server, name)
-                            },
-                            onOpenServers = { wave2.refreshStaleHealth(activity.dashboard.servers, pageAuth) },
-                            onCheckServer = if (api.phone != null) null else { key ->
-                                activity.dashboard.servers.firstOrNull { it.originKey == key }?.let {
-                                    wave2.refreshServerHealth(listOf(it), pageAuth, force = true)
-                                }
-                            },
-                            onDiscoverLogin = { key ->
-                                activity.dashboard.servers.firstOrNull { it.originKey == key }?.let {
-                                    wave2.probeAuthProviders(it, activity.dashboard, pageAuth)
-                                }
-                            },
-                            onSignOutSaved = { key ->
-                                activity.dashboard.servers.firstOrNull { it.originKey == key && it.originKey != activeOriginKey }?.let {
-                                    activity.dashboard.signOutSaved(it)
-                                    wave2.forgetServer(it.originKey)
-                                    serverNotice = activity.dashboard.error
-                                }
-                            },
-                            onRetryDiscovery = { originKey ->
-                                activity.dashboard.servers.firstOrNull { it.originKey == originKey }?.let {
-                                    wave2.probeAuthProviders(it, activity.dashboard, pageAuth, force = true)
-                                }
-                            },
-                            onAddServer = { newServer ->
-                                activity.dashboard.addServer(newServer)
-                                wave2.refreshServerHealth(listOf(newServer), pageAuth, force = true)
-                                Result.success(Unit)
-                            },
-                            onRemoveServer = { originKey ->
-                                val target = activity.dashboard.servers.firstOrNull { it.originKey == originKey }
-                                if (target != null) {
-                                    activity.dashboard.remove(target)
-                                    wave2.forgetServer(target.originKey)
-                                    serverNotice = activity.dashboard.error
-                                }
-                            },
-                            onStartNousLogin = { originKey ->
-                                val target =
-                                    activity.dashboard.servers.firstOrNull { it.originKey == originKey }
-                                        ?: return@ProfileSettingsScreen Result.failure(ApiException("未找到该服务器"))
-                                val err = activity.dashboard.signInSecondaryWithNous(target, activity.loginTabs)
-                                if (err == null) {
-                                    wave2.forgetServer(target.originKey)
-                                    wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
+                                onSkillsChanged = { refreshCapabilities(it, includeDetails = true, skillsChanged = true) },
+                                onSelectedProfileChange = { settingsSelectedProfile = it },
+                                modelCatalog = settingsProfile?.let(sprint.modelCatalogs::get),
+                                modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
+                                modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),
+                                modelCatalogWatch =
+                                    settingsProfile?.let {
+                                        sprint.modelCatalogWatch(it, pageAuth, wave2.hermesFeatures(api), ::handle401)
+                                    },
+                                onReloadModelCatalog = { target ->
+                                    sprint.loadModelCatalog(target, pageAuth, force = true, onUnauthorized = ::handle401)
+                                },
+                                initialExpandedSection = page.initialSection,
+                                savedServers = settingsServerEntries,
+                                serverNotice = serverNotice,
+                                serverToLogin = page.serverToLogin,
+                                onSelectSavedServer = ::selectSavedServer,
+                                onRenameServer = { key, name ->
+                                    val server = activity.dashboard.servers.firstOrNull { it.originKey == key }
+                                    server != null && activity.dashboard.rename(server, name)
+                                },
+                                onOpenServers = { wave2.refreshStaleHealth(activity.dashboard.servers, pageAuth) },
+                                onCheckServer = if (api.phone != null) null else { key ->
+                                    activity.dashboard.servers.firstOrNull { it.originKey == key }?.let {
+                                        wave2.refreshServerHealth(listOf(it), pageAuth, force = true)
+                                    }
+                                },
+                                onDiscoverLogin = { key ->
+                                    activity.dashboard.servers.firstOrNull { it.originKey == key }?.let {
+                                        wave2.probeAuthProviders(it, activity.dashboard, pageAuth)
+                                    }
+                                },
+                                onSignOutSaved = { key ->
+                                    activity.dashboard.servers.firstOrNull { it.originKey == key && it.originKey != activeOriginKey }?.let {
+                                        activity.dashboard.signOutSaved(it)
+                                        wave2.forgetServer(it.originKey)
+                                        serverNotice = activity.dashboard.error
+                                    }
+                                },
+                                onRetryDiscovery = { originKey ->
+                                    activity.dashboard.servers.firstOrNull { it.originKey == originKey }?.let {
+                                        wave2.probeAuthProviders(it, activity.dashboard, pageAuth, force = true)
+                                    }
+                                },
+                                onAddServer = { newServer ->
+                                    activity.dashboard.addServer(newServer)
+                                    wave2.refreshServerHealth(listOf(newServer), pageAuth, force = true)
                                     Result.success(Unit)
-                                } else {
-                                    Result.failure(ApiException(err))
-                                }
-                            },
-                            onPasswordLogin = { originKey, provider, username, password ->
-                                val target =
-                                    activity.dashboard.servers.firstOrNull { it.originKey == originKey }
-                                if (target == null) {
-                                    password.fill('\u0000')
-                                    Result.failure(ApiException("未找到该服务器"))
-                                } else {
-                                    val err =
-                                        activity.dashboard.signInSecondaryWithPassword(target, provider, username, password)
+                                },
+                                onRemoveServer = { originKey ->
+                                    val target = activity.dashboard.servers.firstOrNull { it.originKey == originKey }
+                                    if (target != null) {
+                                        activity.dashboard.remove(target)
+                                        wave2.forgetServer(target.originKey)
+                                        serverNotice = activity.dashboard.error
+                                    }
+                                },
+                                onStartNousLogin = { originKey ->
+                                    val target =
+                                        activity.dashboard.servers.firstOrNull { it.originKey == originKey }
+                                            ?: return@ProfileSettingsScreen Result.failure(ApiException("未找到该服务器"))
+                                    val err = activity.dashboard.signInSecondaryWithNous(target, activity.loginTabs)
                                     if (err == null) {
                                         wave2.forgetServer(target.originKey)
                                         wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
@@ -9948,188 +10099,206 @@ internal fun Root(
                                     } else {
                                         Result.failure(ApiException(err))
                                     }
-                                }
-                            },
-                            cloudMachines = wave2.cloudSnapshot,
-                            cloudDiscoveryChecked = wave2.cloudDiscoveryChecked,
-                            onOpenCloudMachines = if (api.phone != null) null else {
-                                { wave2.refreshCloudMachines(refresh = false, authGen = pageAuth, onUnauthorized = ::handle401) }
-                            },
-                            onRefreshCloudMachines = {
-                                wave2.refreshCloudMachines(refresh = true, authGen = pageAuth, onUnauthorized = ::handle401)
-                            },
-                            onAddCloudMachineServer = { cloudServer ->
-                                activity.dashboard.addServer(cloudServer)
-                                wave2.refreshServerHealth(listOf(cloudServer), pageAuth, force = true)
-                            },
-                            voiceOwner = accountKey,
-                            serverTtsSupported = ListeningServerTtsBridge.serverTtsSupportedState,
-                            onOpenListeningQueue = { ListeningQueue.openPanel = true },
-                            listeningQueueCount = ListeningQueue.items.size,
-                            onStartMultiSelectDelete = {
-                                navigation.fromSettings(settingsProfile, selecting = true)
-                                workspace = null
-                            },
-                            cleanupTarget = wave2.cleanupTarget(settingsProfile ?: primaryBot, pageAuth),
-                            onCountEmptySessions = { wave2.countEmptySessions(it, ::handle401) },
-                            onDeleteEmptySessions = { target, confirmed ->
-                                wave2.deleteEmptySessions(target, confirmed, ::handle401).also {
-                                    if (it.isSuccess || (it.exceptionOrNull() as? ApiException)?.maybeAccepted == true) {
-                                        directoryPolling.changed()
+                                },
+                                onPasswordLogin = { originKey, provider, username, password ->
+                                    val target =
+                                        activity.dashboard.servers.firstOrNull { it.originKey == originKey }
+                                    if (target == null) {
+                                        password.fill('\u0000')
+                                        Result.failure(ApiException("未找到该服务器"))
+                                    } else {
+                                        val err =
+                                            activity.dashboard.signInSecondaryWithPassword(target, provider, username, password)
+                                        if (err == null) {
+                                            wave2.forgetServer(target.originKey)
+                                            wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
+                                            Result.success(Unit)
+                                        } else {
+                                            Result.failure(ApiException(err))
+                                        }
                                     }
+                                },
+                                cloudMachines = wave2.cloudSnapshot,
+                                cloudDiscoveryChecked = wave2.cloudDiscoveryChecked,
+                                onOpenCloudMachines = if (api.phone != null) null else {
+                                    { wave2.refreshCloudMachines(refresh = false, authGen = pageAuth, onUnauthorized = ::handle401) }
+                                },
+                                onRefreshCloudMachines = {
+                                    wave2.refreshCloudMachines(refresh = true, authGen = pageAuth, onUnauthorized = ::handle401)
+                                },
+                                onAddCloudMachineServer = { cloudServer ->
+                                    activity.dashboard.addServer(cloudServer)
+                                    wave2.refreshServerHealth(listOf(cloudServer), pageAuth, force = true)
+                                },
+                                voiceOwner = accountKey,
+                                serverTtsSupported = ListeningServerTtsBridge.serverTtsSupportedState,
+                                onOpenListeningQueue = { ListeningQueue.openPanel = true },
+                                listeningQueueCount = ListeningQueue.items.size,
+                                onStartMultiSelectDelete = {
+                                    navigation.fromSettings(settingsProfile, selecting = true)
+                                    workspace = null
+                                },
+                                cleanupTarget = wave2.cleanupTarget(settingsProfile ?: primaryBot, pageAuth),
+                                onCountEmptySessions = { wave2.countEmptySessions(it, ::handle401) },
+                                onDeleteEmptySessions = { target, confirmed ->
+                                    wave2.deleteEmptySessions(target, confirmed, ::handle401).also {
+                                        if (it.isSuccess || (it.exceptionOrNull() as? ApiException)?.maybeAccepted == true) {
+                                            directoryPolling.changed()
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        is HermesWorkspace.Library -> {
+                            LaunchedEffect(page) { wave2.refreshLibraryArtifacts() }
+                            RefreshableContent(
+                                refreshing = state.directory.manualRefreshing,
+                                onRefresh = {
+                                    wave2.refreshLibraryArtifacts()
+                                    directoryPolling.pull()
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                homeState.SaveableStateProvider("library:${page.profile}:${page.artifactId}") {
+                                    LibraryArtifactsScreen(
+                                        artifacts = accountLibrary.visible,
+                                        actions = libraryActions,
+                                        initialArtifactId = page.artifactId,
+                                        isSplitPane = rootTab,
+                                        onBack = { workspace = null },
+                                    )
                                 }
-                            },
-                        )
-                    }
-                    is HermesWorkspace.Library -> {
-                        LaunchedEffect(page) { wave2.refreshLibraryArtifacts() }
-                        RefreshableContent(
-                            refreshing = state.directory.manualRefreshing,
-                            onRefresh = {
-                                wave2.refreshLibraryArtifacts()
-                                directoryPolling.pull()
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            homeState.SaveableStateProvider("library:${page.profile}:${page.artifactId}") {
-                                LibraryArtifactsScreen(
-                                    artifacts = accountLibrary.visible,
-                                    actions = libraryActions,
-                                    initialArtifactId = page.artifactId,
-                                    isSplitPane = rootTab,
-                                    onBack = { workspace = null },
-                                )
                             }
                         }
-                    }
-                    is HermesWorkspace.Schedule ->
-                        key(page.sourceProfile) {
-                            val profile = page.sourceProfile ?: workbenchOwner().takeIf { rootTab }
-                            if (profile == null) {
-                                ProfileSettingsLayout("定时任务", onBack = { workspace = null }) {
-                                    SettingsNoticeCard(text = "请先选择可访问的 Bot，再打开定时任务。", tone = HermesBadgeTone.Neutral)
-                                }
-                            } else {
-                                val authorizedBots =
-                                    verifiedRoutes.map { prof ->
-                                        val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
-                                        prof to label
+                        is HermesWorkspace.Schedule ->
+                            key(page.sourceProfile) {
+                                val profile = page.sourceProfile ?: workbenchOwner().takeIf { rootTab }
+                                if (profile == null) {
+                                    ProfileSettingsLayout("定时任务", onBack = { workspace = null }) {
+                                        SettingsNoticeCard(text = "请先选择可访问的 Bot，再打开定时任务。", tone = HermesBadgeTone.Neutral)
                                     }
-                                val hostedGroupTargets =
-                                    groups.rooms
-                                        .filter { it.created && canDisplayProfile(it.profile) && groups.canReadRoom(it) }
-                                        .map { room ->
-                                            CronRoomDeliveryOption(
-                                                roomId = room.id,
-                                                hostProfile = room.profile,
-                                                roomName = room.name,
+                                } else {
+                                    val authorizedBots =
+                                        verifiedRoutes.map { prof ->
+                                            val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
+                                            prof to label
+                                        }
+                                    val hostedGroupTargets =
+                                        groups.rooms
+                                            .filter { it.created && canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+                                            .map { room ->
+                                                CronRoomDeliveryOption(
+                                                    roomId = room.id,
+                                                    hostProfile = room.profile,
+                                                    roomName = room.name,
+                                                )
+                                            }
+                                    val authorizedRoomWires = hostedGroupTargets.mapTo(mutableSetOf()) { it.wireTarget }
+                                    val client =
+                                        remember(api, verifiedRoutes, profile, authorizedRoomWires) {
+                                            api.scheduledTasks(
+                                                profile = profile,
+                                                grant = { profiles.profileGrant(profile) },
+                                                authorizedRoomDeliveries = { authorizedRoomWires },
                                             )
                                         }
-                                val authorizedRoomWires = hostedGroupTargets.mapTo(mutableSetOf()) { it.wireTarget }
-                                val client =
-                                    remember(api, verifiedRoutes, profile, authorizedRoomWires) {
-                                        api.scheduledTasks(
-                                            profile = profile,
-                                            grant = { profiles.profileGrant(profile) },
-                                            authorizedRoomDeliveries = { authorizedRoomWires },
-                                        )
-                                    }
-                                val scheduleCache = workspaces.forProfile(profile)
-                                ScheduledTasksScreen(
-                                    client,
-                                    { workspace = null },
-                                    { handle401(pageAuth) },
-                                    scheduleNavigation = scheduleNavigation,
-                                    cache = scheduleCache,
-                                    drafts =
-                                        remember(
-                                            accountKey,
-                                        ) { ScheduledDraftStore(ctx.accountPreferences("scheduledDrafts", accountKey)) },
-                                    initialPrompt = page.prompt,
-                                    executionBot = profile,
-                                    initialTaskId = page.taskId,
-                                    inWorkbench = rootTab,
-                                    onInquiry = { openScheduledInquiry(it, pageAuth, profile.takeIf { rootTab }) },
-                                    cacheForProfile = workspaces::forProfile,
-                                    avatars = profiles.avatars,
-                                    authorizedBots = authorizedBots,
-                                    onLoadMultiBotJobs =
-                                        if (authorizedBots.size >= 2) {
-                                            { force, publish ->
-                                                try {
-                                                    val overview =
-                                                        loadMultiBotCronOverview(
-                                                            origin = api.origin,
-                                                            client = api.authenticatedHttpClient,
-                                                            authorizedBots = authorizedBots.filterNot { it.first == profile },
-                                                            cacheForProfile = workspaces::forProfile,
-                                                            force = force,
-                                                            onAvailable = publish,
-                                                        )
-                                                    Result.success(overview)
-                                                } catch (cancelled: CancellationException) {
-                                                    throw cancelled
-                                                } catch (error: ApiException) {
-                                                    Result.failure(error)
-                                                } catch (error: Exception) {
-                                                    Result.failure(error)
+                                    val scheduleCache = workspaces.forProfile(profile)
+                                    ScheduledTasksScreen(
+                                        client,
+                                        { workspace = null },
+                                        { handle401(pageAuth) },
+                                        scheduleNavigation = scheduleNavigation,
+                                        cache = scheduleCache,
+                                        drafts =
+                                            remember(
+                                                accountKey,
+                                            ) { ScheduledDraftStore(ctx.accountPreferences("scheduledDrafts", accountKey)) },
+                                        initialPrompt = page.prompt,
+                                        executionBot = profile,
+                                        initialTaskId = page.taskId,
+                                        inWorkbench = rootTab,
+                                        onInquiry = { openScheduledInquiry(it, pageAuth, profile.takeIf { rootTab }) },
+                                        cacheForProfile = workspaces::forProfile,
+                                        avatars = profiles.avatars,
+                                        authorizedBots = authorizedBots,
+                                        onLoadMultiBotJobs =
+                                            if (authorizedBots.size >= 2) {
+                                                { force, publish ->
+                                                    try {
+                                                        val overview =
+                                                            loadMultiBotCronOverview(
+                                                                origin = api.origin,
+                                                                client = api.authenticatedHttpClient,
+                                                                authorizedBots = authorizedBots.filterNot { it.first == profile },
+                                                                cacheForProfile = workspaces::forProfile,
+                                                                force = force,
+                                                                onAvailable = publish,
+                                                            )
+                                                        Result.success(overview)
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (error: ApiException) {
+                                                        Result.failure(error)
+                                                    } catch (error: Exception) {
+                                                        Result.failure(error)
+                                                    }
                                                 }
-                                            }
-                                        } else {
-                                            null
+                                            } else {
+                                                null
+                                            },
+                                        clientForProfile = { owner ->
+                                            api.scheduledTasks(
+                                                profile = owner,
+                                                grant = { profiles.profileGrant(owner) },
+                                                authorizedRoomDeliveries = { if (owner == profile) authorizedRoomWires else emptySet() },
+                                            )
                                         },
-                                    clientForProfile = { owner ->
-                                        api.scheduledTasks(
-                                            profile = owner,
-                                            grant = { profiles.profileGrant(owner) },
-                                            authorizedRoomDeliveries = { if (owner == profile) authorizedRoomWires else emptySet() },
-                                        )
-                                    },
-                                    hostedGroupTargets = hostedGroupTargets,
-                                    onLoadCatalog = { owner ->
-                                        sprint.loadModelCatalog(owner, pageAuth, force = true, onUnauthorized = ::handle401)
-                                    },
-                                    catalogForProfile = { owner -> sprint.modelCatalogs[owner] },
-                                )
+                                        hostedGroupTargets = hostedGroupTargets,
+                                        onLoadCatalog = { owner ->
+                                            sprint.loadModelCatalog(owner, pageAuth, force = true, onUnauthorized = ::handle401)
+                                        },
+                                        catalogForProfile = { owner -> sprint.modelCatalogs[owner] },
+                                    )
+                                }
                             }
-                        }
-                    is HermesWorkspace.Plans ->
-                        ParallelWorkspace(
-                            route = page.route,
-                            api = api,
-                            prefs = branchPrefs(page.profile),
-                            gateway = api.nativeGateway.forSession(page.profile),
-                            onDismiss = { workspace = null },
-                            onOpenSession = { openWorkspaceSession(it, profile = page.profile) },
-                            onSubmit = submit@{ id, text, key ->
-                                if (!state.logged || state.authGeneration != pageAuth) return@submit false
-                                val target = state.trackSession(id, page.profile)
-                                val qualified = profileSessionKey(page.profile, id)
-                                val dirEntry =
-                                    state.directory.sessions().firstOrNull {
-                                        it.sessionId == qualified || it.storedSessionId == qualified
+                        is HermesWorkspace.Plans ->
+                            ParallelWorkspace(
+                                route = page.route,
+                                api = api,
+                                prefs = branchPrefs(page.profile),
+                                gateway = api.nativeGateway.forSession(page.profile),
+                                onDismiss = { workspace = null },
+                                onOpenSession = { openWorkspaceSession(it, profile = page.profile) },
+                                onSubmit = submit@{ id, text, key ->
+                                    if (!state.logged || state.authGeneration != pageAuth) return@submit false
+                                    val target = state.trackSession(id, page.profile)
+                                    val qualified = profileSessionKey(page.profile, id)
+                                    val dirEntry =
+                                        state.directory.sessions().firstOrNull {
+                                            it.sessionId == qualified || it.storedSessionId == qualified
+                                        }
+                                    if (dirEntry != null) {
+                                        if (!dirEntry.source.isNullOrBlank()) target.sourceChannel = dirEntry.source
+                                        if (dirEntry.isExternalChannel || dirEntry.isUnknownSource) target.directoryViewOnly = true
+                                    } else if (target.sourceChannel.isNullOrBlank() && !target.directoryViewOnly) {
+                                        target.sourceChannel = "local"
                                     }
-                                if (dirEntry != null) {
-                                    if (!dirEntry.source.isNullOrBlank()) target.sourceChannel = dirEntry.source
-                                    if (dirEntry.isExternalChannel || dirEntry.isUnknownSource) target.directoryViewOnly = true
-                                } else if (target.sourceChannel.isNullOrBlank() && !target.directoryViewOnly) {
-                                    target.sourceChannel = "local"
-                                }
-                                if (target.live?.createKey == key || (target.nativePending != null && target.lastCreateKey == key)) {
-                                    true
-                                } else {
-                                    startNative(target, text, key, attachments = emptyList(), consumeDraft = false)
-                                }
-                            },
-                            onUnauthorized = { handle401(pageAuth) },
-                            onOpenSource = { id, row -> openWorkspaceSession(id, row, page.profile) },
-                            onReturnToSource = { id, draft ->
-                                pageAuth == state.authGeneration && openWorkspaceSession(id, profile = page.profile, draft = draft)
-                            },
-                            workScope = state.appScope,
-                            cache = workspaces.forProfile(page.profile),
-                            localHistory = { id -> localSearch.historyPreview(profileSessionKey(page.profile, id)) },
-                        )
+                                    if (target.live?.createKey == key || (target.nativePending != null && target.lastCreateKey == key)) {
+                                        true
+                                    } else {
+                                        startNative(target, text, key, attachments = emptyList(), consumeDraft = false)
+                                    }
+                                },
+                                onUnauthorized = { handle401(pageAuth) },
+                                onOpenSource = { id, row -> openWorkspaceSession(id, row, page.profile) },
+                                onReturnToSource = { id, draft ->
+                                    pageAuth == state.authGeneration && openWorkspaceSession(id, profile = page.profile, draft = draft)
+                                },
+                                workScope = state.appScope,
+                                cache = workspaces.forProfile(page.profile),
+                                localHistory = { id -> localSearch.historyPreview(profileSessionKey(page.profile, id)) },
+                            )
+                    }
                 }
             }
         }
@@ -10295,5 +10464,130 @@ internal fun Root(
                 },
             )
         }
+        val parityBot = state.current.botProfile?.takeIf(::canDisplayProfile) ?: primaryBot ?: "default"
+        val parityBotLabel = profiles.summaries[parityBot]?.label?.takeIf(String::isNotBlank) ?: parityBot
+        val parityAuthBots =
+            verifiedRoutes.map { prof ->
+                val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
+                prof to label
+            }
+        val parityCmdCenterSnap =
+            buildParityCommandCenterSnapshot(
+                serverOrigin = api.origin.toString().trimEnd('/'),
+                serverLabel = if (api.phone != null) "本机" else api.origin.host,
+                activeProfile = parityBot,
+                allowedProfiles = verifiedRoutes.toSet(),
+                session = state.current,
+                directorySessions = state.directory.sessions(),
+            )
+        ParityRootOverlaysHost(
+            parity = parity,
+            api = api,
+            accountKey = accountKey,
+            dashboardAccount = dashboardAccount,
+            activeAccountIdentity = dashboardAccount?.storage?.identity ?: accountKey,
+            activeProfile = parityBot,
+            activeProfileLabel = parityBotLabel,
+            authorizedBots = parityAuthBots,
+            avatars = profiles.avatars,
+            session = state.current,
+            profiles = profiles,
+            templates = templates,
+            attachments = attachmentStore,
+            sprint = sprint,
+            wave2 = wave2,
+            localeManager = activity.localeManager,
+            themeV2Store = activity.themeV2Store,
+            themePreferences = activity.themePreferences,
+            directorySessions = state.directory.sessions(),
+            commandCenterSnapshot = parityCmdCenterSnap,
+            pendingInboundAction = activity.pendingParityAction,
+            onConsumeInboundAction = { activity.pendingParityAction = null },
+            uiAuth = state.authGeneration,
+            online = profiles.directoryVerified,
+            onInsertDraft = { text ->
+                if (canEditTarget(state.current)) state.current.appendToDraft(text)
+            },
+            onSendSlashCommand = { cmd ->
+                if (canEditTarget(state.current)) state.current.appendToDraft(cmd)
+            },
+            onOpenSession = { prof, sid -> openWorkspaceSession(id = sid, profile = prof) },
+            onStopCurrentTurn = {
+                val target = state.current
+                target.live?.let { stop(target, it) }
+            },
+            onJumpToTimelineRow = { rowId ->
+                if (rowId != null) requestedLocation = TimelineLocation(state.current.key, rowId)
+            },
+            onPauseLocalQueue = {
+                val target = state.current
+                if (state.logged && (state.sessions[target.key] === target || state.composer === target)) {
+                    target.saveComposer(target.queue.pauseWaiting())
+                }
+            },
+            onResumeQueue = {
+                val target = state.current
+                if (sprint.serverQueueHeld[target.key] == true) {
+                    sprint.resumeServerQueue(
+                        session = target,
+                        profile = parityBot,
+                        authGen = state.authGeneration,
+                        onHint = { target.queueNotice = it },
+                        onUnauthorized = ::handle401,
+                    )
+                } else {
+                    val head = target.resumableQueueHead()
+                    if (head != null) {
+                        composerQueueActions(
+                            state = state,
+                            session = target,
+                            allowSend = { canChat(target.botProfile) },
+                            onResumeComposer = { item ->
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    startNative(target, item.text, item.id, fromQueue = true, attachments = item.attachments)
+                                }
+                            },
+                        ).resume(head.id)
+                    }
+                }
+            },
+            onRunSingleLocalQueued = { entryId ->
+                val target = state.current
+                val actions =
+                    composerQueueActions(
+                        state = state,
+                        session = target,
+                        allowSend = { canChat(target.botProfile) },
+                        onResumeComposer = { item ->
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                startNative(target, item.text, item.id, fromQueue = true, attachments = item.attachments)
+                            }
+                        },
+                    )
+                val head = target.resumableQueueHead()
+                if (head != null && head.id != entryId) {
+                    actions.move(entryId, head.id)
+                }
+                actions.resume(entryId)
+            },
+            onRemoveLocalQueued = { entryId ->
+                composerQueueActions(
+                    state = state,
+                    session = state.current,
+                    allowSend = { canChat(state.current.botProfile) },
+                ).remove(entryId)
+            },
+            onOpenScheduledTasks = { prof -> workspace = HermesWorkspace.Schedule(sourceProfile = prof ?: primaryBot) },
+            onOpenLibrary = { prof -> workspace = HermesWorkspace.Library(profile = prof ?: primaryBot) },
+            onOpenSettings = { prof -> workspace = HermesWorkspace.Settings(profile = prof ?: primaryBot) },
+            onSelectBot = { target -> openBotDraft(target, state.authGeneration) },
+            onNewChat = ::newChat,
+            onContinueRoutineInChat = { prof, sid, reply ->
+                openWorkspaceSession(id = sid, profile = prof, draft = reply, allowRoutineContinuation = true)
+            },
+            onSwitchServer = onSwitchServer,
+            onSignOut = { endSession(state.authGeneration, null) },
+            onUnauthorized = ::handle401,
+        )
     }
 }

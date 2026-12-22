@@ -157,5 +157,9 @@ internal val LocalReduceMotion = compositionLocalOf { false }
 
 val LocalHermesThemePreferences = staticCompositionLocalOf<HermesThemePreferences?> { null }
 
+internal val LocalThemeV2Store = staticCompositionLocalOf<ThemeV2Store?> { null }
+
+internal val LocalActiveThemePackV2 = compositionLocalOf<ThemePackV2?> { null }
+
 @Composable
 fun rememberHermesThemePreferences(prefs: SharedPreferences): HermesThemePreferences = remember(prefs) { HermesThemePreferences(prefs) }

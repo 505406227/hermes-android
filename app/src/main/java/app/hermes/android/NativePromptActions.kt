@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.runtime.compositionLocalOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -12,16 +13,20 @@ internal fun Part.pendingQuestionOrApproval(): Boolean =
         else -> false
     }
 
+internal val LocalNativeApprovalWithReason =
+    compositionLocalOf<((LiveTurn, Part.Approval, String, String?) -> Unit)?> { null }
+
 internal fun answerNativeApproval(
     scope: CoroutineScope,
     session: SessionState,
     turn: LiveTurn,
     prompt: Part.Approval,
     choice: String,
+    reason: String? = null,
 ) {
     if (!prompt.canRespond(choice, turn.native?.connection?.contract)) return
     submitNativePrompt(scope, session, turn, prompt, prompt.requestId, { connection, sid, generation ->
-        connection.respondNativeApproval(sid, generation, prompt, choice)
+        connection.respondNativeApproval(sid, generation, prompt, choice, reason)
     }) { status ->
         val result =
             when (status) {

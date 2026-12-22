@@ -596,6 +596,9 @@ internal class NativeGatewaySocket(
                     is NativeWorkspaceAccess.Profile ->
                         (method !in authorityOnlyProfileWorkspaceMethods || handle.contract == NativeChatContract.SessionAuthority) &&
                             workspace.allows(method, params)
+                    is NativeWorkspaceAccess.ParityTools ->
+                        workspace.profile == profile &&
+                            workspace.allows(method, params)
                 }
             if (!allowed) throw permissionDenied()
         }
