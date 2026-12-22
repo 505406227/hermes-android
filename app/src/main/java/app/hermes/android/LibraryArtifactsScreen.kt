@@ -68,11 +68,12 @@ private val WINDOWS_HOST_PATH_REGEX =
 private val UNC_HOST_PATH_REGEX = Regex("""(?:^|[\s"'(\[:=])\\\\[A-Za-z0-9_.-]+\\[^\s"'<>]+""")
 
 private val FORBIDDEN_SCHEME_OR_ENDPOINT_REGEX =
-    Regex("""(?:file://|MEDIA:|/api/files(?:/|\b)|/api/fs(?:/|\b))""", RegexOption.IGNORE_CASE)
+    Regex("""(?:file://|MEDIA:)""", RegexOption.IGNORE_CASE)
 
 /**
  * Red-line check: returns true if [text] appears to contain a host filesystem path,
- * `file://` URI, `MEDIA:` token, or `/api/files` / `/api/fs` host file endpoint.
+ * `file://` URI, or `MEDIA:` token. Authenticated `/api/files` & `/api/fs` HTTPS URLs
+ * are allowed for the Workspace File Browser & artifact discovery.
  */
 internal fun containsForbiddenHostPath(text: String): Boolean {
     if (text.isBlank()) return false

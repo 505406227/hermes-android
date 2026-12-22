@@ -2,7 +2,6 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.Intent
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
@@ -175,15 +174,8 @@ internal fun availableListeningTtsModes(serverTtsSupported: Boolean): List<Liste
     }
 
 internal fun openSystemTtsSettings(context: Context) {
-    val ttsIntent = Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    try {
-        context.startActivity(ttsIntent)
-    } catch (_: RuntimeException) {
-        try {
-            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (_: RuntimeException) {
-            Toast.makeText(context, "无法打开语音设置", Toast.LENGTH_SHORT).show()
-        }
+    if (!openAndroidTtsSettings(context)) {
+        Toast.makeText(context, "无法打开语音设置", Toast.LENGTH_SHORT).show()
     }
 }
 

@@ -95,6 +95,7 @@ internal fun ChatWithPrompts(
                             is Part.Approval -> key(native?.connection, native?.generation, part) {
                                 val connection = native?.connection
                                 val generation = native?.generation
+                                val approvalWithReason = LocalNativeApprovalWithReason.current
                                 ApprovalCard(
                                     p = p,
                                     part = part,
@@ -104,6 +105,15 @@ internal fun ChatWithPrompts(
                                     blocked = busy != null || native?.stopping == true,
                                     feedback = live.promptFeedback[part.requestId],
                                     allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
+                                    onSubmitWithReason = { choice, reason ->
+                                        if (native?.connection === connection && native?.generation == generation) {
+                                            if (approvalWithReason != null) {
+                                                approvalWithReason(live, part, choice, reason)
+                                            } else {
+                                                onApproval(live, part, choice)
+                                            }
+                                        }
+                                    },
                                     onSubmit = { choice ->
                                         if (native?.connection === connection && native?.generation == generation) {
                                             onApproval(live, part, choice)

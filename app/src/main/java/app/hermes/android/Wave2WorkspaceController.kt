@@ -337,9 +337,9 @@ internal class Wave2WorkspaceController(
                     dashboardOrigin = api.origin.toString(),
                     accountKey = accountKey,
                     authGeneration = gatewayAuthGen,
-                    canonicalProfile = "default",
+                    canonicalProfile = "kanban",
                     connectionGeneration = 0L,
-                    methodOrEndpoint = "/api/kanban/boards",
+                    methodOrEndpoint = "GET /api/plugins/kanban/boards",
                 ),
             )
         val routinesSnapshot = allowedProfile?.let { sprint.routinesSnapshots[it] ?: sprint.routinesInbox.cachedSnapshot(it) }

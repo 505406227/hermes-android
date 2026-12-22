@@ -265,6 +265,97 @@ internal sealed interface NativeWorkspaceAccess {
     data class GroupLookup(
         val profile: String,
     ) : NativeWorkspaceAccess
+
+    data class ParityTools(
+        val profile: String,
+    ) : NativeWorkspaceAccess
+}
+
+private val parityToolAllowedMethods: Set<String> =
+    setOf(
+        "usage.bars",
+        "billing.state",
+        "billing.charge",
+        "billing.charge_status",
+        "billing.auto_reload",
+        "billing.keep_going_on_credits",
+        "billing.step_up",
+        "subscription.state",
+        "subscription.preview",
+        "subscription.change",
+        "subscription.resume",
+        "subscription.upgrade",
+        "free_tier.status",
+        "free_tier.provision",
+        "free_tier.challenge_result",
+        "free_tier.ack_notice",
+        "free_tier.claim_nudge",
+        "connectors.catalog",
+        "connectors.list",
+        "connectors.connect",
+        "connectors.operation.status",
+        "connectors.operation.wake",
+        "connectors.accounts",
+        "connectors.accounts.rename",
+        "connectors.accounts.remove",
+        "connectors.tools",
+        "connectors.policy.get",
+        "connectors.policy.set",
+        "connection.respond",
+        "display.status",
+        "display.start",
+        "display.stop",
+        "display.install",
+        "display.observe",
+        "display.thumbnail",
+        "display.lease.acquire",
+        "display.lease.release",
+        "display.switchSandboxImage",
+        "vault.list",
+        "vault.add",
+        "vault.update",
+        "vault.remove",
+        "vault.sources",
+        "vault.source.set",
+        "vault.unlock",
+        "vault.lock",
+        "rollback.list",
+        "rollback.diff",
+        "rollback.restore",
+        "skills.reload",
+        "prompt.history.list",
+        "prompt.history.add",
+        "diagnostics.share_nous",
+    )
+
+private val parityToolOptionalSessionMethods: Set<String> =
+    setOf(
+        "rollback.list",
+        "rollback.diff",
+        "rollback.restore",
+    )
+
+private fun parityToolCallAllowed(
+    boundProfile: String,
+    method: String,
+    params: JSONObject,
+): Boolean {
+    if (!nativeProfileName.matches(boundProfile) || boundProfile in setOf("all", "current")) return false
+    if (params.has("profile") && params.opt("profile") != boundProfile) return false
+    if (params.has("session_id")) {
+        if (method !in parityToolOptionalSessionMethods) return false
+        val sid = params.opt("session_id") as? String ?: return false
+        if (sid.isBlank() || sid.any(Char::isISOControl)) return false
+    }
+    if (method == "config.get") {
+        return params.keysAre("key", "profile") && params.opt("key") == "busy"
+    }
+    if (method == "config.set") {
+        return params.keysAre("key", "value", "profile") &&
+            params.opt("key") == "busy" &&
+            params.opt("value") in setOf("interrupt", "queue", "steer")
+    }
+    return method in parityToolAllowedMethods
 }
 
 internal fun NativeWorkspaceAccess.allows(
@@ -273,6 +364,9 @@ internal fun NativeWorkspaceAccess.allows(
 ): Boolean {
     if (this is NativeWorkspaceAccess.InboxRead) {
         return inboxReadCallAllowed(sessionId, method, params)
+    }
+    if (this is NativeWorkspaceAccess.ParityTools) {
+        return parityToolCallAllowed(profile, method, params)
     }
     if (this is NativeWorkspaceAccess.ApprovalLookup) {
         return nativeProfileName.matches(profile) &&

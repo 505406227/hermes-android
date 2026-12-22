@@ -562,6 +562,23 @@ internal class NativeGateway private constructor(
         }
     }
 
+    suspend fun callParityTool(
+        profile: String,
+        method: String,
+        params: JSONObject = JSONObject(),
+        beforeSend: () -> Unit = {},
+    ): JSONObject {
+        val copy = boundRpcInput(method, params, profile)
+        val access = NativeWorkspaceAccess.ParityTools(profile)
+        if (!access.allows(method, copy)) throw NativeGatewayRpcException(4003, "permission_denied")
+        val handle = withProfile(profile).openScoped(authenticationGeneration, false, false, access)
+        return try {
+            handle.call(method, copy, beforeSend)
+        } finally {
+            handle.close()
+        }
+    }
+
     internal suspend fun <T> withProfileWorkspace(
         profile: String,
         expectedAuthentication: Long = authenticationGeneration,

@@ -199,6 +199,7 @@ internal fun HiddenDestination(
 @Composable
 internal fun HomeTitle(
     title: String,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 20.dp, end = 10.dp),
@@ -211,6 +212,7 @@ internal fun HomeTitle(
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
         )
+        trailing?.invoke()
     }
 }
 

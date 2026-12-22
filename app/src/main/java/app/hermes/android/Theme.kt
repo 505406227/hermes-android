@@ -17,6 +17,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -562,12 +564,29 @@ val HermesTypography: Typography =
             ),
     )
 
+internal fun ThemePackV2.overridesLegacyColorSource(): Boolean =
+    customLight != null ||
+        customDark != null ||
+        presetId != ThemePresetCatalog.windowLight.id ||
+        accent != AccentSelection.ThemeDefault ||
+        source != "builtin"
+
 fun resolveColorScheme(
     context: Context?,
     colorSource: HermesColorSource,
     isDark: Boolean,
+): ColorScheme = resolveColorScheme(context, colorSource, isDark, activeThemePackV2 = null)
+
+internal fun resolveColorScheme(
+    context: Context?,
+    colorSource: HermesColorSource,
+    isDark: Boolean,
+    activeThemePackV2: ThemePackV2?,
 ): ColorScheme {
-    val useDynamic = colorSource == HermesColorSource.DYNAMIC && context != null
+    if (activeThemePackV2 != null && !activeThemePackV2.useDynamicColor && activeThemePackV2.overridesLegacyColorSource()) {
+        return activeThemePackV2.resolveColorScheme(isDark)
+    }
+    val useDynamic = (colorSource == HermesColorSource.DYNAMIC || activeThemePackV2?.useDynamicColor == true) && context != null
     return when {
         useDynamic && isDark -> dynamicDarkColorScheme(context)
         useDynamic -> dynamicLightColorScheme(context)
@@ -595,10 +614,22 @@ fun resolveWindowAppearance(
     context: Context?,
     config: HermesAppearanceConfig,
     systemDark: Boolean,
+): HermesWindowAppearance = resolveWindowAppearance(context, config, systemDark, activeThemePackV2 = null)
+
+internal fun resolveWindowAppearance(
+    context: Context?,
+    config: HermesAppearanceConfig,
+    systemDark: Boolean,
+    activeThemePackV2: ThemePackV2?,
 ): HermesWindowAppearance {
-    val isDark = config.resolveDarkTheme(systemDark)
-    val scheme = resolveColorScheme(context, config.colorSource, isDark)
-    return resolveWindowAppearance(scheme, isDark)
+    val effectiveDark =
+        if (activeThemePackV2 != null && activeThemePackV2.overridesLegacyColorSource()) {
+            activeThemePackV2.themeMode.resolveDark(systemDark)
+        } else {
+            config.resolveDarkTheme(systemDark)
+        }
+    val scheme = resolveColorScheme(context, config.colorSource, effectiveDark, activeThemePackV2)
+    return resolveWindowAppearance(scheme, effectiveDark)
 }
 
 fun resolveWindowAppearance(
@@ -614,15 +645,47 @@ fun HermesTheme(
     minimal: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    HermesThemeWithV2(
+        preferences = preferences,
+        minimal = minimal,
+        themeV2Store = null,
+        content = content,
+    )
+}
+
+@Composable
+internal fun HermesThemeWithV2(
+    preferences: HermesThemePreferences,
+    minimal: Boolean = false,
+    themeV2Store: ThemeV2Store? = null,
+    content: @Composable () -> Unit,
+) {
     val appearance = preferences.config.forMode(minimal)
+    val activePack =
+        if (themeV2Store != null && !minimal) {
+            themeV2Store.active.collectAsState().value
+        } else {
+            null
+        }
+    val effectiveThemeMode =
+        if (activePack != null && activePack.overridesLegacyColorSource()) {
+            activePack.themeMode
+        } else {
+            appearance.themeMode
+        }
+    val effectiveReduceMotion = appearance.reduceMotion || (activePack?.reduceMotion == true)
     CompositionLocalProvider(
         LocalHermesThemePreferences provides preferences,
-        LocalReduceMotion provides appearance.reduceMotion,
+        LocalThemeV2Store provides themeV2Store,
+        LocalActiveThemePackV2 provides activePack,
+        LocalReduceMotion provides effectiveReduceMotion,
     ) {
-        HermesTheme(
+        HermesThemeInternal(
             colorSource = appearance.colorSource,
-            themeMode = appearance.themeMode,
+            themeMode = effectiveThemeMode,
+            darkTheme = effectiveThemeMode.resolveDark(isSystemInDarkTheme()),
             reading = appearance.reading,
+            activeThemePackV2 = activePack,
             content = content,
         )
     }
@@ -637,16 +700,38 @@ fun HermesTheme(
     reading: ReadingStyle = ReadingStyle(),
     content: @Composable () -> Unit,
 ) {
+    HermesThemeInternal(
+        colorSource = colorSource,
+        themeMode = themeMode,
+        darkTheme = darkTheme,
+        reading = reading,
+        activeThemePackV2 = null,
+        content = content,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun HermesThemeInternal(
+    colorSource: HermesColorSource,
+    themeMode: HermesThemeMode,
+    darkTheme: Boolean,
+    reading: ReadingStyle,
+    activeThemePackV2: ThemePackV2?,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
-    val scheme = resolveColorScheme(context, colorSource, darkTheme)
+    val scheme = resolveColorScheme(context, colorSource, darkTheme, activeThemePackV2)
+    val usingV2Pack =
+        activeThemePackV2 != null && !activeThemePackV2.useDynamicColor && activeThemePackV2.overridesLegacyColorSource()
     val semantic =
         harmonizeSemanticColors(
             colorScheme = scheme,
             isDark = darkTheme,
-            harmonizeWithPrimary = colorSource == HermesColorSource.DYNAMIC,
+            harmonizeWithPrimary = colorSource == HermesColorSource.DYNAMIC || usingV2Pack,
         )
     val palette =
-        if (colorSource == HermesColorSource.WARM_PAPER) {
+        if (!usingV2Pack && colorSource == HermesColorSource.WARM_PAPER) {
             if (darkTheme) DarkPalette else LightPalette
         } else {
             paletteFromScheme(scheme, semantic, darkTheme)

@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -111,11 +112,21 @@ internal fun AddHttpsServerDialog(
     onDismiss: () -> Unit,
     onUse: (DashboardServer) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var raw by remember { mutableStateOf("") }
+    var confirmedPrivateHttpRaw by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val parsed = remember(raw) { enteredDashboardAddress(raw) }
+    val parsed =
+        remember(raw, confirmedPrivateHttpRaw) {
+            enteredDashboardAddress(
+                input = raw,
+                allowConfirmedPrivateHttp =
+                    !confirmedPrivateHttpRaw.isNullOrBlank() &&
+                        confirmedPrivateHttpRaw.equals(raw.trim(), ignoreCase = true),
+            )
+        }
     val valid = (parsed as? DashboardServerInput.Valid)?.server
     val enabled = valid != null && !submitting
 
@@ -153,11 +164,30 @@ internal fun AddHttpsServerDialog(
                     placeholder = { Text("https://hermes.example.com") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (valid != null) Text(valid.display)
+                if (valid != null) {
+                    Text(valid.display)
+                    if (valid.isCleartextHttp) {
+                        SettingsNoticeCard(
+                            text = valid.transportSecurityNotice ?: "私有网络明文 HTTP 连接（未加密）",
+                            tone = HermesBadgeTone.Warning,
+                        )
+                    }
+                }
                 if (parsed is DashboardServerInput.Invalid && raw.isNotEmpty()) {
                     Text(parsed.message, color = MaterialTheme.colorScheme.error)
                     parsed.suggestion?.let { site ->
-                        TextButton(onClick = { raw = site.display }) { Text("采用 ${site.display}") }
+                        if (parsed.requiresHttpConfirmation) {
+                            TextButton(
+                                onClick = {
+                                    DashboardServerStore(context).add(site, confirmPrivateHttp = true)
+                                    confirmedPrivateHttpRaw = site.display
+                                    raw = site.display
+                                    error = null
+                                },
+                            ) { Text("确认使用私有网络 HTTP：${site.display}") }
+                        } else {
+                            TextButton(onClick = { raw = site.display }) { Text("采用 ${site.display}") }
+                        }
                     }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
