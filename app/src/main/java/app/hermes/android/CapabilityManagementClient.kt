@@ -1636,7 +1636,11 @@ internal class CapabilityManagementClient(
     suspend fun listConnectors(profile: String): List<ConnectorSummary> {
         validateCapabilityProfile(profile)
         val caller = rpcCaller ?: throw ApiException("当前连接未开启实时网关，无法读取托管连接器", 405)
-        val reply = caller.call(profile, "connectors.list", JSONObject().put("profile", profile))
+        val params =
+            JSONObject()
+                .put("owner", JSONObject().put("type", "account"))
+                .put("profile", profile)
+        val reply = caller.call(profile, "connectors.list", params)
         val rows = reply.optJSONArray("connectors") ?: reply.optJSONArray("items") ?: JSONArray()
         return rows.mapObjects(::parseConnectorSummary).filter { it.id.isNotEmpty() }
     }
@@ -1660,12 +1664,12 @@ internal class CapabilityManagementClient(
             caller.call(
                 profile,
                 "connectors.accounts",
-                JSONObject().put("connector_id", cleanId).put("profile", profile),
+                JSONObject().put("connector", cleanId).put("profile", profile),
             )
         return (reply.optJSONArray("accounts") ?: JSONArray()).mapObjects { row ->
             ConnectorAccountSummary(
-                id = row.optStringTrim("id").ifBlank { row.optStringTrim("account_id") },
-                label = row.optStringTrim("label").ifBlank { row.optStringTrim("name") },
+                id = row.optStringTrim("connection_id").ifBlank { row.optStringTrim("id").ifBlank { row.optStringTrim("account_id") } },
+                label = row.optStringTrim("label").ifBlank { row.optStringTrim("alias").ifBlank { row.optStringTrim("name") } },
                 status = row.optStringTrim("status"),
             )
         }.filter { it.id.isNotEmpty() }
@@ -1678,11 +1682,12 @@ internal class CapabilityManagementClient(
         validateCapabilityProfile(profile)
         val cleanId = requireNonBlankField(connectorId, "连接器标识")
         val caller = rpcCaller ?: throw ApiException("当前连接未开启实时网关", 405)
-        return caller.call(
-            profile,
-            "connectors.connect",
-            JSONObject().put("connector_id", cleanId).put("profile", profile),
-        )
+        val params =
+            JSONObject()
+                .put("owner", JSONObject().put("type", "account"))
+                .put("connectors", JSONArray().put(cleanId))
+                .put("profile", profile)
+        return caller.call(profile, "connectors.connect", params)
     }
 
     suspend fun removeConnectorAccount(
@@ -1691,17 +1696,19 @@ internal class CapabilityManagementClient(
         accountId: String,
     ): Boolean {
         validateCapabilityProfile(profile)
+        requireNonBlankField(connectorId, "连接器标识")
+        val cleanConnectionId = requireNonBlankField(accountId, "账号标识")
         val caller = rpcCaller ?: throw ApiException("当前连接未开启实时网关", 405)
         val reply =
             caller.call(
                 profile,
                 "connectors.accounts.remove",
                 JSONObject()
-                    .put("connector_id", requireNonBlankField(connectorId, "连接器标识"))
-                    .put("account_id", requireNonBlankField(accountId, "账号标识"))
+                    .put("connection_id", cleanConnectionId)
                     .put("profile", profile),
             )
-        return reply.opt("ok") as? Boolean ?: true
+        return reply.opt("ok") as? Boolean
+            ?: (reply.optStringTrim("status") == "removed" || reply.optStringTrim("connection_id").isNotEmpty())
     }
 
     suspend fun listConnectorTools(
@@ -1709,13 +1716,15 @@ internal class CapabilityManagementClient(
         connectorId: String,
     ): List<String> {
         validateCapabilityProfile(profile)
+        val cleanSlug = requireNonBlankField(connectorId, "连接器标识")
         val caller = rpcCaller ?: throw ApiException("当前连接未开启实时网关", 405)
         val reply =
             caller.call(
                 profile,
                 "connectors.tools",
                 JSONObject()
-                    .put("connector_id", requireNonBlankField(connectorId, "连接器标识"))
+                    .put("slug", cleanSlug)
+                    .put("refresh", false)
                     .put("profile", profile),
             )
         val arr = reply.optJSONArray("tools") ?: return emptyList()
@@ -1723,7 +1732,12 @@ internal class CapabilityManagementClient(
             for (i in 0 until arr.length()) {
                 when (val entry = arr.opt(i)) {
                     is String -> entry.trim().takeIf { it.isNotEmpty() }?.let(::add)
-                    is JSONObject -> entry.optStringTrim("name").takeIf { it.isNotEmpty() }?.let(::add)
+                    is JSONObject ->
+                        entry
+                            .optStringTrim("name")
+                            .ifBlank { entry.optStringTrim("slug") }
+                            .takeIf { it.isNotEmpty() }
+                            ?.let(::add)
                 }
             }
         }
@@ -2124,16 +2138,25 @@ private fun parseConnectorSummary(row: JSONObject): ConnectorSummary {
     val accounts =
         row.optJSONArray("accounts").mapObjects { acc ->
             ConnectorAccountSummary(
-                id = acc.optStringTrim("id").ifBlank { acc.optStringTrim("account_id") },
-                label = acc.optStringTrim("label").ifBlank { acc.optStringTrim("name") },
+                id = acc.optStringTrim("connection_id").ifBlank { acc.optStringTrim("id").ifBlank { acc.optStringTrim("account_id") } },
+                label = acc.optStringTrim("label").ifBlank { acc.optStringTrim("alias").ifBlank { acc.optStringTrim("name") } },
                 status = acc.optStringTrim("status"),
             )
         }
+    val resolvedId =
+        row
+            .optStringTrim("connector")
+            .ifBlank { row.optStringTrim("slug").ifBlank { row.optStringTrim("id").ifBlank { row.optStringTrim("name") } } }
+    val resolvedStatus =
+        row
+            .optStringTrim("connection_status")
+            .ifBlank { row.optStringTrim("status") }
+            .ifBlank { if (row.opt("connected") == true || accounts.isNotEmpty()) "connected" else "available" }
     return ConnectorSummary(
-        id = row.optStringTrim("id").ifBlank { row.optStringTrim("name") },
-        name = row.optStringTrim("name").ifBlank { row.optStringTrim("id") },
+        id = resolvedId,
+        name = row.optStringTrim("name").ifBlank { resolvedId },
         description = row.optStringTrim("description"),
-        status = row.optStringTrim("status").ifBlank { if (accounts.isNotEmpty()) "connected" else "available" },
+        status = resolvedStatus,
         authKind = row.optStringTrim("auth_kind").ifBlank { row.optStringTrim("auth").ifBlank { "oauth" } },
         accounts = accounts,
         tools = row.optJSONArray("tools").toTrimmedStringList(),
