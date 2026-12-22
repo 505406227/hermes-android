@@ -76,10 +76,10 @@ python server.py --db "$DB" summary
 
 Android 的系统任务在有网络时补收，间隔至少约 15 分钟，省电模式下可能更久。要更及时唤醒已退出进程的客户端，可以为本应用单独准备有权操作的 Google 项目。只把[Firebase Android 公开选项](https://firebase.google.com/docs/projects/multiprojects)写入服务账号可读的独立文件，字段为 `project`（项目 ID）、`application`（Firebase Android app ID）、`key`（限制到该 Android 应用的客户端 API key）和 `package`（本版为 `app.hermes.android`，调试版带 `.debug`）。仅信任自己管理的项目，切勿复用 Hermes 官方客户端凭据。
 
-仅在中继服务器按 [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/auth-server) 配置 Application Default Credentials 并启用 Cloud Messaging API，限定发送权限。服务账号密钥不在上述文件，也不下发手机。服务端需在单独的虚拟环境中安装带 requests 的 google-auth。把 `CLIENT_OPTIONS` 设为上述公开选项文件的路径，停止原中继进程后用同一数据库启动。
+仅在中继服务器按 [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/auth-server) 配置 Application Default Credentials 并启用 Cloud Messaging API，限定发送权限。服务账号密钥不在上述文件，也不下发手机。服务端需在单独的虚拟环境中按哈希校验安装 `requirements.txt`（已锁定 `google-auth[requests]` 及其完整传递依赖的 SHA-256 摘要）。把 `CLIENT_OPTIONS` 设为上述公开选项文件的路径，停止原中继进程后用同一数据库启动。
 
 ```sh
-python -m pip install "google-auth[requests]>=2.29,<3"
+python -m pip install --require-hashes -r requirements.txt
 python server.py --db "$DB" serve --port 8719 --firebase "$CLIENT_OPTIONS"
 ```
 
